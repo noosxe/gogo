@@ -290,6 +290,8 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
     always passes `--fixture`. `nix run .#gogo-gui-fixture` gives a host pass a window on
     fictional data. Its install check draws a golden with the installed binary. It is
     not in the overlay, and installs no desktop entry or icon.
+  - Both are built on one shared dependency build (crane, `cargoArtifacts`): `fixture`
+    changes only workspace crates.
   - CI's `gui-package` job builds both when the packaging files (the desktop entry and
     icon among them), the flake, the lockfiles or the workflows change, and in every run
     of everything. Each package has its own runner.

@@ -56,6 +56,7 @@ jobs:
       gui_gpu: ${{ steps.decide.outputs.gui_gpu }}
       gui_headless: ${{ steps.decide.outputs.gui_headless }}
       gui_package: ${{ steps.decide.outputs.gui_package }}
+      nix_package: ${{ steps.decide.outputs.nix_package }}
     steps:
       # On pull_request the action lists the PR's files through the API, so
       # no checkout. Every other event, and a PR with `ci:full`, runs
@@ -139,6 +140,15 @@ jobs:
               - 'nix/rust-toolchain.nix'
               - 'nix/app.nix'
               - 'scripts/linux-e2e-helper.py'
+            # What only nix-package builds with. Not the CLI's sources: `test`
+            # covers those, and the runs of everything build the package.
+            cli_package:
+              - 'nix/app.nix'
+              - 'nix/linux-app.nix'
+              - 'nix/umu-python.nix'
+              - 'nix/comet.nix'
+              - 'nix/rust-common.nix'
+              - 'nix/rust-toolchain.nix'
             # Every shell script, for shellcheck, plus the e2e harness's files.
             scripts:
               - 'scripts/**'
@@ -200,6 +210,7 @@ jobs:
           needed gui_gpu gui gpu_shell
           needed gui_headless gui gpu_shell headless
           needed gui_package package
+          needed nix_package cli_package
 
   rustfmt:
     name: rustfmt
@@ -552,10 +563,25 @@ jobs:
         if: always()
         run: rm -rf target/gui-headless
 
+  # The CLI's Nix packages (nix/app.nix and the Linux game lane's wrapper,
+  # nix/linux-app.nix, which contains it and builds Comet): the package's tests
+  # run in the build sandbox.
+  nix_package:
+    name: nix-package
+    needs: changes
+    if: needs.changes.outputs.nix_package == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+      - run: nix build -L --no-link .#gogo-linux-app
+
   # The desktop GUI's Nix packages (nix/gui.nix, design 24 §7): their tests and
-  # install checks run in the build sandbox. No Nix store cache, so each run is
-  # a from-scratch release build, one package per runner: on one, the two
-  # builds compete for the cores.
+  # install checks run in the build sandbox. One package per runner: on one, the
+  # two builds compete for the cores.
   gui_package:
     name: gui-package (${{ matrix.package }})
     needs: changes
@@ -595,6 +621,7 @@ jobs:
       - gui_gpu
       - gui_headless
       - gui_package
+      - nix_package
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -611,7 +638,7 @@ jobs:
           failed=0
           for job in rustfmt clippy test deny snapshots_btrfs shellcheck \
             host_pass_fake linux_e2e_helper linux_e2e_self_test gui gui_gpu \
-            gui_headless gui_package; do
+            gui_headless gui_package nix_package; do
             wanted=$(jq -r --arg j "$job" '.changes.outputs[$j] // "missing"' <<<"$NEEDS")
             result=$(jq -r --arg j "$job" '.[$j].result // "missing"' <<<"$NEEDS")
             case "$wanted/$result" in

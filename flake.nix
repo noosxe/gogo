@@ -14,9 +14,14 @@
       url = "github:oxalica/rust-overlay/0070500a3d72ade21323092e7bdd7125c5268482";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # Builds the Rust packages with their dependencies as a derivation of their
+    # own, which a binary cache can reuse (nix/rust-common.nix). v0.24.0. It has
+    # no inputs, so there is nothing to `follows`.
+    crane.url = "github:ipetkov/crane/692f7e9ef2ece8125b466f66f2af532b3edaed0d";
   };
 
-  outputs = { self, nixpkgs, rust-overlay }:
+  outputs = { self, nixpkgs, rust-overlay, crane }:
     let
       # Supported platforms: Linux (x86_64 + aarch64) and macOS (Apple silicon
       # only — x86_64-darwin dropped 2026-10-18: nixpkgs 26.11 drops the
@@ -36,10 +41,10 @@
         import ./nix/devshell.nix ({ pkgs = pkgsFor system; } // args);
 
       packageFor = system:
-        import ./nix/app.nix { pkgs = pkgsFor system; };
+        import ./nix/app.nix { pkgs = pkgsFor system; inherit crane; };
 
       guiFor = system: args:
-        import ./nix/gui.nix ({ pkgs = pkgsFor system; } // args);
+        import ./nix/gui.nix ({ pkgs = pkgsFor system; inherit crane; } // args);
 
       isLinux = nixpkgs.lib.hasSuffix "-linux";
     in
