@@ -1,0 +1,12 @@
+// Pieces used across routes.
+
+component "status-chip" params="status" {
+    chip "{status.word(status)}" tone="{status}"
+}
+
+component "stat" params="number label" {
+    column style="stat" {
+        text "{number}" style="stat-number"
+        text "{label}" style="stat-label"
+    }
+}

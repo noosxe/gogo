@@ -1,0 +1,32 @@
+// Pieces of the `library` route: a poster card with its state as a filled band.
+
+component "game-card" params="game" {
+    // The margin keeps the hard shadow inside the list's cell.
+    column padding="0 8 8 0" grow=1 {
+        column style="game-card" grow=1 {
+            art "{game.art.cover}" h=180 fit="cover" style="card-art" label="{game.title} cover"
+            column style="band" {
+                row { use "status-chip" status="{game.status}" }
+                text "{game.title}" style="game-title" lines=1
+                row gap=@space.2 {
+                    each "p" in="{game.platforms}" { text "{p}" style="mono-lo" }
+                    text "{fmt.bytes(game.size_on_disk)}" style="mono-lo" when="{game.size_on_disk != null}"
+                }
+                column gap=4 when="{game.progress}" {
+                    box style="bar" { box style="bar-fill" progress="{game.progress}" }
+                    text "{fmt.pct(game.progress)} done" style="mono-lo"
+                }
+                text "Update {game.update?.to} available" style="mono-lo" when="{game.update}" lines=1
+                use "game-actions" game="{game}"
+            }
+        }
+    }
+}
+
+component "game-actions" params="game" {
+    row gap=8 wrap=#true padding="0 4 4 0" {
+        button "Play" style="small block-lime" action="game.play" args="{game.id}" label="Play {game.title}" when="{game.status == ready or game.status == update_available}"
+        button "Update" style="small block-yellow" action="game.update" args="{game.id}" label="Update {game.title}" when="{game.update}"
+        button "Details" style="small" action="nav.go" args="game {game.id}" label="Details of {game.title}"
+    }
+}

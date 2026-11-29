@@ -1,0 +1,167 @@
+// ---- frame
+style "page" { fill @bg0 }
+style "frame" { grow 1; min-h 0 }
+style "scrollbar" { w 10; fill @paper }
+style "scrollbar-thumb" { fill @ink }
+style "topbar" { shrink 0; fill @paper; border-bottom 3 @ink; padding 10 20 12 20; gap 10 }
+style "logo" { fill @pink; border 3 @ink; shadow 4 4 0 @ink; padding 0 10; h 40; family "Noto Sans"; font-size 24; weight 800; color @ink; align "center" }
+style "command" {
+    h 38; grow 1; min-w 0; border 3 @ink; fill @paper; color @text-lo; padding 0 10; justify "start"; gap 10
+    :focus { ring 3 @focus }
+}
+style "nav-row" { gap 10; wrap #true }
+style "nav" {
+    h 32; border 2 @ink; fill @paper; color @ink; padding 0 10; gap 6; font-size 12; weight 800; upper #true; shadow 3 3 0 @ink
+    :on { fill @pink; offset -2 -2; shadow 5 5 0 @ink }
+    :focus { ring 3 @focus }
+}
+style "count" { fill @paper; border 2 @ink; padding 0 5; font-size 11; weight 800; color @ink }
+style "count.queue" { fill @cobalt; color "#ffffff" }
+style "count.update" { fill @yellow }
+style "transfer" { shrink 0; fill @cobalt; border 3 @ink; padding 4 10; gap 10; color "#ffffff"; h 38; font-size 12; weight 800 }
+style "account" { shrink 0; gap 8; weight 800; color @ink }
+style "account-mark" { size 18; fill @lime; border 2 @ink }
+style "footer" { shrink 0; h 36; fill @ink; padding 0 20; gap 20 }
+style "foot-text" { color "#ffffff"; font-size 12; weight 500 }
+style "keycap" { fill @paper; color @ink; radius 4; padding 0 6; font-size 11; weight 800 }
+style "foot-key" { gap 8 }
+
+// ---- the page
+style "outlet" { padding 20 24 28 24; gap 20 }
+style "crumb" { font-size 12; color @text-lo; upper #true; weight 800; tracking 0.08 }
+style "h1" { family "Noto Sans"; font-size 44; weight 800; tracking -0.02; color @ink; line-height 1.05; text-wrap #true }
+style "page-title" { family "Noto Sans"; font-size 64; weight 800; stretch 75; upper #true; color @ink; line-height 1 }
+style "meta" { color @text-lo; font-size 13; text-wrap #true }
+style "hint" { color @text-md; text-wrap #true }
+style "section-title" { font-size 12; weight 800; tracking 0.08; upper #true; color @ink }
+style "problem" { weight 800; color @error; text-wrap #true }
+style "strong" { weight 800; color @ink }
+style "mono-lo" { font-size 12; color @text-lo }
+
+// ---- blocks
+style "block" { fill @paper; border 3 @ink; shadow 6 6 0 @ink; padding 14; gap 10 }
+style "block-lime" { fill @lime }
+style "block-yellow" { fill @yellow }
+style "block-peri" { fill @peri }
+style "block-cobalt" { fill @cobalt; color "#ffffff" }
+style "block-ink" { fill @ink; border 3 @ink; shadow 6 6 0 @pink; padding 14; gap 6 }
+style "log" { color "#ffffff"; font-size 12 }
+style "log-mark" { color @lime; font-size 12; weight 800 }
+style "block-title" { font-size 12; weight 800; tracking 0.08; upper #true }
+style "block-number" { family "Noto Sans"; font-size 26; weight 800 }
+style "on-cobalt" { color "#ffffff" }
+style "bar" { h 18; border 3 @ink; fill @paper }
+style "bar-fill" { h 12; fill @lime; border-right 3 @ink }
+
+// ---- cards and tables
+style "card" { fill @paper; border 3 @ink; shadow 6 6 0 @ink }
+style "card-header" { padding 10 14; border-bottom 3 @ink; gap 12 }
+style "card-title" { font-size 12; weight 800; tracking 0.08; upper #true; color @ink }
+style "card-body" { padding 12 14; gap 10 }
+style "link" { color @accent; weight 800; font-size 12; upper #true }
+style "table-head" { h 36; border-bottom 3 @ink }
+style "table-head-cell" { padding 0 14; font-size 11; weight 800; tracking 0.08; upper #true; color @text-lo }
+style "table-row" {
+    h 44; border-bottom 2 @ink
+    :on { fill @cream }
+}
+style "table-cell" { padding 0 14; color @ink }
+style "badge" { font-size 11; weight 800; padding 2 7; border 2 @ink; upper #true; color @ink; fill @paper }
+style "badge.warn" { fill @yellow }
+style "badge.success" { fill @lime }
+style "badge.error" { fill @error; color "#ffffff" }
+style "badge.neutral" { fill @paper }
+style "badge.running" { fill @cobalt; color "#ffffff" }
+style "badge.queued" { fill @paper }
+style "badge.paused" { fill @peri }
+style "badge.failed" { fill @error; color "#ffffff" }
+style "badge.done" { fill @lime }
+style "badge.cancelled" { fill @raised }
+style "badge.now" { fill @peri }
+style "badge.pending" { fill @raised }
+style "badge.asks_first" { fill @paper }
+style "badge.ok" { fill @lime }
+style "badge.fail" { fill @error; color "#ffffff" }
+
+// ---- status chips: a filled block with its word
+style "chip" { h 28; padding 0 9; gap 6; border 2 @ink; shadow 3 3 0 @ink; fill @paper; color @ink; font-size 11; weight 800; upper #true }
+style "chip.ready" { fill @lime }
+style "chip.success" { fill @lime }
+style "chip.running" { fill @cobalt; color "#ffffff" }
+style "chip.downloading" { fill @cobalt; color "#ffffff" }
+style "chip.setting_up" { fill @peri }
+style "chip.update_available" { fill @yellow }
+style "chip.warn" { fill @yellow }
+style "chip.failed" { fill @error; color "#ffffff" }
+style "chip.queued" { fill @raised }
+style "chip.paused" { fill @peri }
+style "chip.info" { fill @peri }
+
+// ---- buttons: every one shows the key it has
+style "button" {
+    h 36; border 3 @ink; padding 0 14; gap 10; weight 800; color @ink; fill @paper; shadow 4 4 0 @ink; upper #true; font-size 12; key-hint #true
+    :pressed { offset 2 2; shadow 2 2 0 @ink }
+    :on { fill @pink; offset -2 -2; shadow 6 6 0 @ink }
+    :focus { ring 3 @focus }
+}
+style "big" { h 52; font-size 15; padding 0 20 }
+style "primary" { fill @lime; h 60; font-size 20; padding 0 26 }
+style "ink-button" { fill @ink; color "#ffffff"; shadow 4 4 0 @paper }
+style "small" { h 28; padding 0 9; font-size 11; border 2 @ink; shadow 3 3 0 @ink }
+style "ghost" { shadow none; border 2 "transparent"; fill "transparent"; color @accent }
+style "key-hint" { border 2 @ink; radius 4; fill @paper; color @ink; padding 0 5; font-size 11; weight 800; shadow 2 2 0 @ink }
+style "menu" { h 36; padding 0 12; gap 8; border 3 @ink; fill @paper; shadow 4 4 0 @ink; weight 800; upper #true; font-size 12 }
+style "tabs" { gap 10; wrap #true }
+style "tab" {
+    h 32; padding 0 10; border 2 @ink; fill @paper; color @ink; font-size 11; weight 800; upper #true; shadow 3 3 0 @ink
+    :on { fill @pink; offset -2 -2; shadow 5 5 0 @ink }
+    :focus { ring 3 @focus }
+}
+
+// ---- forms
+style "form" { gap 12; padding 14 }
+style "flush" { padding 0 }
+style "field" { gap 12; min-h 34 }
+style "field-label" { w 120; font-size 11; weight 800; upper #true; color @text-lo }
+style "select" {
+    h 34; grow 1; border 2 @ink; fill @paper; padding 0 10; weight 800; color @ink
+    :focus { ring 3 @focus }
+}
+style "toggle" {
+    w 44; h 24; padding 2; fill @paper; border 2 @ink
+    :on { fill @lime }
+    :focus { ring 3 @focus }
+}
+style "toggle-knob" {
+    size 16; fill @ink
+    :on { fill @ink }
+}
+style "dot" { size 12; shape "rect"; border 2 @ink; fill @paper }
+style "dot.success" { fill @lime }
+style "dot.warn" { fill @yellow }
+style "dot.error" { fill @error }
+style "dot.accent" { fill @cobalt }
+style "dot.outline" { fill @paper }
+style "snap-row" { gap 12; padding 8 14; border-bottom 2 @ink }
+style "snap-label" { weight 800; color @ink }
+
+// ---- library and game
+style "game-card" { fill @paper; border 3 @ink; shadow 6 6 0 @ink }
+style "poster" { fill @cream; border 3 @ink; shadow 10 10 0 @ink }
+style "poster-band" { padding 12 16 14 16; gap 4; border-top 3 @ink }
+style "poster-title" { family "Noto Sans"; font-size 40; weight 800; stretch 75; upper #true; line-height 0.98; color @ink; text-wrap #true; lines 3 }
+style "card-art" { border-bottom 3 @ink }
+style "band" { padding 8 10; gap 5 }
+style "game-title" { family "Noto Sans"; font-size 17; weight 800; color @ink }
+style "stat" { fill @paper; border 3 @ink; shadow 6 6 0 @ink; padding 10 12; gap 2; grow 1 }
+style "stat-number" { family "Noto Sans"; font-size 22; weight 800; color @ink }
+style "stat-label" { font-size 11; weight 800; tracking 0.08; upper #true; color @text-lo }
+
+// ---- app widget parts (design 26 §5, depth B)
+style "plan-frame" { fill @yellow; border 3 @ink; shadow 6 6 0 @ink; padding 18 20; gap 12 }
+style "plan-title" { family "Noto Sans"; font-size 24; weight 800; color @ink }
+style "plan-badge" { fill @paper; border 2 @ink; font-size 11; weight 800; padding 2 7 }
+style "plan-step" { color @ink }
+style "plan-confirm" { fill @ink; color "#ffffff"; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
+style "plan-cancel" { fill @paper; color @ink; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
+style "env-head" { padding 10 14 }

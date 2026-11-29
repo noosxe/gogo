@@ -5,7 +5,8 @@
 use std::time::{Duration, Instant};
 
 use gogo_gui_model::fixture::Fixture;
-use gogo_skin::{Binding, Lists, Mode, SkinPackage, UiState, Value};
+use gogo_skin::{Binding, Lists, SkinPackage, UiState, Value};
+use gogo_skins::BuiltinSkin;
 use gogo_ui_ir::{
     Bloom, Color, Dim, Effect, Fill, Fit, GlowLayer, GradientStop, ImageSource, Kind, LayoutStyle,
     Node, NodeId, Paint, Position, Shape, Sides, Stroke, TextStyle, Tree,
@@ -50,7 +51,8 @@ fn scene(name: &'static str, list: DisplayList) -> Scene {
     Scene { name, list, images }
 }
 
-/// Every scene: the effects sheet and the Default skin's `game` and `shell` routes.
+/// Every scene: the effects sheet, the Default skin's `game` and `shell` routes and each
+/// other built-in skin's `game` route.
 ///
 /// # Errors
 /// [`SceneError`] when one of them cannot be built.
@@ -59,18 +61,65 @@ pub fn all() -> Result<Vec<Scene>, SceneError> {
         effects_sheet()?,
         default_route("default-game", "game")?,
         default_route("default-shell", "shell")?,
+        slab_game()?,
     ])
 }
 
-/// A route of the built-in Default skin, dark mode, on [`FixtureScope`].
+/// A route of the built-in Default skin on [`FixtureScope`], without the shell.
 ///
 /// # Errors
 /// [`SceneError`].
 pub fn default_route(name: &'static str, route: &str) -> Result<Scene, SceneError> {
-    let d = gogo_skins::default();
-    let package = SkinPackage::from_files(d.name, d.to_files())
-        .map_err(|r| SceneError::Skin(r.to_string()))?;
-    let scope = FixtureScope::new();
+    route_of(gogo_skins::default(), name, route, None)
+}
+
+/// A route of a built-in skin on [`FixtureScope`], without the shell.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn built_in_route(
+    skin: BuiltinSkin,
+    name: &'static str,
+    route: &str,
+) -> Result<Scene, SceneError> {
+    route_of(skin, name, route, None)
+}
+
+/// The Slab skin's `game` route: hard shadows and thick borders, for the renderers.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn slab_game() -> Result<Scene, SceneError> {
+    built_in_route(gogo_skins::SLAB, "slab-game", "game")
+}
+
+/// A route of a built-in skin inside its shell, as the window shows it.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn built_in_page(
+    skin: BuiltinSkin,
+    name: &'static str,
+    route: &str,
+) -> Result<Scene, SceneError> {
+    route_of(skin, name, "shell", Some(route))
+}
+
+fn package_of(skin: BuiltinSkin) -> Result<SkinPackage, SceneError> {
+    SkinPackage::from_files(skin.name, skin.to_files()).map_err(|r| SceneError::Skin(r.to_string()))
+}
+
+fn route_of(
+    skin: BuiltinSkin,
+    name: &'static str,
+    route: &str,
+    inside: Option<&str>,
+) -> Result<Scene, SceneError> {
+    let package = package_of(skin)?;
+    let mut scope = FixtureScope::new();
+    if let Some(inside) = inside {
+        scope.set_route(inside, None);
+    }
     let ui = UiState::defaults(&package.manifest);
     let bound = package
         .bind(
@@ -78,7 +127,7 @@ pub fn default_route(name: &'static str, route: &str) -> Result<Scene, SceneErro
             &Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: Mode::Dark,
+                mode: package.manifest.drawn_mode(),
                 default: None,
             },
         )
@@ -552,9 +601,17 @@ pub fn library(
     offset: f32,
     size: (f32, f32),
 ) -> Result<LibraryFrame, SceneError> {
-    let d = gogo_skins::default();
-    let package = SkinPackage::from_files(d.name, d.to_files())
-        .map_err(|r| SceneError::Skin(r.to_string()))?;
+    library_of(gogo_skins::default(), games, view, offset, size)
+}
+
+fn library_of(
+    skin: BuiltinSkin,
+    games: usize,
+    view: &str,
+    offset: f32,
+    size: (f32, f32),
+) -> Result<LibraryFrame, SceneError> {
+    let package = package_of(skin)?;
     let mut scope = FixtureScope::new();
     scope.set_route("library", None);
     let list = Fixture::new().with_library(games);
@@ -569,7 +626,7 @@ pub fn library(
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: Mode::Dark,
+        mode: package.manifest.drawn_mode(),
         default: None,
     };
     let mut fonts = FontSet::bundled();
@@ -635,5 +692,18 @@ pub fn library_scene(
     offset: f32,
 ) -> Result<Scene, SceneError> {
     let f = library(games, view, offset, ROUTE_SIZE)?;
+    Ok(scene(name, build(&f.tree, &f.laid, &SceneState::new())))
+}
+
+/// [`library_scene`]'s grid from the top, of a built-in skin.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn built_in_library(
+    skin: BuiltinSkin,
+    name: &'static str,
+    games: usize,
+) -> Result<Scene, SceneError> {
+    let f = library_of(skin, games, "grid", 0.0, ROUTE_SIZE)?;
     Ok(scene(name, build(&f.tree, &f.laid, &SceneState::new())))
 }

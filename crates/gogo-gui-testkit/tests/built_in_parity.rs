@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
+use gogo_skin::expr::Scope as _;
 use gogo_skin::{ArgValue, Binding, DefaultSkin, SkinPackage, UiState, Value};
 
 const TABS: [&str; 7] = [
@@ -21,6 +22,35 @@ const TABS: [&str; 7] = [
 /// What a skin does otherwise on purpose: the skin, the route, what the call starts with,
 /// and why. None today; add an entry with a reason.
 const LEFT_OUT: &[(&str, &str, &str, &str)] = &[];
+
+/// Every job in `state`, a verify that found damage, so the buttons that hang on a job's
+/// state are drawn.
+fn jobs(state: &str) -> FixtureScope {
+    let mut scope = FixtureScope::new();
+    let Some(Value::List(mut jobs)) = scope.var("queue").cloned() else {
+        panic!("the fixture has a queue");
+    };
+    for job in &mut jobs {
+        let Value::Map(job) = job else {
+            panic!("a job is a record");
+        };
+        job.insert("state".to_owned(), Value::str(state));
+        job.insert("kind".to_owned(), Value::str("verify"));
+        job.insert("stoppable".to_owned(), Value::Bool(true));
+        let error = [
+            ("class", "CORRUPT"),
+            ("title", "Damaged"),
+            ("message", "A file differs"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), Value::str(v)))
+        .chain([("hint".to_owned(), Value::str(""))])
+        .collect();
+        job.insert("error".to_owned(), Value::Map(error));
+    }
+    scope.set_var("queue", Value::List(jobs));
+    scope
+}
 
 /// The fictional states the skins are compared on.
 fn scopes() -> Vec<(String, FixtureScope)> {
@@ -41,6 +71,18 @@ fn scopes() -> Vec<(String, FixtureScope)> {
         scope.set_in_call("game.saves", GAME_ID, "state", Value::str(saves));
         scopes.push((format!("saves {saves}"), scope));
     }
+    for state in ["queued", "running", "paused", "failed", "done", "cancelled"] {
+        scopes.push((format!("jobs {state}"), jobs(state)));
+    }
+    let mut signed_out = FixtureScope::new();
+    signed_out.set_field("account", "signed_in", Value::Bool(false));
+    scopes.push(("signed out".to_owned(), signed_out));
+    let mut not_installed = FixtureScope::new();
+    not_installed.set_in_call("game", GAME_ID, "status", Value::str("not_installed"));
+    scopes.push(("not installed".to_owned(), not_installed));
+    let mut mac = FixtureScope::new();
+    mac.set_field("app", "os", Value::str("mac"));
+    scopes.push(("mac".to_owned(), mac));
     scopes
 }
 
@@ -92,7 +134,13 @@ fn calls(pkg: &SkinPackage, route: &str, over: &str, scope: &FixtureScope) -> BT
 
 #[test]
 fn every_built_in_skin_offers_every_action_of_the_default_skin() {
+    // Loaded once: parsing a skin is most of what a bind costs here.
     let default = built_in(gogo_skins::default());
+    let others: Vec<SkinPackage> = gogo_skins::builtin()
+        .iter()
+        .filter(|s| s.name != "default")
+        .map(|s| built_in(*s))
+        .collect();
     let mut missing = BTreeSet::new();
     for (state, scope) in scopes() {
         for spec in ROUTES {
@@ -108,18 +156,16 @@ fn every_built_in_skin_offers_every_action_of_the_default_skin() {
             };
             for (route, over) in pages {
                 let expected = calls(&default, route, over, &scope);
-                for skin in gogo_skins::builtin() {
-                    let pkg = built_in(*skin);
-                    let offered = calls(&pkg, route, over, &scope);
+                for pkg in &others {
+                    let name = pkg.manifest.name.as_str();
+                    let offered = calls(pkg, route, over, &scope);
                     for call in expected.difference(&offered) {
                         let left_out = LEFT_OUT.iter().any(|(s, r, start, _)| {
-                            *s == skin.name && *r == over && call.starts_with(start)
+                            *s == name && *r == over && call.starts_with(start)
                         });
                         if !left_out {
-                            missing.insert(format!(
-                                "{}: {route} over {over} ({state}): {call}",
-                                skin.name
-                            ));
+                            missing
+                                .insert(format!("{name}: {route} over {over} ({state}): {call}"));
                         }
                     }
                 }

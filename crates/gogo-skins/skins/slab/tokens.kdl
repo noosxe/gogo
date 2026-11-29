@@ -1,0 +1,62 @@
+// Slab tokens (design 27 §4). Status words are read as text, so `success`, `warn` and
+// `error` are dark enough for that; the loud block colours are the skin's own.
+tokens "light" {
+    bg0 "#e9ecf1"
+    bg1 "#ffffff"
+    surface "#ffffff"
+    raised "#e9ecf1"
+    border "#0e0e10"
+    outline "#0e0e10"
+    text-hi "#0e0e10"
+    text-md "#2a2c31"
+    text-lo "#4a4d55"
+    accent "#2f4fe8"
+    on-accent "#ffffff"
+    focus "#2f4fe8"
+    success "#1a6b2f"
+    warn "#7a5000"
+    error "#b3182e"
+    info "#2f4fe8"
+    scrim "#0e0e1099"
+    tone.ready "@success"
+    tone.running "@accent"
+    tone.downloading "@accent"
+    tone.setting_up "@info"
+    tone.update "@warn"
+    tone.failed "@error"
+    tone.not_installed "@text-lo"
+    radius.sm 0
+    radius.md 0
+    radius.lg 0
+    space.1 4
+    space.2 8
+    space.3 12
+    space.4 16
+    space.5 24
+    space.6 32
+    space.7 40
+    space.8 48
+    elevation.0 0
+    elevation.1 1
+    elevation.2 2
+    elevation.3 3
+    stroke.thin 2
+    stroke.thick 3
+    motion.fast 60
+    motion.normal 90
+    motion.slow 200
+    font.body family="JetBrains Mono" size=13 weight=500
+    font.label family="JetBrains Mono" size=12 weight=800
+    font.title family="Noto Sans" size=22 weight=800
+    font.display family="Noto Sans" size=48 weight=800
+    font.mono family="JetBrains Mono" size=13 weight=500
+
+    ink "#0e0e10"
+    paper "#ffffff"
+    lime "#c6f432"
+    yellow "#ffd84a"
+    peri "#9fb4ff"
+    pink "#ff7ab8"
+    cobalt "#2f4fe8"
+    cream "#fde7c0"
+}

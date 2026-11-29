@@ -29,6 +29,14 @@ fn contrast(a: Rgba, b: Rgba) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// Text a skin draws on grounds of its own: the skin, the text colour, the ground.
+const OWN: &[(&str, &str, &str)] = &[
+    ("slab", "ink", "lime"),
+    ("slab", "ink", "yellow"),
+    ("slab", "ink", "peri"),
+    ("slab", "ink", "pink"),
+];
+
 #[test]
 fn every_built_in_skin_is_legible() {
     const GROUNDS: [&str; 4] = ["bg0", "bg1", "surface", "raised"];
@@ -52,6 +60,12 @@ fn every_built_in_skin_is_legible() {
         }
         // The label of the main button.
         check("on-accent", "accent", 4.5);
+        for (_, fg, bg) in OWN.iter().filter(|(name, ..)| *name == skin.name) {
+            check(fg, bg, 4.5);
+        }
+    }
+    for (name, ..) in OWN {
+        assert!(gogo_skins::named(name).is_some(), "no skin {name}");
     }
     assert!(low.is_empty(), "{low:#?}");
 }

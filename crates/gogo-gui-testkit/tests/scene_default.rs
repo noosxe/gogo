@@ -1,4 +1,4 @@
-//! The Default skin fixture's routes as display lists (design 24 §8 PR C3, design 28 §7
+//! The built-in skins' fixture routes as display lists (design 24 §8 PR C3, design 28 §7
 //! "Structure"): op counts and kinds are a snapshot, so a lowering change that moves few
 //! pixels still shows up. Bless a deliberate change with `GOGO_BLESS=1`.
 
@@ -6,28 +6,28 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use gogo_gui_testkit::FixtureScope;
-use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState};
+use gogo_skin::{Binding, Bound, UiState};
+use gogo_skins::BuiltinSkin;
 use gogo_ui_layout::{Scroll, Viewport, layout};
 use gogo_ui_scene::{DisplayList, Op, SceneState, build};
 use gogo_ui_text::FontSet;
 
-fn bind(route: &str) -> Bound {
-    let d = gogo_skins::default();
-    let pkg = SkinPackage::from_files(d.name, d.to_files()).unwrap_or_else(|r| panic!("{r}"));
+fn bind(skin: BuiltinSkin, route: &str) -> Bound {
+    let pkg = gogo_gui_testkit::built_in(skin);
     let scope = FixtureScope::new();
     let ui = UiState::defaults(&pkg.manifest);
     let b = Binding {
         scope: &scope,
         ui: &ui,
-        mode: Mode::Dark,
+        mode: pkg.manifest.drawn_mode(),
         default: None,
     };
     pkg.bind(route, &b)
         .unwrap_or_else(|e| panic!("{route}: {e:?}"))
 }
 
-fn list(route: &str) -> DisplayList {
-    let bound = bind(route);
+fn list(skin: BuiltinSkin, route: &str) -> DisplayList {
+    let bound = bind(skin, route);
     let laid = layout(
         &bound.tree,
         &mut FontSet::bundled(),
@@ -73,11 +73,17 @@ fn snapshot(l: &DisplayList) -> String {
 }
 
 fn check(route: &str) {
-    let l = list(route);
+    for skin in gogo_skins::builtin() {
+        check_skin(*skin, route);
+    }
+}
+
+fn check_skin(skin: BuiltinSkin, route: &str) {
+    let l = list(skin, route);
     let got = snapshot(&l);
     let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/snapshots")
-        .join(format!("default-{route}.txt"));
+        .join(format!("{}-{route}.txt", skin.name));
     if gogo_gui_testkit::env_flag("GOGO_BLESS") {
         std::fs::write(&path, &got).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         return;
@@ -85,7 +91,8 @@ fn check(route: &str) {
     let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert_eq!(
         got, want,
-        "{route}: rerun with GOGO_BLESS=1 if the change is intended"
+        "{} {route}: rerun with GOGO_BLESS=1 if the change is intended",
+        skin.name
     );
 }
 
@@ -101,8 +108,11 @@ fn the_shell_route_lowers_to_the_snapshot() {
 
 #[test]
 fn lists_are_balanced_and_use_only_images_they_declare() {
-    for route in ["game", "shell"] {
-        let l = list(route);
+    for (skin, route) in gogo_skins::builtin()
+        .iter()
+        .flat_map(|s| [(*s, "game"), (*s, "shell")])
+    {
+        let l = list(skin, route);
         let mut depth = 0i32;
         for op in &l.ops {
             match op {
