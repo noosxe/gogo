@@ -61,6 +61,14 @@ fn the_default_library_scrolled_matches() {
     );
 }
 
+#[test]
+fn the_default_light_shell_route_matches() {
+    check_at(
+        scenes::default_light_shell().unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
 // Instrument's grain makes its images large, so only its shell is kept at 2x.
 #[test]
 fn the_instrument_game_route_matches() {

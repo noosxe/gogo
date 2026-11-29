@@ -6,7 +6,7 @@
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
 use gogo_skin::ir::{Kind, Tree};
-use gogo_skin::{Binding, DefaultSkin, SkinPackage, UiState, Value};
+use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
 
 const TABS: [&str; 7] = [
     "overview",
@@ -34,6 +34,17 @@ fn bind(
     scope: &FixtureScope,
     ui_value: Option<(&str, &str)>,
 ) -> Tree {
+    bind_in(pkg, pkg.manifest.drawn_mode(None), route, scope, ui_value)
+}
+
+#[track_caller]
+fn bind_in(
+    pkg: &SkinPackage,
+    mode: Mode,
+    route: &str,
+    scope: &FixtureScope,
+    ui_value: Option<(&str, &str)>,
+) -> Tree {
     let mut ui = UiState::defaults(&pkg.manifest);
     if let Some((name, value)) = ui_value {
         ui.set(&pkg.manifest, name, Value::str(value))
@@ -42,7 +53,7 @@ fn bind(
     let b = Binding {
         scope,
         ui: &ui,
-        mode: pkg.manifest.drawn_mode(None),
+        mode,
         default: Some(DefaultSkin { skin: pkg, ui: &ui }),
     };
     let bound = pkg
@@ -90,15 +101,18 @@ fn tidy(what: &str, words: &[String]) {
     }
 }
 
-/// Every route, tab and view of every built-in skin over `scope`, each also inside the
-/// shell.
+/// Every route, tab and view of every built-in skin, in every mode it lists, over
+/// `scope`, each also inside the shell.
 fn every_screen(scope: &FixtureScope) {
     for skin in gogo_skins::builtin() {
-        every_screen_of(&gogo_gui_testkit::built_in(*skin), scope);
+        let pkg = gogo_gui_testkit::built_in(*skin);
+        for &mode in &pkg.manifest.modes {
+            every_screen_of(&pkg, mode, scope);
+        }
     }
 }
 
-fn every_screen_of(pkg: &SkinPackage, scope: &FixtureScope) {
+fn every_screen_of(pkg: &SkinPackage, mode: Mode, scope: &FixtureScope) {
     for spec in ROUTES.iter().filter(|r| r.name != "shell") {
         let route = spec.name;
         let ids: &[Option<&str>] = match route {
@@ -114,9 +128,9 @@ fn every_screen_of(pkg: &SkinPackage, scope: &FixtureScope) {
         for id in ids {
             let scope = scope.clone().on(route, *id);
             for view in &views {
-                let what = format!("{} {route} {id:?} {view:?}", pkg.manifest.name);
-                tidy(&what, &words(&bind(pkg, route, &scope, *view)));
-                tidy(&what, &words(&bind(pkg, "shell", &scope, *view)));
+                let what = format!("{} {mode} {route} {id:?} {view:?}", pkg.manifest.name);
+                tidy(&what, &words(&bind_in(pkg, mode, route, &scope, *view)));
+                tidy(&what, &words(&bind_in(pkg, mode, "shell", &scope, *view)));
             }
         }
     }

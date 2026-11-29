@@ -501,18 +501,25 @@ proptest! {
     }
 }
 
+/// The same skin with its light set only.
+fn light_only() -> Files {
+    let mut files = skin();
+    edit(
+        &mut files,
+        "skin.kdl",
+        "modes \"dark\" \"light\"",
+        "modes \"light\"",
+    );
+    let tokens = files.iter_mut().find(|f| f.0 == "tokens.kdl").unwrap();
+    let text = String::from_utf8(tokens.1.clone()).unwrap();
+    tokens.1 = text[text.find("tokens \"light\"").unwrap()..].into();
+    files
+}
+
 #[test]
 fn a_light_only_skin_installs_and_is_drawn_light() {
-    let mut light = skin();
-    edit(&mut light, "skin.kdl", "modes \"dark\"", "modes \"light\"");
-    edit(
-        &mut light,
-        "tokens.kdl",
-        "tokens \"dark\"",
-        "tokens \"light\"",
-    );
     let case = Case::new();
-    case.import(&case.archive(&zip(&light))).unwrap();
+    case.import(&case.archive(&zip(&light_only()))).unwrap();
     let skin = SkinPackage::load(&case.folder.root().join("mine")).unwrap();
     assert_eq!(skin.manifest.drawn_mode(Some(Mode::Dark)), Mode::Light);
 }
@@ -520,16 +527,10 @@ fn a_light_only_skin_installs_and_is_drawn_light() {
 #[test]
 fn the_drawn_mode_is_the_one_asked_for_else_the_first_listed() {
     let mut files = skin();
-    let (_, tokens) = files.iter().find(|f| f.0 == "tokens.kdl").unwrap().clone();
-    let light = String::from_utf8(tokens)
-        .unwrap()
-        .replace("tokens \"dark\"", "tokens \"light\"");
-    let both = files.iter_mut().find(|f| f.0 == "tokens.kdl").unwrap();
-    both.1.extend_from_slice(light.as_bytes());
     edit(
         &mut files,
         "skin.kdl",
-        "modes \"dark\"",
+        "modes \"dark\" \"light\"",
         "modes \"light\" \"dark\"",
     );
     let skin = SkinPackage::from_files("mine", files).unwrap();

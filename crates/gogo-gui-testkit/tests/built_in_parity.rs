@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::expr::Scope as _;
-use gogo_skin::{ArgValue, Binding, DefaultSkin, SkinPackage, UiState, Value};
+use gogo_skin::{ArgValue, Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
 
 const TABS: [&str; 7] = [
     "overview",
@@ -87,7 +87,12 @@ fn scopes() -> Vec<(String, FixtureScope)> {
 }
 
 /// The actions `route` of the skin can invoke, over all its views, tabs and ids.
-fn calls(pkg: &SkinPackage, route: &str, over: &str, scope: &FixtureScope) -> BTreeSet<String> {
+fn calls(
+    (pkg, mode): (&SkinPackage, Mode),
+    route: &str,
+    over: &str,
+    scope: &FixtureScope,
+) -> BTreeSet<String> {
     let ids: &[Option<&str>] = match over {
         "game" => &[Some(GAME_ID)],
         "doctor" => &[None, Some(GAME_ID)],
@@ -110,7 +115,7 @@ fn calls(pkg: &SkinPackage, route: &str, over: &str, scope: &FixtureScope) -> BT
             let binding = Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: pkg.manifest.drawn_mode(None),
+                mode,
                 default: Some(DefaultSkin { skin: pkg, ui: &ui }),
             };
             let bound = pkg
@@ -155,11 +160,16 @@ fn every_built_in_skin_offers_every_action_of_the_default_skin() {
                 vec![(spec.name, spec.name)]
             };
             for (route, over) in pages {
-                let expected = calls(&default, route, over, &scope);
+                let drawn = default.manifest.drawn_mode(None);
+                let expected = calls((&default, drawn), route, over, &scope);
                 for pkg in &others {
                     let name = pkg.manifest.name.as_str();
-                    let offered = calls(pkg, route, over, &scope);
-                    for call in expected.difference(&offered) {
+                    let offered = pkg.manifest.modes.iter().flat_map(|&mode| {
+                        let here = calls((pkg, mode), route, over, &scope);
+                        // What one mode alone leaves out is missing too.
+                        expected.difference(&here).cloned().collect::<Vec<_>>()
+                    });
+                    for call in offered {
                         let left_out = LEFT_OUT.iter().any(|(s, r, start, _)| {
                             *s == name && *r == over && call.starts_with(start)
                         });

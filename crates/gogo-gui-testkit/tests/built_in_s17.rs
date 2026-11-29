@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::ir::Kind;
-use gogo_skin::{Binding, DefaultSkin, SkinPackage, UiState, Value};
+use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
 
 const TABS: [&str; 7] = [
     "overview",
@@ -23,9 +23,19 @@ fn skins() -> impl Iterator<Item = SkinPackage> {
     gogo_skins::builtin().iter().map(|s| built_in(*s))
 }
 
+/// Every built-in skin in every mode it lists.
+fn skin_modes() -> Vec<(SkinPackage, Mode)> {
+    skins()
+        .flat_map(|pkg| {
+            let modes = pkg.manifest.modes.clone();
+            modes.into_iter().map(move |m| (pkg.clone(), m))
+        })
+        .collect()
+}
+
 /// Binds `route` with the skin itself as the fallback, and fails if it was needed.
 #[track_caller]
-fn bind(pkg: &SkinPackage, route: &str, over: &str, tab: Option<&str>) {
+fn bind((pkg, mode): (&SkinPackage, Mode), route: &str, over: &str, tab: Option<&str>) {
     let what = format!("{}: {route} over {over} {tab:?}", pkg.manifest.name);
     let scope = FixtureScope::new().on(over, (over == "game").then_some(GAME_ID));
     let mut ui = UiState::defaults(&pkg.manifest);
@@ -36,7 +46,7 @@ fn bind(pkg: &SkinPackage, route: &str, over: &str, tab: Option<&str>) {
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: pkg.manifest.drawn_mode(None),
+        mode,
         default: Some(DefaultSkin { skin: pkg, ui: &ui }),
     };
     let bound = pkg
@@ -66,20 +76,20 @@ fn every_built_in_skin_covers_every_route_of_the_contract() {
 
 #[test]
 fn every_route_binds_alone_and_inside_the_shell() {
-    for pkg in skins() {
+    for (pkg, mode) in skin_modes() {
         for route in ROUTES.iter().map(|r| r.name).filter(|r| *r != "shell") {
-            bind(&pkg, route, route, None);
-            bind(&pkg, "shell", route, None);
+            bind((&pkg, mode), route, route, None);
+            bind((&pkg, mode), "shell", route, None);
         }
     }
 }
 
 #[test]
 fn the_game_route_binds_on_every_tab() {
-    for pkg in skins() {
+    for (pkg, mode) in skin_modes() {
         for tab in TABS {
-            bind(&pkg, "game", "game", Some(tab));
-            bind(&pkg, "shell", "game", Some(tab));
+            bind((&pkg, mode), "game", "game", Some(tab));
+            bind((&pkg, mode), "shell", "game", Some(tab));
         }
     }
 }
@@ -87,7 +97,7 @@ fn the_game_route_binds_on_every_tab() {
 /// Signed out, the library and the sign-in page offer to sign in, in words.
 #[test]
 fn signed_out_is_said_and_offers_to_sign_in() {
-    for pkg in skins() {
+    for (pkg, mode) in skin_modes() {
         for route in ["library", "sign-in"] {
             let mut scope = FixtureScope::new().on(route, None);
             scope.set_field("account", "signed_in", Value::Bool(false));
@@ -95,7 +105,7 @@ fn signed_out_is_said_and_offers_to_sign_in() {
             let binding = Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: pkg.manifest.drawn_mode(None),
+                mode,
                 default: None,
             };
             let tree = pkg
@@ -113,7 +123,7 @@ fn signed_out_is_said_and_offers_to_sign_in() {
 /// A state is a word on screen, never a colour alone (S18).
 #[test]
 fn a_jobs_state_and_a_games_status_are_written_out() {
-    for pkg in skins() {
+    for (pkg, mode) in skin_modes() {
         for (route, word) in [
             ("queue", "running"),
             ("queue", "queued"),
@@ -125,7 +135,7 @@ fn a_jobs_state_and_a_games_status_are_written_out() {
             let binding = Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: pkg.manifest.drawn_mode(None),
+                mode,
                 default: None,
             };
             let tree = pkg

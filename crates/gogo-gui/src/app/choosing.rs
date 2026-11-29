@@ -155,8 +155,7 @@ fn only_an_installed_name_can_be_chosen() {
     }
 }
 
-/// A skin with a light set only, as `paper`, put in the skin folder by hand: an import
-/// asks for a dark set.
+/// A skin with a light set only, as `paper`, put in the skin folder by hand.
 fn light(skins: &Skins) {
     let dir = skins.folder.root().join("paper");
     for (path, data) in gogo_skins::default().files {
@@ -165,14 +164,17 @@ fn light(skins: &Skins) {
         std::fs::write(full, data).expect("a write");
     }
     rename(&dir.join("skin.kdl"), "paper");
-    for (file, from, to) in [
-        ("skin.kdl", "modes \"dark\"", "modes \"light\""),
-        ("tokens.kdl", "tokens \"dark\"", "tokens \"light\""),
-    ] {
-        let text = std::fs::read_to_string(dir.join(file)).expect("the file");
-        assert!(text.contains(from), "{file}");
-        std::fs::write(dir.join(file), text.replace(from, to)).expect("a write");
-    }
+    let manifest = std::fs::read_to_string(dir.join("skin.kdl")).expect("the manifest");
+    let both = "modes \"dark\" \"light\"";
+    assert!(manifest.contains(both));
+    std::fs::write(
+        dir.join("skin.kdl"),
+        manifest.replace(both, "modes \"light\""),
+    )
+    .expect("a write");
+    let tokens = std::fs::read_to_string(dir.join("tokens.kdl")).expect("the tokens");
+    let light = &tokens[tokens.find("tokens \"light\"").expect("a light set")..];
+    std::fs::write(dir.join("tokens.kdl"), light).expect("a write");
 }
 
 #[test]
