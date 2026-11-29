@@ -21,7 +21,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
-use super::local::{Built, Installed, Local, Machine, Unreadable};
+use super::local::{Built, Installed, Local, Machine, Shelved, Unreadable};
 use super::{CoreBackend, Engine, Parts};
 use crate::data::Data;
 use crate::page::{DrawError, Page};
@@ -628,6 +628,37 @@ impl Local for Two {
     fn read(&self, _: &[u64]) -> Machine {
         Machine::default()
     }
+
+    fn shelf(&self, renderers: bool) -> Vec<Shelved> {
+        let id = if renderers { "a-renderer" } else { "a-runtime" };
+        vec![Shelved {
+            id: id.to_string(),
+            cached: vec!["1.0".to_string()],
+            used_by: vec![10, 12],
+        }]
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runtimes_and_renderers_say_what_is_here_and_ask_nobody() {
+    let server = MockServer::start().await;
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::new(Two));
+    for (source, id) in [("runtimes", "a-runtime"), ("renderers", "a-renderer")] {
+        let value = value(&mut rig.model, source, &[]).await;
+        assert_shape(source, &value);
+        let [entry] = items(&value) else {
+            panic!("{value:?}");
+        };
+        assert_eq!(field(entry, "id"), &Value::str(id));
+        assert_eq!(field(entry, "latest"), &Value::str("not checked"));
+        assert_eq!(items(field(entry, "cached")), [Value::str("1.0")]);
+        let users = items(field(entry, "used_by"));
+        let titles: Vec<_> = users.iter().map(|g| field(g, "title")).collect();
+        // A game that is not installed any more is called by its id.
+        assert_eq!(titles, [&Value::str("Zed"), &Value::str("12")]);
+    }
+    let asked = server.received_requests().await.expect("recorded");
+    assert!(asked.is_empty(), "{asked:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -25,7 +25,7 @@ use super::account::Account;
 use super::browser::Browser;
 use super::errors;
 use super::install::Pipelines;
-use super::local::{Installed, Local, Machine, Unreadable};
+use super::local::{Installed, Local, Machine, Shelved, Unreadable};
 use super::text;
 use super::values;
 use super::values::{art, line, list, map, num, opt, os_word, str};
@@ -340,6 +340,13 @@ impl Engine {
             .unwrap_or(Err(Unreadable))
     }
 
+    pub(super) async fn shelf(&self, renderers: bool) -> Vec<Shelved> {
+        let local = Arc::clone(&self.parts.local);
+        tokio::task::spawn_blocking(move || local.shelf(renderers))
+            .await
+            .unwrap_or_default()
+    }
+
     /// What the download records and caches say about `ids`.
     pub(super) async fn records(&self, ids: Vec<u64>) -> Machine {
         let local = Arc::clone(&self.parts.local);
@@ -396,6 +403,8 @@ impl Engine {
             }
             ("apps", _) => or_nothing(name, APPS_UNREAD, self.apps().await),
             ("updates", _) => or_nothing(name, APPS_UNREAD, self.updates().await),
+            ("runtimes", _) => or_nothing(name, APPS_UNREAD, self.catalog(false).await),
+            ("renderers", _) => or_nothing(name, APPS_UNREAD, self.catalog(true).await),
             ("game", Some(id)) => self.game(id).await,
             ("game.builds", Some(id)) => {
                 or_nothing(name, "The builds could not be read", self.builds(id).await)

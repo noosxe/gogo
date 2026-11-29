@@ -618,6 +618,10 @@ As built (PR F1, `CoreBackend`, read-only):
   nothing reports what the CLI changed. A read that fails is not kept. `updates` is the games whose cached builds list has a newer build,
   then those with no cached list, whose `to` says "not checked": nothing asks GOG, and an
   empty list means every game was checked. `size` is 0 and `removes_dlc` false.
+- **`runtimes` and `renderers`** are the catalog entries of this system, without the
+  helper tools, with the versions in the store and the games that name them. Nothing
+  asks a publisher for the newest release: `latest` says "not checked". Unmanaged Proton
+  builds, named by their folders, are left out.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer
   is over the last screen; only Esc acts. A read that fails still writes an empty value.
 - **Failures** that no call waits for go through `Failures`, which the model hands the
