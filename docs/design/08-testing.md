@@ -80,6 +80,7 @@ so a pass also proves the bundle is self-contained. How-to, result layout and VM
 
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
 - `cargo nextest run` (unit + integration; wiremock binds 127.0.0.1 — no network needed)
+- Tests rely on one process per test: many set the process-wide `GOGO_HOME`. Run them with nextest, not `cargo test`; the `gogo` Nix package's check phase does the same (`useNextest` in `nix/app.nix`).
 - All commands run at the workspace root (01 §1); integration tests live in `crates/gogo-core/tests/` — the CLI is too thin to warrant its own suite, the TUI mirrors `list`/`info` rendering through core APIs. The GUI crates have their own suites (§7) and a path-filtered `gui` job (design 24 §7).
 - `cargo deny` (licenses/advisories; gog-warp git dep noted as Apache-2.0)
 - Coverage informational (target: `engine` + `gog` ≥ 80% line coverage)

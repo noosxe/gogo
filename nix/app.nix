@@ -25,6 +25,11 @@ rustPlatform.buildRustPackage (common.args // {
   cargoBuildFlags = [ "-p" "gogo-cli" ];
   cargoTestFlags = [ "--workspace" ] ++ map (name: "--exclude=${name}") guiCrates;
 
+  # nextest, as in the dev shell and CI (design 08 §6): many tests set the
+  # process-wide GOGO_HOME and so need a process each. `cargo test` runs a
+  # test binary's tests as threads of one process, where they race.
+  useNextest = true;
+
   # gog-warp's reqwest keeps its default native-tls feature, which links
   # openssl-sys on Linux (macOS uses Security.framework instead). Its build
   # script also runs bindgen over xdelta3, which needs libclang.
@@ -39,7 +44,8 @@ rustPlatform.buildRustPackage (common.args // {
   # liveness checks, doctor's leftover-process scan), which the macOS build
   # sandbox denies; outside it the launcher reads that as "parent gone" and
   # tears down. They run in the dev shell (`cargo nextest run`) and CI.
-  checkFlags = map (t: "--skip=${t}") [
+  # nextest takes `--skip NAME` as two arguments only, not `--skip=NAME`.
+  checkFlags = pkgs.lib.concatMap (t: [ "--skip" t ]) [
     "doctor_reports_and_stops_leftover_wine_processes"
     "v2_early_exit_dialog_tries_the_next_renderer"
     "v2_launcher_teardown_reaps_its_own_prefix_only"
