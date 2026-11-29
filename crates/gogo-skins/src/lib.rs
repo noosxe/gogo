@@ -24,43 +24,44 @@ impl BuiltinSkin {
     }
 }
 
-macro_rules! file {
-    ($rel:literal) => {
-        (
+/// The files of one skin folder under `skins/`.
+macro_rules! files {
+    ($skin:literal: $($rel:literal),+ $(,)?) => {
+        &[$((
             $rel,
-            include_bytes!(concat!("../skins/default/", $rel)) as &[u8],
-        )
+            include_bytes!(concat!("../skins/", $skin, "/", $rel)) as &[u8],
+        )),+]
     };
 }
 
 /// The Default skin (design 26 §8): the fallback for every route.
 pub const DEFAULT: BuiltinSkin = BuiltinSkin {
     name: "default",
-    files: &[
-        file!("skin.kdl"),
-        file!("tokens.kdl"),
-        file!("styles.kdl"),
-        file!("components/stock.kdl"),
-        file!("components/game.kdl"),
-        file!("components/library.kdl"),
-        file!("components/queue.kdl"),
-        file!("components/saves.kdl"),
-        file!("components/apps.kdl"),
-        file!("components/runtimes.kdl"),
-        file!("components/doctor.kdl"),
-        file!("routes/shell.kdl"),
-        file!("routes/game.kdl"),
-        file!("routes/sign-in.kdl"),
-        file!("routes/library.kdl"),
-        file!("routes/queue.kdl"),
-        file!("routes/updates.kdl"),
-        file!("routes/saves.kdl"),
-        file!("routes/apps.kdl"),
-        file!("routes/runtimes.kdl"),
-        file!("routes/doctor.kdl"),
-        file!("routes/settings.kdl"),
-        file!("routes/about.kdl"),
-    ],
+    files: files!("default":
+        "skin.kdl",
+        "tokens.kdl",
+        "styles.kdl",
+        "components/stock.kdl",
+        "components/game.kdl",
+        "components/library.kdl",
+        "components/queue.kdl",
+        "components/saves.kdl",
+        "components/apps.kdl",
+        "components/runtimes.kdl",
+        "components/doctor.kdl",
+        "routes/shell.kdl",
+        "routes/game.kdl",
+        "routes/sign-in.kdl",
+        "routes/library.kdl",
+        "routes/queue.kdl",
+        "routes/updates.kdl",
+        "routes/saves.kdl",
+        "routes/apps.kdl",
+        "routes/runtimes.kdl",
+        "routes/doctor.kdl",
+        "routes/settings.kdl",
+        "routes/about.kdl",
+    ),
 };
 
 /// The Default skin.
@@ -68,9 +69,14 @@ pub fn default() -> BuiltinSkin {
     DEFAULT
 }
 
-/// Every built-in skin.
+/// Every built-in skin, in the order they are offered: Default first.
 pub fn builtin() -> &'static [BuiltinSkin] {
     &[DEFAULT]
+}
+
+/// The built-in skin called `name`.
+pub fn named(name: &str) -> Option<BuiltinSkin> {
+    builtin().iter().find(|skin| skin.name == name).copied()
 }
 
 #[cfg(test)]

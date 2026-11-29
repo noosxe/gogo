@@ -159,6 +159,18 @@ pub struct Manifest {
     pub span: Span,
 }
 
+impl Manifest {
+    /// The mode to draw the skin in while there is no way to choose one: dark where the
+    /// skin has it, else light (design 27 §10).
+    pub fn drawn_mode(&self) -> Mode {
+        if self.modes.contains(&Mode::Dark) {
+            Mode::Dark
+        } else {
+            Mode::Light
+        }
+    }
+}
+
 /// The strings of a node's arguments, or `None` after reporting why they aren't strings.
 fn strings<'a>(col: &mut Collector, n: &'a RawNode, what: &str) -> Option<Vec<(&'a str, Span)>> {
     if !n.props.is_empty() || !n.children.is_empty() {

@@ -3,6 +3,7 @@
 //! lives with the model (PR D1, #531), and so do the fixture data and art the app draws
 //! too: this crate wraps them in engine types.
 //!
+//! - [`built_in`]: the built-in skins, loaded.
 //! - [`FixtureScope`]: fictional data a skin's expressions read, for binding tests.
 //! - [`scenes`]: the display lists the renderers are tested on.
 //! - [`covers`]: procedural art for their images.
@@ -16,6 +17,20 @@ pub mod golden;
 pub mod scenes;
 
 pub use fixture::{FixtureScope, GAME_ID, NOW};
+
+use gogo_skin::SkinPackage;
+use gogo_skins::BuiltinSkin;
+
+/// A built-in skin through the public loader.
+///
+/// # Panics
+/// When it does not load.
+pub fn built_in(skin: BuiltinSkin) -> SkinPackage {
+    match SkinPackage::from_files(skin.name, skin.to_files()) {
+        Ok(package) => package,
+        Err(report) => panic!("{}: {report}", skin.name),
+    }
+}
 
 /// Whether the environment variable `name` is `1`. Anything else, `0` included, is off.
 pub fn env_flag(name: &str) -> bool {

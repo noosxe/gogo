@@ -9,7 +9,7 @@ use gogo_ui_shell::accesskit::Role;
 use super::commands::ctrl_k;
 use super::tests::{app, at, click_at, frame, key, press};
 use super::*;
-use crate::skins::{DEFAULT, Skins};
+use crate::skins::{self, DEFAULT, Skins};
 
 /// A skin folder with the Default skin installed once more, as `mine`.
 fn installed() -> (tempfile::TempDir, Skins) {
@@ -155,8 +155,72 @@ fn only_an_installed_name_can_be_chosen() {
     }
 }
 
+/// A skin with a light set only, as `paper`, put in the skin folder by hand: an import
+/// asks for a dark set.
+fn light(skins: &Skins) {
+    let dir = skins.folder.root().join("paper");
+    for (path, data) in gogo_skins::default().files {
+        let full = dir.join(path);
+        std::fs::create_dir_all(full.parent().expect("a file in a folder")).expect("folders");
+        std::fs::write(full, data).expect("a write");
+    }
+    rename(&dir.join("skin.kdl"), "paper");
+    for (file, from, to) in [
+        ("skin.kdl", "modes \"dark\"", "modes \"light\""),
+        ("tokens.kdl", "tokens \"dark\"", "tokens \"light\""),
+    ] {
+        let text = std::fs::read_to_string(dir.join(file)).expect("the file");
+        assert!(text.contains(from), "{file}");
+        std::fs::write(dir.join(file), text.replace(from, to)).expect("a write");
+    }
+}
+
 #[test]
-fn without_a_skin_folder_there_is_only_default() {
+fn a_skin_with_only_a_light_set_is_drawn() {
+    let (_tmp, skins) = installed();
+    light(&skins);
+    let mut app = with(&skins, None);
+    set(&mut app, "paper", 10);
+    assert_eq!(app.on_screen, "paper");
+    assert_eq!(error(&app), None);
+    go_to_settings(&mut app, 100);
+    press(&mut app, Role::Button, "Use the mine skin", 200);
+    assert_eq!(app.on_screen, "mine", "its buttons work");
+}
+
+/// Built-in skins are there with no skin folder at all, and are drawn from the binary.
+#[test]
+fn every_built_in_skin_can_be_chosen_without_a_skin_folder() {
+    for (i, name) in skins::built_in_names().iter().enumerate() {
+        let mut app = app().with_skins(None, None);
+        frame(&mut app);
+        set(&mut app, name, 10 + i as u64 * 100);
+        assert_eq!(&app.on_screen, name);
+        assert_eq!(error(&app), None, "{name}");
+    }
+}
+
+/// A folder of a built-in's name, put there by hand, is neither listed nor drawn.
+#[test]
+fn a_folder_cannot_stand_in_for_a_built_in_skin() {
+    let (_tmp, skins) = installed();
+    for name in skins::built_in_names() {
+        let dir = skins.folder.root().join(&name);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(dir.join("skin.kdl"), "nonsense {").expect("a write");
+        assert_eq!(
+            skins.choices().iter().filter(|c| **c == name).count(),
+            1,
+            "{name}"
+        );
+        let app = with(&skins, Some(&name));
+        assert_eq!(app.on_screen, name);
+        assert_eq!(error(&app), None, "{name}");
+    }
+}
+
+#[test]
+fn without_a_skin_folder_only_built_in_skins_can_be_chosen() {
     let mut app = app().with_skins(None, None);
     frame(&mut app);
     set(&mut app, "mine", 10);

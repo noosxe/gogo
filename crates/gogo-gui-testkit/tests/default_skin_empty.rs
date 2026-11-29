@@ -1,11 +1,12 @@
-//! The Default skin over data that isn't there: every route, tab and view binds when lists
-//! are empty or hold one item and optional fields are null (design 26 §3, design 27 §7).
+//! The built-in skins over data that isn't there: every route, tab and view binds when lists
+//! are empty or hold one item and optional fields are null (design 26 §3, design 27 §7). The
+//! tests of the words themselves are of the Default skin.
 //! A missing part leaves no `null`, no dangling separator and no half-written line.
 
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
 use gogo_skin::ir::{Kind, Tree};
-use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
+use gogo_skin::{Binding, DefaultSkin, SkinPackage, UiState, Value};
 
 const TABS: [&str; 7] = [
     "overview",
@@ -41,7 +42,7 @@ fn bind(
     let b = Binding {
         scope,
         ui: &ui,
-        mode: Mode::Dark,
+        mode: pkg.manifest.drawn_mode(),
         default: Some(DefaultSkin { skin: pkg, ui: &ui }),
     };
     let bound = pkg
@@ -89,9 +90,15 @@ fn tidy(what: &str, words: &[String]) {
     }
 }
 
-/// Every route, tab and view of the skin over `scope`, each also inside the shell.
+/// Every route, tab and view of every built-in skin over `scope`, each also inside the
+/// shell.
 fn every_screen(scope: &FixtureScope) {
-    let pkg = skin();
+    for skin in gogo_skins::builtin() {
+        every_screen_of(&gogo_gui_testkit::built_in(*skin), scope);
+    }
+}
+
+fn every_screen_of(pkg: &SkinPackage, scope: &FixtureScope) {
     for spec in ROUTES.iter().filter(|r| r.name != "shell") {
         let route = spec.name;
         let ids: &[Option<&str>] = match route {
@@ -107,9 +114,9 @@ fn every_screen(scope: &FixtureScope) {
         for id in ids {
             let scope = scope.clone().on(route, *id);
             for view in &views {
-                let what = format!("{route} {id:?} {view:?}");
-                tidy(&what, &words(&bind(&pkg, route, &scope, *view)));
-                tidy(&what, &words(&bind(&pkg, "shell", &scope, *view)));
+                let what = format!("{} {route} {id:?} {view:?}", pkg.manifest.name);
+                tidy(&what, &words(&bind(pkg, route, &scope, *view)));
+                tidy(&what, &words(&bind(pkg, "shell", &scope, *view)));
             }
         }
     }

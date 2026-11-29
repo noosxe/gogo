@@ -265,8 +265,11 @@ impl App {
 
     /// Draws with the skin called `name`. What is on screen stays if it can't.
     fn show_skin(&mut self, name: &str) -> Result<(), String> {
-        if name == DEFAULT {
-            self.page.use_default();
+        if let Some(built_in) = gogo_skins::named(name) {
+            self.page.choose_built_in(built_in).map_err(|lines| {
+                let first = lines.first().map(String::as_str).unwrap_or_default();
+                format!("The skin {name} does not load: {first}")
+            })?;
         } else {
             // Only a name finds a folder, whatever a skin asked for (S3).
             let dir = self
@@ -324,7 +327,7 @@ impl App {
         let choices = self
             .skins
             .as_ref()
-            .map_or_else(|| vec![DEFAULT.to_owned()], Skins::choices);
+            .map_or_else(skins::built_in_names, Skins::choices);
         let stored = self.skins.as_ref().and_then(Skins::chosen).is_some();
         self.data.offer_skin(SkinSetting {
             value: self.on_screen.clone(),

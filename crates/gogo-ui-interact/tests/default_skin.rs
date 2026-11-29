@@ -1,26 +1,25 @@
-//! S13 on the Default skin: the Tab order of the `game` and `shell` routes is the tree
+//! S13 and S19 on the built-in skins: the Tab order of the `game` and `shell` routes is the tree
 //! order, and that is the order they read in (design 24 §8 PR E1).
 
 mod common;
 
 use common::*;
 use gogo_gui_testkit::FixtureScope;
-use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState};
+use gogo_skin::{Binding, Bound, UiState};
+use gogo_skins::BuiltinSkin;
 use gogo_ui_interact::{FocusOrder, Frame, Intent, Key, Layer, LayerKind};
 use gogo_ui_ir::{NodeId, Tree};
 use gogo_ui_layout::{Laid, Rect, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
 
-fn route(route: &str, width: f32) -> (Bound, Laid) {
-    let skin = gogo_skins::default();
-    let package =
-        SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|r| panic!("{r}"));
+fn route(skin: BuiltinSkin, route: &str, width: f32) -> (Bound, Laid) {
+    let package = gogo_gui_testkit::built_in(skin);
     let scope = FixtureScope::new();
     let ui = UiState::defaults(&package.manifest);
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: Mode::Dark,
+        mode: package.manifest.drawn_mode(),
         default: None,
     };
     let bound = package
@@ -34,6 +33,13 @@ fn route(route: &str, width: f32) -> (Bound, Laid) {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     (bound, laid)
+}
+
+/// Every built-in skin with each of `cases`.
+fn each_with<T: Clone, const N: usize>(cases: [T; N]) -> impl Iterator<Item = (BuiltinSkin, T)> {
+    gogo_skins::builtin()
+        .iter()
+        .flat_map(move |s| cases.clone().map(|case| (*s, case)))
 }
 
 /// The box around the focusable controls at and under `node`.
@@ -64,9 +70,11 @@ fn reads_before(a: &Rect, b: &Rect) -> bool {
 }
 
 #[test]
-fn s13_default_focus_order_is_reading_order() {
-    for (name, width) in [("game", 1280.0), ("shell", 1280.0), ("game", 960.0)] {
-        let (bound, laid) = route(name, width);
+fn s13_built_in_focus_order_is_reading_order() {
+    let screens = [("game", 1280.0), ("shell", 1280.0), ("game", 960.0)];
+    for (skin, (name, width)) in each_with(screens) {
+        let (bound, laid) = route(skin, name, width);
+        let name = format!("{} {name}", skin.name);
         let tree = &bound.tree;
         // Within every container, the parts holding controls come in reading order.
         let mut compared = 0;
@@ -119,9 +127,10 @@ fn read(tree: &Tree, laid: &Laid, node: NodeId, out: &mut Vec<String>) {
 }
 
 #[test]
-fn s13_default_tab_walks_in_reading_order_and_reaches_every_action() {
-    for name in ["game", "shell"] {
-        let (bound, laid) = route(name, 1280.0);
+fn s13_built_in_tab_walks_in_reading_order_and_reaches_every_action() {
+    for (skin, name) in each_with(["game", "shell"]) {
+        let (bound, laid) = route(skin, name, 1280.0);
+        let name = format!("{} {name}", skin.name);
         let tree = &bound.tree;
         let identity = identities(tree);
         let layers = [Layer::new(PAGE, LayerKind::Page, tree, &laid).identity(&identity)];
@@ -143,12 +152,13 @@ fn s13_default_tab_walks_in_reading_order_and_reaches_every_action() {
 }
 
 #[test]
-fn s19_default_play_and_search_keys() {
-    for (name, key, mods, node) in [
+fn s19_built_in_play_and_search_keys() {
+    let keys = [
         ("game", Key::Char('p'), NONE, Some("play")),
         ("shell", Key::Char('k'), CTRL, None),
-    ] {
-        let (bound, laid) = route(name, 1280.0);
+    ];
+    for (skin, (name, key, mods, node)) in each_with(keys) {
+        let (bound, laid) = route(skin, name, 1280.0);
         let identity = identities(&bound.tree);
         let layers = [Layer::new(PAGE, LayerKind::Page, &bound.tree, &laid).identity(&identity)];
         let mut d = Driver::new();
@@ -161,7 +171,7 @@ fn s19_default_play_and_search_keys() {
             }
             // The skin's own "Ctrl K" button does not see it.
             (None, [Intent::Palette { .. }]) => {}
-            (_, other) => panic!("{name}: {other:?}"),
+            (_, other) => panic!("{} {name}: {other:?}", skin.name),
         }
     }
 }

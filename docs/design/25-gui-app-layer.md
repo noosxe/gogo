@@ -734,23 +734,27 @@ and `$GOGO_HOME/gui-cache/` (cache), so state and cache stay apart.
 | Pipeline cache, decoded covers | `$XDG_CACHE_HOME/gogo/gui/` | `~/Library/Caches/gogo/gui/` |
 
 - Built-in skins are not in the skin folder: they are embedded (`gogo-skins`, design 24 §2)
-  and load through the same loader. The Default skin is `crates/gogo-skins/skins/default/`.
+  and load through the same loader. Each is a folder under `crates/gogo-skins/skins/`.
 - **The active skin** is its name, in `active-skin` in the GUI's state folder.
 
 ### Choosing a skin
 
-- The choices are `default` and the installed skins. The window says which is drawn and
-  which there are in the `gui.skin` row of the `settings` source, which it adds itself.
-- `settings.set gui.skin` takes one of those names and nothing else: a name finds a folder
-  in the skin folder, never a path (S3). It is the window's own, not the engine's. The skin
-  is drawn at once and the choice saved.
+- The choices are the built-in skins, `default` first, then the installed ones. The window
+  says which is drawn and which there are in the `gui.skin` row of the `settings` source,
+  which it adds itself.
+- `settings.set gui.skin` takes one of those names and nothing else: a name is a built-in
+  skin's, or finds a folder in the skin folder, never a path (S3). Built-in names are looked
+  up first and import refuses them, so an installed skin can't stand in for one. It is the
+  window's own, not the engine's. The skin is drawn at once and the choice saved.
 - **The way out** is the command palette's "Use the default skin", listed while another
   skin is drawn. The app builds the palette and Ctrl K is the app's (S19), so no skin can
   take it away. `gogo-gui --skin default` does the same for one run.
 - **At start,** a chosen skin that is gone or does not load leaves Default on screen with
   an error that says why. The choice is kept.
-- **`--skin <name>`** draws an installed skin for one run without saving it. `--dev` draws
-  its folder and takes no part in any of this.
+- **Modes.** There is no way to choose one yet, so a skin is drawn in its `dark` set where
+  it has one, else in its `light` set. The app's own screens stay dark.
+- **`--skin <name>`** draws a built-in or installed skin for one run without saving it.
+  `--dev` draws its folder and takes no part in any of this.
 - **Fictional data** (`--fixture`, `--render-png`) uses the skin folder and the choice only
   when `GOGO_HOME` is set.
 
@@ -773,7 +777,8 @@ installed on the UI thread; it is at most 32 MiB.
 
 Without a window, `gogo-gui --import-skin <path> [--replace]` installs (exit 0 installed,
 1 refused with the reasons on stderr, 2 usage) and `gogo-gui --list-skins` lists name,
-version and title. Removing a skin is deleting its folder.
+version and title, built-in skins first and marked so. Removing a skin is deleting its
+folder.
 - Every file is written atomically (tmp, fsync, rename) like `state.json`.
 - An unreadable cache is ignored.
 - Unreadable UI state falls back to the skin's declared defaults.
