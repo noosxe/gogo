@@ -128,9 +128,11 @@ jobs:
               - 'scripts/ci-btrfs-tests.sh'
               - 'nix/devshell.nix'
               - 'nix/rust-toolchain.nix'
-            # What only gui-package builds with. Not the GUI's sources: the `gui`
-            # job tests those, and the runs of everything build the package.
+            # What only gui-package builds with, and the files only it installs
+            # and checks. Not the GUI's sources: the `gui` job tests those, and
+            # the runs of everything build the package.
             package:
+              - 'crates/gogo-gui/assets/linux/**'
               - 'nix/gui.nix'
               - 'nix/gui-golden-check.py'
               - 'nix/rust-common.nix'

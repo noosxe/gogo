@@ -32,6 +32,8 @@ mod import;
 #[cfg(test)]
 mod importing;
 #[cfg(test)]
+mod launcher;
+#[cfg(test)]
 mod menus;
 #[cfg(test)]
 mod safety;
@@ -76,6 +78,9 @@ use crate::{act, render};
 const SHELL_ROUTE: &str = "shell";
 
 const TITLE: &str = "gogo";
+
+/// The Wayland app id and X11 class, and the name of the Linux desktop entry and icon.
+const APP_ID: &str = "gogo-gui";
 
 #[cfg(target_os = "macos")]
 const PRIMARY: Primary = Primary::Meta;
@@ -1153,7 +1158,7 @@ impl ShellApp for App {
     fn window(&self) -> WindowOptions {
         WindowOptions {
             title: TITLE.to_owned(),
-            app_id: "gogo-gui".to_owned(),
+            app_id: APP_ID.to_owned(),
             size: (1280.0, 800.0),
             min_size: Some((f64::from(MIN_SIZE.0), f64::from(MIN_SIZE.1))),
         }

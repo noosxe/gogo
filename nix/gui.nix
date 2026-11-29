@@ -20,6 +20,11 @@ let
   command = if fixture then "gogo-gui-fixture" else "gogo-gui";
   binary = if fixture then "libexec/gogo-gui" else "bin/gogo-gui";
 
+  # The real package's desktop entry and icon (#717), named after the window's
+  # app id. The fixture installs neither, so no launcher offers it.
+  assets = "crates/gogo-gui/assets/linux";
+  iconSizes = "16 24 32 48 64 128 256";
+
   # What winit, softbuffer and wgpu dlopen. Each dlopen comes from the
   # executable itself (the crates are linked into it), so its RUNPATH finds
   # them, and nothing the GUI starts inherits a LD_LIBRARY_PATH. GPU drivers
@@ -51,13 +56,21 @@ rustPlatform.buildRustPackage (common.args // {
   nativeBuildInputs = [
     pkgs.pkg-config
     rustPlatform.bindgenHook
-  ] ++ lib.optional fixture pkgs.makeBinaryWrapper;
+  ] ++ [ (if fixture then pkgs.makeBinaryWrapper else pkgs.librsvg) ];
   buildInputs = [ pkgs.openssl ];
 
-  postInstall = lib.optionalString fixture ''
+  postInstall = if fixture then ''
     mkdir -p $out/libexec
     mv $out/bin/gogo-gui $out/${binary}
     makeBinaryWrapper $out/${binary} $out/bin/${command} --add-flags --fixture
+  '' else ''
+    install -Dm644 ${assets}/gogo-gui.desktop -t $out/share/applications
+    install -Dm644 ${assets}/gogo-gui.svg -t $out/share/icons/hicolor/scalable/apps
+    for size in ${iconSizes}; do
+      dir=$out/share/icons/hicolor/''${size}x$size/apps
+      mkdir -p $dir
+      rsvg-convert -w $size -h $size -o $dir/gogo-gui.png ${assets}/gogo-gui.svg
+    done
   '';
 
   # After fixup's RPATH shrinking, which would drop what is only dlopened.
@@ -67,7 +80,7 @@ rustPlatform.buildRustPackage (common.args // {
 
   # What the installed files do, beyond what the tests' own build shows.
   doInstallCheck = true;
-  nativeInstallCheckInputs = lib.optional fixture pkgs.python3;
+  nativeInstallCheckInputs = [ (if fixture then pkgs.python3 else pkgs.desktop-file-utils) ];
   installCheckPhase = ''
     runHook preInstallCheck
 
@@ -89,6 +102,13 @@ rustPlatform.buildRustPackage (common.args // {
     "$gui" --render-png "$TMPDIR/shell.png"
     python3 -I ${./gui-golden-check.py} ${../scripts/linux-e2e-helper.py} \
       crates/gogo-gui-testkit/tests/goldens/default-shell@1x.png "$TMPDIR/shell.png"
+
+    for dir in applications icons; do
+      if [ -e $out/share/$dir ]; then
+        echo "the fixture package has share/$dir"
+        exit 1
+      fi
+    done
   '' else ''
     # No fictional data in the real package: a usage error.
     status=0
@@ -97,6 +117,16 @@ rustPlatform.buildRustPackage (common.args // {
       echo "--render-png exited $status, not 2: is the fixture feature on?"
       exit 1
     fi
+
+    entry=$out/share/applications/gogo-gui.desktop
+    desktop-file-validate "$entry"
+    # The command, with or without arguments after it.
+    grep -Eq '^Exec=${command}( |$)' "$entry"
+    test -x $out/bin/${command}
+    test -s $out/share/icons/hicolor/scalable/apps/gogo-gui.svg
+    for size in ${iconSizes}; do
+      test -s $out/share/icons/hicolor/''${size}x$size/apps/gogo-gui.png
+    done
   '') + ''
     runHook postInstallCheck
   '';

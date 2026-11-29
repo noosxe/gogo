@@ -279,12 +279,20 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
     which turn `fixture` on for their own build and compare `--render-png` with the
     goldens. Its install check runs `--version` and `--check-skin` on the installed
     binary, and checks that `--render-png` is refused and that the RUNPATH is complete.
+  - `gogo-gui` also installs a desktop entry and an original icon (#717), from
+    `crates/gogo-gui/assets/linux/`: `share/applications/gogo-gui.desktop`, and under
+    `share/icons/hicolor` the SVG and PNGs from 16 to 256 px that librsvg renders at
+    build time. The entry, the icon, the Wayland app id and the X11 class are all named
+    `gogo-gui`, which is how a desktop shows the window under its launcher entry; a unit
+    test holds them together. The install check runs `desktop-file-validate`. The app
+    sets no window icon of its own, and there is no AppStream metainfo yet.
   - `gogo-gui-fixture` is the same built with `fixture`; its command `gogo-gui-fixture`
     always passes `--fixture`. `nix run .#gogo-gui-fixture` gives a host pass a window on
     fictional data. Its install check draws a golden with the installed binary. It is
-    not in the overlay.
-  - CI's `gui-package` job builds both when the packaging files, the flake, the lockfiles
-    or the workflows change, and in every run of everything.
+    not in the overlay, and installs no desktop entry or icon.
+  - CI's `gui-package` job builds both when the packaging files (the desktop entry and
+    icon among them), the flake, the lockfiles or the workflows change, and in every run
+    of everything.
 - **CI:**
   - A `gui` path filter covers the GUI crates, `gogo-core` (core changes must still build
     the GUI) and the force files.

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=gogo
+GenericName=Game Library
+Comment=Download and run your GOG.com games
+Exec=gogo-gui
+TryExec=gogo-gui
+Icon=gogo-gui
+Terminal=false
+Categories=Game;
+Keywords=GOG;games;library;download;installer;Wine;Proton;
+StartupWMClass=gogo-gui
+StartupNotify=false
