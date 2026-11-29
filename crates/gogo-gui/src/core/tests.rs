@@ -189,6 +189,7 @@ fn rig_on(server: &MockServer, account: Arc<dyn Account>, local: Arc<dyn Local>)
         download_dir: PathBuf::from(dir.path()),
         browser: Arc::new(NoBrowser),
         config: gogo::config::Config::default(),
+        settings: gogo_contract::Value::List(Vec::new()),
         pipelines: Arc::new(super::install::NoPipelines),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));

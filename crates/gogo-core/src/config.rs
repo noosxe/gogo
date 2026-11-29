@@ -374,6 +374,68 @@ impl Default for StateConfig {
     }
 }
 
+/// Where a key takes its value from, as [`Config::load_from`] layers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Default,
+    File,
+    Env,
+}
+
+/// Which keys a config file and the environment set.
+#[derive(Debug, Clone, Default)]
+pub struct Origins {
+    file: toml::Table,
+    env: Vec<&'static str>,
+}
+
+/// The keys an environment variable can set ([`apply_env`]).
+const ENV_KEYS: &[(&str, &str)] = &[
+    ("download.dir", "GOGO_DOWNLOAD_DIR"),
+    ("library.dir", "GOGO_LIBRARY_DIR"),
+    ("download.workers", "GOGO_WORKERS"),
+    ("download.parallel_files", "GOGO_PARALLEL_FILES"),
+    ("download.limit", "GOGO_LIMIT"),
+    ("auth.token_store", "GOGO_TOKEN_STORE"),
+    ("gog.language", "GOGO_LANGUAGE"),
+    ("gog.platform", "GOGO_PLATFORM"),
+    ("gog.locale", "GOGO_LOCALE"),
+    ("network.retries", "GOGO_RETRIES"),
+];
+
+impl Origins {
+    /// The origins behind what [`Config::load_from`] returns for the same arguments.
+    /// A file that cannot be read or parsed sets nothing here: loading reports it.
+    pub fn read(path: &Path, env: impl Fn(&str) -> Option<String>) -> Self {
+        let file = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| raw.parse().ok())
+            .unwrap_or_default();
+        let env = ENV_KEYS
+            .iter()
+            .filter(|(_, var)| env(var).is_some())
+            .map(|&(key, _)| key)
+            .collect();
+        Self { file, env }
+    }
+
+    /// Where `key` (`section.name`) comes from.
+    pub fn of(&self, key: &str) -> Origin {
+        if self.env.contains(&key) {
+            return Origin::Env;
+        }
+        let in_file = key
+            .split_once('.')
+            .and_then(|(section, name)| self.file.get(section)?.as_table()?.get(name))
+            .is_some();
+        if in_file {
+            Origin::File
+        } else {
+            Origin::Default
+        }
+    }
+}
+
 /// Result of [`Config::load`]: merged config + non-fatal warnings + source path.
 #[derive(Debug)]
 pub struct Loaded {
@@ -918,5 +980,18 @@ mod tests {
             PathBuf::from(loaded.config.download.dir.clone().unwrap()),
             home.join("games")
         );
+    }
+
+    #[test]
+    fn origins_follow_the_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[download]\nworkers = 2\nlimit = 0\n").unwrap();
+        let origins = Origins::read(&path, |k| (k == "GOGO_LIMIT").then(|| "1MiB".into()));
+        assert_eq!(origins.of("download.workers"), Origin::File);
+        assert_eq!(origins.of("download.limit"), Origin::Env);
+        assert_eq!(origins.of("network.retries"), Origin::Default);
+        let none = Origins::read(&dir.path().join("missing"), |_| None);
+        assert_eq!(none.of("download.workers"), Origin::Default);
     }
 }

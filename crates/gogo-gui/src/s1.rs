@@ -437,6 +437,7 @@ async fn the_default_skins_sign_in_route_opens_the_dialog() {
         download_dir: dir.path().join("downloads"),
         browser: browser.clone(),
         config: gogo::config::Config::default(),
+        settings: gogo_contract::Value::List(Vec::new()),
         pipelines: Arc::new(crate::core::NoPipelines),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
@@ -481,6 +482,7 @@ async fn a_press_begun_before_the_dialog_cannot_paste() {
         download_dir: dir.path().join("downloads"),
         browser: Arc::new(NoBrowser),
         config: gogo::config::Config::default(),
+        settings: gogo_contract::Value::List(Vec::new()),
         pipelines: Arc::new(crate::core::NoPipelines),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
@@ -545,6 +547,7 @@ async fn s1_no_credential_reaches_anything() {
         download_dir: dir.path().join("downloads"),
         browser: Arc::new(NoBrowser) as Arc<dyn Browser>,
         config: gogo::config::Config::default(),
+        settings: gogo_contract::Value::List(Vec::new()),
         pipelines: Arc::new(crate::core::NoPipelines),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     };
