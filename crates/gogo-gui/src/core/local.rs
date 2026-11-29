@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use gogo::gog::catalog::Os;
 use gogo::macapp::apps::App;
+use gogo::macapp::store;
 use gogo::state::State;
 
 /// A downloaded file as the install records name it.
@@ -53,6 +54,16 @@ pub(crate) struct Machine {
     pub platforms: HashMap<u64, Vec<Os>>,
 }
 
+/// A catalog entry for this system, and what of it is here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shelved {
+    pub id: String,
+    /// The downloaded versions, without the runtimes derived from them.
+    pub cached: Vec<String>,
+    /// The games that name it, in their records, snapshots or overrides.
+    pub used_by: Vec<u64>,
+}
+
 /// The games set up here, by product id.
 pub(crate) type Installed = HashMap<u64, Built>;
 
@@ -69,6 +80,12 @@ pub(crate) trait Local: Send + Sync {
     /// What the download records and caches say about `products`; [`Machine::built`]
     /// is left empty. Reads the disk: call it off the runtime's workers.
     fn read(&self, products: &[u64]) -> Machine;
+
+    /// The renderers, else the runtimes, as `renderers list` and `runtimes list`
+    /// choose them, from local files only. Call it off the runtime's workers.
+    fn shelf(&self, _renderers: bool) -> Vec<Shelved> {
+        Vec::new()
+    }
 }
 
 /// This machine's state, as the CLI reads it.
@@ -116,6 +133,42 @@ impl Local for ThisMachine {
         }
         machine
     }
+
+    fn shelf(&self, renderers: bool) -> Vec<Shelved> {
+        use gogo::macapp::catalog::{self, Kind, Status};
+        let mut here = store::load_manifest();
+        here.extend(store::load_renderer_manifest());
+        let os = catalog::Os::current();
+        catalog::entries()
+            .iter()
+            .filter(|e| e.runs_on_os(os) && !matches!(e.kind, Kind::Tool { .. }))
+            .filter(|e| matches!(e.kind, Kind::Renderer { .. }) == renderers)
+            .filter_map(|e| {
+                let cached: Vec<String> = here
+                    .iter()
+                    .filter(|m| m.id == e.id && !store::is_derived(&m.version))
+                    .map(|m| shown_version(&m.version).to_string())
+                    .collect();
+                // A retired entry only matters while copies of it remain.
+                if cached.is_empty() && matches!(e.status, Status::Gone { .. }) {
+                    return None;
+                }
+                let used_by = store::users_of(e.id);
+                Some(Shelved {
+                    id: e.id.to_string(),
+                    cached,
+                    used_by: used_by.iter().filter_map(|g| g.parse().ok()).collect(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// A release tag's leading `v` dropped, as the CLI's listings show it.
+fn shown_version(v: &str) -> &str {
+    v.strip_prefix('v')
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or(v)
 }
 
 /// The systems `product` has installers for.
@@ -205,6 +258,55 @@ mod tests {
             .map(|e| e.expect("an entry").file_name())
             .collect();
         assert_eq!(left, ["games"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_shelves_hold_what_is_cached_and_who_names_it() {
+        let scratch = crate::core::tests::scratch();
+        let home = gogo::state::set_test_home(scratch.path().to_path_buf());
+        let write = |path: &str, text: &str| {
+            let path = home.join(path);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+            std::fs::write(path, text).expect("a file");
+        };
+        let entry = |version: &str| {
+            format!(
+                r#"{{"id":"ge-proton","version":"{version}","sha256":"","fetched_at":"",
+                    "upstream_url":"","entry_rel":"proton","bytes":1}}"#
+            )
+        };
+        write(
+            "runtimes/manifest.json",
+            &format!("[{},{}]", entry("v10.1"), entry("10.1+made-up-1")),
+        );
+        write(
+            "games/10/state.toml",
+            "gogid = \"10\"\nruntime = \"ge-proton/10.1\"\nrenderer = \"cnc-ddraw\"\n",
+        );
+        let this = ThisMachine {
+            download_dir: home.join("downloads"),
+        };
+
+        let runtimes = this.shelf(false);
+        let renderers = this.shelf(true);
+
+        assert_eq!(
+            runtimes,
+            [Shelved {
+                id: "ge-proton".to_string(),
+                cached: vec!["10.1".to_string()],
+                used_by: vec![10],
+            }]
+        );
+        assert_eq!(
+            renderers,
+            [Shelved {
+                id: "cnc-ddraw".to_string(),
+                cached: Vec::new(),
+                used_by: vec![10],
+            }]
+        );
     }
 
     #[test]

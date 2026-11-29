@@ -1,12 +1,13 @@
-//! The `apps` and `updates` sources: the games set up on this machine, whoever is
-//! signed in and with no network.
+//! The `apps`, `updates`, `runtimes` and `renderers` sources: what is set up on this
+//! machine, whoever is signed in and with no network.
 
+use gogo::gog::catalog::Os;
 use gogo_contract::Value;
 
 use super::engine::{Engine, record, summary};
 use super::errors;
 use super::local::{Built, Installed, Machine};
-use super::values::{line, list, map, num, opt, str};
+use super::values::{line, list, map, num, opt, os_word, str};
 use gogo_gui_model::ErrorView;
 
 /// What a runtime given by its folder is called: the folder is not shown.
@@ -14,6 +15,9 @@ const CUSTOM_RUNTIME: &str = "custom path";
 
 /// The new version of a game whose builds list was never read.
 const UNCHECKED: &str = "not checked";
+
+/// The newest release of a catalog entry: only asking its publisher would tell.
+const NOT_CHECKED: &str = "not checked";
 
 struct Game<'a> {
     id: u64,
@@ -70,6 +74,30 @@ impl Engine {
             Some(row(g, from, UNCHECKED))
         });
         Ok(list(newer.chain(unchecked)))
+    }
+
+    pub(super) async fn catalog(&self, renderers: bool) -> Result<Value, ErrorView> {
+        let (installed, machine) = self.here().await?;
+        let os = if cfg!(target_os = "macos") {
+            Os::Mac
+        } else {
+            Os::Linux
+        };
+        Ok(list(self.shelf(renderers).await.into_iter().map(|entry| {
+            let used_by = entry.used_by.iter().map(|&id| {
+                let title = installed.get(&id).and_then(|b| b.title.clone());
+                let title = title.or_else(|| self.known_title(id));
+                let title = title.unwrap_or_else(|| id.to_string());
+                record(summary(id, &title, &machine))
+            });
+            map([
+                ("id", line(&entry.id)),
+                ("latest", str(NOT_CHECKED)),
+                ("cached", list(entry.cached.iter().map(|v| line(v)))),
+                ("used_by", list(used_by)),
+                ("os", os_word(os)),
+            ])
+        })))
     }
 
     /// The installed games, and the machine as it concerns them.
