@@ -292,7 +292,7 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
     not in the overlay, and installs no desktop entry or icon.
   - CI's `gui-package` job builds both when the packaging files (the desktop entry and
     icon among them), the flake, the lockfiles or the workflows change, and in every run
-    of everything.
+    of everything. Each package has its own runner.
 - **CI:**
   - A `gui` path filter covers the GUI crates, `gogo-core` (core changes must still build
     the GUI) and the force files.

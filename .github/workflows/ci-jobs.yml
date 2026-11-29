@@ -588,11 +588,16 @@ jobs:
 
   # The desktop GUI's Nix packages (nix/gui.nix, design 24 §7): their tests and
   # install checks run in the build sandbox. No Nix store cache, so each run is
-  # a from-scratch release build of both.
+  # a from-scratch release build, one package per runner: on one, the two
+  # builds compete for the cores.
   gui_package:
-    name: gui-package
+    name: gui-package (${{ matrix.package }})
     needs: changes
     if: needs.changes.outputs.gui_package == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [gogo-gui, gogo-gui-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -600,7 +605,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
-      - run: nix build -L --no-link .#gogo-gui .#gogo-gui-fixture
+      - run: nix build -L --no-link ".#$PACKAGE"
+        env:
+          PACKAGE: ${{ matrix.package }}
 
   ci-result:
     name: CI result
