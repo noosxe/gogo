@@ -512,6 +512,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+      # The build runs the dev shell's cargo, which rust-cache doesn't see: its
+      # key takes what pins that shell, so a bump starts a fresh cache (in
+      # `shared-key`: with that set, `key` is ignored). Saved on main only
+      # (PRs restore it): the repository's cache quota is full as it is.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: gui-headless-${{ hashFiles('flake.lock', 'flake.nix', 'nix/devshell.nix', 'nix/rust-toolchain.nix') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build gogo-gui
         run: nix develop .#lavapipe -c cargo build -p gogo-gui --features fixture
       # Ubuntu's AppArmor keeps unprivileged user namespaces from bwrap. Lifting
@@ -531,6 +539,11 @@ jobs:
             target/gui-headless/*/*.png
           retention-days: 14
           if-no-files-found: ignore
+      # The runs' screenshots and logs sit under target/: not for the cache,
+      # which is saved after the last step.
+      - name: Drop the run outputs
+        if: always()
+        run: rm -rf target/gui-headless
 
   # The desktop GUI's Nix packages (nix/gui.nix, design 24 §7): their tests and
   # install checks run in the build sandbox. No Nix store cache, so each run is
