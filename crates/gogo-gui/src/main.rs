@@ -46,6 +46,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
+use gogo_skin::SkinPackage;
 use gogo_ui_shell::{RendererChoice, Shell};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -86,8 +87,8 @@ struct Cli {
           value_parser = clap::value_parser!(u8).range(1..=4))]
     scale: u8,
 
-    /// An installed skin's name: the window uses it for this run, `--render-png` draws
-    /// it. `--render-png` also takes a skin's folder, written with a `/`.
+    /// A built-in or installed skin's name: the window uses it for this run,
+    /// `--render-png` draws it. `--render-png` also takes a skin's folder, written with a `/`.
     #[arg(long, value_name = "NAME", conflicts_with_all = ["dev", "check_skin"])]
     skin: Option<String>,
 
@@ -100,7 +101,7 @@ struct Cli {
     #[arg(long, requires = "import_skin")]
     replace: bool,
 
-    /// List the installed skins.
+    /// List the built-in and installed skins.
     #[arg(long, conflicts_with_all = ["dev", "check_skin", "render_png", "skin"])]
     list_skins: bool,
 
@@ -219,8 +220,18 @@ fn import_skin(skins: &skins::Skins, source: &Path, replace: bool) -> ExitCode {
     }
 }
 
-/// `--list-skins`.
+/// `--list-skins`: the built-in skins, then the installed ones.
 fn list_skins(skins: &skins::Skins) -> ExitCode {
+    for built_in in gogo_skins::builtin() {
+        match SkinPackage::from_files(built_in.name, built_in.to_files()) {
+            Ok(package) => {
+                let manifest = &package.manifest;
+                let (version, title) = (&manifest.version, &manifest.title);
+                println!("{}\t{version}\t{title}\tbuilt-in", built_in.name);
+            }
+            Err(_) => println!("{}\t-\t(does not load)\tbuilt-in", built_in.name),
+        }
+    }
     for name in skins.folder.names() {
         match skins.folder.describe(&name).about {
             // A title is the skin author's: one line, with nothing that hides or
@@ -254,17 +265,16 @@ fn render_png(out: &Path, cli: &Cli) -> Result<(), Failure> {
     let mut data = data::Data::fixture_with(|| {}, games(cli))?;
     let mut page = page::Page::new()?;
     if let Some(skin) = &cli.skin {
-        let dir = if skin.contains('/') {
-            Some(PathBuf::from(skin))
-        } else if skin == skins::DEFAULT {
-            None
+        let loaded = if skin.contains('/') {
+            page.load(Path::new(skin))
+        } else if let Some(built_in) = gogo_skins::named(skin) {
+            page.choose_built_in(built_in)
         } else {
             let installed = skins::Skins::resolve(true).and_then(|s| s.folder.path(skin));
-            Some(installed.ok_or_else(|| format!("no skin `{skin}` is installed"))?)
+            let dir = installed.ok_or_else(|| format!("no skin `{skin}` is installed"))?;
+            page.load(&dir)
         };
-        if let Some(dir) = dir {
-            page.load(&dir).map_err(|lines| lines.join("\n"))?;
-        }
+        loaded.map_err(|lines| lines.join("\n"))?;
     }
     let list = page.draw(&mut data, &cli.route, PNG_SIZE)?;
     let image = gogo_render_cpu::CpuRenderer::new().render_to_rgba(

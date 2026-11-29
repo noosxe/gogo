@@ -73,7 +73,9 @@ rustPlatform.buildRustPackage (common.args // {
 
     gui=$out/bin/${command}
     "$gui" --version
-    "$gui" --check-skin crates/gogo-skins/skins/default
+    for skin in crates/gogo-skins/skins/*/; do
+      "$gui" --check-skin "$skin"
+    done
 
     rpath=$(patchelf --print-rpath $out/${binary})
     for dir in ${lib.concatMapStringsSep " " (p: "${lib.getLib p}/lib") runtimeLibraries}; do

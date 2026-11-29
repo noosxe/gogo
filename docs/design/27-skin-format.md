@@ -850,12 +850,15 @@ with the skin's variants and part styles.
 
 ## 10. Installing
 
-- **Built-in skins** are embedded in the app and load through the same loader (S17). The
-  Default skin lives in `crates/gogo-skins/skins/default/`; `gogo_skins::builtin()` returns
-  its files as `(path, bytes)` for `SkinPackage::from_files`. It is also the skin the loader's
-  and binder's tests use, so there is one copy of it.
-  Until it covers every route (#576), binding a route it has no file for returns a bind
-  error, as there is no other skin to fall back to.
+- **Built-in skins** are embedded in the app and load through the same loader (S17). Each
+  lives in `crates/gogo-skins/skins/<name>/`; `gogo_skins::builtin()` returns their files as
+  `(path, bytes)` for `SkinPackage::from_files`. A built-in is only a skin: it gets no
+  setting, action or screen another skin can't have (S21), and the safety screens stay the
+  app's. The Default skin is the fallback for every route, and the skin the loader's and
+  binder's tests use, so there is one copy of it.
+- **What every built-in is held to:** no findings at all, every route of the contract
+  covered, every action the Default skin offers on the same data, and text and focus
+  colours that can be read.
 - **Third-party skins** live in the skin folder (design 25 §9).
 - **Installing** means importing a folder or a zip (`gogo_skin::import`):
   - the app reads it into memory under the limits and validates it with the loader;
@@ -884,7 +887,8 @@ What an import takes and refuses:
   Anything else a skin can't hold (§1) refuses the import, a `README.md` or a `.git`
   included.
 - **Errors refuse it,** route errors too. Warnings don't.
-- **A `dark` mode is required** while the app draws only dark (#639).
+- **A `dark` mode is required** of an imported skin until a mode can be chosen (#639). A
+  skin without one, built in or in dev mode, is drawn in its `light` set.
 - **Nothing partial.** The files are written to a staging folder (`.import`) under a lock,
   loaded once more from there, and renamed into place. A refused or failed import leaves
   the skin folder as it was. Files are written as new, without execute bits, and nothing

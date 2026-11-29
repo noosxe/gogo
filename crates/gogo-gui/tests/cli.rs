@@ -40,6 +40,32 @@ fn skin(dir: &Path, edit: Option<(&str, &str)>) -> PathBuf {
     root
 }
 
+/// What `--list-skins` printed after the built-in skins, which come first.
+fn installed_lines(run: &Output) -> Vec<String> {
+    let listed = String::from_utf8_lossy(&run.stdout);
+    let mut lines = listed.lines();
+    for built_in in gogo_skins::builtin() {
+        let line = lines.next().unwrap_or_default();
+        assert!(
+            line.starts_with(&format!("{}\t", built_in.name)) && line.ends_with("\tbuilt-in"),
+            "{line:?} for {}",
+            built_in.name
+        );
+    }
+    lines.map(str::to_owned).collect()
+}
+
+#[test]
+fn check_skin_passes_every_built_in_skin_without_a_warning() {
+    let skins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gogo-skins/skins");
+    for built_in in gogo_skins::builtin() {
+        let run = gui(&["--check-skin", text(&skins.join(built_in.name))]);
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        let summary = String::from_utf8_lossy(&run.stdout);
+        assert!(summary.contains(": 0 errors, 0 warnings"), "{summary}");
+    }
+}
+
 #[test]
 fn render_png_draws_the_goldens() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -127,8 +153,7 @@ fn skins_are_imported_and_listed_without_a_window() {
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 
     let run = at_home(&["--list-skins"]);
-    let listed = String::from_utf8_lossy(&run.stdout).into_owned();
-    assert_eq!(listed, "mine\t0.1.0\tDefault\n", "{run:?}");
+    assert_eq!(installed_lines(&run), ["mine\t0.1.0\tDefault"], "{run:?}");
 
     let run = at_home(&[
         "--render-png",
@@ -146,8 +171,7 @@ fn skins_are_imported_and_listed_without_a_window() {
     let run = at_home(&["--import-skin", text(&source), "--replace"]);
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     let run = at_home(&["--list-skins"]);
-    let listed = String::from_utf8_lossy(&run.stdout).into_owned();
-    assert_eq!(listed, "mine\t0.1.0\tGood skin\n", "{run:?}");
+    assert_eq!(installed_lines(&run), ["mine\t0.1.0\tGood skin"], "{run:?}");
 
     std::fs::write(source.join("README.md"), "hello").expect("a write");
     let run = at_home(&["--import-skin", text(&source), "--replace"]);

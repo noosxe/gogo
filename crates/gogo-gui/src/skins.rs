@@ -39,9 +39,10 @@ impl Skins {
         })
     }
 
-    /// What can be chosen: the built-in skin, then the installed ones.
+    /// What can be chosen: the built-in skins, then the installed ones. An installed
+    /// skin can't take a built-in's name.
     pub(crate) fn choices(&self) -> Vec<String> {
-        let mut choices = vec![DEFAULT.to_owned()];
+        let mut choices = built_in_names();
         choices.extend(self.folder.names());
         choices
     }
@@ -80,6 +81,14 @@ impl Skins {
     }
 }
 
+/// The names of the built-in skins, Default first.
+pub(crate) fn built_in_names() -> Vec<String> {
+    gogo_skins::builtin()
+        .iter()
+        .map(|skin| skin.name.to_owned())
+        .collect()
+}
+
 /// Whether `name` is shaped like a skin's name (design 27 §2): safe to show and to keep.
 pub(crate) fn named(name: &str) -> bool {
     !name.is_empty()
@@ -93,12 +102,24 @@ pub(crate) fn named(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A built-in's name can't be installed over, so it can't be shadowed either.
+    #[test]
+    fn every_built_in_name_is_reserved() {
+        for name in built_in_names() {
+            assert!(
+                gogo_skin::import::RESERVED_NAMES.contains(&name.as_str()),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn the_choice_is_kept_and_only_a_name_is_read_back() {
         let tmp = tempfile::tempdir().expect("a temporary folder");
         let skins = Skins::new(tmp.path().join("skins"), tmp.path().join("gui"));
         assert_eq!(skins.chosen(), None);
-        assert_eq!(skins.choices(), [DEFAULT]);
+        assert_eq!(skins.choices(), built_in_names());
+        assert_eq!(skins.choices()[0], DEFAULT);
 
         skins.choose("mine").expect("a write");
         assert_eq!(skins.chosen().as_deref(), Some("mine"));

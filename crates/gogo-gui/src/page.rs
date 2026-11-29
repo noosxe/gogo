@@ -7,9 +7,10 @@ use std::ops::Range;
 use std::path::Path;
 
 use gogo_skin::{
-    ActionTable, BindError, Binding, Bound, DefaultSkin, Fallback, FallbackWhy, Lists, Mode,
-    PopupSlot, Provenance, Report, SkinPackage, UiState, UiStateError, Value,
+    ActionTable, BindError, Binding, Bound, DefaultSkin, Fallback, FallbackWhy, Lists, PopupSlot,
+    Provenance, Report, SkinPackage, UiState, UiStateError, Value,
 };
+use gogo_skins::BuiltinSkin;
 use gogo_ui_interact::{Interaction, Layer, LayerId, LayerKind};
 use gogo_ui_ir::{NodeId, Tree};
 use gogo_ui_layout::{Laid, LayoutError, Scroll, Viewport, layout};
@@ -135,7 +136,12 @@ impl Page {
 
     /// [`load`](Self::load), with what the loader found, errors and warnings.
     fn take(&mut self, dir: &Path) -> (Result<(), Vec<String>>, Report) {
-        let package = match SkinPackage::load(dir) {
+        self.adopt(SkinPackage::load(dir))
+    }
+
+    /// Takes what the loader made of a skin.
+    fn adopt(&mut self, loaded: Result<SkinPackage, Report>) -> (Result<(), Vec<String>>, Report) {
+        let package = match loaded {
             Ok(package) => package,
             Err(report) => return (Err(error_lines(&report)), report),
         };
@@ -164,8 +170,21 @@ impl Page {
     /// Takes the skin in `dir` in place of the one on screen, with its own `ui` values.
     /// As [`load`](Self::load), a skin that does not load changes nothing.
     pub(crate) fn choose(&mut self, dir: &Path) -> Result<(), Vec<String>> {
+        self.replace(SkinPackage::load(dir))
+    }
+
+    /// [`choose`](Self::choose) for a built-in skin.
+    pub(crate) fn choose_built_in(&mut self, skin: BuiltinSkin) -> Result<(), Vec<String>> {
+        if skin.name == self.default.package.manifest.name {
+            self.use_default();
+            return Ok(());
+        }
+        self.replace(SkinPackage::from_files(skin.name, skin.to_files()))
+    }
+
+    fn replace(&mut self, loaded: Result<SkinPackage, Report>) -> Result<(), Vec<String>> {
         let before = self.active.take();
-        match self.load(dir) {
+        match self.adopt(loaded).0 {
             Ok(()) => {
                 self.rows.clear();
                 Ok(())
@@ -261,7 +280,7 @@ impl Page {
             let binding = Binding {
                 scope: &scope,
                 ui: &skin.ui,
-                mode: Mode::Dark,
+                mode: skin.package.manifest.drawn_mode(),
                 default: Some(default),
             };
             let bound = if self.traced {

@@ -1,9 +1,10 @@
-//! The Default skin's `game` and `shell` routes as a screen reader sees them: everything
-//! with an action is there, named (S14), in focus order (S13).
+//! The built-in skins' `game` and `shell` routes as a screen reader sees them: everything
+//! with an action is there, named (S14), in focus order (S13). The test of roles and states
+//! is of the Default skin.
 
 use accesskit_consumer::{NodeRef, Tree};
 use gogo_gui_testkit::FixtureScope;
-use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState};
+use gogo_skin::{Binding, Bound, UiState};
 use gogo_ui_a11y::A11yTree;
 use gogo_ui_a11y::accesskit::{Action, Role};
 use gogo_ui_interact::{Config, FocusOrder, Frame, Input, Interaction, Key, Layer, LayerId};
@@ -12,15 +13,17 @@ use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
 
 fn route(route: &str) -> (Bound, Laid) {
-    let skin = gogo_skins::default();
-    let package =
-        SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|r| panic!("{r}"));
+    route_of(gogo_skins::default(), route)
+}
+
+fn route_of(skin: gogo_skins::BuiltinSkin, route: &str) -> (Bound, Laid) {
+    let package = gogo_gui_testkit::built_in(skin);
     let scope = FixtureScope::new();
     let ui = UiState::defaults(&package.manifest);
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: Mode::Dark,
+        mode: package.manifest.drawn_mode(),
         default: None,
     };
     let bound = package
@@ -50,9 +53,13 @@ fn all<'a>(node: NodeRef<'a>, out: &mut Vec<NodeRef<'a>>) {
 }
 
 #[test]
-fn s13_default_screen_reader_order_is_focus_order_and_every_control_is_named() {
-    for name in ["game", "shell"] {
-        let (bound, laid) = route(name);
+fn s13_built_in_screen_reader_order_is_focus_order_and_every_control_is_named() {
+    for (skin, name) in gogo_skins::builtin()
+        .iter()
+        .flat_map(|s| [(*s, "game"), (*s, "shell")])
+    {
+        let (bound, laid) = route_of(skin, name);
+        let name = format!("{} {name}", skin.name);
         let identity = identities(&bound);
         let layers =
             [Layer::new(LayerId(1), LayerKind::Page, &bound.tree, &laid).identity(&identity)];
