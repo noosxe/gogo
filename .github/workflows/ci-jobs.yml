@@ -500,11 +500,15 @@ jobs:
   # scripts/gui-headless.sh (design 24 §5): its self-test, then gogo-gui in a
   # headless sway, with the application's libraries from the dev shell. Which
   # checks run is the script's own list (`ci`), so a new one needs no edit
-  # here.
+  # here; the two shards run side by side.
   gui_headless:
-    name: gui-headless
+    name: gui-headless (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.gui_headless == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -514,26 +518,29 @@ jobs:
       - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
       # The build runs the dev shell's cargo, which rust-cache doesn't see: its
       # key takes what pins that shell, so a bump starts a fresh cache (in
-      # `shared-key`: with that set, `key` is ignored). Saved on main only
+      # `shared-key`: with that set, `key` is ignored). Both
+      # shards build the same thing and share one entry. Saved on main only
       # (PRs restore it): the repository's cache quota is full as it is.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: gui-headless-${{ hashFiles('flake.lock', 'flake.nix', 'nix/devshell.nix', 'nix/rust-toolchain.nix') }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
       - name: Build gogo-gui
         run: nix develop .#lavapipe -c cargo build -p gogo-gui --features fixture
       # Ubuntu's AppArmor keeps unprivileged user namespaces from bwrap. Lifting
       # that is deliberate and only for CI's throwaway runner: the step that runs
       # the sandbox lifts it and puts it back.
       - name: Headless checks
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          nix develop .#lavapipe -c scripts/gui-headless.sh ci -- target/debug/gogo-gui
+          nix develop .#lavapipe -c scripts/gui-headless.sh ci --shard "$SHARD/2" -- target/debug/gogo-gui
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: gui-headless
+          name: gui-headless-${{ matrix.shard }}
           path: |
             target/gui-headless/*/*.log
             target/gui-headless/*/*.png
