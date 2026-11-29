@@ -1214,7 +1214,7 @@ fn s21_a_skin_sets_only_listed_settings() {
         assert_eq!(app.runs(), 0, "{key}");
     }
     let mut app = App::new();
-    assert_eq!(app.invoke(&set("gui.mode", "dark")), Outcome::Accepted);
+    assert_eq!(app.invoke(&set("download.limit", "0")), Outcome::Accepted);
     assert_eq!(app.ran(), ["settings.set"]);
 }
 

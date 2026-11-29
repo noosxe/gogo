@@ -1,12 +1,17 @@
-//! The window's own on-or-off settings, `gui.big_screen` and `gui.reduced_motion`
-//! (design 25 §9). Each is a file in the GUI's state folder, beside the chosen skin. Until
-//! the user chooses, reduced motion follows the desktop.
+//! The window's own settings besides the skin: `gui.big_screen`, `gui.reduced_motion` and
+//! `gui.mode` (design 25 §9). Each is a file in the GUI's state folder, beside the chosen
+//! skin. Until the user chooses, reduced motion and the mode follow the desktop.
 
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::PathBuf;
 
 use gogo_gui_model::GuiFlag;
+use gogo_skin::Mode;
+
+/// The mode's file, and what it says for following the desktop.
+const MODE: &str = "mode";
+pub(crate) const SYSTEM: &str = "system";
 
 /// What one setting is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -26,6 +31,23 @@ pub(crate) struct Prefs {
     big_screen_once: bool,
     /// The desktop asks for reduced motion.
     desktop_reduced: bool,
+    /// The mode the user chose; `None` follows the desktop.
+    mode: Option<Mode>,
+    /// Whether the mode's file holds a choice, following the desktop included.
+    mode_kept: bool,
+    /// A mode for this run only (`--mode`), until one is set.
+    mode_once: Option<Mode>,
+    /// The mode the desktop prefers, if it says.
+    desktop_mode: Option<Mode>,
+}
+
+/// The first few bytes of a setting's file, without the line's end.
+fn read(state: &std::path::Path, name: &str) -> Option<String> {
+    let mut text = String::new();
+    File::open(state.join(name))
+        .and_then(|f| f.take(8).read_to_string(&mut text))
+        .ok()?;
+    Some(text.trim().to_owned())
 }
 
 fn index(flag: GuiFlag) -> usize {
@@ -46,28 +68,79 @@ impl Prefs {
     /// Reads what is kept in `state`. Without a folder, nothing is read or written.
     pub(crate) fn load(state: Option<PathBuf>) -> Prefs {
         let flags = GuiFlag::ALL.map(|flag| {
-            let choice = state.as_ref().and_then(|dir| {
-                let mut text = String::new();
-                File::open(dir.join(file(flag)))
-                    .and_then(|f| f.take(8).read_to_string(&mut text))
-                    .ok()?;
-                match text.trim() {
+            let choice = state
+                .as_ref()
+                .and_then(|dir| match read(dir, file(flag))?.as_str() {
                     "on" => Some(true),
                     "off" => Some(false),
                     _ => None,
-                }
-            });
+                });
             Flag {
                 choice,
                 kept: choice.is_some(),
             }
         });
+        let kept = state
+            .as_ref()
+            .and_then(|dir| match read(dir, MODE)?.as_str() {
+                SYSTEM => Some(None),
+                word => Mode::from_name(word).map(Some),
+            });
         Prefs {
             state,
             flags,
             big_screen_once: false,
             desktop_reduced: false,
+            mode: kept.flatten(),
+            mode_kept: kept.is_some(),
+            mode_once: None,
+            desktop_mode: None,
         }
+    }
+
+    /// Draws in `mode` for this run, without keeping it.
+    pub(crate) fn mode_once(mut self, mode: Option<Mode>) -> Prefs {
+        self.mode_once = mode;
+        self
+    }
+
+    /// Says what mode the desktop prefers.
+    pub(crate) fn desktop_prefers(&mut self, mode: Option<Mode>) {
+        self.desktop_mode = mode;
+    }
+
+    /// The mode asked of a skin: for this run only, else what the user chose, else the
+    /// desktop's. `None` leaves it to the skin.
+    pub(crate) fn mode(&self) -> Option<Mode> {
+        self.mode_once.or(self.mode).or(self.desktop_mode)
+    }
+
+    /// The value of `gui.mode`: `system`, `dark` or `light`.
+    /// With only the desktop preferring a mode, the row reads `system` from `default`, while
+    /// the mode drawn follows the desktop.
+    pub(crate) fn mode_setting(&self) -> &'static str {
+        self.mode_once.or(self.mode).map_or(SYSTEM, Mode::name)
+    }
+
+    /// Whether that value comes from its file.
+    pub(crate) fn mode_kept(&self) -> bool {
+        self.mode_once.is_none() && self.mode_kept
+    }
+
+    /// Chooses a mode, `None` to follow the desktop, for this run at once, and keeps it.
+    /// An error means it applies but was not kept.
+    pub(crate) fn set_mode(&mut self, mode: Option<Mode>) -> io::Result<()> {
+        self.mode_once = None;
+        if self.mode == mode && self.mode_kept {
+            return Ok(());
+        }
+        (self.mode, self.mode_kept) = (mode, false);
+        let Some(state) = &self.state else {
+            return Ok(());
+        };
+        crate::skins::keep(state, MODE, mode.map_or(SYSTEM, Mode::name))?;
+        self.mode_kept = true;
+        Ok(())
     }
 
     /// Says what the desktop asks of motion.
@@ -197,6 +270,55 @@ mod tests {
                 assert_eq!(prefs.on(GuiFlag::ReducedMotion), chosen);
             }
         }
+    }
+
+    #[test]
+    fn the_mode_is_this_run_s_else_the_choice_else_the_desktop_s_else_the_skin_s() {
+        let (dark, light) = (Some(Mode::Dark), Some(Mode::Light));
+        for (once, chosen, desktop, asked) in [
+            (None, None, None, None),
+            (None, None, dark, dark),
+            (None, light, dark, light),
+            (None, dark, light, dark),
+            (light, dark, dark, light),
+        ] {
+            let mut prefs = Prefs::load(None);
+            prefs.set_mode(chosen).expect("nothing to write");
+            prefs = prefs.mode_once(once);
+            prefs.desktop_prefers(desktop);
+
+            assert_eq!(prefs.mode(), asked, "{once:?} {chosen:?} {desktop:?}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_mode_is_kept_and_the_desktop_can_be_followed_again() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let state = dir.path().join("gui");
+        let mut prefs = Prefs::load(Some(state.clone()));
+        assert_eq!((prefs.mode_setting(), prefs.mode_kept()), (SYSTEM, false));
+        for chosen in [Some(Mode::Light), Some(Mode::Dark), None] {
+            prefs.set_mode(chosen).expect("kept");
+            let again = Prefs::load(Some(state.clone()));
+
+            assert_eq!((again.mode(), again.mode_kept()), (chosen, true));
+            assert_eq!(again.mode_setting(), chosen.map_or(SYSTEM, Mode::name));
+        }
+        std::fs::write(state.join(MODE), "mauve").expect("written");
+        assert!(!Prefs::load(Some(state)).mode_kept());
+    }
+
+    #[test]
+    fn a_mode_for_one_run_is_not_kept_and_setting_one_ends_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let state = dir.path().join("gui");
+        let mut prefs = Prefs::load(Some(state.clone())).mode_once(Some(Mode::Light));
+        assert_eq!((prefs.mode_setting(), prefs.mode_kept()), ("light", false));
+        assert_eq!(Prefs::load(Some(state.clone())).mode(), None);
+
+        prefs.set_mode(None).expect("kept");
+
+        assert_eq!((prefs.mode(), prefs.mode_setting()), (None, SYSTEM));
     }
 
     #[test]

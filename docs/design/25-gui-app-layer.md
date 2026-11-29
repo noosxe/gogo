@@ -769,6 +769,28 @@ has no part, and no `config.toml` key.
   scrolling, #716) takes the effective value, the one in `app.reduced_motion`, and with it
   on removes transforms and loops and caps fades at 150 ms.
 
+### The mode
+
+- `gui.mode` is `system` (the default), `dark` or `light`. It is the window's own, with no
+  `config.toml` key: a file `mode` in the GUI's state folder, written atomically. No file,
+  or anything else in it, is `system`; choosing `system` writes it, so the desktop can
+  always be followed again. A choice that can't be written applies for the run, with an
+  error that says so. The built-in skins' settings pages and three palette entries
+  ("Appearance: …", the app's, so no skin can take them away) set it.
+- **What is asked of the skin:** `--mode dark|light` for this run, else a kept `dark` or
+  `light`, else the desktop's preference, else nothing, which is the skin's first listed
+  mode. A skin without the mode is drawn in the one it has, silently; the choice is kept
+  for the next skin that has it. `--mode` also works with `--render-png`, and setting
+  `gui.mode` ends it.
+- **The desktop's preference** (Linux) is the settings portal's `org.freedesktop.appearance`
+  `color-scheme`: `1` is dark, `2` light, anything else no preference. It is read and
+  followed with the motion preference below. macOS is not read yet.
+- **Switching is live.** A change to the mode drawn binds again: one frame. Route, `ui`
+  values, rows, focus, scroll and typed text stay; menus, selects and the palette close;
+  a safety screen is recoloured, disarmed and its dwell started again (§4). A change that
+  leaves the mode drawn as it was (the desktop's, under a choice, or a skin with one mode)
+  does none of that.
+
 ### Scale and big screen
 
 Skins and app widgets lay out in logical px. One number takes them to the display:
@@ -814,9 +836,8 @@ Skins and app widgets lay out in logical px. One number takes them to the displa
   take it away. `gogo-gui --skin default` does the same for one run.
 - **At start,** a chosen skin that is gone or does not load leaves Default on screen with
   an error that says why. The choice is kept.
-- **Modes.** There is no way to choose one yet, so a skin is drawn in the first mode its
-  manifest lists. A skin that lacks a mode asked for is drawn in that one too, and no route
-  fails for it.
+- **Modes** are below. A skin that lacks the mode asked for is drawn in the first mode its
+  manifest lists, and no route fails for it.
 - **The app's own layers** (safety screens, menus, the palette, the error panel) have a dark
   and a light set of colours of their own, never a skin's (S7), and take the one of the mode
   the skin is drawn in. The inspector stays dark.

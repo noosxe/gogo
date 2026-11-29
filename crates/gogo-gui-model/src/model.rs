@@ -200,9 +200,9 @@ impl<B: Backend> Model<B> {
         };
         // Which skin is drawn, and how, is the window's business, not the engine's.
         let window = call.name() == "settings.set"
-            && call
-                .text("key")
-                .is_some_and(|key| key == "gui.skin" || GuiFlag::of(key).is_some());
+            && call.text("key").is_some_and(|key| {
+                matches!(key, "gui.skin" | "gui.mode") || GuiFlag::of(key).is_some()
+            });
         if window || route(call.spec()) == Route::Shell {
             self.shell(&call);
             return Outcome::Accepted;
@@ -241,6 +241,9 @@ impl<B: Backend> Model<B> {
                             flag,
                             value: value.clone(),
                         },
+                        None if call.text("key") == Some("gui.mode") => {
+                            Effect::SetMode(value.display())
+                        }
                         None => Effect::SetSkin(value.display()),
                     };
                     self.flow.push_effect(effect);

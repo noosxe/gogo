@@ -12,7 +12,7 @@ use super::*;
 use crate::skins::{self, DEFAULT, Skins};
 
 /// A skin folder with the Default skin installed once more, as `mine`.
-fn installed() -> (tempfile::TempDir, Skins) {
+pub(super) fn installed() -> (tempfile::TempDir, Skins) {
     let tmp = tempfile::tempdir().expect("a temporary folder");
     let source = tmp.path().join("source");
     for (path, data) in gogo_skins::default().files {
@@ -156,7 +156,7 @@ fn only_an_installed_name_can_be_chosen() {
 }
 
 /// A skin with a light set only, as `paper`, put in the skin folder by hand.
-fn light(skins: &Skins) {
+pub(super) fn light(skins: &Skins) {
     let dir = skins.folder.root().join("paper");
     for (path, data) in gogo_skins::default().files {
         let full = dir.join(path);

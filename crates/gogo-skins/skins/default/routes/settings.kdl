@@ -24,7 +24,9 @@ route "settings" {
         }
         row gap=6 when="{mode}" {
             text "Mode" style="field-label"
-            text "{mode?.value}" style="hint"
+            each "m" in="{mode?.choices}" {
+                button "{m}" style="small choice" action="settings.set" args="gui.mode {m}" on="{mode?.value == m}" label="Use the {m} mode"
+            }
         }
         form style="flush" {
             field "Reduced motion" when="{motion}" {

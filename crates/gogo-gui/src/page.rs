@@ -108,6 +108,8 @@ pub(crate) struct Page {
     /// What the loader found in the dev mode's folder the last time it was read, taken
     /// or not.
     pub(crate) report: Option<Report>,
+    /// The mode asked for; `None` leaves it to the skin.
+    pub(crate) want: Option<Mode>,
     /// The rows of each virtualised list the last layout showed, by the list's key.
     rows: HashMap<String, Range<u32>>,
 }
@@ -121,6 +123,7 @@ impl Page {
         Ok(Page {
             default: Skin::new(package),
             rows: HashMap::new(),
+            want: None,
             active: None,
             fonts: FontSet::bundled(),
             traced: false,
@@ -131,7 +134,7 @@ impl Page {
     /// The mode the skin on screen is drawn in; the app's own layers follow it.
     pub(crate) fn mode(&self) -> Mode {
         let skin = self.active.as_ref().unwrap_or(&self.default);
-        skin.package.manifest.drawn_mode(None)
+        skin.package.manifest.drawn_mode(self.want)
     }
 
     /// Takes the skin in `dir`, if it loads without errors, and says what the loader

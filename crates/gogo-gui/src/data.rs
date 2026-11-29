@@ -91,10 +91,43 @@ pub(crate) struct Data {
     skin: Option<SkinSetting>,
     /// The window's on-or-off settings.
     flags: Vec<FlagSetting>,
+    /// The window's `gui.mode`.
+    mode: Option<ModeSetting>,
     /// The `settings` source with the window's rows in it.
     settings: Option<Value>,
     /// The `app` source with the window's settings in it.
     app: Option<Value>,
+}
+
+/// `gui.mode` as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ModeSetting {
+    /// `system`, `dark` or `light`.
+    pub(crate) value: &'static str,
+    /// Whether the value is kept in a file.
+    pub(crate) stored: bool,
+}
+
+impl ModeSetting {
+    /// The row, as design 26 has the `settings` source.
+    fn row(&self) -> Value {
+        let choices = [crate::prefs::SYSTEM, "dark", "light"];
+        record([
+            ("key", Value::str("gui.mode")),
+            ("type", Value::str("text")),
+            ("value", Value::str(self.value)),
+            ("default", Value::str(crate::prefs::SYSTEM)),
+            (
+                "source",
+                Value::str(if self.stored { "file" } else { "default" }),
+            ),
+            ("description", Value::str("Dark, light, or as the desktop")),
+            (
+                "choices",
+                Value::List(choices.into_iter().map(Value::str).collect()),
+            ),
+        ])
+    }
 }
 
 /// One of the window's on-or-off settings as it stands.
@@ -204,6 +237,7 @@ impl Data {
             art,
             skin: None,
             flags: Vec::new(),
+            mode: None,
             settings: None,
             app: None,
         }
@@ -258,7 +292,7 @@ impl Data {
             let key = SourceKey::new(name, &[])?;
             self.model.value(&key)
         };
-        let offered = self.skin.is_some() || !self.flags.is_empty();
+        let offered = self.skin.is_some() || self.mode.is_some() || !self.flags.is_empty();
         let settings = value("settings").filter(|_| offered).map(|rows| {
             let mut rows = match rows {
                 Value::List(rows) => rows.clone(),
@@ -266,6 +300,9 @@ impl Data {
             };
             if let Some(skin) = &self.skin {
                 with_row(&mut rows, "gui.skin", skin.row(), 0);
+            }
+            if let Some(mode) = &self.mode {
+                with_row(&mut rows, "gui.mode", mode.row(), 1);
             }
             for flag in &self.flags {
                 with_row(&mut rows, flag.flag.key(), flag.row(), usize::MAX);
@@ -302,6 +339,20 @@ impl Data {
             self.revision += 1;
             self.merge_settings();
         }
+    }
+
+    /// Says what `gui.mode` is, for the `settings` source.
+    pub(crate) fn offer_mode(&mut self, mode: ModeSetting) {
+        if self.mode != Some(mode) {
+            self.mode = Some(mode);
+            self.revision += 1;
+            self.merge_settings();
+        }
+    }
+
+    /// What `gui.mode` the window said it has.
+    pub(crate) fn mode(&self) -> Option<&'static str> {
+        self.mode.map(|m| m.value)
     }
 
     /// Whether the window can import a skin.
@@ -660,6 +711,7 @@ mod fictional {
                 sign_in: None,
                 skin: None,
                 flags: Vec::new(),
+                mode: None,
                 settings: None,
                 app: None,
             })

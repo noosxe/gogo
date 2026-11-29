@@ -280,12 +280,15 @@ fn settings() -> Value {
             setting(
                 "gui.mode",
                 "text",
-                text("dark"),
-                text("dark"),
+                text("system"),
+                text("system"),
                 "default",
-                "Dark or light",
+                "Dark, light, or as the desktop",
             ),
-            vec![("choices", list(vec![text("dark"), text("light")]))],
+            vec![(
+                "choices",
+                list(vec![text("system"), text("dark"), text("light")]),
+            )],
         ),
         setting(
             "gui.reduced_motion",

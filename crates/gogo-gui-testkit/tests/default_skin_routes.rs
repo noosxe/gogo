@@ -325,8 +325,14 @@ fn settings_has_controls_for_the_skin_keys_and_lists_the_rest() {
             "Open settings file",
         ],
     );
-    // The mode is shown, not offered: the skin has no light tokens.
-    hides(&w, &["Use the light"]);
+    shows(
+        &w,
+        &[
+            "Use the system mode",
+            "Use the dark mode",
+            "Use the light mode",
+        ],
+    );
 
     // With no settings at all there is nothing to control, and nothing fails.
     let mut scope = on("settings");

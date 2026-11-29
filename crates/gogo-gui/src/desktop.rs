@@ -1,59 +1,100 @@
-//! The desktop's reduced-motion preference (design 25 §9): on Linux the XDG settings
-//! portal's `org.freedesktop.appearance` `reduced-motion`, read at start and followed
-//! while the window is open. Elsewhere there is none yet.
+//! The desktop's preferences (design 25 §9): on Linux the XDG settings portal's
+//! `org.freedesktop.appearance` `reduced-motion` and `color-scheme`, read at start and
+//! followed while the window is open. Elsewhere there are none yet.
 //!
-//! It is read on a thread of its own, so a portal that is slow or missing never holds up
-//! the window. Without a session bus, a portal or the key, there is no preference.
+//! They are read on a thread of their own, so a portal that is slow or missing never holds
+//! up the window. Without a session bus, a portal or a key, there is no preference.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-/// The preference as last heard.
+use gogo_skin::Mode;
+
+/// The `color-scheme` values that say something, as the portal numbers them.
+const DARK: u8 = 1;
+const LIGHT: u8 = 2;
+
+/// One preference as heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) enum Preference {
+    ReducedMotion(bool),
+    Mode(Option<Mode>),
+}
+
+#[derive(Debug, Default)]
+struct Heard {
+    reduced_motion: AtomicBool,
+    scheme: AtomicU8,
+}
+
+/// The preferences as last heard.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ReducedMotion(Arc<AtomicBool>);
+pub(crate) struct Desktop(Arc<Heard>);
 
-impl ReducedMotion {
+impl Desktop {
     /// Whether the desktop asks for reduced motion.
-    pub(crate) fn asked(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+    pub(crate) fn reduced_motion(&self) -> bool {
+        self.0.reduced_motion.load(Ordering::SeqCst)
+    }
+
+    /// The mode the desktop prefers, if it says.
+    pub(crate) fn mode(&self) -> Option<Mode> {
+        match self.0.scheme.load(Ordering::SeqCst) {
+            DARK => Some(Mode::Dark),
+            LIGHT => Some(Mode::Light),
+            _ => None,
+        }
     }
 
     /// Takes what was heard. Returns whether it changed anything.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn hear(&self, reduced: bool) -> bool {
-        self.0.swap(reduced, Ordering::SeqCst) != reduced
+    pub(crate) fn hear(&self, heard: Preference) -> bool {
+        match heard {
+            Preference::ReducedMotion(reduced) => {
+                self.0.reduced_motion.swap(reduced, Ordering::SeqCst) != reduced
+            }
+            Preference::Mode(mode) => {
+                let scheme = match mode {
+                    Some(Mode::Dark) => DARK,
+                    Some(Mode::Light) => LIGHT,
+                    None => 0,
+                };
+                self.0.scheme.swap(scheme, Ordering::SeqCst) != scheme
+            }
+        }
     }
 
-    /// Follows the desktop's preference, calling `wake` each time it changes.
+    /// Follows the desktop's preferences, calling `wake` each time one changes.
     #[cfg(target_os = "linux")]
-    pub(crate) fn watch(wake: impl Fn() + Send + 'static) -> ReducedMotion {
-        let preference = ReducedMotion::default();
-        let heard = preference.clone();
+    pub(crate) fn watch(wake: impl Fn() + Send + 'static) -> Desktop {
+        let desktop = Desktop::default();
+        let heard = desktop.clone();
         let watching = std::thread::Builder::new()
             .name("desktop-settings".to_owned())
             .spawn(move || {
                 let followed = portal::session().and_then(|bus| {
-                    portal::follow(&bus, &|reduced| {
-                        if heard.hear(reduced) {
+                    portal::follow(&bus, &|preference| {
+                        if heard.hear(preference) {
                             wake();
                         }
                     })
                 });
                 // The error itself can carry the other side's words: it is not logged.
                 if followed.is_err() {
-                    tracing::debug!("the desktop's motion preference is not followed");
+                    tracing::debug!("the desktop's preferences are not followed");
                 }
             });
         if let Err(e) = watching {
-            tracing::warn!("the desktop's motion preference is not read: {e}");
+            tracing::warn!("the desktop's preferences are not read: {e}");
         }
-        preference
+        desktop
     }
 
-    /// There is no preference to read here yet.
+    /// There are no preferences to read here yet.
     #[cfg(not(target_os = "linux"))]
-    pub(crate) fn watch(_wake: impl Fn() + Send + 'static) -> ReducedMotion {
-        ReducedMotion::default()
+    pub(crate) fn watch(_wake: impl Fn() + Send + 'static) -> Desktop {
+        Desktop::default()
     }
 }
 
@@ -61,15 +102,19 @@ impl ReducedMotion {
 mod portal {
     use std::time::Duration;
 
+    use gogo_skin::Mode;
     use zbus::blocking::connection::Builder;
     use zbus::blocking::{Connection, Proxy};
     use zbus::zvariant::{OwnedValue, Value};
+
+    use super::{DARK, LIGHT, Preference};
 
     pub(super) const DESTINATION: &str = "org.freedesktop.portal.Desktop";
     pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
     pub(super) const INTERFACE: &str = "org.freedesktop.portal.Settings";
     pub(super) const NAMESPACE: &str = "org.freedesktop.appearance";
-    pub(super) const KEY: &str = "reduced-motion";
+    pub(super) const MOTION: &str = "reduced-motion";
+    pub(super) const SCHEME: &str = "color-scheme";
 
     /// How long a call to the portal may take.
     const TIMEOUT: Duration = Duration::from_secs(5);
@@ -79,39 +124,63 @@ mod portal {
         Builder::session()?.method_timeout(TIMEOUT).build()
     }
 
-    /// Whether `value` asks for reduced motion: 1, however many variants it is wrapped
-    /// in. Anything else, an unknown number included, is no preference.
-    pub(super) fn reduced(value: &Value<'_>) -> bool {
+    /// The number `value` holds, however many variants it is wrapped in.
+    fn number(value: &Value<'_>) -> Option<u32> {
         match value {
-            Value::U32(asked) => *asked == 1,
-            Value::Value(inner) => reduced(inner),
-            _ => false,
+            Value::U32(number) => Some(*number),
+            Value::Value(inner) => number(inner),
+            _ => None,
         }
     }
 
-    /// Tells the preference as it is, then every change, until the connection ends.
-    pub(super) fn follow(bus: &Connection, tell: &dyn Fn(bool)) -> zbus::Result<()> {
+    /// What the setting `key` says, if it is one of ours. A value that is not a number
+    /// known for the key is no preference.
+    pub(super) fn preference(key: &str, value: &Value<'_>) -> Option<Preference> {
+        let number = number(value);
+        match key {
+            // Only 1 asks for it.
+            MOTION => Some(Preference::ReducedMotion(number == Some(1))),
+            SCHEME => Some(Preference::Mode(
+                match number.and_then(|n| n.try_into().ok()) {
+                    Some(DARK) => Some(Mode::Dark),
+                    Some(LIGHT) => Some(Mode::Light),
+                    _ => None,
+                },
+            )),
+            _ => None,
+        }
+    }
+
+    /// Tells each preference as it is, then every change, until the connection ends.
+    pub(super) fn follow(bus: &Connection, tell: &dyn Fn(Preference)) -> zbus::Result<()> {
         let portal = Proxy::new(bus, DESTINATION, PATH, INTERFACE)?;
         // Listening before reading: no change falls between the two.
-        let changes =
-            portal.receive_signal_with_args("SettingChanged", &[(0, NAMESPACE), (1, KEY)])?;
-        let ask = &(NAMESPACE, KEY);
-        // `Read` is the older call, which wraps the value once more.
-        let now: zbus::Result<OwnedValue> = portal
-            .call("ReadOne", ask)
-            .or_else(|_| portal.call("Read", ask));
-        match now {
-            Ok(value) => tell(reduced(&value)),
-            // A change may still come.
-            Err(_) => tracing::debug!("the desktop states no motion preference"),
+        let changes = portal.receive_signal_with_args("SettingChanged", &[(0, NAMESPACE)])?;
+        for key in [MOTION, SCHEME] {
+            let ask = &(NAMESPACE, key);
+            // `Read` is the older call, which wraps the value once more.
+            let now: zbus::Result<OwnedValue> = portal
+                .call("ReadOne", ask)
+                .or_else(|_| portal.call("Read", ask));
+            match now {
+                Ok(value) => {
+                    if let Some(preference) = preference(key, &value) {
+                        tell(preference);
+                    }
+                }
+                // A change may still come.
+                Err(_) => tracing::debug!("the desktop states no {key}"),
+            }
         }
         for message in changes {
             let body = message.body();
             // One that is not shaped like a setting says nothing; the next may.
-            let Ok((_, _, value)) = body.deserialize::<(String, String, OwnedValue)>() else {
+            let Ok((_, key, value)) = body.deserialize::<(String, String, OwnedValue)>() else {
                 continue;
             };
-            tell(reduced(&value));
+            if let Some(preference) = preference(&key, &value) {
+                tell(preference);
+            }
         }
         Ok(())
     }
@@ -126,47 +195,62 @@ mod tests {
     use zbus::blocking::connection::Builder;
     use zbus::zvariant::{OwnedValue, Value};
 
+    use super::Preference::{Mode as Scheme, ReducedMotion};
     use super::*;
 
     #[test]
-    fn only_one_asks_for_reduced_motion() {
-        assert!(portal::reduced(&Value::U32(1)));
-        assert!(portal::reduced(&Value::Value(Box::new(Value::U32(1)))));
+    fn only_known_numbers_say_anything() {
+        let motion = |v: Value<'_>| portal::preference(portal::MOTION, &v);
+        let scheme = |v: Value<'_>| portal::preference(portal::SCHEME, &v);
+        assert_eq!(motion(Value::U32(1)), Some(ReducedMotion(true)));
+        let wrapped = Value::Value(Box::new(Value::U32(1)));
+        assert_eq!(motion(wrapped), Some(ReducedMotion(true)));
+        assert_eq!(scheme(Value::U32(1)), Some(Scheme(Some(Mode::Dark))));
+        assert_eq!(scheme(Value::U32(2)), Some(Scheme(Some(Mode::Light))));
         for other in [
             Value::U32(0),
-            Value::U32(2),
+            Value::U32(3),
+            Value::U32(257),
             Value::I32(1),
             Value::Bool(true),
             Value::from("1"),
         ] {
-            assert!(!portal::reduced(&other), "{other:?}");
+            let said = format!("{other:?}");
+            assert_eq!(scheme(other), Some(Scheme(None)), "{said}");
         }
+        assert_eq!(motion(Value::U32(2)), Some(ReducedMotion(false)));
+        assert_eq!(portal::preference("accent-color", &Value::U32(1)), None);
     }
 
     #[test]
     fn hearing_the_same_again_changes_nothing() {
-        let preference = ReducedMotion::default();
-        assert!(!preference.hear(false));
-        assert!(preference.hear(true) && preference.asked());
-        assert!(!preference.hear(true));
+        let desktop = Desktop::default();
+        assert!(!desktop.hear(ReducedMotion(false)) && !desktop.hear(Scheme(None)));
+        assert!(desktop.hear(ReducedMotion(true)) && desktop.reduced_motion());
+        assert!(!desktop.hear(ReducedMotion(true)));
+        assert!(desktop.hear(Scheme(Some(Mode::Light))));
+        assert!(!desktop.hear(Scheme(Some(Mode::Light))));
+        assert_eq!(desktop.mode(), Some(Mode::Light));
     }
 
-    /// A settings portal that says `0`.
+    /// A settings portal with motion at `0` and the scheme at dark.
     struct Portal;
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
     impl Portal {
         fn read_one(&self, namespace: &str, key: &str) -> zbus::fdo::Result<OwnedValue> {
-            if (namespace, key) != (portal::NAMESPACE, portal::KEY) {
-                return Err(zbus::fdo::Error::Failed("no such setting".to_owned()));
-            }
-            Ok(OwnedValue::from(0_u32))
+            let value = match (namespace, key) {
+                (portal::NAMESPACE, portal::MOTION) => 0_u32,
+                (portal::NAMESPACE, portal::SCHEME) => 1_u32,
+                _ => return Err(zbus::fdo::Error::Failed("no such setting".to_owned())),
+            };
+            Ok(OwnedValue::from(value))
         }
     }
 
     /// The code that talks to the portal, over a connection of its own with no bus.
     #[test]
-    fn the_preference_is_read_and_then_followed() {
+    fn the_preferences_are_read_and_then_followed() {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");
         let (tell, told) = mpsc::channel();
         let serving = std::thread::spawn(move || {
@@ -185,35 +269,39 @@ mod tests {
             .expect("no panic")
             .expect("the other end of it");
         std::thread::spawn(move || {
-            let _ = portal::follow(&bus, &|reduced| {
-                let _ = tell.send(reduced);
+            let _ = portal::follow(&bus, &|preference| {
+                let _ = tell.send(preference);
             });
         });
         let heard = || told.recv_timeout(Duration::from_secs(10)).expect("heard");
-        assert!(!heard(), "as read");
+        assert_eq!(heard(), ReducedMotion(false), "as read");
+        assert_eq!(heard(), Scheme(Some(Mode::Dark)), "as read");
 
+        let emit = |body: &(&str, &str, Value<'_>)| {
+            server
+                .emit_signal(
+                    None::<&str>,
+                    portal::PATH,
+                    portal::INTERFACE,
+                    "SettingChanged",
+                    body,
+                )
+                .expect("a signal");
+        };
         // One of the wrong shape first: the following goes on.
-        let odd = (portal::NAMESPACE, portal::KEY);
-        let change = (portal::NAMESPACE, portal::KEY, Value::U32(1));
         server
             .emit_signal(
                 None::<&str>,
                 portal::PATH,
                 portal::INTERFACE,
                 "SettingChanged",
-                &odd,
+                &(portal::NAMESPACE, portal::MOTION),
             )
             .expect("a signal");
-        server
-            .emit_signal(
-                None::<&str>,
-                portal::PATH,
-                portal::INTERFACE,
-                "SettingChanged",
-                &change,
-            )
-            .expect("a signal");
+        emit(&(portal::NAMESPACE, portal::MOTION, Value::U32(1)));
+        emit(&(portal::NAMESPACE, portal::SCHEME, Value::U32(2)));
 
-        assert!(heard(), "as changed");
+        assert_eq!(heard(), ReducedMotion(true), "as changed");
+        assert_eq!(heard(), Scheme(Some(Mode::Light)), "as changed");
     }
 }

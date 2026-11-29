@@ -141,6 +141,17 @@ fn read(data: &Data) -> (Vec<Command>, Vec<SourceKey>) {
             choice: Choice::ImportSkin,
         });
     }
+    // The app's own too, so that a skin with no control for it can't strand a choice.
+    if data.mode().is_some() {
+        for (label, mode) in [
+            ("Appearance: follow the desktop", "system"),
+            ("Appearance: dark", "dark"),
+            ("Appearance: light", "light"),
+        ] {
+            let args = [("key", "gui.mode"), ("value", mode)];
+            out.extend(command(label, "settings.set", &args));
+        }
+    }
     // Always here, whatever the skin on screen draws: the way out of one that is unusable.
     if data.skin().is_some_and(|skin| skin != DEFAULT) {
         out.extend(command(
