@@ -20,9 +20,9 @@ const UNCHECKED: &str = "not checked";
 /// The newest release of a catalog entry: only asking its publisher would tell.
 const NOT_CHECKED: &str = "not checked";
 
-struct Game<'a> {
-    id: u64,
-    title: String,
+pub(super) struct Game<'a> {
+    pub id: u64,
+    pub title: String,
     built: &'a Built,
 }
 
@@ -121,7 +121,7 @@ impl Engine {
     }
 
     /// By title, as the records or else the library have it.
-    fn by_title<'a>(&self, installed: &'a Installed) -> Vec<Game<'a>> {
+    pub(super) fn by_title<'a>(&self, installed: &'a Installed) -> Vec<Game<'a>> {
         let mut games: Vec<Game<'a>> = installed
             .iter()
             .map(|(&id, built)| Game {

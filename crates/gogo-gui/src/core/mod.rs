@@ -9,6 +9,7 @@
 pub(crate) mod account;
 pub(crate) mod art;
 pub(crate) mod browser;
+mod doctor;
 mod download;
 mod engine;
 mod errors;
@@ -278,7 +279,8 @@ impl CoreBackend {
             files.refresh_files(product);
         });
         let installed = Arc::clone(&shared);
-        let installs = Installs::new(engine, runtime, Arc::clone(&downloads), move |_| {
+        let installs = Installs::new(engine, runtime, Arc::clone(&downloads), move |id| {
+            installed.engine.forget_checks(id);
             installed.refresh();
         });
         CoreBackend {
@@ -303,6 +305,31 @@ impl CoreBackend {
             engine: Arc::clone(&self.shared.engine),
             running: Arc::clone(&self.shared.signing_in),
         }
+    }
+
+    /// Run the doctor on the runtime; `doctor.all` is read again after each game.
+    fn start_doctor(&mut self, only: Option<u64>) -> Result<(), ErrorView> {
+        if !self.shared.engine.start_checking() {
+            return Err(ErrorView::usage(
+                "The doctor is already running",
+                "Its results show as it finds them.",
+            ));
+        }
+        let shared = Arc::clone(&self.shared);
+        self.shared.runtime.spawn(async move {
+            let all = |key: &SourceKey| key.name() == "doctor.all";
+            let done = shared
+                .engine
+                .run_doctor(only, || shared.refresh_where(all))
+                .await;
+            // A game whose check no longer runs leaves the list.
+            shared.refresh_where(all);
+            if let Err(error) = done {
+                tracing::warn!("{}: {}", error.title, error.message);
+                shared.report(error);
+            }
+        });
+        Ok(())
     }
 
     fn refuse_sign_in(&self) -> Option<ErrorView> {
@@ -433,6 +460,10 @@ impl Backend for CoreBackend {
                 Ok(())
             }
             "account.sign_in" => self.start_sign_in(run.answer()),
+            "doctor.run" => {
+                let only = run.call().text("id").and_then(|id| id.parse().ok());
+                self.start_doctor(only)
+            }
             _ => Err(errors::unavailable()),
         }
     }
