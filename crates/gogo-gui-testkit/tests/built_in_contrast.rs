@@ -5,7 +5,7 @@ use gogo_gui_testkit::built_in;
 use gogo_skin::{Rgba, SkinPackage, TokenValue};
 
 fn colour(pkg: &SkinPackage, name: &str) -> Rgba {
-    let set = &pkg.tokens[&pkg.manifest.drawn_mode()];
+    let set = &pkg.tokens[&pkg.manifest.drawn_mode(None)];
     match set.get(name).map(|t| &t.value) {
         Some(TokenValue::Colour(c)) => *c,
         other => panic!("{}: {name} is {other:?}", pkg.manifest.name),

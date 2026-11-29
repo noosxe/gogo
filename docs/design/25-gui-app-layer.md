@@ -813,8 +813,9 @@ Skins and app widgets lay out in logical px. One number takes them to the displa
   take it away. `gogo-gui --skin default` does the same for one run.
 - **At start,** a chosen skin that is gone or does not load leaves Default on screen with
   an error that says why. The choice is kept.
-- **Modes.** There is no way to choose one yet, so a skin is drawn in its `dark` set where
-  it has one, else in its `light` set. The app's own screens stay dark.
+- **Modes.** There is no way to choose one yet, so a skin is drawn in the first mode its
+  manifest lists. A skin that lacks a mode asked for is drawn in that one too, and no route
+  fails for it. The app's own screens stay dark.
 - **`--skin <name>`** draws a built-in or installed skin for one run without saving it.
   `--dev` draws its folder and takes no part in any of this.
 - **Fictional data** (`--fixture`, `--render-png`) uses the skin folder and the choice only

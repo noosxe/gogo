@@ -18,15 +18,12 @@ use crate::limits::{
     MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_RATIO, MAX_DIR_DEPTH, MAX_FILES,
     MAX_SKIN_BYTES, RATIO_FREE_BYTES,
 };
-use crate::manifest::{Manifest, Mode};
+use crate::manifest::Manifest;
 use crate::names::is_skin_name;
 use crate::package::{self, SkinPackage};
 
 /// Names no installed skin may take: the built-in skins, and those to come.
 pub const RESERVED_NAMES: &[&str] = &["default", "instrument", "slab"];
-
-/// The mode the app draws. A skin without it would fail on every route.
-const DRAWN_MODE: Mode = Mode::Dark;
 
 /// Held while the skin folder is changed. A name starting with `.` is never a skin.
 const LOCK: &str = ".lock";
@@ -54,8 +51,6 @@ pub enum ImportError {
     Skin(Box<Report>),
     #[error("`{0}` is the name of a built-in skin")]
     Reserved(String),
-    #[error("the skin has no dark mode, and the app only draws dark for now")]
-    NoDarkMode,
     #[error("a skin named `{name}` is installed already (version {version})")]
     Exists { name: String, version: String },
     #[error("can't write the skin folder: {0}")]
@@ -378,9 +373,6 @@ fn validate(files: Vec<(String, Vec<u8>)>) -> Result<Candidate, ImportError> {
     let manifest = package.manifest.clone();
     if RESERVED_NAMES.contains(&manifest.name.as_str()) {
         return Err(ImportError::Reserved(manifest.name));
-    }
-    if !manifest.modes.contains(&DRAWN_MODE) {
-        return Err(ImportError::NoDarkMode);
     }
     let warnings = report.warnings().take(LISTED).map(finding_line).collect();
     Ok(Candidate {

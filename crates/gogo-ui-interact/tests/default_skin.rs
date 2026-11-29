@@ -19,7 +19,7 @@ fn route(skin: BuiltinSkin, route: &str, width: f32) -> (Bound, Laid) {
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: package.manifest.drawn_mode(),
+        mode: package.manifest.drawn_mode(None),
         default: None,
     };
     let bound = package

@@ -136,7 +136,7 @@ fn route_of(
             &Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: package.manifest.drawn_mode(),
+                mode: package.manifest.drawn_mode(None),
                 default: None,
             },
         )
@@ -635,7 +635,7 @@ fn library_of(
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: package.manifest.drawn_mode(),
+        mode: package.manifest.drawn_mode(None),
         default: None,
     };
     let mut fonts = FontSet::bundled();
