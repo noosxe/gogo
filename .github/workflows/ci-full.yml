@@ -23,6 +23,15 @@ jobs:
     name: CI
     if: "${{ github.event.label.name == 'ci:full' }}"
     uses: ./.github/workflows/ci-jobs.yml
+    # The Nix binary cache's secrets, by name (see ci-jobs.yml).
+    secrets:
+      NIX_CACHE_R2_BUCKET: ${{ secrets.NIX_CACHE_R2_BUCKET }}
+      NIX_CACHE_R2_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+      NIX_CACHE_R2_READ_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_READ_ACCESS_KEY_ID }}
+      NIX_CACHE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_READ_SECRET_ACCESS_KEY }}
+      NIX_CACHE_R2_WRITE_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_WRITE_ACCESS_KEY_ID }}
+      NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+      NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
     permissions:
       contents: read
       pull-requests: read

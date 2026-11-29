@@ -16,6 +16,26 @@ name: CI jobs
 
 on:
   workflow_call:
+    # The Nix binary cache's (scripts/ci-nix-cache.sh). The caller passes every
+    # one by name, the last three too: they are secrets of the
+    # `nix-cache-write` environment, so the caller's values are empty, but a
+    # job here that names the environment gets its value only for a secret
+    # that was passed.
+    secrets:
+      NIX_CACHE_R2_BUCKET:
+        required: false
+      NIX_CACHE_R2_ENDPOINT:
+        required: false
+      NIX_CACHE_R2_READ_ACCESS_KEY_ID:
+        required: false
+      NIX_CACHE_R2_READ_SECRET_ACCESS_KEY:
+        required: false
+      NIX_CACHE_R2_WRITE_ACCESS_KEY_ID:
+        required: false
+      NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY:
+        required: false
+      NIX_CACHE_SIGNING_KEY:
+        required: false
 
 permissions: {}
 
@@ -149,6 +169,9 @@ jobs:
               - 'nix/comet.nix'
               - 'nix/rust-common.nix'
               - 'nix/rust-toolchain.nix'
+            # The Nix binary cache's script, which the jobs that build with it run.
+            nix_cache:
+              - 'scripts/ci-nix-cache.sh'
             # Every shell script, for shellcheck, plus the e2e harness's files.
             scripts:
               - 'scripts/**'
@@ -164,6 +187,7 @@ jobs:
               - 'e2e/**'
               - 'nix/linux-e2e.nix'
               - 'nix/*.patch'
+              - '!scripts/ci-nix-cache.sh'
               - '!scripts/gui-headless.sh'
               - '!scripts/gui-deps-check.py'
               - '!scripts/tests/gui-deps-check-test.py'
@@ -205,12 +229,12 @@ jobs:
           needed shellcheck scripts
           needed host_pass_fake e2e
           needed linux_e2e_helper e2e
-          needed linux_e2e_self_test e2e
+          needed linux_e2e_self_test e2e nix_cache
           needed gui gui
           needed gui_gpu gui gpu_shell
           needed gui_headless gui gpu_shell headless
-          needed gui_package package
-          needed nix_package cli_package
+          needed gui_package package nix_cache
+          needed nix_package cli_package nix_cache
 
   rustfmt:
     name: rustfmt
@@ -387,6 +411,7 @@ jobs:
     name: linux-e2e self-test
     needs: changes
     if: needs.changes.outputs.linux_e2e_self_test == 'true'
+    environment: ${{ github.ref == 'refs/heads/main' && 'nix-cache-write' || '' }}
     # scripts/linux-e2e.sh's own test: headless sway on a plain xterm, software
     # rendering, teardown on every signal. No game.
     runs-on: ubuntu-latest
@@ -396,9 +421,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+      - name: Nix binary cache
+        env:
+          NIX_CACHE_R2_BUCKET: ${{ secrets.NIX_CACHE_R2_BUCKET }}
+          NIX_CACHE_R2_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+          NIX_CACHE_R2_READ_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_READ_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_READ_SECRET_ACCESS_KEY }}
+          NIX_CACHE_R2_WRITE_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_WRITE_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+        run: scripts/ci-nix-cache.sh setup
       # Ubuntu's AppArmor keeps unprivileged user namespaces from bwrap.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # A mistyped upload list would only warn on main, after the merge.
+      - run: scripts/ci-nix-cache.sh check linux-e2e
       - run: scripts/linux-e2e.sh self-test
+      # Also after a failed build: the dependencies that did build are kept.
+      - name: Upload to the Nix binary cache
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        env:
+          NIX_CACHE_R2_BUCKET: ${{ secrets.NIX_CACHE_R2_BUCKET }}
+          NIX_CACHE_R2_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+          NIX_CACHE_R2_WRITE_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_WRITE_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+        run: scripts/ci-nix-cache.sh push linux-e2e
       - name: Logs
         if: failure()
         run: |
@@ -570,6 +617,7 @@ jobs:
     name: nix-package
     needs: changes
     if: needs.changes.outputs.nix_package == 'true'
+    environment: ${{ github.ref == 'refs/heads/main' && 'nix-cache-write' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -577,7 +625,29 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+      - name: Nix binary cache
+        env:
+          NIX_CACHE_R2_BUCKET: ${{ secrets.NIX_CACHE_R2_BUCKET }}
+          NIX_CACHE_R2_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+          NIX_CACHE_R2_READ_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_READ_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_READ_SECRET_ACCESS_KEY }}
+          NIX_CACHE_R2_WRITE_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_WRITE_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+        run: scripts/ci-nix-cache.sh setup
+      # A mistyped upload list would only warn on main, after the merge.
+      - run: scripts/ci-nix-cache.sh check gogo-linux-app
       - run: nix build -L --no-link .#gogo-linux-app
+      # Also after a failed build: the dependencies that did build are kept.
+      - name: Upload to the Nix binary cache
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        env:
+          NIX_CACHE_R2_BUCKET: ${{ secrets.NIX_CACHE_R2_BUCKET }}
+          NIX_CACHE_R2_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+          NIX_CACHE_R2_WRITE_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_WRITE_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+        run: scripts/ci-nix-cache.sh push gogo-linux-app
 
   # The desktop GUI's Nix packages (nix/gui.nix, design 24 §7): their tests and
   # install checks run in the build sandbox. One package per runner: on one, the
@@ -586,6 +656,7 @@ jobs:
     name: gui-package (${{ matrix.package }})
     needs: changes
     if: needs.changes.outputs.gui_package == 'true'
+    environment: ${{ github.ref == 'refs/heads/main' && 'nix-cache-write' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -597,9 +668,34 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+      - name: Nix binary cache
+        env:
+          NIX_CACHE_R2_BUCKET: ${{ secrets.NIX_CACHE_R2_BUCKET }}
+          NIX_CACHE_R2_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+          NIX_CACHE_R2_READ_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_READ_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_READ_SECRET_ACCESS_KEY }}
+          NIX_CACHE_R2_WRITE_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_WRITE_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+        run: scripts/ci-nix-cache.sh setup
+      # A mistyped upload list would only warn on main, after the merge.
+      - run: scripts/ci-nix-cache.sh check "$PACKAGE"
+        env:
+          PACKAGE: ${{ matrix.package }}
       - run: nix build -L --no-link ".#$PACKAGE"
         env:
           PACKAGE: ${{ matrix.package }}
+      # Also after a failed build: the dependencies that did build are kept.
+      - name: Upload to the Nix binary cache
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        env:
+          NIX_CACHE_R2_BUCKET: ${{ secrets.NIX_CACHE_R2_BUCKET }}
+          NIX_CACHE_R2_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+          NIX_CACHE_R2_WRITE_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_WRITE_ACCESS_KEY_ID }}
+          NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          PACKAGE: ${{ matrix.package }}
+        run: scripts/ci-nix-cache.sh push "$PACKAGE"
 
   ci-result:
     name: CI result
