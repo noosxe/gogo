@@ -726,8 +726,8 @@ scenario_scale() {
 
     scale_start 2-big "$@" --fixture --big-screen || return 1
     check "--big-screen drew the same window" differ 1-start 2-big || return 1
-    # Library, 1.75 times as far from the corner as at 60,141.
-    click 105 247
+    # Library: 1.75 times as far from the safe area's corner (64,40) as at 60,141.
+    click 169 287
     wait_log "gui: route library" || return 1
     shot_changed 3-library 2-big || return 1
 
@@ -736,7 +736,7 @@ scenario_scale() {
     key Return
     wait_log "gui: route settings" || return 1
     shot_changed 4-settings 3-library || return 1
-    click 735 448 # the "Big screen" toggle
+    click 800 488 # the "Big screen" toggle
     wait_log "gui: setting gui.big_screen false" || return 1
     shot_changed 5-off 4-settings || return 1
     stop_app
@@ -745,7 +745,7 @@ scenario_scale() {
     # points reach the same controls.
     resize_output 2560x1600 2
     scale_start 6-hidpi "$@" --fixture --big-screen || return 1
-    click 105 247
+    click 169 287
     wait_log "gui: route library" || return 1
     shot_changed 7-hidpi-library 6-hidpi || return 1
     stop_app

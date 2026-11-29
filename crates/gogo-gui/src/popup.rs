@@ -15,7 +15,7 @@ use std::hash::{DefaultHasher, Hasher as _};
 
 use gogo_gui_model::Invocation;
 use gogo_skin::{ActionCall, PopupContent, PopupSlot, Value};
-use gogo_ui_interact::{Layer, LayerId, LayerKind, place};
+use gogo_ui_interact::{Layer, LayerId, LayerKind, Placement, place};
 use gogo_ui_ir::{
     A11y, ActionRef, Align, AppPart, Color, Dim, Direction, DrawnBy, Kind, Node, NodeId, Paint,
     Position, Role, Sides, Stroke, TextStyle, Tree, WidgetId,
@@ -63,7 +63,7 @@ pub(crate) struct Open {
     /// The control's tree key.
     pub(crate) opener: String,
     /// The window it was opened in: a popup does not follow a resize.
-    pub(crate) size: (f32, f32),
+    pub(crate) size: Viewport,
     /// What it listed when it opened; one that came to list something else closes.
     listed: Option<u64>,
     /// The first entry shown.
@@ -73,7 +73,7 @@ pub(crate) struct Open {
 }
 
 impl Open {
-    pub(crate) fn new(page: LayerId, opener: String, size: (f32, f32)) -> Open {
+    pub(crate) fn new(page: LayerId, opener: String, size: Viewport) -> Open {
         Open {
             page,
             opener,
@@ -198,6 +198,7 @@ pub(crate) struct Drawn {
 
 /// The box being filled.
 pub(crate) struct Builder {
+    view: Viewport,
     tree: Tree,
     identity: Vec<u64>,
     id: LayerId,
@@ -205,10 +206,12 @@ pub(crate) struct Builder {
 
 impl Builder {
     /// A popup under the id `id`, in a window of `size`.
-    pub(crate) fn new(id: LayerId, size: (f32, f32), mut root: Node) -> Builder {
-        root.layout.width = Dim::Px(size.0);
-        root.layout.height = Dim::Px(size.1);
+    pub(crate) fn new(id: LayerId, view: impl Into<Viewport>, mut root: Node) -> Builder {
+        let view = view.into();
+        root.layout.width = Dim::Px(view.width);
+        root.layout.height = Dim::Px(view.height);
         Builder {
+            view,
             tree: Tree::new("popup", root),
             identity: Vec::new(),
             id,
@@ -228,17 +231,11 @@ impl Builder {
     pub(crate) fn finish(
         self,
         fonts: &mut FontSet,
-        (width, height): (f32, f32),
         (initial, submit): (Option<String>, Option<String>),
         choices: Vec<Option<Choice>>,
         revision: u64,
     ) -> Result<Drawn, PanelError> {
-        let laid = layout(
-            &self.tree,
-            fonts,
-            Viewport::new(width, height),
-            &Scroll::none(),
-        )?;
+        let laid = layout(&self.tree, fonts, self.view, &Scroll::none())?;
         Ok(Drawn {
             tree: self.tree,
             laid,
@@ -358,18 +355,12 @@ const SHORTEST: f32 = 24.0;
 /// otherwise it may cover the control and use the window's height, and in a window too
 /// small even for that it drops the buttons and shortens its rows.
 fn window_of(open: &Open, total: usize, anchor: Rect, focused: Option<usize>) -> Shown {
-    let (window_width, window_height) = (f64::from(open.size.0), f64::from(open.size.1));
+    let window_height = f64::from(open.size.height - 2.0 * open.size.safe_y);
     let width = (anchor.x1 - anchor.x0).clamp(NARROWEST, WIDEST);
     let padding = 2.0 * f64::from(PADDING);
     let fit = |room: f64, row: f32| ((room - padding) / f64::from(row)).floor().max(0.0) as usize;
-    let beside = place(
-        anchor,
-        (width, total as f64 * f64::from(ROW) + padding),
-        (window_width, window_height),
-        GAP,
-        MARGIN,
-    )
-    .max_height;
+    let size = (width, total as f64 * f64::from(ROW) + padding);
+    let beside = place_inside(anchor, size, open.size).max_height;
     let whole = (window_height - 2.0 * MARGIN).max(0.0);
     let mut shown = Shown {
         width,
@@ -406,12 +397,26 @@ fn window_of(open: &Open, total: usize, anchor: Rect, focused: Option<usize>) ->
     shown
 }
 
-/// Where the box of `size` goes: by `anchor`, and wholly in the window.
-fn corner(anchor: Rect, (width, height): (f64, f64), window: (f32, f32)) -> (f64, f64) {
-    let window = (f64::from(window.0), f64::from(window.1));
-    let at = place(anchor, (width, height), window, GAP, MARGIN);
-    let lowest = (window.1 - MARGIN - height).max(0.0);
-    (at.x, at.y.min(lowest).max(MARGIN.min(lowest)))
+/// [`place`] in the part of the window inside its safe area.
+fn place_inside(anchor: Rect, size: (f64, f64), view: Viewport) -> Placement {
+    let (x, y) = (f64::from(view.safe_x), f64::from(view.safe_y));
+    let window = (
+        f64::from(view.width) - 2.0 * x,
+        f64::from(view.height) - 2.0 * y,
+    );
+    let inside = Rect::new(anchor.x0 - x, anchor.y0 - y, anchor.x1 - x, anchor.y1 - y);
+    let mut at = place(inside, size, window, GAP, MARGIN);
+    at.x += x;
+    at.y += y;
+    at
+}
+
+/// Where the box of `size` goes: by `anchor`, and wholly inside the safe area.
+fn corner(anchor: Rect, (width, height): (f64, f64), view: Viewport) -> (f64, f64) {
+    let at = place_inside(anchor, (width, height), view);
+    let top = f64::from(view.safe_y) + MARGIN;
+    let lowest = (f64::from(view.height) - top - height).max(0.0);
+    (at.x, at.y.min(lowest).max(top.min(lowest)))
 }
 
 /// The key of the focused entry, as its index.
@@ -549,7 +554,7 @@ impl Drawn {
 
         let choices = entries.into_iter().map(|e| e.choice).collect();
         let focus = (initial.or(fallback), None);
-        b.finish(fonts, open.size, focus, choices, 0).map(Some)
+        b.finish(fonts, focus, choices, 0).map(Some)
     }
 
     pub(crate) fn layer(&self) -> Layer<'_> {
@@ -612,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_long_list_shows_a_window_that_follows_focus() {
-        let mut open = Open::new(LayerId(1), "more".to_owned(), (800.0, 400.0));
+        let mut open = Open::new(LayerId(1), "more".to_owned(), (800.0, 400.0).into());
         let few = window_of(&open, 3, anchor(40.0), None);
         assert_eq!((few.width, few.rows, few.first), (NARROWEST, 3, 0));
         let Shown { rows, first, .. } = window_of(&open, 40, anchor(40.0), None);
@@ -633,10 +638,21 @@ mod tests {
     }
 
     #[test]
+    fn a_popup_stays_inside_the_safe_area() {
+        let view = Viewport::new(800.0, 600.0).with_safe_area(40.0, 30.0);
+        for (x, y) in [(0.0, 0.0), (790.0, 0.0), (0.0, 590.0), (790.0, 590.0)] {
+            let anchor = Rect::new(x, y, x + 10.0, y + 10.0);
+            let (left, top) = corner(anchor, (200.0, 100.0), view);
+            assert!(left >= 40.0 && left + 200.0 <= 760.0, "{x},{y}: {left}");
+            assert!(top >= 30.0 && top + 100.0 <= 570.0, "{x},{y}: {top}");
+        }
+    }
+
+    #[test]
     fn a_small_window_keeps_the_popup_inside_it() {
         // No room by the control for even one row and the two buttons.
         for height in [100.0, 160.0, 240.0] {
-            let open = Open::new(LayerId(1), "more".to_owned(), (800.0, height));
+            let open = Open::new(LayerId(1), "more".to_owned(), (800.0, height).into());
             let shown = window_of(&open, 40, anchor(20.0), Some(5));
             // One entry on either side of the focused one, for Up and Down.
             assert!(shown.rows >= FEWEST, "{height}: {shown:?}");

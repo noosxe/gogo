@@ -18,6 +18,7 @@ use gogo_gui_model::{
     DWELL, HOLD, Modal, Outcome, Press, PromptAnswer, PromptSpec, Secret, Side, Strength, Ticket,
 };
 use gogo_ui_interact::{InputProvenance, Intent, TextEdit};
+use gogo_ui_layout::Viewport;
 use gogo_ui_scene::DisplayList;
 use gogo_ui_shell::Zeroizing;
 use gogo_ui_text::{EditBuffer, EditOp};
@@ -68,6 +69,8 @@ pub(super) struct Geometry {
     pub(super) scale: f64,
     /// The window's size in logical px.
     pub(super) size: (f32, f32),
+    /// The safe area's margins.
+    pub(super) safe: (f32, f32),
 }
 
 impl Shown {
@@ -296,9 +299,11 @@ impl App {
         else {
             return;
         };
+        let view =
+            Viewport::new(size.0, size.1).with_safe_area(self.pending.safe.0, self.pending.safe.1);
         let built = Dialog::new(
             &mut self.page.fonts,
-            size,
+            view,
             ticket,
             &content,
             self.entry.page,
@@ -337,7 +342,7 @@ impl App {
                 self.pending.stuck = Some(ticket);
                 let lines = ["Press Esc to cancel it.".to_owned()];
                 let heading = "A question could not be shown";
-                let panel = Panel::new(&mut self.page.fonts, size, heading, &lines);
+                let panel = Panel::new(&mut self.page.fonts, view, heading, &lines);
                 #[cfg(test)]
                 let panel = if self.break_panels {
                     Err(crate::panel::PanelError::broken())
@@ -376,8 +381,9 @@ impl App {
         let geometry = Geometry {
             scale: self.shown.scale,
             size: self.shown.size,
+            safe: self.shown.safe,
         };
-        // Another scale or size moves controls under the pointer: it is a new screen.
+        // Another scale, size or safe area moves controls under the pointer: it is a new screen.
         // The dwell starts again, and nothing begun before acts on it.
         let moved = self
             .since

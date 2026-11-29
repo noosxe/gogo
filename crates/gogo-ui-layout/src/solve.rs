@@ -8,8 +8,8 @@ use taffy::{Layout as TaffyLayout, NodeId as TaffyId};
 use crate::laid::{Laid, Placed, Rect, Scroll, ScrollBox};
 use crate::style::style;
 
-/// The window's size in logical px. Build it with [`Viewport::new`]: more fields (a safe
-/// area, say) may follow.
+/// The window's size in logical px, and the margin to keep clear of its edges. Build it
+/// with [`Viewport::new`]: more fields may follow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Viewport {
@@ -17,12 +17,39 @@ pub struct Viewport {
     pub width: f32,
     /// Height in logical px.
     pub height: f32,
+    /// The safe area's margin at the left and at the right, in logical px (design 26
+    /// §6.3).
+    pub safe_x: f32,
+    /// The safe area's margin at the top and at the bottom.
+    pub safe_y: f32,
 }
 
 impl Viewport {
     /// A viewport of this size.
     pub const fn new(width: f32, height: f32) -> Viewport {
-        Viewport { width, height }
+        Viewport {
+            width,
+            height,
+            safe_x: 0.0,
+            safe_y: 0.0,
+        }
+    }
+
+    /// With a safe area: the root still fills the window, so its background reaches the
+    /// edges, and what it lays out in flow keeps this far from them. Boxes placed
+    /// absolutely go where they say.
+    #[must_use]
+    pub const fn with_safe_area(mut self, x: f32, y: f32) -> Viewport {
+        self.safe_x = x;
+        self.safe_y = y;
+        self
+    }
+}
+
+impl From<(f32, f32)> for Viewport {
+    /// A window of this width and height, with no safe area.
+    fn from((width, height): (f32, f32)) -> Viewport {
+        Viewport::new(width, height)
     }
 }
 
@@ -87,7 +114,13 @@ pub fn layout(
     scroll: &Scroll,
 ) -> Result<Laid, LayoutError> {
     let ok = |v: f32| v.is_finite() && v >= 0.0;
-    if !(ok(viewport.width) && ok(viewport.height)) {
+    let sizes = [
+        viewport.width,
+        viewport.height,
+        viewport.safe_x,
+        viewport.safe_y,
+    ];
+    if !sizes.into_iter().all(ok) {
         return Err(LayoutError::BadViewport);
     }
     let n = tree.len();
@@ -130,6 +163,14 @@ pub fn layout(
                 height: taffy::Dimension::length(viewport.height),
             };
             st.margin = taffy::Rect::zero();
+            let pad = |own: f32, safe: f32| taffy::LengthPercentage::length(own + safe);
+            let own = node.layout.padding;
+            st.padding = taffy::Rect {
+                left: pad(own.left, viewport.safe_x),
+                right: pad(own.right, viewport.safe_x),
+                top: pad(own.top, viewport.safe_y),
+                bottom: pad(own.bottom, viewport.safe_y),
+            };
             st.position = taffy::Position::Relative;
         }
         // What a column scrolls keeps its height: squeezing it to fit would leave
