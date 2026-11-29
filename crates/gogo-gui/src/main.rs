@@ -266,13 +266,13 @@ fn render_png(out: &Path, cli: &Cli) -> Result<(), Failure> {
     let mut page = page::Page::new()?;
     if let Some(skin) = &cli.skin {
         let loaded = if skin.contains('/') {
-            page.load(Path::new(skin))
+            page.choose(Path::new(skin))
         } else if let Some(built_in) = gogo_skins::named(skin) {
             page.choose_built_in(built_in)
         } else {
             let installed = skins::Skins::resolve(true).and_then(|s| s.folder.path(skin));
             let dir = installed.ok_or_else(|| format!("no skin `{skin}` is installed"))?;
-            page.load(&dir)
+            page.choose(&dir)
         };
         loaded.map_err(|lines| lines.join("\n"))?;
     }
