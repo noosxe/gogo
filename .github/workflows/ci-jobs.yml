@@ -139,12 +139,24 @@ jobs:
               - 'nix/rust-toolchain.nix'
               - 'nix/app.nix'
               - 'scripts/linux-e2e-helper.py'
-            # The shell scripts, the e2e harness, its manifests and tools.
+            # Every shell script, for shellcheck, plus the e2e harness's files.
             scripts:
               - 'scripts/**'
               - 'e2e/**'
               - 'nix/linux-e2e.nix'
               - 'nix/*.patch'
+              - '!**/*.md'
+            # The e2e harness, its manifests and tools, and the other script
+            # tests: `scripts` without what only the GUI jobs run. Default-on:
+            # a new script counts until it is excluded here.
+            e2e:
+              - 'scripts/**'
+              - 'e2e/**'
+              - 'nix/linux-e2e.nix'
+              - 'nix/*.patch'
+              - '!scripts/gui-headless.sh'
+              - '!scripts/gui-deps-check.py'
+              - '!scripts/tests/gui-deps-check-test.py'
               - '!**/*.md'
 
       - name: Decide which jobs are needed
@@ -181,9 +193,9 @@ jobs:
           needed deny rust gui
           needed snapshots_btrfs rust btrfs
           needed shellcheck scripts
-          needed host_pass_fake scripts
-          needed linux_e2e_helper scripts
-          needed linux_e2e_self_test scripts
+          needed host_pass_fake e2e
+          needed linux_e2e_helper e2e
+          needed linux_e2e_self_test e2e
           needed gui gui
           needed gui_gpu gui gpu_shell
           needed gui_headless gui gpu_shell headless
