@@ -81,13 +81,14 @@ impl ShellApp for App {
         }
     }
 
-    fn frame(&mut self, width: f32, height: f32, _scale: f64) -> Frame<'_> {
+    fn frame(&mut self, width: f32, height: f32, scale: f64) -> Frame<'_> {
         self.list = self.list(width, height).ok();
         Frame {
             // A tree of one box always lays out.
             list: self.list.as_ref().expect("the example's tree lays out"),
             images: &self.images,
             images_changed: false,
+            scale,
         }
     }
 

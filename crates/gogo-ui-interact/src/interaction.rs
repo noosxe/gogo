@@ -295,6 +295,19 @@ impl Interaction {
         out
     }
 
+    /// Drops every press, drag and hold still under way, as when the window loses the
+    /// input: nothing begun on the frame before acts on this one. For a change no control
+    /// shows, such as another scale or window size under a safety screen. Keys still
+    /// held stay known as held, so their repeats stay repeats.
+    pub fn cancel_presses(&mut self) -> Response {
+        let before = self.shown();
+        let mut out = Response::default();
+        self.scroll.drag = None;
+        self.drop_presses(&mut out);
+        out.redraw = before != self.shown();
+        out
+    }
+
     /// One input on the frame that was on screen when it happened. `at` is a monotonic
     /// time on the clock the app compares presses with.
     pub fn handle(&mut self, input: Input, at: Duration, frame: &Frame<'_>) -> Response {
@@ -338,7 +351,7 @@ impl Interaction {
                 self.mods = Modifiers::default();
                 self.scroll.drag = None;
                 self.down.clear();
-                self.cancel_presses(&mut out);
+                self.drop_presses(&mut out);
             }
             Input::Accessibility(request) => self.assistive(request, at, frame, &mut out),
         }
@@ -379,7 +392,7 @@ impl Interaction {
         }
     }
 
-    pub(crate) fn cancel_presses(&mut self, out: &mut Response) {
+    pub(crate) fn drop_presses(&mut self, out: &mut Response) {
         self.drag = None;
         self.pointer = None;
         self.space = None;
@@ -578,7 +591,7 @@ impl Interaction {
         if self.bar_down(x, y, frame, out) {
             return;
         }
-        self.cancel_presses(out);
+        self.drop_presses(out);
         self.end_composition(out);
         let event = self.number();
         self.visible = false;
@@ -740,7 +753,7 @@ impl Interaction {
             _ if paste => {
                 out.consumed = true;
                 if !repeat {
-                    self.cancel_presses(out);
+                    self.drop_presses(out);
                     let provenance = self.provenance(at);
                     out.intents.push(Intent::Paste { provenance });
                 }
@@ -748,7 +761,7 @@ impl Interaction {
             Key::Escape => {
                 out.consumed = true;
                 if !repeat {
-                    self.cancel_presses(out);
+                    self.drop_presses(out);
                     let provenance = self.provenance(at);
                     out.intents.push(Intent::Dismiss { provenance });
                 }
@@ -756,7 +769,7 @@ impl Interaction {
             _ if palette => {
                 out.consumed = true;
                 if !repeat {
-                    self.cancel_presses(out);
+                    self.drop_presses(out);
                     let provenance = self.provenance(at);
                     out.intents.push(Intent::Palette { provenance });
                 }
@@ -764,7 +777,7 @@ impl Interaction {
             Key::F12 if plain => {
                 out.consumed = true;
                 if !repeat {
-                    self.cancel_presses(out);
+                    self.drop_presses(out);
                     out.intents.push(Intent::Inspect);
                 }
             }
@@ -922,7 +935,7 @@ impl Interaction {
 
     /// Enter or Space went down.
     fn activate_focus(&mut self, key: Key, at: Duration, frame: &Frame<'_>, out: &mut Response) {
-        self.cancel_presses(out);
+        self.drop_presses(out);
         let Some(target) = self.focus.clone() else {
             if key == Key::Enter && frame.modal().is_some() {
                 let provenance = self.provenance(at);
@@ -1020,7 +1033,7 @@ impl Interaction {
             });
         if let Some((layer, target)) = found {
             out.consumed = true;
-            self.cancel_presses(out);
+            self.drop_presses(out);
             let provenance = self.provenance(at);
             out.intents.extend(activation(layer, target, provenance));
         }

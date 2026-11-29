@@ -158,7 +158,7 @@ impl Interaction {
             Some(Command::Copy { cut }) => {
                 out.consumed = true;
                 if !repeat {
-                    self.cancel_presses(out);
+                    self.drop_presses(out);
                     let provenance = self.provenance(at);
                     out.intents.push(Intent::Copy {
                         target,

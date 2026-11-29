@@ -118,12 +118,22 @@ struct Open {
     window: Arc<Window>,
     /// What the input method was last told.
     ime: Wanted,
+    /// The scale of the last frame that reached the display.
+    shown_scale: Option<f64>,
     /// The GPU renderer was made again and has not presented since.
     remade: bool,
     /// Cached images are out of date and no frame has been presented since.
     images_stale: bool,
     /// A CPU frame failed and was asked for again.
     cpu_retried: bool,
+}
+
+impl Open {
+    /// The scale of what is on the display, which pointer positions are read at.
+    fn input_scale(&self) -> f64 {
+        self.shown_scale
+            .unwrap_or_else(|| self.window.scale_factor())
+    }
 }
 
 struct Runner<A> {
@@ -214,7 +224,8 @@ impl<A: ShellApp> Runner<A> {
     /// What the application may want after an input: the clipboard written or read.
     fn after_input(&mut self) {
         if let Some(open) = &mut self.open {
-            open.ime.tell(&open.window, self.app.ime_area());
+            open.ime
+                .tell(&open.window, self.app.ime_area(), open.input_scale());
         }
         let copied = self.app.copied();
         let paste = self.app.wants_paste();
@@ -263,6 +274,7 @@ impl<A: ShellApp> Runner<A> {
             accessibility,
             window,
             ime: Wanted::default(),
+            shown_scale: None,
             remade: false,
             images_stale: false,
             cpu_retried: false,
@@ -293,6 +305,8 @@ impl<A: ShellApp> Runner<A> {
         let scale = open.window.scale_factor();
         let logical = |v: u32| (f64::from(v) / scale) as f32;
         let mut frame = self.app.frame(logical(width), logical(height), scale);
+        // The application may zoom: from here on it is the frame's scale.
+        let scale = frame.scale;
         open.images_stale |= frame.images_changed;
         frame.images_changed = open.images_stale;
 
@@ -314,11 +328,14 @@ impl<A: ShellApp> Runner<A> {
             ),
         };
 
+        if matches!(drawn, Ok(Presented::Shown)) {
+            open.shown_scale = Some(scale);
+        }
         let again = report_shown(&mut self.app, &drawn, self.started.elapsed(), name);
         match drawn {
             Ok(Presented::Shown) => {
                 // The frame may have moved the caret, or brought a field or took it.
-                open.ime.tell(&open.window, self.app.ime_area());
+                open.ime.tell(&open.window, self.app.ime_area(), scale);
                 open.remade = false;
                 open.cpu_retried = false;
                 open.images_stale = false;
@@ -382,7 +399,7 @@ impl<A: ShellApp> ApplicationHandler<UserEvent> for Runner<A> {
             return;
         }
         open.accessibility.process_event(&open.window, &event);
-        if let Some(input) = self.input.translate(&event, open.window.scale_factor()) {
+        if let Some(input) = self.input.translate(&event, open.input_scale()) {
             let at = self.started.elapsed();
             let typed = self.input.text(&event);
             let mut redraw = self.app.input(input, at);
@@ -477,6 +494,7 @@ mod tests {
                 list: &self.list,
                 images: &self.images,
                 images_changed: false,
+                scale: 1.0,
             }
         }
 

@@ -2,11 +2,11 @@
 //! wanted and where.
 
 use gogo_ui_interact::{ImeInput, Input};
-use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::Ime;
 use winit::window::Window;
 
-/// Where text is being typed, in logical px: the input method puts its candidates
+/// Where text is being typed, in the logical px of the frame: the input method puts its candidates
 /// beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImeArea {
@@ -18,6 +18,18 @@ pub struct ImeArea {
     pub width: f64,
     /// The height.
     pub height: f64,
+}
+
+impl ImeArea {
+    /// The same place in device px, at `scale` device px per logical px.
+    fn at_scale(self, scale: f64) -> ImeArea {
+        ImeArea {
+            x: self.x * scale,
+            y: self.y * scale,
+            width: self.width * scale,
+            height: self.height * scale,
+        }
+    }
 }
 
 pub(crate) fn input(event: &Ime) -> Option<Input> {
@@ -32,7 +44,7 @@ pub(crate) fn input(event: &Ime) -> Option<Input> {
     }))
 }
 
-/// What the window was last told.
+/// What the window was last told, in device px.
 #[derive(Debug, Default)]
 pub(crate) struct Wanted(Option<ImeArea>);
 
@@ -49,15 +61,15 @@ impl Wanted {
     }
 
     /// An input method is off until a field has focus, so nothing else is composed.
-    pub(crate) fn tell(&mut self, window: &Window, area: Option<ImeArea>) {
-        let (allowed, area) = self.change(area);
+    pub(crate) fn tell(&mut self, window: &Window, area: Option<ImeArea>, scale: f64) {
+        let (allowed, area) = self.change(area.map(|a| a.at_scale(scale)));
         if let Some(allowed) = allowed {
             window.set_ime_allowed(allowed);
         }
         if let Some(a) = area {
             window.set_ime_cursor_area(
-                LogicalPosition::new(a.x, a.y),
-                LogicalSize::new(a.width, a.height),
+                PhysicalPosition::new(a.x, a.y),
+                PhysicalSize::new(a.width, a.height),
             );
         }
     }
@@ -82,6 +94,23 @@ mod tests {
             Some(Input::Ime(ImeInput::Commit("x".into())))
         );
         assert_eq!(input(&Ime::Disabled), Some(Input::Ime(ImeInput::Disabled)));
+    }
+
+    #[test]
+    fn the_area_is_told_in_device_px() {
+        let area = ImeArea {
+            x: 1.0,
+            y: 2.0,
+            width: 3.0,
+            height: 4.0,
+        };
+        let doubled = ImeArea {
+            x: 2.0,
+            y: 4.0,
+            width: 6.0,
+            height: 8.0,
+        };
+        assert_eq!(area.at_scale(2.0), doubled);
     }
 
     #[test]

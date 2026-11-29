@@ -13,7 +13,8 @@ pub(crate) struct Translator {
     modifiers: ModifiersState,
     /// Keys down that were read by where they are, to be let go of as the same key.
     chords: Vec<(PhysicalKey, Key)>,
-    /// The last position of the pointer in the window, in logical px.
+    /// The last position of the pointer in the window, in device px. Kept so, since the
+    /// scale may change before the pointer moves again.
     pointer: Option<(f64, f64)>,
 }
 
@@ -30,7 +31,7 @@ impl Translator {
                 self.pointer = None;
                 Some(Input::PointerLeft)
             }
-            WindowEvent::MouseInput { state, button, .. } => self.button(*state, *button),
+            WindowEvent::MouseInput { state, button, .. } => self.button(*state, *button, scale),
             WindowEvent::Ime(event) => ime::input(event),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(*delta, scale),
             WindowEvent::KeyboardInput {
@@ -57,7 +58,7 @@ impl Translator {
     /// The vertical scroll, where the pointer is. winit counts the content moving down
     /// as positive; here positive is toward the end.
     fn wheel(&self, delta: MouseScrollDelta, scale: f64) -> Option<Input> {
-        let (x, y) = self.pointer?;
+        let (x, y) = self.pointer_at(scale)?;
         let down = match delta {
             MouseScrollDelta::LineDelta(_, lines) => f64::from(lines) * SCROLL_LINE,
             MouseScrollDelta::PixelDelta(px) => px.y / scale,
@@ -84,9 +85,16 @@ impl Translator {
     }
 
     fn moved(&mut self, position: PhysicalPosition<f64>, scale: f64) -> Input {
-        let (x, y) = (position.x / scale, position.y / scale);
-        self.pointer = Some((x, y));
-        Input::PointerMoved { x, y }
+        self.pointer = Some((position.x, position.y));
+        Input::PointerMoved {
+            x: position.x / scale,
+            y: position.y / scale,
+        }
+    }
+
+    /// Where the pointer is in logical px at `scale`.
+    fn pointer_at(&self, scale: f64) -> Option<(f64, f64)> {
+        self.pointer.map(|(x, y)| (x / scale, y / scale))
     }
 
     fn key(
@@ -134,9 +142,9 @@ impl Translator {
         Key::Char(letter)
     }
 
-    fn button(&self, state: ElementState, button: MouseButton) -> Option<Input> {
+    fn button(&self, state: ElementState, button: MouseButton, scale: f64) -> Option<Input> {
         // A button without a position in the window has nothing to land on.
-        let (x, y) = self.pointer?;
+        let (x, y) = self.pointer_at(scale)?;
         let button = match button {
             MouseButton::Left => PointerButton::Primary,
             MouseButton::Right => PointerButton::Secondary,
@@ -271,6 +279,24 @@ mod tests {
         assert_eq!(
             click(&mut t, ElementState::Released, MouseButton::Left),
             None
+        );
+    }
+
+    #[test]
+    fn a_press_after_the_scale_changed_lands_under_the_pointer() {
+        let mut t = Translator::default();
+        moved(&mut t, 200.0, 50.0, 1.0);
+
+        // Nothing moved the pointer since: a click at 2 device px per logical px.
+        let pressed = click(&mut t, ElementState::Pressed, MouseButton::Left);
+
+        assert_eq!(
+            pressed,
+            Some(Input::PointerDown {
+                button: PointerButton::Primary,
+                x: 100.0,
+                y: 25.0
+            })
         );
     }
 

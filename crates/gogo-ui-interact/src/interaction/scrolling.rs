@@ -122,7 +122,7 @@ impl Interaction {
         let (Some(shown), Some(key)) = (layer.laid.scroll_box(node), layer.tree.key(node)) else {
             return false;
         };
-        self.cancel_presses(out);
+        self.drop_presses(out);
         // A pointer press, even this one, drops a composition.
         self.end_composition(out);
         self.visible = false;

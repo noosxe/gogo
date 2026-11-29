@@ -5,7 +5,8 @@ use gogo_skin::expr::Scope as _;
 use gogo_ui_shell::accesskit::Role;
 
 use super::choosing::{error, go_to_settings};
-use super::tests::{app, frame, press};
+use super::commands::ctrl_k;
+use super::tests::{SIZE, app, bounds, click_at, frame, press};
 use super::*;
 use crate::prefs::Prefs;
 
@@ -111,4 +112,85 @@ fn a_setting_set_to_what_it_is_changes_nothing_drawn() {
 
     assert_eq!(app.data.revision(), revision);
     assert!(!app.stale());
+}
+
+/// A frame as the shell asks for it, presented. Returns its scale and its logical size.
+fn window(app: &mut App, (w, h): (f32, f32), scale: f64) -> (f64, (f64, f64)) {
+    let frame = app.frame(w, h, scale);
+    let drawn = (frame.scale, (frame.list.width, frame.list.height));
+    app.show(Duration::ZERO);
+    drawn
+}
+
+fn big() -> App {
+    let mut app = app();
+    app.set_flag(GuiFlag::BigScreen, &Value::Bool(true));
+    app
+}
+
+#[test]
+fn big_screen_zooms_on_top_of_the_window_s_scale() {
+    for (size, os, zoom) in [
+        ((1280.0, 800.0), 1.0, 1.75),
+        ((1920.0, 1080.0), 2.0, 1.75),
+        // No further than the smallest window still fits.
+        ((960.0, 600.0), 1.0, 1.5),
+        ((1920.0, 480.0), 1.0, 1.2),
+        ((640.0, 400.0), 1.25, 1.0),
+        ((500.0, 300.0), 1.0, 1.0),
+    ] {
+        let (scale, (w, h)) = window(&mut big(), size, os);
+
+        assert!((scale - os * zoom).abs() < 1e-6, "{size:?}: {scale}");
+        assert!((w - f64::from(size.0) / zoom).abs() < 1e-3, "{size:?}: {w}");
+        assert!((h - f64::from(size.1) / zoom).abs() < 1e-3, "{size:?}: {h}");
+        assert_eq!(window(&mut app(), size, os).0, os, "off");
+    }
+}
+
+#[test]
+fn a_press_in_the_zoomed_layout_and_the_tree_s_transform_follow_the_zoom() {
+    let mut app = big();
+    window(&mut app, SIZE, 1.0);
+    // Where the layout has it: the zoomed frame's logical px.
+    let (x, y) = bounds(&mut app, Role::Button, "Library");
+    // The root's transform takes the tree to device px: the same place the shell reads
+    // the pointer at.
+    let tree = app.accessibility_tree();
+    let root = &tree.nodes.iter().find(|(id, _)| id.0 == 0);
+    let transform = root.and_then(|(_, n)| n.transform()).expect("a transform");
+    assert_eq!(transform.as_coeffs()[0], 1.75);
+
+    click_at(&mut app, (x, y), 10);
+
+    assert_eq!(app.data.location().route, "library");
+}
+
+#[test]
+fn turning_big_screen_on_draws_the_next_frame_larger_and_closes_a_popup() {
+    let mut app = app();
+    window(&mut app, SIZE, 1.0);
+    ctrl_k(&mut app, 10);
+    window(&mut app, SIZE, 1.0);
+    assert!(app.shown.popup.is_some());
+
+    app.set_flag(GuiFlag::BigScreen, &Value::Bool(true));
+    assert!(app.stale(), "a frame is asked for");
+    let (scale, _) = window(&mut app, SIZE, 1.0);
+
+    assert_eq!(scale, 1.75);
+    assert!(app.shown.popup.is_none(), "the palette");
+}
+
+#[test]
+fn turning_big_screen_on_closes_a_menu() {
+    let mut app = app();
+    window(&mut app, SIZE, 1.0);
+    super::menus::open(&mut app, Role::Button, "More", 10);
+    assert!(app.shown.popup.is_some());
+
+    app.set_flag(GuiFlag::BigScreen, &Value::Bool(true));
+    window(&mut app, SIZE, 1.0);
+
+    assert!(app.shown.popup.is_none());
 }

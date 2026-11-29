@@ -211,6 +211,8 @@ fn matching(commands: Vec<Command>, query: &str) -> Vec<Command> {
 pub(crate) struct Open {
     /// The page layer it was first drawn over: another route closes it.
     page: Option<LayerId>,
+    /// The window size it was first drawn for: another closes it.
+    size: Option<(f32, f32)>,
     /// The search field.
     field: EditBuffer,
     /// How far the field's text had moved left.
@@ -230,6 +232,7 @@ impl Open {
         let style = dialog::field_style(dialog::FIELD_TEXT_COLOR);
         Open {
             page: None,
+            size: None,
             field: EditBuffer::new(fonts, &style, "", LONGEST),
             scroll: 0.0,
             highlight: 0,
@@ -279,7 +282,7 @@ impl Open {
     }
 
     /// The palette over the page `page`, listing `commands`, for a window of `size`.
-    /// `None` when the route changed under it: it closes.
+    /// `None` when the route or the size changed under it: it closes.
     pub(crate) fn draw(
         &mut self,
         fonts: &mut FontSet,
@@ -289,9 +292,11 @@ impl Open {
         commands: Vec<Command>,
         focused: bool,
     ) -> Result<Option<Drawn>, PanelError> {
-        if self.page.is_some() && self.page != page {
+        let resized = self.size.is_some_and(|first| first != size);
+        if resized || (self.page.is_some() && self.page != page) {
             return Ok(None);
         }
+        self.size = Some(size);
         self.page = page;
         let found = matching(commands, &self.field.text());
         let total = found.len();

@@ -918,6 +918,16 @@ impl SafetyFlow {
         }
     }
 
+    /// The screen with `ticket` changed on the display, so that its controls may be
+    /// elsewhere: it can't be answered, and a hold starts over, until it is
+    /// [`presented`](Self::presented) anew.
+    pub fn disarm(&mut self, ticket: Ticket) {
+        self.hold_stop(ticket);
+        if let Some(d) = self.dialog.as_mut().filter(|d| d.ticket == ticket) {
+            d.armed = None;
+        }
+    }
+
     /// Take the dialog if `press` may answer it.
     fn answerable(&mut self, ticket: Ticket, press: Press) -> Option<Dialog> {
         let fresh = self.fresh(press.event);

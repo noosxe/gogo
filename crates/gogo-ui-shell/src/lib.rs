@@ -125,6 +125,11 @@ pub struct Frame<'a> {
     pub images: &'a dyn ImageStore,
     /// A key may now name other pixels (a skin was reloaded): drop cached images.
     pub images_changed: bool,
+    /// Device px per logical px of `list`: the window's scale factor, times the
+    /// application's own zoom if it has one. Rendering, pointer positions, wheel
+    /// distances and the input method's area follow the scale of the last frame that
+    /// reached the display.
+    pub scale: f64,
 }
 
 /// The window's handles, for a GPU renderer to make its surface from.

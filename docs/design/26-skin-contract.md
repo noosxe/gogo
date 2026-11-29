@@ -444,8 +444,11 @@ v1 skins can't add routes. They may merge, split and reorder the sections inside
 ### 6.3 Big screen
 
 - `app.big_screen` is a source flag, not a separate contract.
-- A skin may provide a `big-screen` variant per route.
-- Without one, the app scales the normal route by 1.75× and adds the safe area.
+- A skin may provide a `big-screen` variant per route: **planned**, the format has no
+  syntax for it yet. A skin can already adapt with `app.big_screen`.
+- Without one, the app scales the normal route by 1.75× and adds the safe area. It scales
+  less where the window has no room, so that the route is never laid out smaller than the
+  smallest window (design 25 §9).
 
 ### 6.4 Skin-local state
 

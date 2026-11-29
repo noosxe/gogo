@@ -8,6 +8,7 @@
 //!   watched and reloaded; a broken edit keeps the last good skin and shows why.
 //! - `gogo-gui --skin <name>` opens it with an installed skin, for this run only.
 //!   `--skin default` is the way out of an unusable one.
+//! - `gogo-gui --big-screen` opens it drawn larger, for this run only.
 //! - `gogo-gui --import-skin <folder or zip> [--replace]` installs a skin without a
 //!   window, and `gogo-gui --list-skins` lists the installed ones.
 //! - `gogo-gui --render-png <out>` draws a route without a window, on vello_cpu.
@@ -92,6 +93,11 @@ struct Cli {
     /// `--render-png` draws it. `--render-png` also takes a skin's folder, written with a `/`.
     #[arg(long, value_name = "NAME", conflicts_with_all = ["dev", "check_skin"])]
     skin: Option<String>,
+
+    /// Draw the window larger, for a screen seen from a distance, for this run only.
+    #[arg(long,
+          conflicts_with_all = ["check_skin", "render_png", "import_skin", "list_skins"])]
+    big_screen: bool,
 
     /// Install the skin in this folder or zip, without a window.
     #[arg(long, value_name = "PATH",
@@ -308,7 +314,7 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
         let data = data::Data::fixture_with(move || waker.wake(), games(cli))?;
         let app = app::App::new(cli.dev.as_deref(), data)?
             .with_skins(skins::Skins::resolve(true), cli.skin.as_deref())
-            .with_prefs(prefs::Prefs::load(skins::state_folder(true)));
+            .with_prefs(prefs(cli, true));
         shell.run(app, choice)?;
         return Ok(());
     }
@@ -320,7 +326,7 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
     let ran = app::App::new(cli.dev.as_deref(), data)
         .map(|app| {
             app.with_skins(skins::Skins::resolve(false), cli.skin.as_deref())
-                .with_prefs(prefs::Prefs::load(skins::state_folder(false)))
+                .with_prefs(prefs(cli, false))
         })
         .map_err(Failure::from)
         .and_then(|app| shell.run(app, choice).map_err(Failure::from));
@@ -329,6 +335,11 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
     // A keychain nobody answers parks its thread: do not wait for it.
     runtime.shutdown_background();
     ran
+}
+
+/// The window's on-or-off settings, as kept and as the command line has them.
+fn prefs(cli: &Cli, fictional: bool) -> prefs::Prefs {
+    prefs::Prefs::load(skins::state_folder(fictional)).big_screen_once(cli.big_screen)
 }
 
 fn engine_data(
