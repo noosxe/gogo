@@ -1,5 +1,6 @@
-// Instrument tokens (design 27 §4): a warm light chassis. Colour is spent only where
-// something is on; the lamp and display colours are the skin's own.
+// Instrument tokens (design 27 §4): a warm light chassis, and the same instrument in
+// graphite. Colour is spent only where something is on; the chassis, lamp and display
+// colours are the skin's own.
 tokens "light" {
     bg0 "#d9d6cf"
     bg1 "#cfcbc3"
@@ -65,4 +66,127 @@ tokens "light" {
     bezel "#22251f"
     track "#cbc7be"
     key-edge "#a9a59c"
+
+    // The chassis, its modules and keys.
+    page-1 "#e6e3dc"
+    page-2 "#d9d6cf"
+    page-3 "#cbc7bf"
+    module-1 "#ece9e2"
+    module-2 "#e5e2da"
+    module-3 "#dedad2"
+    module-light "#fbfaf6"
+    inset-edge "#bdb9b0"
+    key-1 "#fffffd"
+    key-2 "#f4f2ec"
+    key-3 "#e8e5dd"
+    key-light "#ffffff"
+    key-line "#d6d2ca"
+    key-down-1 "#d8d4cb"
+    key-down-2 "#e3e0d8"
+    key-blue-fill "#2448d8"
+    knob-1 "#fffffd"
+    knob-2 "#e8e5dd"
+    toggle-on "#9fb0e8"
+    pad-lit-1 "#ffd891"
+    pad-lit-2 "#ffb547"
+    shade "#3c372d38"
+    shade-deep "#3c372d59"
+    shade-inset "#3c372d2e"
+    shade-press "#3c372d4d"
+    shade-knob "#3c372d80"
+}
+
+tokens "dark" {
+    bg0 "#1b1c19"
+    bg1 "#222320"
+    surface "#2b2c28"
+    raised "#353631"
+    border "#4a4b44"
+    outline "#828478"
+    text-hi "#ecebe4"
+    text-md "#c6c4ba"
+    text-lo "#b0aea3"
+    accent "#6d8bff"
+    on-accent "#0a0f26"
+    focus "#8fa6ff"
+    success "#6fd391"
+    warn "#f0b85c"
+    error "#ff8a8f"
+    info "#9db2ff"
+    scrim "#000000b3"
+    tone.ready "@success"
+    tone.running "@accent"
+    tone.downloading "@warn"
+    tone.setting_up "@warn"
+    tone.update "@accent"
+    tone.failed "@error"
+    tone.not_installed "@text-lo"
+    radius.sm 5
+    radius.md 6
+    radius.lg 10
+    space.1 4
+    space.2 8
+    space.3 12
+    space.4 14
+    space.5 16
+    space.6 20
+    space.7 24
+    space.8 32
+    elevation.0 0
+    elevation.1 1
+    elevation.2 2
+    elevation.3 3
+    stroke.thin 1
+    stroke.thick 2
+    motion.fast 60
+    motion.normal 120
+    motion.slow 300
+    font.body family="Noto Sans" size=13 weight=400
+    font.label family="Noto Sans" size=11 weight=700 stretch=75
+    font.title family="Noto Sans" size=15 weight=700
+    font.display family="Noto Sans" size=30 weight=700
+    font.mono family="JetBrains Mono" size=13 weight=600
+
+    face "#33342f"
+    display "#0c0e0a"
+    display-edge "#4a4f40"
+    lcd "#c6f36b"
+    lcd-dim "#9fbd68"
+    led-off "#44453f"
+    led-off-ring "#5c5e54"
+    led-green "#3fd06a"
+    led-amber "#ffb547"
+    led-blue "#4a6bf0"
+    led-red "#e0424a"
+    bezel "#0e0f0c"
+    track "#1e1f1b"
+    key-edge "#111210"
+
+    // The chassis, its modules and keys.
+    page-1 "#20211d"
+    page-2 "#1b1c19"
+    page-3 "#161714"
+    module-1 "#2f302b"
+    module-2 "#2b2c28"
+    module-3 "#262723"
+    module-light "#42433c"
+    inset-edge "#4a4b44"
+    key-1 "#3e3f39"
+    key-2 "#363731"
+    key-3 "#2f302b"
+    key-light "#ffffff1f"
+    key-line "#4a4b44"
+    key-down-1 "#22231f"
+    key-down-2 "#2a2b27"
+    key-blue-fill "#2448d8"
+    knob-1 "#c6c4ba"
+    knob-2 "#9a988e"
+    toggle-on "#2f4bc0"
+    pad-lit-1 "#5a3f0e"
+    pad-lit-2 "#4a3208"
+    shade "#00000059"
+    shade-deep "#00000080"
+    shade-inset "#00000059"
+    shade-press "#00000080"
+    shade-knob "#000000a6"
 }

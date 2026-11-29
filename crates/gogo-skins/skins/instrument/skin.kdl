@@ -1,11 +1,11 @@
-// A built-in skin: a studio instrument unit with a light chassis, modules, keys, lamps and
+// A built-in skin: a studio instrument unit, light or graphite chassis, modules, keys, lamps and
 // small backlit displays. It is only a skin (S21): the same contract and limits as an
 // installed one.
 skin "instrument" {
     title "Instrument"
     version "0.1.0"
     contract "1.0"
-    modes "light"
+    modes "light" "dark"
     routes "shell" "game" "sign-in" "library" "queue" "updates" "saves" "apps" "runtimes" "doctor" "settings" "about"
     ui {
         var "tab" type="section" default="overview"
