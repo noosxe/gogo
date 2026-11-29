@@ -35,6 +35,8 @@ mod importing;
 mod menus;
 #[cfg(test)]
 mod safety;
+#[cfg(test)]
+mod settings;
 
 use std::borrow::Cow;
 use std::io::Write as _;
@@ -43,7 +45,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gogo_contract::{Value, actions};
-use gogo_gui_model::{Effect, ErrorView, InputEvent, Invocation, Outcome, Ticket};
+use gogo_gui_model::{Effect, ErrorView, GuiFlag, InputEvent, Invocation, Outcome, Ticket};
 use gogo_skin::ActionCall;
 use gogo_ui_a11y::A11yTree;
 use gogo_ui_interact::{Config, Frame as Layers, Intent, Interaction, Layer, PopupStack, Primary};
@@ -56,13 +58,14 @@ use gogo_ui_shell::{
 use gogo_ui_text::EditOp;
 
 use crate::check;
-use crate::data::{Data, Images, SkinSetting};
+use crate::data::{Data, FlagSetting, Images, SkinSetting};
 use crate::dialog::{self, Dialog};
 use crate::inspector::{self, Inspector};
 use crate::page::{DrawError, Page, Screen};
 use crate::palette;
 use crate::panel::Panel;
 use crate::popup;
+use crate::prefs::Prefs;
 use crate::skins::{self, DEFAULT, Skins};
 use crate::{act, render};
 
@@ -192,6 +195,8 @@ pub(crate) struct App {
     skins: Option<Skins>,
     /// The name of the skin drawn, outside dev mode.
     on_screen: String,
+    /// The window's on-or-off settings.
+    prefs: Prefs,
     /// Where a skin import is, and the question it waits on.
     importing: Option<(Ticket, import::Step)>,
 }
@@ -234,12 +239,21 @@ impl App {
             images_changed: false,
             skins: None,
             on_screen: DEFAULT.to_owned(),
+            prefs: Prefs::default(),
             importing: None,
         };
+        app.offer_flags();
         if app.dev.is_some() {
             app.reload("loaded");
         }
         Ok(app)
+    }
+
+    /// Takes the kept settings. Without this, a choice lasts the run.
+    pub(crate) fn with_prefs(mut self, prefs: Prefs) -> App {
+        self.prefs = prefs;
+        self.offer_flags();
+        self
     }
 
     /// Takes the skin folder and draws a skin from it: `once` for this run only, else
@@ -310,6 +324,42 @@ impl App {
             Err(why) => self.skin_failed(&why),
         }
         self.offer_skins();
+    }
+
+    /// `settings.set` on one of the window's on-or-off settings.
+    fn set_flag(&mut self, flag: GuiFlag, value: &Value) {
+        let on = match value {
+            Value::Bool(on) => *on,
+            Value::Str(word) if word == "true" => true,
+            Value::Str(word) if word == "false" => false,
+            _ => {
+                let why = format!("{} takes true or false.", flag.key());
+                self.setting_failed(&why);
+                return;
+            }
+        };
+        if let Err(e) = self.prefs.set(flag, on) {
+            self.setting_failed(&format!("The choice could not be saved: {e}"));
+        }
+        self.offer_flags();
+        say(format_args!("gui: setting {} {on}", flag.key()));
+    }
+
+    /// Tells the sources what the window's on-or-off settings are.
+    fn offer_flags(&mut self) {
+        let flags = GuiFlag::ALL.map(|flag| FlagSetting {
+            flag,
+            on: self.prefs.on(flag),
+            stored: self.prefs.kept(flag),
+        });
+        self.data.offer_flags(flags.to_vec());
+    }
+
+    fn setting_failed(&mut self, why: &str) {
+        let title = "The setting can't be changed";
+        self.data.failures().report(ErrorView::failed(title, why));
+        // Taken now, for the next frame to show.
+        self.data.pump();
     }
 
     fn skin_failed(&mut self, why: &str) {
@@ -703,6 +753,7 @@ impl App {
             match effect {
                 Effect::SetUi { var, value } => self.set_ui(&var, value),
                 Effect::SetSkin(name) => self.set_skin(&name),
+                Effect::SetFlag { flag, value } => self.set_flag(flag, &value),
                 Effect::Answered { ticket, answer } => self.import_answered(ticket, answer),
                 // Named only: an effect can carry the user's data.
                 // The scope is not used: the palette lists everything.

@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gogo_skin::SkinFolder;
 
@@ -30,13 +30,8 @@ impl Skins {
     /// The places of design 25 §9, under `GOGO_HOME` when that is set. A `fictional` run
     /// has them only then, so that it never reads or changes the real ones.
     pub(crate) fn resolve(fictional: bool) -> Option<Skins> {
-        let moved = std::env::var_os("GOGO_HOME").is_some_and(|h| !h.is_empty());
-        (moved || !fictional).then(|| {
-            Skins::new(
-                gogo::state::data_root().join("skins"),
-                gogo::state::state_dir().join("gui"),
-            )
-        })
+        state_folder(fictional)
+            .map(|state| Skins::new(gogo::state::data_root().join("skins"), state))
     }
 
     /// What can be chosen: the built-in skins, then the installed ones. An installed
@@ -58,26 +53,9 @@ impl Skins {
         named(name).then(|| name.to_owned())
     }
 
-    /// Keeps `name` as the choice, written atomically. `Ok` means it is kept: a folder
-    /// that can't be synced afterwards is only logged.
+    /// Keeps `name` as the choice. `Ok` means it is kept.
     pub(crate) fn choose(&self, name: &str) -> io::Result<()> {
-        fs::create_dir_all(&self.state)?;
-        let new = self.state.join(format!(".{CHOICE}.{}", std::process::id()));
-        let written = File::create(&new)
-            .and_then(|mut file| {
-                writeln!(file, "{name}")?;
-                file.sync_all()
-            })
-            .and_then(|()| fs::rename(&new, self.state.join(CHOICE)));
-        if let Err(e) = written {
-            // There may be nothing to remove.
-            let _ = fs::remove_file(&new);
-            return Err(e);
-        }
-        if let Err(e) = File::open(&self.state).and_then(|dir| dir.sync_all()) {
-            tracing::warn!("the skin choice is saved, but its folder was not synced: {e}");
-        }
-        Ok(())
+        keep(&self.state, CHOICE, name)
     }
 }
 
@@ -96,6 +74,35 @@ pub(crate) fn named(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Writes `line` to the file `name` in the GUI's state folder, atomically. `Ok` means it
+/// is kept: a folder that can't be synced afterwards is only logged.
+pub(crate) fn keep(state: &Path, name: &str, line: &str) -> io::Result<()> {
+    fs::create_dir_all(state)?;
+    let new = state.join(format!(".{name}.{}", std::process::id()));
+    let written = File::create(&new)
+        .and_then(|mut file| {
+            writeln!(file, "{line}")?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&new, state.join(name)));
+    if let Err(e) = written {
+        // There may be nothing to remove.
+        let _ = fs::remove_file(&new);
+        return Err(e);
+    }
+    if let Err(e) = File::open(state).and_then(|dir| dir.sync_all()) {
+        tracing::warn!("{name} is saved, but its folder was not synced: {e}");
+    }
+    Ok(())
+}
+
+/// The GUI's state folder (design 25 §9). A `fictional` run has one only under
+/// `GOGO_HOME`, so that it never reads or changes the real one.
+pub(crate) fn state_folder(fictional: bool) -> Option<PathBuf> {
+    let moved = std::env::var_os("GOGO_HOME").is_some_and(|h| !h.is_empty());
+    (moved || !fictional).then(|| gogo::state::state_dir().join("gui"))
 }
 
 #[cfg(test)]

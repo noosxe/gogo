@@ -35,6 +35,7 @@ mod page;
 mod palette;
 mod panel;
 mod popup;
+mod prefs;
 mod render;
 #[cfg(test)]
 mod s1;
@@ -306,7 +307,8 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
         let waker = shell.waker();
         let data = data::Data::fixture_with(move || waker.wake(), games(cli))?;
         let app = app::App::new(cli.dev.as_deref(), data)?
-            .with_skins(skins::Skins::resolve(true), cli.skin.as_deref());
+            .with_skins(skins::Skins::resolve(true), cli.skin.as_deref())
+            .with_prefs(prefs::Prefs::load(skins::state_folder(true)));
         shell.run(app, choice)?;
         return Ok(());
     }
@@ -316,7 +318,10 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
         .build()?;
     let (data, downloads, installs) = engine_data(&shell, runtime.handle())?;
     let ran = app::App::new(cli.dev.as_deref(), data)
-        .map(|app| app.with_skins(skins::Skins::resolve(false), cli.skin.as_deref()))
+        .map(|app| {
+            app.with_skins(skins::Skins::resolve(false), cli.skin.as_deref())
+                .with_prefs(prefs::Prefs::load(skins::state_folder(false)))
+        })
         .map_err(Failure::from)
         .and_then(|app| shell.run(app, choice).map_err(Failure::from));
     // Stopped by their tokens, so that what is on disk can be resumed.

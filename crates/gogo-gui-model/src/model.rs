@@ -14,7 +14,8 @@ use crate::failures::Failures;
 use crate::jobs::{JobId, JobTable};
 use crate::prompt::{PromptAnswer, PromptSpec};
 use crate::safety::{
-    Effect, Engine, InputEvent, Modal, Outcome, Press, Preview, Route, SafetyFlow, Ticket, route,
+    Effect, Engine, GuiFlag, InputEvent, Modal, Outcome, Press, Preview, Route, SafetyFlow, Ticket,
+    route,
 };
 use crate::source::{Signal, SourceKey, SourceStore};
 
@@ -197,9 +198,12 @@ impl<B: Backend> Model<B> {
             Ok(call) => call,
             Err(outcome) => return outcome,
         };
-        // Which skin is drawn is the window's business, not the engine's.
-        let skin = call.name() == "settings.set" && call.text("key") == Some("gui.skin");
-        if skin || route(call.spec()) == Route::Shell {
+        // Which skin is drawn, and how, is the window's business, not the engine's.
+        let window = call.name() == "settings.set"
+            && call
+                .text("key")
+                .is_some_and(|key| key == "gui.skin" || GuiFlag::of(key).is_some());
+        if window || route(call.spec()) == Route::Shell {
             self.shell(&call);
             return Outcome::Accepted;
         }
@@ -229,10 +233,17 @@ impl<B: Backend> Model<B> {
                 scope: text("scope"),
             }),
             "account.menu" => self.flow.push_effect(Effect::AccountMenu),
-            // Only `gui.skin` comes here.
+            // Only the window's own settings come here.
             "settings.set" => {
                 if let Some(value) = call.arg("value") {
-                    self.flow.push_effect(Effect::SetSkin(value.display()));
+                    let effect = match call.text("key").and_then(GuiFlag::of) {
+                        Some(flag) => Effect::SetFlag {
+                            flag,
+                            value: value.clone(),
+                        },
+                        None => Effect::SetSkin(value.display()),
+                    };
+                    self.flow.push_effect(effect);
                 }
             }
             "ui.set" => {
