@@ -42,14 +42,14 @@ fn with(skins: &Skins, once: Option<&str>) -> App {
     app
 }
 
-fn error(app: &App) -> Option<String> {
+pub(super) fn error(app: &App) -> Option<String> {
     match app.data.modal() {
         Some(Modal::Error { error, .. }) => Some(format!("{} {}", error.title, error.message)),
         _ => None,
     }
 }
 
-fn go_to_settings(app: &mut App, ms: u64) {
+pub(super) fn go_to_settings(app: &mut App, ms: u64) {
     let go = Invocation::new(actions::action("nav.go").expect("nav.go"))
         .arg("route", Value::str("settings"));
     click_at(app, (-10.0, -10.0), ms);

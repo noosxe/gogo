@@ -178,6 +178,33 @@ pub enum Preview<'a> {
     Failed(&'a ErrorView),
 }
 
+/// The on-or-off settings the window keeps itself (design 26 §4.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuiFlag {
+    /// `gui.big_screen`.
+    BigScreen,
+    /// `gui.reduced_motion`.
+    ReducedMotion,
+}
+
+impl GuiFlag {
+    /// Every one.
+    pub const ALL: [GuiFlag; 2] = [GuiFlag::BigScreen, GuiFlag::ReducedMotion];
+
+    /// The setting's key.
+    pub fn key(self) -> &'static str {
+        match self {
+            GuiFlag::BigScreen => "gui.big_screen",
+            GuiFlag::ReducedMotion => "gui.reduced_motion",
+        }
+    }
+
+    /// The flag with this key.
+    pub fn of(key: &str) -> Option<GuiFlag> {
+        Self::ALL.into_iter().find(|flag| flag.key() == key)
+    }
+}
+
 /// Something the shell has to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -190,6 +217,14 @@ pub enum Effect {
     },
     /// Draw with another skin: the name `settings.set gui.skin` gave, unchecked.
     SetSkin(String),
+    /// Keep one of the window's own on-or-off settings: what `settings.set` gave,
+    /// unchecked.
+    SetFlag {
+        /// Which setting.
+        flag: GuiFlag,
+        /// What it was set to.
+        value: gogo_contract::Value,
+    },
     /// Open the command palette.
     OpenPalette {
         /// What it is limited to.

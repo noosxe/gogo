@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gogo_contract::{Gates, Value};
 use gogo_gui_model::{
-    Backend, Call, Effect, ErrorView, Failures, InputEvent, Invocation, Jobs, Location, Modal,
-    Model, Outcome, PlanReply, Press, PromptAnswer, PromptSpec, Run, Slot, SourceKey, Subscription,
-    Ticket,
+    Backend, Call, Effect, ErrorView, Failures, GuiFlag, InputEvent, Invocation, Jobs, Location,
+    Modal, Model, Outcome, PlanReply, Press, PromptAnswer, PromptSpec, Run, Slot, SourceKey,
+    Subscription, Ticket,
 };
 use gogo_skin::expr::{CallError, Scope};
 use gogo_ui_scene::{Image, ImageKey, ImageStore, MemoryStore};
@@ -89,8 +89,55 @@ pub(crate) struct Data {
     sign_in: Option<SignIn>,
     /// The app's row of the `settings` source: which skin is drawn.
     skin: Option<SkinSetting>,
-    /// The `settings` source with that row in it.
+    /// The window's on-or-off settings.
+    flags: Vec<FlagSetting>,
+    /// The `settings` source with the window's rows in it.
     settings: Option<Value>,
+    /// The `app` source with the window's settings in it.
+    app: Option<Value>,
+}
+
+/// One of the window's on-or-off settings as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FlagSetting {
+    pub(crate) flag: GuiFlag,
+    pub(crate) on: bool,
+    /// Whether the value is kept in a file.
+    pub(crate) stored: bool,
+}
+
+impl FlagSetting {
+    /// The field of the `app` source that says the same.
+    fn field(&self) -> &'static str {
+        match self.flag {
+            GuiFlag::BigScreen => "big_screen",
+            GuiFlag::ReducedMotion => "reduced_motion",
+        }
+    }
+
+    /// The row, as design 26 has the `settings` source.
+    fn row(&self) -> Value {
+        let about = match self.flag {
+            GuiFlag::BigScreen => "Larger layout for a distant screen",
+            GuiFlag::ReducedMotion => "Reduce motion",
+        };
+        record([
+            ("key", Value::str(self.flag.key())),
+            ("type", Value::str("bool")),
+            ("value", Value::Bool(self.on)),
+            ("default", Value::Bool(false)),
+            (
+                "source",
+                Value::str(if self.stored { "file" } else { "default" }),
+            ),
+            ("description", Value::str(about)),
+            ("choices", Value::Null),
+        ])
+    }
+}
+
+fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into())
 }
 
 /// The `gui.skin` setting as the window has it.
@@ -110,40 +157,32 @@ impl SkinSetting {
     /// The row, as design 26 has the `settings` source.
     fn row(&self) -> Value {
         let text = |s: &str| Value::str(s);
-        Value::Map(
-            [
-                ("key", text("gui.skin")),
-                ("type", text("text")),
-                ("value", text(&self.value)),
-                ("default", text(crate::skins::DEFAULT)),
-                ("source", text(if self.stored { "file" } else { "default" })),
-                ("description", text("The skin the app draws with")),
-                (
-                    "choices",
-                    Value::List(self.choices.iter().map(|c| text(c)).collect()),
-                ),
-            ]
-            .map(|(k, v)| (k.to_owned(), v))
-            .into(),
-        )
+        record([
+            ("key", text("gui.skin")),
+            ("type", text("text")),
+            ("value", text(&self.value)),
+            ("default", text(crate::skins::DEFAULT)),
+            ("source", text(if self.stored { "file" } else { "default" })),
+            ("description", text("The skin the app draws with")),
+            (
+                "choices",
+                Value::List(self.choices.iter().map(|c| text(c)).collect()),
+            ),
+        ])
     }
 }
 
-/// `rows` of the `settings` source with the app's `gui.skin` row in place of any other.
-fn with_row(rows: &Value, skin: &SkinSetting) -> Value {
-    let mut rows = match rows {
-        Value::List(rows) => rows.clone(),
-        _ => Vec::new(),
-    };
-    let key = Value::str("gui.skin");
+/// `rows` of the `settings` source with `row`, whose key is `key`, in place of any other
+/// of that key, else added at `new`.
+fn with_row(rows: &mut Vec<Value>, key: &str, row: Value, new: usize) {
+    let key = Value::str(key);
     let at = rows
         .iter()
         .position(|row| matches!(row, Value::Map(m) if m.get("key") == Some(&key)));
     match at {
-        Some(at) => rows[at] = skin.row(),
-        None => rows.insert(0, skin.row()),
+        Some(at) => rows[at] = row,
+        None => rows.insert(new.min(rows.len()), row),
     }
-    Value::List(rows)
 }
 
 impl Data {
@@ -164,7 +203,9 @@ impl Data {
             read: Cell::default(),
             art,
             skin: None,
+            flags: Vec::new(),
             settings: None,
+            app: None,
         }
     }
 
@@ -211,17 +252,53 @@ impl Data {
         self.merge_settings();
     }
 
+    /// Puts what the window keeps itself into the sources that show it.
     fn merge_settings(&mut self) {
-        self.settings = self.skin.as_ref().and_then(|skin| {
-            let rows = self.model.value(&SourceKey::new("settings", &[])?)?;
-            Some(with_row(rows, skin))
+        let value = |name| {
+            let key = SourceKey::new(name, &[])?;
+            self.model.value(&key)
+        };
+        let offered = self.skin.is_some() || !self.flags.is_empty();
+        let settings = value("settings").filter(|_| offered).map(|rows| {
+            let mut rows = match rows {
+                Value::List(rows) => rows.clone(),
+                _ => Vec::new(),
+            };
+            if let Some(skin) = &self.skin {
+                with_row(&mut rows, "gui.skin", skin.row(), 0);
+            }
+            for flag in &self.flags {
+                with_row(&mut rows, flag.flag.key(), flag.row(), usize::MAX);
+            }
+            Value::List(rows)
         });
+        let app = match value("app") {
+            Some(Value::Map(fields)) if !self.flags.is_empty() => {
+                let mut fields = fields.clone();
+                for flag in &self.flags {
+                    fields.insert(flag.field().to_owned(), Value::Bool(flag.on));
+                }
+                Some(Value::Map(fields))
+            }
+            _ => None,
+        };
+        (self.settings, self.app) = (settings, app);
     }
 
     /// Says which skin is drawn and which there are, for the `settings` source.
     pub(crate) fn offer_skin(&mut self, skin: SkinSetting) {
         if self.skin.as_ref() != Some(&skin) {
             self.skin = Some(skin);
+            self.revision += 1;
+            self.merge_settings();
+        }
+    }
+
+    /// Says what the window's on-or-off settings are, for the `settings` and `app`
+    /// sources. Nothing changes when they are what was said before.
+    pub(crate) fn offer_flags(&mut self, flags: Vec<FlagSetting>) {
+        if self.flags != flags {
+            self.flags = flags;
             self.revision += 1;
             self.merge_settings();
         }
@@ -444,10 +521,12 @@ impl Scope for ModelScope<'_> {
         if value.is_none() {
             self.ask(key);
         }
-        match &self.data.settings {
-            Some(settings) if name == "settings" => Some(settings),
-            _ => value,
-        }
+        let merged = match name {
+            "settings" => self.data.settings.as_ref(),
+            "app" => self.data.app.as_ref(),
+            _ => None,
+        };
+        merged.or(value)
     }
 
     fn param(&self, name: &str) -> Option<&Value> {
@@ -575,7 +654,9 @@ mod fictional {
                 art: None,
                 sign_in: None,
                 skin: None,
+                flags: Vec::new(),
                 settings: None,
+                app: None,
             })
         }
     }

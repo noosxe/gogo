@@ -730,12 +730,28 @@ and `$GOGO_HOME/gui-cache/` (cache), so state and cache stay apart.
 | What | Linux | macOS |
 |---|---|---|
 | Installed skins | `$XDG_DATA_HOME/gogo/skins/<name>/` | `~/Library/Application Support/gogo/skins/<name>/` |
-| Per-skin UI state (design 26 §6.4) and the active skin | `$XDG_STATE_HOME/gogo/gui/` | `~/Library/Application Support/gogo/gui/` |
+| Per-skin UI state (design 26 §6.4), the active skin and the window's settings | `$XDG_STATE_HOME/gogo/gui/` | `~/Library/Application Support/gogo/gui/` |
 | Pipeline cache, decoded covers | `$XDG_CACHE_HOME/gogo/gui/` | `~/Library/Caches/gogo/gui/` |
 
 - Built-in skins are not in the skin folder: they are embedded (`gogo-skins`, design 24 §2)
   and load through the same loader. Each is a folder under `crates/gogo-skins/skins/`.
 - **The active skin** is its name, in `active-skin` in the GUI's state folder.
+
+### The window's settings
+
+`gui.big_screen` and `gui.reduced_motion` are the window's own, like `gui.skin`: the engine
+has no part, and no `config.toml` key.
+
+- Each is a file in the GUI's state folder, `big-screen` and `reduced-motion`, holding
+  `on` or `off`, written atomically. No file, or anything else in it, means no choice, and
+  the setting is off.
+- The window adds their rows to the `settings` source (`source` is `file` once a choice is
+  kept) and puts their values in `app.big_screen` and `app.reduced_motion`.
+- `settings.set` takes `true` or `false`; anything else is refused with an error. A choice
+  that can't be written applies for the run, with an error that says so.
+- Setting a value that already stands changes no source, so no frame is drawn.
+- `--fixture` reads and writes them only when `GOGO_HOME` is set, as for skins;
+  `--render-png` never does.
 
 ### Choosing a skin
 
