@@ -57,6 +57,17 @@ pub(super) struct Shown {
     /// Whether all of it was there. An error too large for the window starts its wait
     /// all the same, so that it can be closed, and again once it all fits.
     pub(super) complete: bool,
+    /// The geometry it was drawn at.
+    pub(super) geometry: Geometry,
+}
+
+/// What decides where on the display a screen's controls are, besides its content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Geometry {
+    /// Device px per logical px.
+    pub(super) scale: f64,
+    /// The window's size in logical px.
+    pub(super) size: (f32, f32),
 }
 
 impl Shown {
@@ -300,7 +311,11 @@ impl App {
         };
         match built {
             Ok(drawn) => {
-                self.entry.page = drawn.page().0;
+                // One that does not fit has no pages to speak of: the page asked for
+                // stays for the frame that does.
+                if drawn.answerable() {
+                    self.entry.page = drawn.page().0;
+                }
                 if let Some(scroll) = drawn.field_scroll() {
                     self.entry.scroll = scroll;
                 }
@@ -358,6 +373,23 @@ impl App {
         };
         let ticket = drawn.ticket();
         let complete = drawn.answerable();
+        let geometry = Geometry {
+            scale: self.shown.scale,
+            size: self.shown.size,
+        };
+        // Another scale or size moves controls under the pointer: it is a new screen.
+        // The dwell starts again, and nothing begun before acts on it.
+        let moved = self
+            .since
+            .is_some_and(|shown| shown.ticket == ticket && shown.geometry != geometry);
+        let mut redraw = false;
+        if moved {
+            self.since = None;
+            redraw = self.holding.is_some();
+            redraw |= self.interaction.cancel_presses().redraw;
+            self.stop_hold();
+            self.data.disarm(ticket);
+        }
         let new = self
             .since
             .is_none_or(|shown| shown.ticket != ticket || (complete && !shown.complete));
@@ -368,6 +400,7 @@ impl App {
                 at,
                 after: latest.get(),
                 complete,
+                geometry,
             });
             if complete {
                 self.data.presented(ticket, act::number(latest), at);
@@ -377,7 +410,7 @@ impl App {
             }
         }
         let Some(held) = self.holding else {
-            return false;
+            return redraw;
         };
         let down = self
             .interaction

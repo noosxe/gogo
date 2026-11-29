@@ -8,7 +8,7 @@ use super::tests::{app, at, bounds, click_at, frame, key, press};
 use super::*;
 
 /// Opens the popup of the control called `name`.
-fn open(app: &mut App, role: Role, name: &str, ms: u64) {
+pub(super) fn open(app: &mut App, role: Role, name: &str, ms: u64) {
     press(app, role, name, ms);
     // Focus reaches the popup once it is on the display.
     frame(app);

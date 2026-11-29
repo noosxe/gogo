@@ -301,6 +301,12 @@ impl<B: Backend> Model<B> {
         self.flow.presented(ticket, latest, now);
     }
 
+    /// The screen with `ticket` changed on the display: nothing answers it until it is
+    /// [`presented`](Self::presented) anew.
+    pub fn disarm(&mut self, ticket: Ticket) {
+        self.flow.disarm(ticket);
+    }
+
     /// The plan card's confirm control (S5).
     pub fn confirm(&mut self, ticket: Ticket, press: Press) -> Outcome {
         let (flow, mut engine) = self.split();

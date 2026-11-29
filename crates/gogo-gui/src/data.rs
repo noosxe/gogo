@@ -367,6 +367,11 @@ impl Data {
         self.model.presented(ticket, latest, at);
     }
 
+    /// The screen with `ticket` changed on the display.
+    pub(crate) fn disarm(&mut self, ticket: Ticket) {
+        self.model.disarm(ticket);
+    }
+
     // What the app's own widgets answer. Each pumps, so that what comes next (a new
     // screen, a job) is there for the next frame.
 

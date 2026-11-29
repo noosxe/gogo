@@ -21,6 +21,8 @@ pub(crate) struct Flag {
 pub(crate) struct Prefs {
     state: Option<PathBuf>,
     flags: [Flag; GuiFlag::ALL.len()],
+    /// Big screen for this run only (`--big-screen`), until it is set.
+    big_screen_once: bool,
 }
 
 fn index(flag: GuiFlag) -> usize {
@@ -57,22 +59,39 @@ impl Prefs {
                 kept: choice.is_some(),
             }
         });
-        Prefs { state, flags }
+        Prefs {
+            state,
+            flags,
+            big_screen_once: false,
+        }
     }
 
-    /// Whether `flag` is on: what the user chose, else off.
+    /// Turns big screen on for this run, without keeping it, if `once`.
+    pub(crate) fn big_screen_once(mut self, once: bool) -> Prefs {
+        self.big_screen_once = once;
+        self
+    }
+
+    /// Whether `flag` is on: for this run only, else what the user chose, else off.
     pub(crate) fn on(&self, flag: GuiFlag) -> bool {
-        self.flags[index(flag)].choice.unwrap_or(false)
+        self.once(flag) || self.flags[index(flag)].choice.unwrap_or(false)
+    }
+
+    fn once(&self, flag: GuiFlag) -> bool {
+        flag == GuiFlag::BigScreen && self.big_screen_once
     }
 
     /// Whether the value of `flag` comes from its file.
     pub(crate) fn kept(&self, flag: GuiFlag) -> bool {
-        self.flags[index(flag)].kept
+        !self.once(flag) && self.flags[index(flag)].kept
     }
 
     /// Chooses a value, for this run at once, and keeps it. An error means it applies
     /// but was not kept.
     pub(crate) fn set(&mut self, flag: GuiFlag, on: bool) -> io::Result<()> {
+        if flag == GuiFlag::BigScreen {
+            self.big_screen_once = false;
+        }
         let slot = &mut self.flags[index(flag)];
         if slot.choice == Some(on) && slot.kept {
             return Ok(());
@@ -131,6 +150,21 @@ mod tests {
             .expect("nothing to write");
 
         assert!(prefs.on(GuiFlag::BigScreen) && !prefs.kept(GuiFlag::BigScreen));
+    }
+
+    #[test]
+    fn big_screen_for_one_run_is_not_kept_and_can_be_turned_off() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let state = dir.path().join("gui");
+        let mut prefs = Prefs::load(Some(state.clone())).big_screen_once(true);
+        assert!(prefs.on(GuiFlag::BigScreen) && !prefs.kept(GuiFlag::BigScreen));
+        assert!(!prefs.on(GuiFlag::ReducedMotion));
+        assert!(!Prefs::load(Some(state.clone())).on(GuiFlag::BigScreen));
+
+        prefs.set(GuiFlag::BigScreen, false).expect("kept");
+
+        assert!(!prefs.on(GuiFlag::BigScreen) && prefs.kept(GuiFlag::BigScreen));
+        assert!(!Prefs::load(Some(state)).on(GuiFlag::BigScreen));
     }
 
     #[test]

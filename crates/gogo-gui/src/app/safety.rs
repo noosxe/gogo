@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use gogo_contract::{PlanFacts, Value, actions};
 use gogo_gui_model::fake::FakePlan;
 use gogo_gui_model::{
-    ConflictFile, ErrorView, Invocation, Modal, Plan, PlanStep, PromptAnswer, PromptReply,
+    ConflictFile, ErrorView, GuiFlag, Invocation, Modal, Plan, PlanStep, PromptAnswer, PromptReply,
     PromptSpec, Side, StepKind,
 };
 use gogo_ui_interact::{ImeInput, Key, Modifiers, PointerButton};
@@ -729,15 +729,195 @@ fn trap_4_what_cannot_fit_cannot_be_confirmed() {
     assert_eq!(runs(&mut small), 1);
 }
 
+/// A frame as the shell asks for it for a window of `size`, presented at `ms`.
+fn window_at(app: &mut App, size: (f32, f32), ms: u64) -> f64 {
+    let scale = app.frame(size.0, size.1, 1.0).scale;
+    app.show(at(ms));
+    scale
+}
+
+/// A window the long card fits zoomed, and one where it is drawn at 1×.
+const ZOOMED: (f32, f32) = (1920.0, 1200.0);
+const FALLEN_BACK: (f32, f32) = (1280.0, 800.0);
+
+/// A plan card that has been up for longer than the dwell, in a window of `size`.
+fn read_card(size: (f32, f32), big_screen: bool) -> App {
+    let mut app = super::tests::app();
+    if big_screen {
+        app.set_flag(GuiFlag::BigScreen, &Value::Bool(true));
+    }
+    script(&mut app, "game.update", long_plan(7));
+    invoke_update(&mut app);
+    window_at(&mut app, size, 1000);
+    assert!(app.since.is_some());
+    app
+}
+
+/// Clicks the card's Verify where it is on the display.
+fn click_verify(app: &mut App, ms: u64) {
+    let verify = bounds(app, Role::Button, "Verify");
+    down(app, verify, ms);
+    up(app, verify, ms + 1);
+}
+
+#[test]
+fn a_screen_that_changed_geometry_starts_its_dwell_again() {
+    for (big_screen, before, after) in [
+        // Across the fallback to 1×, both ways.
+        (true, ZOOMED, FALLEN_BACK),
+        (true, FALLEN_BACK, ZOOMED),
+        // A plain resize at 1×.
+        (false, ZOOMED, FALLEN_BACK),
+    ] {
+        let mut app = read_card(before, big_screen);
+
+        window_at(&mut app, after, 2000);
+        click_verify(&mut app, 2100);
+        tap_enter_without_a_frame(&mut app, 2150);
+
+        assert_eq!(screen(&app), "card", "{before:?} to {after:?}");
+        assert_eq!(runs(&mut app), 0, "{before:?} to {after:?}");
+        window_at(&mut app, after, 2700);
+        click_verify(&mut app, 2700);
+        assert_eq!(runs(&mut app), 1, "after the dwell");
+    }
+}
+
+fn tap_enter_without_a_frame(app: &mut App, ms: u64) {
+    key_down(app, Key::Enter, ms);
+    app.input(Input::KeyUp { key: Key::Enter }, at(ms + 1));
+}
+
+#[test]
+fn the_card_s_sizes_are_the_ones_the_tests_mean() {
+    let zoomed = window_at(&mut read_card(ZOOMED, true), ZOOMED, 1001);
+    let fallen = window_at(&mut read_card(FALLEN_BACK, true), FALLEN_BACK, 1001);
+    assert!(zoomed > 1.0 && fallen == 1.0, "{zoomed} {fallen}");
+}
+
+#[test]
+fn the_same_geometry_again_keeps_the_dwell() {
+    let mut app = read_card(ZOOMED, true);
+    window_at(&mut app, ZOOMED, 2000);
+    click_verify(&mut app, 2001);
+    assert_eq!(runs(&mut app), 1);
+}
+
+#[test]
+fn a_press_held_across_a_change_of_geometry_does_nothing() {
+    // Space: focus Verify, hold the key, resize, release.
+    let mut app = read_card(ZOOMED, false);
+    for ms in 0..6 {
+        if focused(&mut app).is_some_and(|key| key == dialog::CONFIRM) {
+            break;
+        }
+        tap(&mut app, Key::Tab, 1600 + ms * 10);
+    }
+    assert_eq!(focused(&mut app).as_deref(), Some(dialog::CONFIRM));
+    window_at(&mut app, ZOOMED, 1700);
+    key_down(&mut app, Key::Space, 1800);
+    window_at(&mut app, FALLEN_BACK, 1810);
+    app.input(Input::KeyUp { key: Key::Space }, at(2900));
+    assert_eq!(runs(&mut app), 0, "Space");
+
+    // The pointer: down on Verify, resize, up where Verify is now.
+    let mut app = read_card(ZOOMED, false);
+    let verify = bounds(&mut app, Role::Button, "Verify");
+    down(&mut app, verify, 1600);
+    window_at(&mut app, FALLEN_BACK, 1610);
+    let moved = bounds(&mut app, Role::Button, "Verify");
+    move_to(&mut app, moved, 2900);
+    up(&mut app, moved, 2900);
+    assert_eq!(runs(&mut app), 0, "the pointer");
+}
+
+#[test]
+fn a_hold_starts_over_when_the_geometry_changes() {
+    let mut app = hold_screen();
+    window_at(&mut app, ZOOMED, 2000);
+    window_at(&mut app, ZOOMED, 2600);
+    // By key: a pointer hold ends anyway once its button is not under the pointer.
+    for ms in 0..6 {
+        if focused(&mut app).is_some_and(|key| key == dialog::HOLD_BUTTON) {
+            break;
+        }
+        tap(&mut app, Key::Tab, 2700 + ms * 10);
+    }
+    window_at(&mut app, ZOOMED, 2800);
+    key_down(&mut app, Key::Space, 3400);
+    window_at(&mut app, ZOOMED, 3410);
+    window_at(&mut app, ZOOMED, 3700);
+    assert!(app.holding.is_some(), "holding");
+
+    // Not up yet: the resize comes half way through the hold.
+    window_at(&mut app, FALLEN_BACK, 3800);
+
+    assert!(app.holding.is_none(), "stopped");
+    for ms in [4300, 4800, 5300, 5800] {
+        window_at(&mut app, FALLEN_BACK, ms);
+    }
+    assert_eq!(runs(&mut app), 0);
+}
+
+/// The update's card with `warnings`, in a window of `size` OS logical px, as the shell
+/// asks for it: whether it can be answered, and the scale it was drawn at.
+fn card_in(size: (f32, f32), warnings: usize, big_screen: bool) -> (bool, f64) {
+    let mut app = super::tests::app();
+    if big_screen {
+        app.set_flag(GuiFlag::BigScreen, &Value::Bool(true));
+    }
+    script(&mut app, "game.update", long_plan(warnings));
+    // No frame of another size first: the first that shows the card is this one.
+    invoke_update(&mut app);
+    let scale = app.frame(size.0, size.1, 1.0).scale;
+    let drawn = app.pending.dialog.as_ref().expect("a card");
+    let answerable = drawn.answerable();
+    app.show(at(1000));
+    assert_eq!(
+        app.since.is_some(),
+        answerable,
+        "presented only if all of it is"
+    );
+    (answerable, scale)
+}
+
+#[test]
+fn big_screen_never_leaves_a_card_that_could_be_answered_without_it_unanswerable() {
+    let sizes = [
+        SMALL,
+        (800.0, 500.0),
+        (960.0, 600.0),
+        (1280.0, 800.0),
+        (1920.0, 1080.0),
+    ];
+    let (mut zoomed, mut fell_back) = (false, false);
+    for size in sizes {
+        for warnings in [0, 1, 3, 5, 7, 9, 12, 40] {
+            let (plain, one) = card_in(size, warnings, false);
+            let (big, scale) = card_in(size, warnings, true);
+            assert_eq!(one, 1.0);
+            assert_eq!(big, plain, "{size:?} with {warnings} warnings");
+            zoomed |= scale > 1.0;
+            fell_back |= size.0 >= 1280.0 && scale == 1.0;
+        }
+    }
+    assert!(zoomed && fell_back, "{zoomed} {fell_back}");
+}
+
 /// Starts the update where every frame, the first too, is of the smallest window.
 fn start_small(app: &mut App) {
+    invoke_update(app);
+    see_at(app, SMALL, 1000);
+}
+
+/// A real press starts the update; no frame is built.
+fn invoke_update(app: &mut App) {
     let nowhere = (-10.0, -10.0);
     down(app, nowhere, 1000);
     up(app, nowhere, 1000);
     let spec = actions::action("game.update").expect("an action");
     let event = act::number(app.interaction.latest());
     app.invoke(&Invocation::new(spec).arg("id", Value::str("1")), event);
-    see_at(app, SMALL, 1000);
 }
 
 #[test]

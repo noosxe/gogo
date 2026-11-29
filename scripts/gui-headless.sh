@@ -63,6 +63,15 @@
 #   settings button, restarts and goes back the same way (<name>-1-settings to
 #   <name>-4-default). Takes run's options.
 #
+# scale [options] -- GOGO_GUI
+#   the big-screen check: starts GOGO_GUI on fictional data with a scratch
+#   GOGO_HOME, without and with --big-screen, clicks where the larger layout has
+#   its controls and turns big screen off with its toggle. Then the same on an
+#   output of scale 2, and in a 640x400 window, which big screen leaves as it is.
+#   A screenshot of each (1-start, 2-big, 3-library, 4-settings, 5-off,
+#   6-hidpi, 7-hidpi-library, 8-small, 9-small-big). Takes run's options; the
+#   points assume the default size.
+#
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
@@ -692,6 +701,65 @@ choose_built_in() { # name x command…
     grep -F "gui: skin" "$OUT/app.log" >&2
 }
 
+# An output of SIZE and SCALE from now on, for the next application to open on.
+resize_output() { # size scale
+    swaymsg -q output HEADLESS-1 resolution "$1" scale "$2"
+    sleep 0.5
+}
+
+# Starts a fictional window and waits until it is on screen as NAME.
+scale_start() { # name command…
+    local name="$1"
+    shift
+    start_app "$@" || return 1
+    wait_log "gui: frame presented" || return 1
+    wait_shown "$name"
+}
+
+scenario_scale() {
+    export GOGO_HOME="$OUT/home/gogo"
+    start_pointer || return 1
+    start_keyboard
+
+    scale_start 1-start "$@" --fixture || return 1
+    stop_app
+
+    scale_start 2-big "$@" --fixture --big-screen || return 1
+    check "--big-screen drew the same window" differ 1-start 2-big || return 1
+    # Library, 1.75 times as far from the corner as at 60,141.
+    click 105 247
+    wait_log "gui: route library" || return 1
+    shot_changed 3-library 2-big || return 1
+
+    ctrl_k
+    wtype -s 200 "settings" -s 200
+    key Return
+    wait_log "gui: route settings" || return 1
+    shot_changed 4-settings 3-library || return 1
+    click 735 448 # the "Big screen" toggle
+    wait_log "gui: setting gui.big_screen false" || return 1
+    shot_changed 5-off 4-settings || return 1
+    stop_app
+
+    # The window is the same logical size on an output twice as dense, so the same
+    # points reach the same controls.
+    resize_output 2560x1600 2
+    scale_start 6-hidpi "$@" --fixture --big-screen || return 1
+    click 105 247
+    wait_log "gui: route library" || return 1
+    shot_changed 7-hidpi-library 6-hidpi || return 1
+    stop_app
+
+    resize_output 640x400 1
+    scale_start 8-small "$@" --fixture || return 1
+    stop_app
+    scale_start 9-small-big "$@" --fixture --big-screen || return 1
+    check "big screen changed a window with no room to grow" \
+        test "$(changed "$OUT/8-small.png" "$OUT/9-small-big.png")" = 0 || return 1
+    stop_app
+    grep -F "gui: " "$OUT/app.log" >&2
+}
+
 inside() {
     OUT="$1" SIZE="$2" RENDERER="$3" READY="$4" SCENARIO="$5"
     shift 5
@@ -940,7 +1008,7 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 cmd="$1"
 shift
 case "$cmd" in
-run | reload | input | idle | inspect | import) cmd_run "$cmd" "$@" ;;
+run | reload | input | idle | inspect | import | scale) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 __inside) inside "$@" ;;
 -h | --help | help) usage ;;

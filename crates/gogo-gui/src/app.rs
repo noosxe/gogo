@@ -93,6 +93,13 @@ fn say(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
+/// The smallest window the app asks for, in OS logical px. Big screen never leaves the
+/// page less room than this.
+const MIN_SIZE: (f32, f32) = (640.0, 400.0);
+
+/// How much bigger big screen draws (design 26 §6.3).
+const BIG_SCREEN: f32 = 1.75;
+
 /// What the pending frame was built from, besides the safety screen.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Built {
@@ -987,6 +994,38 @@ impl App {
         }
     }
 
+    /// The app's own zoom for a window of `size` OS logical px: 1, or with big screen on
+    /// up to [`BIG_SCREEN`] while [`MIN_SIZE`] still fits.
+    fn zoom(&self, size: (f32, f32)) -> f32 {
+        if !self.prefs.on(GuiFlag::BigScreen) {
+            return 1.0;
+        }
+        (size.0 / MIN_SIZE.0)
+            .min(size.1 / MIN_SIZE.1)
+            .clamp(1.0, BIG_SCREEN)
+    }
+
+    /// Builds the frame for a window of `size` OS logical px with `scale` device px per
+    /// OS logical px.
+    fn draw_window(&mut self, size: (f32, f32), scale: f64) {
+        let zoom = self.zoom(size);
+        self.pending.scale = scale * f64::from(zoom);
+        self.draw((size.0 / zoom, size.1 / zoom));
+        // A safety screen that does not fit zoomed is drawn at 1×: big screen never
+        // leaves a question that could be answered without it. Nothing of the zoomed
+        // frame is presented.
+        let unfit = self
+            .pending
+            .dialog
+            .as_ref()
+            .is_some_and(|d| !d.answerable())
+            || self.pending.stuck.is_some();
+        if zoom > 1.0 && unfit {
+            self.pending.scale = scale;
+            self.draw(size);
+        }
+    }
+
     /// The pending frame is on the screen, since `at`. Returns whether to draw again.
     fn show(&mut self, at: Duration) -> bool {
         self.unpresented = false;
@@ -1031,17 +1070,17 @@ impl ShellApp for App {
             title: TITLE.to_owned(),
             app_id: "gogo-gui".to_owned(),
             size: (1280.0, 800.0),
-            min_size: Some((640.0, 400.0)),
+            min_size: Some((f64::from(MIN_SIZE.0), f64::from(MIN_SIZE.1))),
         }
     }
 
     fn frame(&mut self, width: f32, height: f32, scale: f64) -> Frame<'_> {
-        self.pending.scale = scale;
-        self.draw((width, height));
+        self.draw_window((width, height), scale);
         Frame {
             list: &self.list,
             images: &self.images,
             images_changed: std::mem::take(&mut self.images_changed),
+            scale: self.pending.scale,
         }
     }
 
@@ -1281,6 +1320,10 @@ pub(super) mod tests {
             at: at(1000),
             after: 5,
             complete: true,
+            geometry: answer::Geometry {
+                scale: 1.0,
+                size: SIZE,
+            },
         };
         let seen = at(1000) + DWELL;
         assert!(shown.takes(ticket, 6, seen, false));
