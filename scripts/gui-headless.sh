@@ -786,7 +786,7 @@ scenario_scale() {
     key Return
     wait_log "gui: route settings" || return 1
     shot_changed 4-settings 3-library || return 1
-    click 800 488 # the "Big screen" toggle
+    click 800 506 # the "Big screen" toggle
     wait_log "gui: setting gui.big_screen false" || return 1
     shot_changed 5-off 4-settings || return 1
     stop_app
