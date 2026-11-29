@@ -25,6 +25,7 @@ use gogo_ui_layout::{Laid, Placed, Scroll, Viewport, layout};
 use gogo_ui_scene::{DisplayList, SceneState, build};
 use gogo_ui_text::{EditBuffer, FontSet, TextLayout, TextRect};
 
+use crate::colors::{self, Colors};
 use crate::panel::PanelError;
 
 /// The keys of the controls.
@@ -73,20 +74,6 @@ const GAP: f32 = 8.0;
 const CARD_WIDTH: f32 = 560.0;
 /// A run of this many characters without a space may be broken anywhere after them.
 const UNBROKEN: usize = 32;
-
-const SCRIM: Color = Color([0x00, 0x00, 0x00, 0xb0]);
-const CARD: Color = Color([0x1c, 0x1f, 0x26, 0xff]);
-const EDGE: Color = Color([0x8a, 0x92, 0xa6, 0xff]);
-const BUTTON: Color = Color([0x2c, 0x31, 0x3d, 0xff]);
-const PRIMARY: Color = Color([0x2b, 0x50, 0xa8, 0xff]);
-const DANGER: Color = Color([0x8e, 0x2f, 0x2a, 0xff]);
-const FIELD_FILL: Color = Color([0x10, 0x12, 0x17, 0xff]);
-const RING: Color = Color([0x9d, 0xba, 0xff, 0xff]);
-const SELECTED: Color = Color([0x2b, 0x50, 0xa8, 0xff]);
-const TEXT: Color = Color([0xf5, 0xf5, 0xf5, 0xff]);
-const DIM: Color = Color([0xa6, 0xad, 0xbd, 0xff]);
-const WARN: Color = Color([0xff, 0xcf, 0x70, 0xff]);
-const BAD: Color = Color([0xff, 0xa5, 0x9d, 0xff]);
 
 /// What the secret dialog's field holds, in words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -430,25 +417,33 @@ fn verb(plan: &Plan) -> &str {
     }
 }
 
+/// What a button is filled with.
+#[derive(Clone, Copy)]
+enum Fill {
+    Plain,
+    Main,
+    Grave,
+}
+
 /// How a button looks and whether it can be pressed.
 #[derive(Clone, Copy)]
 struct Look {
-    fill: Color,
+    fill: Fill,
     enabled: bool,
     checked: Option<bool>,
 }
 
 const PLAIN: Look = Look {
-    fill: BUTTON,
+    fill: Fill::Plain,
     enabled: true,
     checked: None,
 };
 const MAIN: Look = Look {
-    fill: PRIMARY,
+    fill: Fill::Main,
     ..PLAIN
 };
 const GRAVE: Look = Look {
-    fill: DANGER,
+    fill: Fill::Grave,
     ..PLAIN
 };
 
@@ -461,6 +456,7 @@ struct Builder {
     tree: Tree,
     ticket: Ticket,
     identity: Vec<u64>,
+    colors: &'static Colors,
 }
 
 impl Builder {
@@ -512,25 +508,31 @@ impl Builder {
         node.layout.min_height = Dim::Px(40.0);
         node.layout.align_items = Some(Align::Center);
         node.layout.justify = Some(Justify::Center);
-        let fill = if look.enabled { look.fill } else { CARD };
+        let colors = self.colors;
+        let (fill, label_color) = match look.fill {
+            Fill::Plain => (colors.button, colors.text),
+            Fill::Main => (colors.primary, colors.on_fill),
+            Fill::Grave => (colors.danger, colors.on_fill),
+        };
+        let fill = if look.enabled { fill } else { colors.card };
         let mut paint = Paint::solid(fill);
         paint.radius = [6.0; 4];
         if !look.enabled {
             paint.border = [Some(Stroke {
                 width: 1.0,
-                color: BUTTON,
+                color: self.colors.button,
             }); 4];
         }
         if look.checked == Some(true) {
             paint.border = [Some(Stroke {
                 width: 2.0,
-                color: TEXT,
+                color: self.colors.text,
             }); 4];
         }
         node.paint = paint.clone();
         paint.ring = Some(Stroke {
             width: 2.0,
-            color: RING,
+            color: self.colors.ring,
         });
         node.focus_paint = Some(paint);
         node.a11y = A11y::control(Role::Button, label);
@@ -538,7 +540,11 @@ impl Builder {
         node.a11y.checked = look.checked;
         self.control(&mut node, key);
         let id = self.add(parent, key, node)?;
-        let colour = if look.enabled { TEXT } else { DIM };
+        let colour = if look.enabled {
+            label_color
+        } else {
+            colors.dim
+        };
         self.text(id, &format!("{key}/text"), label, colour)
     }
 
@@ -547,16 +553,16 @@ impl Builder {
         let mut node = Node::new(Kind::Box);
         node.layout.padding = sides(10.0);
         node.layout.min_height = Dim::Px(40.0);
-        let mut paint = Paint::solid(FIELD_FILL);
+        let mut paint = Paint::solid(self.colors.field);
         paint.radius = [6.0; 4];
         paint.border = [Some(Stroke {
             width: 1.0,
-            color: EDGE,
+            color: self.colors.edge,
         }); 4];
         node.paint = paint.clone();
         paint.ring = Some(Stroke {
             width: 2.0,
-            color: RING,
+            color: self.colors.ring,
         });
         node.focus_paint = Some(paint);
         node.a11y = A11y::control(Role::TextInput, name);
@@ -564,7 +570,7 @@ impl Builder {
         node.a11y.text_selection = Some(field.ends);
         self.control(&mut node, FIELD);
         let id = self.add(parent, FIELD, node)?;
-        let text = field_text_node(field, "Type here");
+        let text = field_text_node(field, "Type here", self.colors);
         self.add(id, FIELD_TEXT, text)?;
         Ok(())
     }
@@ -572,12 +578,12 @@ impl Builder {
 
 /// The text of a field as it is drawn: what is typed, or `placeholder` while there is
 /// nothing, with the caret, the selection and a composition.
-pub(crate) fn field_text_node(field: &FieldView, placeholder: &str) -> Node {
+pub(crate) fn field_text_node(field: &FieldView, placeholder: &str, colors: &Colors) -> Node {
     let empty = field.shown.is_empty();
     let (shown, color) = if empty {
-        (placeholder, DIM)
+        (placeholder, colors.dim)
     } else {
-        (field.shown.as_str(), TEXT)
+        (field.shown.as_str(), colors.text)
     };
     let mut text = Node::new(Kind::Text {
         text: shown.to_owned(),
@@ -590,8 +596,8 @@ pub(crate) fn field_text_node(field: &FieldView, placeholder: &str) -> Node {
         selection: if empty { 0..0 } else { field.selection.clone() },
         preedit: field.preedit.clone(),
         scroll: field.scroll,
-        caret_color: TEXT,
-        selection_color: SELECTED,
+        caret_color: colors.text,
+        selection_color: colors.selected,
     }));
     text
 }
@@ -658,7 +664,8 @@ impl<'a> FieldAt<'a> {
 }
 
 /// The colour of what is typed.
-pub(crate) const FIELD_TEXT_COLOR: Color = TEXT;
+/// Only shapes an edit buffer's text: what is drawn takes the colour of its set.
+pub(crate) const FIELD_TEXT_COLOR: Color = colors::DARK.text;
 
 /// How a field's text is shaped: by the drawing and by the edit buffer alike.
 pub(crate) fn field_style(color: Color) -> TextStyle {
@@ -738,22 +745,22 @@ fn above(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
     match content {
         Content::Plan { plan, changed, .. } => {
             if !plan.subject.is_empty() {
-                b.text(card, "dialog/subject", &plan.subject, DIM)?;
+                b.text(card, "dialog/subject", &plan.subject, b.colors.dim)?;
             }
             if *changed {
-                b.status(card, "The plan changed. Check it again.", WARN)?;
+                b.status(card, "The plan changed. Check it again.", b.colors.warn)?;
             }
         }
         Content::Secret { label, .. }
         | Content::Text { label, .. }
         | Content::Choice { label, .. }
         | Content::YesNo { label }
-        | Content::Offer { label, .. } => b.text(card, "dialog/label", label, TEXT)?,
+        | Content::Offer { label, .. } => b.text(card, "dialog/label", label, b.colors.text)?,
         Content::Conflicts { .. } => b.text(
             card,
             "dialog/label",
             "Pick which copy of each file to keep. Nothing changes until all are picked.",
-            TEXT,
+            b.colors.text,
         )?,
         Content::Planning { .. } | Content::Error(_) => {}
     }
@@ -766,7 +773,7 @@ fn item(b: &mut Builder, list: NodeId, content: &Content, i: usize) -> Result<()
     match content {
         Content::Plan { plan, .. } => {
             if let Some(step) = plan.steps.get(i) {
-                b.text(list, &key, &step_words(step), TEXT)?;
+                b.text(list, &key, &step_words(step), b.colors.text)?;
             }
         }
         Content::Choice { options, .. } => {
@@ -778,9 +785,9 @@ fn item(b: &mut Builder, list: NodeId, content: &Content, i: usize) -> Result<()
         Content::Conflicts { files, picks } => {
             if let Some(file) = files.get(i) {
                 let at = b.add(list, &key, column(4.0))?;
-                b.text(at, &format!("{key}/name"), &file.name, TEXT)?;
+                b.text(at, &format!("{key}/name"), &file.name, b.colors.text)?;
                 let both = format!("This computer: {}. Cloud: {}.", file.local, file.cloud);
-                b.text(at, &format!("{key}/copies"), &both, DIM)?;
+                b.text(at, &format!("{key}/copies"), &both, b.colors.dim)?;
                 let buttons = b.add(at, &format!("{key}/buttons"), row(Justify::Start))?;
                 let pick = picks.get(i).copied().flatten();
                 for (prefix, side, label) in [
@@ -800,9 +807,9 @@ fn item(b: &mut Builder, list: NodeId, content: &Content, i: usize) -> Result<()
             if i == 0 {
                 // The class word is always shown.
                 let first = format!("{}: {}", error.class, error.message);
-                b.text(list, &key, &first, TEXT)?;
+                b.text(list, &key, &first, b.colors.text)?;
             } else {
-                b.text(list, &key, &error.hint, TEXT)?;
+                b.text(list, &key, &error.hint, b.colors.text)?;
             }
         }
         _ => {}
@@ -815,29 +822,29 @@ fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
     match content {
         Content::Plan { plan, ask, .. } => {
             if let Some(totals) = totals(plan) {
-                b.text(card, "dialog/totals", &totals, TEXT)?;
+                b.text(card, "dialog/totals", &totals, b.colors.text)?;
             }
             for (i, warning) in plan.warnings.iter().enumerate() {
                 let line = format!("Warning: {warning}");
-                b.text(card, &format!("dialog/warning/{i}"), &line, WARN)?;
+                b.text(card, &format!("dialog/warning/{i}"), &line, b.colors.warn)?;
             }
             let undo = if plan.reversible {
                 "This can be undone."
             } else {
                 "This can't be undone."
             };
-            b.text(card, "dialog/reversible", undo, TEXT)?;
+            b.text(card, "dialog/reversible", undo, b.colors.text)?;
             b.text(
                 card,
                 "dialog/footnote",
                 "Nothing changes until you confirm.",
-                DIM,
+                b.colors.dim,
             )?;
             match ask {
                 Ask::Confirm => {}
                 Ask::Typed { want, typed } => {
                     let ask = format!("Type \u{201c}{want}\u{201d} to confirm.");
-                    b.text(card, "dialog/ask", &ask, TEXT)?;
+                    b.text(card, "dialog/ask", &ask, b.colors.text)?;
                     b.field(card, &format!("Type the title: {want}"), typed)?;
                 }
                 Ask::Hold(hold) => {
@@ -845,12 +852,12 @@ fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
                         card,
                         "dialog/ask",
                         "Press and hold the button for one second to confirm.",
-                        TEXT,
+                        b.colors.text,
                     )?;
                     // Always there, so that nothing moves while the button is held.
                     let mut track = Node::new(Kind::Box);
                     track.layout.height = Dim::Px(6.0);
-                    track.paint = Paint::solid(FIELD_FILL);
+                    track.paint = Paint::solid(b.colors.field);
                     let track = b.add(card, "dialog/track", track)?;
                     let part = match hold {
                         Hold::Holding(part) => part.clamp(0.0, 1.0),
@@ -859,21 +866,21 @@ fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
                     let mut done = Node::new(Kind::Box);
                     done.layout.height = Dim::Px(6.0);
                     done.layout.width = Dim::Pct(part * 100.0);
-                    done.paint = Paint::solid(RING);
+                    done.paint = Paint::solid(b.colors.ring);
                     b.add(track, "dialog/done", done)?;
                     let state = match hold {
                         Hold::Idle => "Not held.",
                         Hold::Armed => "Activate again to start holding.",
                         Hold::Holding(_) => "Holding…",
                     };
-                    b.status(card, state, DIM)?;
+                    b.status(card, state, b.colors.dim)?;
                 }
             }
         }
         Content::Secret { field, sign_in, .. } => {
             let colour = match field {
-                Field::Rejected | Field::NothingToPaste => BAD,
-                Field::Empty | Field::Pasted => TEXT,
+                Field::Rejected | Field::NothingToPaste => b.colors.bad,
+                Field::Empty | Field::Pasted => b.colors.text,
             };
             b.status(card, field.words(*sign_in), colour)?;
         }
@@ -984,7 +991,7 @@ impl Built {
 
 fn assemble(
     fonts: &mut FontSet,
-    view: Viewport,
+    (view, colors): (Viewport, &'static Colors),
     ticket: Ticket,
     content: &Content,
     what: &Pick,
@@ -996,12 +1003,13 @@ fn assemble(
     root.layout.direction = Direction::Column;
     root.layout.align_items = Some(Align::Center);
     root.layout.justify = Some(Justify::Center);
-    root.paint = Paint::solid(SCRIM);
+    root.paint = Paint::solid(colors.scrim);
     root.a11y.name = Some(title.clone());
     let mut b = Builder {
         tree: Tree::new("dialog", root),
         ticket,
         identity: Vec::new(),
+        colors,
     };
     let root = b.tree.root();
 
@@ -1011,15 +1019,15 @@ fn assemble(
     card.layout.padding = sides(PADDING);
     // Its height is what its content takes, so that too much of it can be seen.
     card.layout.shrink = 0.0;
-    card.paint = Paint::solid(CARD);
+    card.paint = Paint::solid(colors.card);
     card.paint.radius = [10.0; 4];
     card.paint.border = [Some(Stroke {
         width: 1.0,
-        color: EDGE,
+        color: colors.edge,
     }); 4];
     let card = b.add(root, "dialog/card", card)?;
 
-    let mut head = words(&title, 18.0, TEXT);
+    let mut head = words(&title, 18.0, colors.text);
     head.a11y.role = Role::Heading;
     b.add(card, "dialog/heading", head)?;
 
@@ -1035,14 +1043,18 @@ fn assemble(
             let pager = b.add(card, "dialog/pager", row(Justify::Center))?;
             b.button(pager, PREVIOUS, "Previous", enabled_if(page > 0, PLAIN))?;
             let of = format!("Page {} of {pages}", page + 1);
-            let mut status = words(&of, 14.0, DIM);
+            let mut status = words(&of, 14.0, colors.dim);
             status.a11y.role = Role::Status;
             b.add(pager, "dialog/page", status)?;
             b.button(pager, NEXT, "Next", enabled_if(page + 1 < pages, PLAIN))?;
         }
         below(&mut b, card, content)?;
     } else {
-        b.status(card, "Make the window larger to see all of this.", WARN)?;
+        b.status(
+            card,
+            "Make the window larger to see all of this.",
+            b.colors.warn,
+        )?;
     }
     let at = b.add(card, "dialog/buttons", row(Justify::End))?;
     buttons(&mut b, at, content, what.fits)?;
@@ -1083,8 +1095,10 @@ impl Dialog {
         ticket: Ticket,
         content: &Content,
         page: usize,
+        colors: &'static Colors,
     ) -> Result<Dialog, PanelError> {
         let size = size.into();
+        let on = (size, colors);
         let count = items(content);
         let room = size.height - MARGIN.max(2.0 * size.safe_y);
 
@@ -1094,7 +1108,7 @@ impl Dialog {
             pager: None,
             fits: true,
         };
-        let mut built = assemble(fonts, size, ticket, content, &all)?;
+        let mut built = assemble(fonts, on, ticket, content, &all)?;
         let (mut page_at, mut pages, mut complete) = (0, 1, true);
         if built.cut_off(room) {
             complete = false;
@@ -1104,7 +1118,7 @@ impl Dialog {
                     pager: Some((1, 3)),
                     ..all
                 };
-                let whole = assemble(fonts, size, ticket, content, &paged)?;
+                let whole = assemble(fonts, on, ticket, content, &paged)?;
                 let heights: Vec<f32> = (0..count)
                     .map(|i| {
                         whole
@@ -1123,7 +1137,7 @@ impl Dialog {
                         pager: Some((at, split.len())),
                         fits: true,
                     };
-                    let one = assemble(fonts, size, ticket, content, &what)?;
+                    let one = assemble(fonts, on, ticket, content, &what)?;
                     if !one.cut_off(room) {
                         built = one;
                         (page_at, pages, complete) = (at, split.len(), true);
@@ -1137,7 +1151,7 @@ impl Dialog {
                     pager: None,
                     fits: false,
                 };
-                built = assemble(fonts, size, ticket, content, &nothing)?;
+                built = assemble(fonts, on, ticket, content, &nothing)?;
             }
         }
         let (_, kind, initial) = heading(content);

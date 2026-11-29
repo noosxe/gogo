@@ -783,6 +783,20 @@ fn a_screen_that_changed_geometry_starts_its_dwell_again() {
     }
 }
 
+#[test]
+fn a_screen_redrawn_in_another_mode_starts_its_dwell_again() {
+    // Default is drawn dark and Instrument light.
+    let mut app = read_card(FALLEN_BACK, false);
+    app.show_skin("instrument").expect("it loads");
+    window_at(&mut app, FALLEN_BACK, 2000);
+    click_verify(&mut app, 2100);
+    tap_enter_without_a_frame(&mut app, 2150);
+    assert_eq!(runs(&mut app), 0);
+    window_at(&mut app, FALLEN_BACK, 2700);
+    click_verify(&mut app, 2700);
+    assert_eq!(runs(&mut app), 1, "after the dwell");
+}
+
 fn tap_enter_without_a_frame(app: &mut App, ms: u64) {
     key_down(app, Key::Enter, ms);
     app.input(Input::KeyUp { key: Key::Enter }, at(ms + 1));

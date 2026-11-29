@@ -7,8 +7,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use gogo_skin::{
-    ActionTable, BindError, Binding, Bound, DefaultSkin, Fallback, FallbackWhy, Lists, PopupSlot,
-    Provenance, Report, SkinPackage, UiState, UiStateError, Value,
+    ActionTable, BindError, Binding, Bound, DefaultSkin, Fallback, FallbackWhy, Lists, Mode,
+    PopupSlot, Provenance, Report, SkinPackage, UiState, UiStateError, Value,
 };
 use gogo_skins::BuiltinSkin;
 use gogo_ui_interact::{Interaction, Layer, LayerId, LayerKind};
@@ -126,6 +126,12 @@ impl Page {
             traced: false,
             report: None,
         })
+    }
+
+    /// The mode the skin on screen is drawn in; the app's own layers follow it.
+    pub(crate) fn mode(&self) -> Mode {
+        let skin = self.active.as_ref().unwrap_or(&self.default);
+        skin.package.manifest.drawn_mode(None)
     }
 
     /// Takes the skin in `dir`, if it loads without errors, and says what the loader
@@ -276,7 +282,7 @@ impl Page {
             let binding = Binding {
                 scope: &scope,
                 ui: &skin.ui,
-                mode: skin.package.manifest.drawn_mode(None),
+                mode: self.mode(),
                 default: Some(default),
             };
             let bound = if self.traced {

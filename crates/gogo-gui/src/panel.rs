@@ -11,14 +11,10 @@ use gogo_ui_layout::{Laid, LayoutError, Scroll, Viewport, layout};
 use gogo_ui_scene::{DisplayList, SceneState, build};
 use gogo_ui_text::FontSet;
 
+use crate::colors::Colors;
+
 /// The most lines shown; the rest are counted.
 const LINES: usize = 8;
-
-const BACKGROUND: Color = Color([0x2a, 0x10, 0x14, 0xf2]);
-const HEADING: Color = Color([0xff, 0x8a, 0x80, 0xff]);
-/// Behind [`Panel::waiting`], which is no error.
-const QUIET: Color = Color([0x14, 0x16, 0x1b, 0xf2]);
-const TEXT: Color = Color([0xf5, 0xf5, 0xf5, 0xff]);
 
 /// Why the panel could not be drawn.
 #[derive(Debug, thiserror::Error)]
@@ -59,8 +55,15 @@ impl Panel {
         size: impl Into<Viewport>,
         heading: &str,
         lines: &[String],
+        colors: &Colors,
     ) -> Result<Panel, PanelError> {
-        Panel::styled(fonts, size.into(), (heading, HEADING), BACKGROUND, lines)
+        Panel::styled(
+            fonts,
+            size.into(),
+            (heading, colors.panel_heading),
+            (colors.panel, colors.text),
+            lines,
+        )
     }
 
     /// The app's "Loading" screen and its like: while it is up nothing under it
@@ -69,8 +72,15 @@ impl Panel {
         fonts: &mut FontSet,
         size: impl Into<Viewport>,
         heading: &str,
+        colors: &Colors,
     ) -> Result<Panel, PanelError> {
-        Panel::styled(fonts, size.into(), (heading, TEXT), QUIET, &[])
+        Panel::styled(
+            fonts,
+            size.into(),
+            (heading, colors.text),
+            (colors.quiet, colors.text),
+            &[],
+        )
     }
 
     /// A layer that draws nothing and holds no text to lay out, for when no panel can
@@ -93,7 +103,7 @@ impl Panel {
         fonts: &mut FontSet,
         view: Viewport,
         (heading, colour): (&str, Color),
-        background: Color,
+        (background, body): (Color, Color),
         lines: &[String],
     ) -> Result<Panel, PanelError> {
         let mut root = Node::new(Kind::Box);
@@ -125,11 +135,11 @@ impl Panel {
 
         tree.add_child(panel, "panel/heading", text(heading, 15.0, colour))?;
         for (i, line) in lines.iter().take(LINES).enumerate() {
-            tree.add_child(panel, format!("panel/{i}"), text(line, 13.0, TEXT))?;
+            tree.add_child(panel, format!("panel/{i}"), text(line, 13.0, body))?;
         }
         if lines.len() > LINES {
             let more = format!("and {} more", lines.len() - LINES);
-            tree.add_child(panel, "panel/more", text(&more, 13.0, TEXT))?;
+            tree.add_child(panel, "panel/more", text(&more, 13.0, body))?;
         }
 
         let laid = layout(&tree, fonts, view, &Scroll::none())?;
@@ -192,9 +202,15 @@ mod tests {
         let mut list = build(&tree, &laid, &SceneState::new());
         let before = list.ops.len();
         let lines: Vec<String> = (0..12).map(|i| format!("finding {i}")).collect();
-        Panel::new(&mut fonts, (400.0, 300.0), "Broken", &lines)
-            .expect("lays out")
-            .draw(&mut list);
+        Panel::new(
+            &mut fonts,
+            (400.0, 300.0),
+            "Broken",
+            &lines,
+            &crate::colors::DARK,
+        )
+        .expect("lays out")
+        .draw(&mut list);
         assert!(list.ops.len() > before);
         // The panel has no images, so no image ids can clash.
         assert!(list.images.is_empty());

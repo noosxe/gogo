@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{Effect, ErrorView, GuiFlag, InputEvent, Invocation, Outcome, Ticket};
-use gogo_skin::ActionCall;
+use gogo_skin::{ActionCall, Mode};
 use gogo_ui_a11y::A11yTree;
 use gogo_ui_interact::{Config, Frame as Layers, Intent, Interaction, Layer, PopupStack, Primary};
 use gogo_ui_layout::Viewport;
@@ -59,6 +59,7 @@ use gogo_ui_shell::{
 use gogo_ui_text::EditOp;
 
 use crate::check;
+use crate::colors;
 use crate::data::{Data, FlagSetting, Images, SkinSetting};
 use crate::desktop::ReducedMotion;
 use crate::dialog::{self, Dialog};
@@ -142,6 +143,8 @@ struct View {
     size: (f32, f32),
     /// The safe area's margins, left and right then top and bottom, in logical px.
     safe: (f32, f32),
+    /// The mode it is drawn in.
+    mode: Option<Mode>,
 }
 
 impl View {
@@ -872,13 +875,16 @@ impl App {
             problems.to_mut().push(failure);
         }
         self.pending.panel = None;
+        let mode = self.page.mode();
+        self.pending.mode = Some(mode);
+        let colors = colors::of(mode);
         let waiting = if self.built.signing_in {
             Some("Signing in…")
         } else {
             loading.then_some("Loading…")
         };
         if let Some(waiting) = waiting.filter(|_| problems.is_empty()) {
-            match Panel::waiting(&mut self.page.fonts, view, waiting) {
+            match Panel::waiting(&mut self.page.fonts, view, waiting, colors) {
                 Ok(panel) => self.pending.panel = Some(Rc::new(panel)),
                 Err(e) => {
                     tracing::error!("the loading panel could not be drawn: {e}");
@@ -887,7 +893,7 @@ impl App {
             }
         } else if !problems.is_empty() {
             let heading = "Something is wrong with this screen";
-            match Panel::new(&mut self.page.fonts, view, heading, &problems) {
+            match Panel::new(&mut self.page.fonts, view, heading, &problems, colors) {
                 Ok(panel) => self.pending.panel = Some(Rc::new(panel)),
                 Err(e) => {
                     tracing::error!("the error panel could not be drawn: {e}");
@@ -987,16 +993,17 @@ impl App {
             .focus()
             .filter(|t| t.layer == id)
             .map(|t| t.key.clone());
+        let colors = colors::of(self.page.mode());
         let fonts = &mut self.page.fonts;
         let drawn = match (self.popups.top_mut(), screen) {
             (Some(Over::Anchored(open)), Some(screen)) if open.size == view => {
-                popup::Drawn::new(fonts, open, id, &screen, focus.as_deref())
+                popup::Drawn::new(fonts, open, id, &screen, focus.as_deref(), colors)
             }
             (Some(Over::Palette(open)), screen) => {
                 let page = screen.map(|s| s.layer().id);
                 // The caret shows in the field however it got focus, from the start.
                 let focused = focus.as_deref().is_none_or(|key| key == palette::FIELD);
-                let drawn = open.draw(fonts, id, page, view, commands, focused);
+                let drawn = open.draw(fonts, id, page, (view, colors), commands, focused);
                 if let Ok(Some(drawn)) = &drawn
                     && let Some(scroll) = drawn.field().scroll()
                 {
@@ -1367,6 +1374,7 @@ pub(super) mod tests {
                 scale: 1.0,
                 size: SIZE,
                 safe: (0.0, 0.0),
+                mode: None,
             },
         };
         let seen = at(1000) + DWELL;

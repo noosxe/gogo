@@ -12,17 +12,15 @@ use gogo_contract::{Value, actions};
 use gogo_gui_model::{Invocation, SourceKey};
 use gogo_skin::expr::Scope as _;
 use gogo_ui_interact::{LayerId, Step};
-use gogo_ui_ir::{A11y, Align, Color, Dim, Direction, Kind, Node, Paint, Role, Sides, Stroke};
+use gogo_ui_ir::{A11y, Align, Dim, Direction, Kind, Node, Paint, Role, Sides, Stroke};
 use gogo_ui_layout::Viewport;
 use gogo_ui_text::{EditBuffer, EditOp, FontSet};
 
+use crate::colors::Colors;
 use crate::data::Data;
 use crate::dialog::{self, FieldView};
 use crate::panel::PanelError;
-use crate::popup::{
-    Builder, CARD, CHOSEN, Choice, DIM, Drawn, EARLIER, EDGE, ITEM, LATER, PADDING, RING, ROW,
-    TEXT, hash, row,
-};
+use crate::popup::{Builder, Choice, Drawn, EARLIER, ITEM, LATER, PADDING, ROW, hash, row};
 use crate::skins::DEFAULT;
 
 /// The text field's key.
@@ -40,9 +38,6 @@ const ROWS: usize = 10;
 const WIDTH: f32 = 560.0;
 /// Between the window's top and the card, as a part of its height.
 const TOP: f32 = 0.12;
-
-const SCRIM: Color = Color([0x00, 0x00, 0x00, 0x90]);
-const FIELD_FILL: Color = Color([0x10, 0x12, 0x17, 0xff]);
 
 /// The routes the palette can go to: every one that needs no parameter, but the frame.
 const PLACES: &[(&str, &str)] = &[
@@ -289,11 +284,10 @@ impl Open {
         fonts: &mut FontSet,
         id: LayerId,
         page: Option<LayerId>,
-        view: impl Into<Viewport>,
+        (view, colors): (Viewport, &'static Colors),
         commands: Vec<Command>,
         focused: bool,
     ) -> Result<Option<Drawn>, PanelError> {
-        let view = view.into();
         let resized = self.size.is_some_and(|first| first != view);
         if resized || (self.page.is_some() && self.page != page) {
             return Ok(None);
@@ -323,9 +317,9 @@ impl Open {
             bottom: 0.0,
             left: 0.0,
         };
-        root.paint = Paint::solid(SCRIM);
+        root.paint = Paint::solid(colors.palette_scrim);
         root.a11y.name = Some(NAME.to_owned());
-        let mut b = Builder::new(id, view, root);
+        let mut b = Builder::new(id, view, root, colors);
 
         let mut card = Node::new(Kind::Box);
         let beside = 32.0_f32.max(2.0 * view.safe_x);
@@ -338,24 +332,24 @@ impl Open {
             bottom: PADDING,
             left: PADDING,
         };
-        card.paint = Paint::solid(CARD);
+        card.paint = Paint::solid(colors.card);
         card.paint.radius = [10.0; 4];
         card.paint.border = [Some(Stroke {
             width: 1.0,
-            color: EDGE,
+            color: colors.edge,
         }); 4];
         let top = b.root();
         let card = b.add(top, "palette/card", card)?;
 
-        let mut field = row(FIELD_FILL);
+        let mut field = row(colors, colors.field);
         field.paint.border = [Some(Stroke {
             width: 1.0,
-            color: EDGE,
+            color: colors.edge,
         }); 4];
         field.focus_paint = Some(Paint {
             ring: Some(Stroke {
                 width: 2.0,
-                color: RING,
+                color: colors.ring,
             }),
             ..field.paint.clone()
         });
@@ -365,7 +359,7 @@ impl Open {
         field.a11y.text_selection = Some(view.ends);
         b.control(&mut field, hash(FIELD));
         let field = b.add(card, FIELD, field)?;
-        let text = dialog::field_text_node(&view, "Search commands and games");
+        let text = dialog::field_text_node(&view, "Search commands and games", colors);
         b.add(field, FIELD_TEXT, text)?;
 
         let mut list = Node::new(Kind::Box);
@@ -379,7 +373,14 @@ impl Open {
         for (i, command) in found.iter().enumerate().skip(self.first).take(rows) {
             let key = format!("{ITEM}{i}");
             let highlighted = i == self.highlight;
-            let mut node = row(if highlighted { CHOSEN } else { CARD });
+            let mut node = row(
+                colors,
+                if highlighted {
+                    colors.chosen
+                } else {
+                    colors.card
+                },
+            );
             node.a11y = A11y::control(Role::ListOption, command.label.clone());
             node.a11y.selected = Some(highlighted);
             b.control(
@@ -387,17 +388,17 @@ impl Open {
                 hash((&command.label, format!("{:?}", command.choice))),
             );
             let id = b.add(list, &key, node)?;
-            b.text(id, &format!("{key}/text"), &command.label, TEXT, 1.0)?;
+            b.text(id, &format!("{key}/text"), &command.label, colors.text, 1.0)?;
         }
         if self.first + rows < total {
             b.end(list, LATER, "More below")?;
         }
         if total == 0 {
-            let mut node = row(CARD);
+            let mut node = row(colors, colors.card);
             node.a11y.role = Role::Status;
             node.a11y.name = Some("Nothing matches".to_owned());
             let id = b.add(card, "palette/empty", node)?;
-            b.text(id, "palette/empty/text", "Nothing matches", DIM, 1.0)?;
+            b.text(id, "palette/empty/text", "Nothing matches", colors.dim, 1.0)?;
         }
 
         let submit = if total == 0 {

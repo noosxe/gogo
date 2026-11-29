@@ -399,9 +399,10 @@ cancels none of them: only the user does. Fixed colours (#640).
 - **Only what is on the display takes input.** A screen the model has that is not presented
   yet takes nothing, Esc included. A wake or a pump that brings up another screen asks for
   a frame even when no source changed.
-- **A change of geometry is a new screen.** When the scale, the window's size or the safe
-  area changes under a screen, its controls may have moved: presses and holds under way are dropped,
-  the model is disarmed, and the screen is presented anew, so the dwell starts again.
+- **A change in how a screen is drawn makes it a new screen.** When the scale, the window's
+  size or the safe area changes under it, its controls may have moved, and when the mode
+  changes all of it is redrawn: presses and holds under way are dropped, the model is
+  disarmed, and the screen is presented anew, so the dwell starts again.
 - **Holds.** Interaction ending a hold on its own (its control moved, was covered or
   changed with a new frame) stops the model's hold. A hold completes only up to the time
   of the frame before the one just presented, so that a release that came during a slow
@@ -815,7 +816,10 @@ Skins and app widgets lay out in logical px. One number takes them to the displa
   an error that says why. The choice is kept.
 - **Modes.** There is no way to choose one yet, so a skin is drawn in the first mode its
   manifest lists. A skin that lacks a mode asked for is drawn in that one too, and no route
-  fails for it. The app's own screens stay dark.
+  fails for it.
+- **The app's own layers** (safety screens, menus, the palette, the error panel) have a dark
+  and a light set of colours of their own, never a skin's (S7), and take the one of the mode
+  the skin is drawn in. The inspector stays dark.
 - **`--skin <name>`** draws a built-in or installed skin for one run without saving it.
   `--dev` draws its folder and takes no part in any of this.
 - **Fictional data** (`--fixture`, `--render-png`) uses the skin folder and the choice only

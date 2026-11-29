@@ -20,9 +20,10 @@ use gogo_ui_layout::{Laid, Rect, Scroll, Viewport, layout};
 use gogo_ui_scene::{DisplayList, SceneState, build};
 use gogo_ui_text::FontSet;
 
+use crate::colors::DARK;
 use crate::page::Screen;
 use crate::panel::PanelError;
-use crate::popup::{Builder, CARD, DIM, EDGE, TEXT, hash, row};
+use crate::popup::{Builder, hash, row};
 
 /// The most the panel takes of the window, in logical px, and never more than half.
 const WIDEST: f32 = 360.0;
@@ -242,7 +243,7 @@ impl Inspector {
 
         let mut root = Node::new(Kind::Box);
         root.a11y.name = Some("Inspector".to_owned());
-        let mut builder = Builder::new(id(), (window_width, window_height), root);
+        let mut builder = Builder::new(id(), (window_width, window_height), root, &DARK);
         let at = builder.root();
         if self.picking {
             // Under the panel: all that is left of it is the page.
@@ -275,14 +276,14 @@ impl Inspector {
             bottom: PADDING,
             left: PADDING,
         };
-        side.paint.fill = Some(gogo_ui_ir::Fill::Solid(CARD));
+        side.paint.fill = Some(gogo_ui_ir::Fill::Solid(DARK.card));
         side.paint.border = [
             None,
             None,
             None,
             Some(Stroke {
                 width: 1.0,
-                color: EDGE,
+                color: DARK.edge,
             }),
         ];
         side.a11y.role = Role::Region;
@@ -293,7 +294,7 @@ impl Inspector {
         } else {
             ("Inspector · F12 closes", "Pick a node")
         };
-        line(&mut builder, side, "title", title, DIM)?;
+        line(&mut builder, side, "title", title, DARK.dim)?;
         head_button(&mut builder, side, PICKING, toggle)?;
         let view = if self.problems {
             "Back to the node".to_owned()
@@ -312,11 +313,11 @@ impl Inspector {
             let key = format!("item:{i}");
             match item {
                 Item::Head(text) => line(&mut builder, side, &key, &text, HEAD)?,
-                Item::Line(text) => line(&mut builder, side, &key, &text, TEXT)?,
-                Item::Dim(text) => line(&mut builder, side, &key, &text, DIM)?,
+                Item::Line(text) => line(&mut builder, side, &key, &text, DARK.text)?,
+                Item::Dim(text) => line(&mut builder, side, &key, &text, DARK.dim)?,
                 Item::Pick { label, key: target } => {
                     let key = format!("{ITEM}{}", picks.len());
-                    let mut node = row(CARD);
+                    let mut node = row(&DARK, DARK.card);
                     node.layout.height = Dim::Px(PICK);
                     node.a11y = A11y::control(Role::Button, label.as_str());
                     builder.control(&mut node, hash(("pick", &target)));
@@ -326,7 +327,7 @@ impl Inspector {
                         button,
                         &format!("{key}/text"),
                         &clip(&label, columns.saturating_sub(4)),
-                        TEXT,
+                        DARK.text,
                     )?;
                     picks.push(target);
                 }
@@ -425,7 +426,7 @@ fn head_button(
     key: &str,
     label: &str,
 ) -> Result<(), PanelError> {
-    let mut node = row(CARD);
+    let mut node = row(&DARK, DARK.card);
     node.layout.height = Dim::Px(PICK);
     node.a11y = A11y::control(Role::Button, label);
     builder.control(&mut node, hash(key));

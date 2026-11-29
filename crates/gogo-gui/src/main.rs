@@ -28,6 +28,7 @@
 mod act;
 mod app;
 mod check;
+mod colors;
 mod core;
 mod data;
 mod desktop;
