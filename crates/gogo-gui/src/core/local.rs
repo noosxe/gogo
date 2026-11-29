@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use gogo::gog::catalog::Os;
 use gogo::macapp::apps::App;
+use gogo::macapp::doctor::{Finding, Level};
 use gogo::macapp::store;
 use gogo::state::State;
 
@@ -64,6 +65,30 @@ pub(crate) struct Shelved {
     pub used_by: Vec<u64>,
 }
 
+/// What the doctor found for one game, by how bad.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Checks {
+    pub ok: u64,
+    pub warn: u64,
+    pub fail: u64,
+}
+
+impl Checks {
+    /// A note is not a check result: it is not counted.
+    fn count<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Checks {
+        let mut checks = Checks::default();
+        for finding in findings {
+            match finding.level {
+                Level::Ok => checks.ok += 1,
+                Level::Warn => checks.warn += 1,
+                Level::Fail => checks.fail += 1,
+                Level::Info => {}
+            }
+        }
+        checks
+    }
+}
+
 /// The games set up here, by product id.
 pub(crate) type Installed = HashMap<u64, Built>;
 
@@ -80,6 +105,13 @@ pub(crate) trait Local: Send + Sync {
     /// What the download records and caches say about `products`; [`Machine::built`]
     /// is left empty. Reads the disk: call it off the runtime's workers.
     fn read(&self, products: &[u64]) -> Machine;
+
+    /// `linux-app doctor` on the built game `id`; `None` if it could not run. It
+    /// starts processes and walks the game's folders: only for a check the user asked
+    /// for, off the runtime's workers.
+    fn doctor(&self, _id: u64, _signed_in: bool) -> Option<Checks> {
+        None
+    }
 
     /// The renderers, else the runtimes, as `renderers list` and `runtimes list`
     /// choose them, from local files only. Call it off the runtime's workers.
@@ -132,6 +164,15 @@ impl Local for ThisMachine {
             machine.platforms.insert(id, platforms);
         }
         machine
+    }
+
+    fn doctor(&self, id: u64, signed_in: bool) -> Option<Checks> {
+        use gogo::linuxapp::doctor::{Host, doctor};
+        let mut host = Host::detect();
+        // The app knows already: the token store is not asked again.
+        host.signed_in = Some(Box::new(move || signed_in));
+        let report = doctor(&id.to_string(), &host).ok()?;
+        Some(Checks::count(&report.findings))
     }
 
     fn shelf(&self, renderers: bool) -> Vec<Shelved> {
@@ -306,6 +347,26 @@ mod tests {
                 cached: Vec::new(),
                 used_by: vec![10],
             }]
+        );
+    }
+
+    #[test]
+    fn notes_are_not_counted_as_checks() {
+        let found = |level| Finding {
+            check: "made-up",
+            level,
+            message: String::new(),
+            hint: None,
+            detail: Vec::new(),
+        };
+        let findings = [Level::Ok, Level::Info, Level::Warn, Level::Fail, Level::Ok].map(found);
+        assert_eq!(
+            Checks::count(&findings),
+            Checks {
+                ok: 2,
+                warn: 1,
+                fail: 1
+            }
         );
     }
 

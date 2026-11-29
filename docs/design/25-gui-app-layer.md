@@ -627,6 +627,11 @@ As built (PR F1, `CoreBackend`, read-only):
   the default. `auth.*`, `mac_app.*` and anything not listed are absent. A folder under
   the home folder is shown from `~`; any other folder, and a runtime or tool named by a
   path, says "custom path". The window adds its `gui.*` rows.
+- **`doctor.all`** runs nothing when read, since the shell reads it: it holds what
+  `doctor.run` found. `doctor.run` checks the built Linux games (or one) one at a time,
+  keeps the counts in memory until the app closes, and drops a game's when it is set up
+  again. Notes are not counted. The keyring is not asked again for the Galaxy check.
+  `game.doctor` is still empty.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer
   is over the last screen; only Esc acts. A read that fails still writes an empty value.
 - **Failures** that no call waits for go through `Failures`, which the model hands the

@@ -153,6 +153,18 @@ fn shorten(text: &str, home: &str) -> String {
     out
 }
 
+/// A doctor run that could not check `games` games. The causes are left out: they name
+/// folders.
+pub(crate) fn unchecked(games: u32) -> ErrorView {
+    ErrorView::new(
+        "Error",
+        "The doctor could not check every game",
+        format!("Games it could not check: {games}."),
+        "Retry.",
+        "1",
+    )
+}
+
 /// `text` safe to show.
 fn clean(text: &str) -> String {
     let mut out = gogo::redact::scrub_text(text);

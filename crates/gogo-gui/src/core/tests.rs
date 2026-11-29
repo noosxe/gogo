@@ -21,7 +21,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
-use super::local::{Built, Installed, Local, Machine, Shelved, Unreadable};
+use super::local::{Built, Checks, Installed, Local, Machine, Shelved, Unreadable};
 use super::{CoreBackend, Engine, Parts};
 use crate::data::Data;
 use crate::page::{DrawError, Page};
@@ -826,4 +826,59 @@ async fn the_shelves_show_when_the_installed_games_cannot_be_read() {
     assert_eq!(field(&users[0], "title"), &Value::str("10"));
     rig.model.pump();
     assert!(rig.model.modal().is_none());
+}
+
+/// Counts the doctor runs it is asked for.
+#[derive(Default)]
+struct Checked(std::sync::Mutex<Vec<(u64, bool)>>);
+
+impl Local for Checked {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Two.installed()
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine::default()
+    }
+
+    fn doctor(&self, id: u64, signed_in: bool) -> Option<Checks> {
+        self.0.lock().expect("runs").push((id, signed_in));
+        Some(Checks {
+            ok: 3,
+            warn: 1,
+            fail: 0,
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doctor_runs_only_when_asked() {
+    let server = MockServer::start().await;
+    let local = Arc::new(Checked::default());
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::clone(&local) as _);
+    assert!(items(&value(&mut rig.model, "doctor.all", &[]).await).is_empty());
+    assert!(local.0.lock().expect("runs").is_empty());
+
+    let run = Invocation::new(actions::action("doctor.run").expect("an action"));
+    rig.model.invoke(&run, InputEvent(1));
+
+    let key = SourceKey::new("doctor.all", &[]).expect("a source");
+    let started = Instant::now();
+    let rows = loop {
+        rig.model.pump();
+        match rig.model.value(&key) {
+            Some(Value::List(rows)) if !rows.is_empty() => break rows.clone(),
+            _ => {}
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "no result");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_shape("doctor.all", &Value::List(rows.clone()));
+    // Only the Linux game has a doctor.
+    let [row] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(field(field(row, "game"), "id"), &Value::str("10"));
+    assert_eq!(field(field(row, "summary"), "warn"), &Value::Num(1.0));
+    assert_eq!(*local.0.lock().expect("runs"), [(10, false)]);
 }

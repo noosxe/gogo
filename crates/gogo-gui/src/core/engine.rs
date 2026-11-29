@@ -1,7 +1,7 @@
 //! Reading gogo-core and shaping what it says into sources (design 25 §2). Every method
 //! here runs on the runtime, never on the UI thread.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,7 +25,7 @@ use super::account::Account;
 use super::browser::Browser;
 use super::errors;
 use super::install::Pipelines;
-use super::local::{Installed, Local, Machine, Shelved, Unreadable};
+use super::local::{Checks, Installed, Local, Machine, Shelved, Unreadable};
 use super::text;
 use super::values;
 use super::values::{art, line, list, map, num, opt, os_word, str};
@@ -82,6 +82,10 @@ pub(crate) struct Engine {
     /// The games set up here, read once for the library and the lists of them.
     /// Replaced by [`Engine::forget`] and [`Engine::forget_installed`].
     installed: Mutex<InstalledCell>,
+    /// What the last doctor run found, per game.
+    pub(super) checks: Mutex<BTreeMap<u64, Checks>>,
+    /// A doctor run is going.
+    pub(super) checking: AtomicBool,
     overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
     /// One token refresh at a time: gog-warp has no lock of its own.
     refresh: tokio::sync::Mutex<()>,
@@ -94,7 +98,7 @@ pub(crate) struct Engine {
 /// A source's value, and what to tell the user if it could not be read.
 pub(crate) type Read = (Value, Vec<ErrorView>);
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -104,6 +108,8 @@ impl Engine {
             parts,
             snapshot: Mutex::default(),
             installed: Mutex::default(),
+            checks: Mutex::default(),
+            checking: AtomicBool::new(false),
             overviews: Mutex::default(),
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
@@ -342,6 +348,14 @@ impl Engine {
             .unwrap_or(Err(Unreadable))
     }
 
+    pub(super) async fn check(&self, id: u64, signed_in: bool) -> Option<Checks> {
+        let local = Arc::clone(&self.parts.local);
+        tokio::task::spawn_blocking(move || local.doctor(id, signed_in))
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub(super) async fn shelf(&self, renderers: bool) -> Vec<Shelved> {
         let local = Arc::clone(&self.parts.local);
         tokio::task::spawn_blocking(move || local.shelf(renderers))
@@ -408,6 +422,7 @@ impl Engine {
             ("runtimes", _) => (self.catalog(false).await, Vec::new()),
             ("renderers", _) => (self.catalog(true).await, Vec::new()),
             ("settings", _) => (self.parts.settings.clone(), Vec::new()),
+            ("doctor.all", _) => or_nothing(name, APPS_UNREAD, self.doctor_all().await),
             ("game", Some(id)) => self.game(id).await,
             ("game.builds", Some(id)) => {
                 or_nothing(name, "The builds could not be read", self.builds(id).await)
