@@ -1,0 +1,35 @@
+// Pieces of the `library` route: a module per game with its cover behind a bezel.
+
+component "game-card" params="game" {
+    // The margin keeps the module's shadow inside the list's cell.
+    column padding="2 4 10 4" grow=1 {
+        column style="game-card" grow=1 {
+            column style="bezel" {
+                art "{game.art.cover}" h=170 fit="cover" style="cover" label="{game.title} cover"
+            }
+            text "{game.title}" style="game-title" lines=1
+            use "status-chip" status="{game.status}"
+            row style="lcd" {
+                text "{fmt.pct(game.progress)} done" grow=1 when="{game.progress}"
+                text "Update {game.update?.to}" grow=1 when="{not game.progress and game.update}" lines=1
+                text "OK" grow=1 when="{not game.progress and not game.update and game.status == ready}"
+                text "- - -" grow=1 when="{not game.progress and not game.update and game.status != ready}"
+            }
+            box style="bar" when="{game.progress}" { box style="bar-fill" progress="{game.progress}" }
+            row gap=6 {
+                each "p" in="{game.platforms}" { badge "{p}" }
+                spacer
+                text "{fmt.bytes(game.size_on_disk)}" style="mono-lo" when="{game.size_on_disk != null}"
+            }
+            use "game-actions" game="{game}"
+        }
+    }
+}
+
+component "game-actions" params="game" {
+    row gap=8 wrap=#true padding="0 0 4 0" {
+        button "Play" style="small key-blue" action="game.play" args="{game.id}" label="Play {game.title}" when="{game.status == ready or game.status == update_available}"
+        button "Update" style="small" action="game.update" args="{game.id}" label="Update {game.title}" when="{game.update}"
+        button "Details" style="small" action="nav.go" args="game {game.id}" label="Details of {game.title}"
+    }
+}

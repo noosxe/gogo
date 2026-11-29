@@ -1,0 +1,174 @@
+// ---- chassis
+style "page" { gradient radial "#e6e3dc" "#d9d6cf" "#cbc7bf"; noise 0.035 }
+style "frame" { grow 1; min-h 0 }
+style "scrollbar" { w 10 }
+style "scrollbar-thumb" { fill @outline; radius 5 }
+style "faceplate" { shrink 0; fill @surface; border-bottom 1 @border; padding 10 20 12 20; gap 10; shadow 0 2 8 "#3c372d38" }
+style "brand" { font-size 26; weight 700; color @text-hi; line-height 1 }
+style "brand-sub" { font "@font.label"; tracking 0.12; upper #true; color @text-lo; font-size 10 }
+style "strip" { shrink 0; h 28; fill @bg1; border-top 1 @border; padding 0 20; gap 16; font "@font.label"; tracking 0.12; upper #true; color @text-lo }
+style "mode" { align "center"; gap 5 }
+style "nav-row" { gap 6; wrap #true; align "end" }
+style "account" { gap 8; shrink 0; font "@font.label"; tracking 0.12; upper #true; color @text-md }
+
+style "outlet" { padding 18 24 24 24; gap 14 }
+
+// ---- displays
+style "lcd" {
+    fill @display; border 2 @display-edge; radius 6; color @lcd; padding 6 10; gap 10
+    family "JetBrains Mono"; font-size 13; weight 600
+    inner-shadow 0 3 10 "#000000d9"; bloom-text 4 "{@lcd alpha=.75}"; scanlines 3 0.07; reflection 115 0.13
+}
+style "lcd-dim" { color @lcd-dim; font-size 11 }
+style "lcd-big" { font-size 22 }
+style "transfer" { h 38; grow 1; min-w 0 }
+
+// ---- lamps
+style "led" {
+    size 8; fill @led-off; border 1 @led-off-ring
+    :on { fill @led-green; border 1 "#2a9a4c"; glow 6 "{@led-green alpha=.8}" 18 "{@led-green alpha=.35}" }
+}
+style "led.ready" { fill @led-green; border 1 "#2a9a4c"; glow 6 "{@led-green alpha=.8}" 18 "{@led-green alpha=.35}" }
+style "led.ok" { fill @led-green; border 1 "#2a9a4c"; glow 6 "{@led-green alpha=.8}" 18 "{@led-green alpha=.35}" }
+style "led.done" { fill @led-green; border 1 "#2a9a4c" }
+style "led.success" { fill @led-green; border 1 "#2a9a4c"; glow 6 "{@led-green alpha=.8}" 18 "{@led-green alpha=.35}" }
+style "led.warn" { fill @led-amber; border 1 "#c98312"; glow 6 "{@led-amber alpha=.85}" 20 "{@led-amber alpha=.4}" }
+style "led.now" { fill @led-amber; border 1 "#c98312"; glow 6 "{@led-amber alpha=.85}" 20 "{@led-amber alpha=.4}" }
+style "led.running" { fill @led-amber; border 1 "#c98312"; glow 6 "{@led-amber alpha=.85}" 20 "{@led-amber alpha=.4}" }
+style "led.downloading" { fill @led-amber; border 1 "#c98312"; glow 6 "{@led-amber alpha=.85}" 20 "{@led-amber alpha=.4}" }
+style "led.setting_up" { fill @led-amber; border 1 "#c98312"; glow 6 "{@led-amber alpha=.85}" 20 "{@led-amber alpha=.4}" }
+style "led.update_available" { fill @led-blue; border 1 "#2f4bc0"; glow 6 "{@led-blue alpha=.7}" 16 "{@led-blue alpha=.3}" }
+style "led.asks_first" { fill @led-blue; border 1 "#2f4bc0" }
+style "led.failed" { fill @led-red; border 1 "#9c2028"; glow 6 "{@led-red alpha=.7}" 16 "{@led-red alpha=.3}" }
+style "led.fail" { fill @led-red; border 1 "#9c2028"; glow 6 "{@led-red alpha=.7}" 16 "{@led-red alpha=.3}" }
+style "led.error" { fill @led-red; border 1 "#9c2028"; glow 6 "{@led-red alpha=.7}" 16 "{@led-red alpha=.3}" }
+style "dot" { size 8; fill @led-off; border 1 @led-off-ring }
+style "dot.accent" { fill @led-blue }
+style "dot.outline" { fill @led-off }
+
+// ---- text
+style "label" { font "@font.label"; tracking 0.12; upper #true; color @text-lo }
+style "crumb" { font "@font.label"; tracking 0.12; upper #true; color @text-lo }
+style "h1" { font "@font.display"; color @text-hi; text-wrap #true }
+style "page-title" { font "@font.display"; color @text-hi }
+style "meta" { color @text-md; text-wrap #true }
+style "hint" { color @text-md; text-wrap #true }
+style "section-title" { font "@font.label"; font-size 12; tracking 0.12; upper #true; color @text-hi }
+style "game-title" { font "@font.title"; color @text-hi }
+style "strong" { weight 700; color @text-hi }
+style "problem" { weight 700; color @error; text-wrap #true }
+style "mono-lo" { family "JetBrains Mono"; font-size 12; color @text-lo }
+style "status-word" { font "@font.label"; tracking 0.12; upper #true; color @text-md }
+
+// ---- modules and insets
+style "card" {
+    gradient linear 170 "#ece9e2" "#e5e2da" "#dedad2"; border 1 @border; radius 10
+    inner-shadow 1 1 0 "#fbfaf6"; shadow 0 6 14 "#3c372d59"; noise 0.03
+}
+style "block" {
+    gradient linear 170 "#ece9e2" "#e5e2da" "#dedad2"; border 1 @border; radius 10; padding 14; gap 10
+    inner-shadow 1 1 0 "#fbfaf6"; shadow 0 6 14 "#3c372d59"; noise 0.03
+}
+style "card-header" { padding 10 14 8 14; gap 12; border-bottom 1 @border }
+style "card-title" { font "@font.label"; font-size 12; tracking 0.12; upper #true; color @text-hi }
+style "card-body" { padding 12 14; gap 10 }
+style "inset" { fill @raised; border 1 "#bdb9b0"; radius 6; inner-shadow 0 1 3 "#3c372d2e"; padding 10; gap 6 }
+style "link" { color @info; font "@font.label"; tracking 0.12; upper #true }
+style "table-head" { h 30; border-bottom 1 @border }
+style "table-head-cell" { padding 0 12; font "@font.label"; tracking 0.12; upper #true; color @text-lo }
+style "table-row" {
+    h 40; border-bottom 1 @border
+    :on { fill @raised; accent-edge "left" 3 @accent }
+}
+style "table-cell" { padding 0 12; color @text-hi }
+
+// ---- tags
+style "badge" { font "@font.label"; tracking 0.1; upper #true; color @text-md; border 1 @outline; radius 2; padding 1 6 }
+style "badge.warn" { color @warn; border 1 @warn }
+style "badge.success" { color @success; border 1 @success }
+style "badge.error" { color @error; border 1 @error }
+style "badge.failed" { color @error; border 1 @error }
+style "badge.running" { color @warn; border 1 @warn }
+style "chip" { h 22; gap 6; padding 0 8; font "@font.label"; tracking 0.1; upper #true; color @text-hi; fill @raised; border 1 "#bdb9b0"; radius 2 }
+style "chip.warn" { color @warn }
+style "chip.update_available" { color @info }
+style "chip.failed" { color @error }
+
+// ---- keys
+style "button" {
+    h 34; radius 5; padding 0 14; gap 10; color @text-hi; key-hint #true
+    font "@font.label"; font-size 12; tracking 0.12; upper #true
+    gradient linear 180 "#fffffd" "#f4f2ec" "#e8e5dd"; border 1 "#d6d2ca"; border-bottom 1 "#bdb9b0"
+    shadow 0 2 0 @key-edge; shadow 0 4 7 "#3c372d38"; inner-shadow 0 1 0 "#ffffff"
+    :on { gradient linear 180 "#d8d4cb" "#e3e0d8"; shadow none; inner-shadow 0 2 4 "#3c372d4d"; offset 0 2 }
+    :pressed { offset 0 2 }
+    :focus { ring 2 @focus }
+}
+style "small" { h 28; padding 0 10; font-size 11 }
+style "big" { h 40; padding 0 18 }
+style "key-blue" {
+    gradient linear 180 "#3d62f0" "#2448d8" "#1e3ec0"; color "#ffffff"; border 1 "#3c5ce0"; border-bottom 1 "#1a36a8"
+    shadow 0 2 0 "#14297f"; shadow 0 6 14 "#2448d859"; inner-shadow 0 1 0 "#ffffff59"
+}
+style "primary" {
+    h 56; radius 6; padding 0 26; font-size 18; tracking 0.3; color "#ffffff"
+    gradient linear 180 "#3d62f0" "#2448d8" "#1e3ec0"; border 1 "#3c5ce0"; border-bottom 1 "#1a36a8"
+    shadow 0 2 0 "#14297f"; shadow 0 6 14 "#2448d859"; inner-shadow 0 1 0 "#ffffff59"
+}
+style "red-key" { color @error }
+style "key-hint" { family "JetBrains Mono"; font-size 10; weight 600; border 1 @outline; radius 3; padding 0 4; color @text-md; fill @raised }
+style "menu" {
+    h 34; radius 5; padding 0 12; gap 6; font "@font.label"; font-size 12; tracking 0.12; upper #true; color @text-hi
+    gradient linear 180 "#fffffd" "#f4f2ec" "#e8e5dd"; border 1 "#d6d2ca"; shadow 0 2 0 @key-edge
+}
+style "tabs" { gap 6; wrap #true }
+style "tab" {
+    h 32; radius 5; padding 0 12; font "@font.label"; tracking 0.12; upper #true; color @text-hi
+    gradient linear 180 "#fffffd" "#f4f2ec" "#e8e5dd"; border 1 "#d6d2ca"; shadow 0 2 0 @key-edge
+    :on { gradient linear 180 "#d8d4cb" "#e3e0d8"; shadow none; inner-shadow 0 2 4 "#3c372d4d"; offset 0 2; accent-edge "top" 3 @accent }
+    :focus { ring 2 @focus }
+}
+
+// ---- forms and switches
+style "form" { gap 10; padding 12 14 }
+style "flush" { padding 0 }
+style "field" { gap 12; min-h 34 }
+style "field-label" { w 120; font "@font.label"; tracking 0.12; upper #true; color @text-lo }
+style "select" {
+    h 32; grow 1; radius 6; padding 0 10; fill @display; border 2 @display-edge; color @lcd
+    family "JetBrains Mono"; font-size 12; weight 600; bloom-text 4 "{@lcd alpha=.6}"
+    :focus { ring 2 @focus }
+}
+style "toggle" {
+    w 56; h 24; radius 5; padding 3; fill @track; border 1 @key-edge; inner-shadow 0 2 4 "#3c372d4d"
+    :on { fill "#9fb0e8" }
+    :focus { ring 2 @focus }
+}
+style "toggle-knob" {
+    w 26; h 16; radius 3; gradient linear 180 "#fffffd" "#e8e5dd"; shadow 0 1 2 "#3c372d80"
+    :on { gradient linear 180 "#fffffd" "#e8e5dd" }
+}
+style "snap-row" { gap 10; padding 6 14; border-bottom 1 @border }
+style "snap-label" { weight 700; color @text-hi }
+style "bar" { h 10; fill @display; border 1 @display-edge; radius 3 }
+style "bar-fill" { h 8; fill @lcd; radius 2; glow 6 "{@lcd alpha=.5}" }
+
+// ---- library and game
+style "game-card" {
+    gradient linear 170 "#ece9e2" "#e5e2da" "#dedad2"; border 1 @border; radius 10; padding 10; gap 8
+    inner-shadow 1 1 0 "#fbfaf6"; shadow 0 6 14 "#3c372d59"
+}
+style "bezel" { fill @bezel; radius 6; padding 3; inner-shadow 0 1 3 "#000000"; shadow 0 6 12 "#00000059"; reflection 120 0.22 }
+style "cover" { radius 4 }
+style "pad" { w 104; align "center"; padding 10 6; gap 6; radius 6; fill @raised; border 1 "#bdb9b0"; inner-shadow 0 1 3 "#3c372d2e" }
+style "pad-lit" { gradient linear 180 "#ffd891" "#ffb547"; border 1 "#c98312"; glow 10 "{@led-amber alpha=.7}" 30 "{@led-amber alpha=.3}" }
+style "pad-name" { font "@font.label"; tracking 0.08; upper #true; color @text-hi; text-wrap #true; text-align "center" }
+
+// ---- app widget parts (design 26 §5, depth B)
+style "plan-frame" { fill @display; border 2 @display-edge; radius 6; padding 16 18; gap 10; inner-shadow 0 3 10 "#000000d9"; scanlines 3 0.07 }
+style "plan-title" { family "JetBrains Mono"; font-size 16; weight 700; color @lcd }
+style "plan-badge" { color @lcd-dim; border 1 @lcd-dim; radius 2; padding 1 6; font-size 11 }
+style "plan-step" { family "JetBrains Mono"; color @lcd; upper #true }
+style "plan-confirm" { h 38; radius 5; padding 0 18; weight 700; gap 10; color "#ffffff"; fill @accent; border 1 "#3c5ce0"; key-hint #true }
+style "plan-cancel" { h 38; radius 5; padding 0 14; weight 700; gap 10; color @text-hi; fill @face; border 1 "#d6d2ca"; key-hint #true }
+style "env-head" { padding 10 14 }

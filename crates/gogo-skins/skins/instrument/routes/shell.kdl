@@ -1,0 +1,83 @@
+route "shell" {
+    column style="frame" {
+        column style="faceplate" id="nav" {
+            row gap=@space.5 {
+                column shrink=0 {
+                    text "gogo" style="brand"
+                    text "Game library unit" style="brand-sub"
+                }
+                let q="{queue.summary}"
+                row style="lcd transfer" id="transfer" {
+                    text "{q.current.game?.title else q.current.kind}" lines=1 grow=1 min-w=0 when="{q.current}"
+                    text "{fmt.pct(q.current.fraction)}" when="{q.current and q.current.fraction != null}"
+                    text "{fmt.rate(q.rate)}" when="{q.current}"
+                    text "{fmt.eta(q.current.eta)}" when="{q.current and q.current.eta != null}"
+                    text "Idle" grow=1 when="{not q.current}"
+                    text "{q.active} active" style="lcd-dim"
+                }
+                button "Search…" style="small" key="Ctrl K" action="palette.open" label="Search and commands" id="search"
+                row style="account" when="{account.signed_in}" {
+                    led tone="ready"
+                    text "{account.username}" when="{account.username}"
+                    text "Signed in" when="{not account.username}"
+                }
+                button "Sign in" style="small key-blue" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}"
+            }
+            // Each mode key has a lamp above it; the current one is latched and lit.
+            row style="nav-row" {
+                column style="mode" {
+                    led on="{route.current == library}"
+                    button "Library" style="small" action="nav.go" args="library" on="{route.current == library}" id="nav-library"
+                }
+                column style="mode" {
+                    led on="{route.current == queue}" tone="{queue.summary.active > 0 ? 'running' : 'idle'}"
+                    button "Queue" style="small" action="nav.go" args="queue" on="{route.current == queue}" {
+                        badge "{queue.summary.active}"
+                    }
+                }
+                column style="mode" {
+                    led on="{route.current == updates}" tone="{library.stats.updates > 0 ? 'update_available' : 'idle'}"
+                    button "Updates" style="small" action="nav.go" args="updates" on="{route.current == updates}" {
+                        badge "{library.stats.updates}"
+                    }
+                }
+                column style="mode" {
+                    led on="{route.current == saves}"
+                    button "Saves" style="small" action="nav.go" args="saves" on="{route.current == saves}" label="Cloud saves"
+                }
+                column style="mode" {
+                    led on="{route.current == apps}"
+                    button "Apps" style="small" action="nav.go" args="apps" on="{route.current == apps}" label="Installed apps"
+                }
+                column style="mode" {
+                    led on="{route.current == runtimes}"
+                    button "Runtimes" style="small" action="nav.go" args="runtimes" on="{route.current == runtimes}" label="Runtimes and renderers"
+                }
+                column style="mode" {
+                    let warned="{doctor.all | where summary.warn > 0 | len}"
+                    led on="{route.current == doctor}" tone="{warned > 0 ? 'warn' : 'idle'}"
+                    button "Doctor" style="small" action="nav.go" args="doctor" on="{route.current == doctor}" {
+                        badge "{warned}"
+                    }
+                }
+                column style="mode" {
+                    led on="{route.current == settings}"
+                    button "Settings" style="small" action="nav.go" args="settings" on="{route.current == settings}"
+                }
+            }
+        }
+        scroll grow=1 id="main" {
+            outlet
+        }
+        row style="strip" id="keys" {
+            text "Rate limit {queue.summary.rate_limit ? fmt.rate(queue.summary.rate_limit) : 'off'}"
+            text "{queue.summary.queued} queued"
+            text "P play" when="{route.current == game}"
+            text "Esc back"
+            text "Ctrl K commands"
+            spacer
+            led tone="{account.signed_in ? 'ready' : 'idle'}"
+            text "{account.signed_in ? 'Signed in' : 'Signed out'}"
+        }
+    }
+}

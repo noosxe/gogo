@@ -104,6 +104,20 @@ fn the_default_shell_route_matches_the_cpu() {
 }
 
 #[test]
+fn the_instrument_game_route_agrees() {
+    // Grain, gradients and soft shadows lie over one another on nearly every pixel, and
+    // each layer rounds its own way: the mean is higher than on the other routes, while
+    // the largest difference stays small (5 levels, mean 0.67 on lavapipe).
+    compare_within(
+        scenes::instrument_game().unwrap_or_else(|e| panic!("{e}")),
+        &Tolerance {
+            mean: 1.0,
+            ..TOLERANCE
+        },
+    );
+}
+
+#[test]
 fn the_slab_game_route_agrees() {
     compare(scenes::slab_game().unwrap_or_else(|e| panic!("{e}")));
 }

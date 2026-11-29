@@ -1,0 +1,15 @@
+route "about" {
+    let info="{app}"
+
+    text "About gogo" style="page-title"
+    column style="block" w=560 id="versions" {
+        text "Version {info.version}" style="game-title"
+        text "Skin contract {info.contract}" style="hint"
+        text "System: {info.os} · locale {info.locale}" style="hint"
+        row gap=@space.3 wrap=#true padding="0 4 4 0" {
+            button "Documentation" style="small" action="app.open_url" args="docs"
+            button "Support" style="small" action="app.open_url" args="support"
+            button "Back" style="small" action="nav.back"
+        }
+    }
+}

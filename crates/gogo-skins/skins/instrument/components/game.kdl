@@ -1,0 +1,200 @@
+// The sections of the `game` route, one component each.
+
+// The newer build, with an ordinary key that opens the app's plan dialog, and the slot
+// of the inline plan.
+component "update-module" {
+    let g="{game($id)}"
+    card title="Update" when="{g.update}" id="update" {
+        row style="card-body" gap=@space.4 {
+            row style="lcd" grow=1 {
+                text "VERSION {g.update?.to} IS AVAILABLE" grow=1
+            }
+            button "Update" style="big key-blue" action="game.update" args="{$id}" label="Update {g.title}"
+        }
+    }
+    // app-owned (design 26 §5): placed inline, styled by parts; the content and buttons are the app's
+    plan-card for="game.update" args="{$id}" placement="inline" labels="verb" layout="side" markers="arrow" id="plan" {
+        part "frame" style="plan-frame"
+        part "title" style="plan-title"
+        part "badge" hidden=#true
+        part "step" style="plan-step"
+        part "confirm" style="plan-confirm"
+        part "cancel" style="plan-cancel"
+    }
+}
+
+component "game.builds" {
+    use "update-module"
+    card title="Builds" id="builds" {
+        data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
+            col "Build" "{row.version}" mono=#true w=100
+            col "Date" "{fmt.date(row.date)}" mono=#true w=130
+            col "Size" "{fmt.bytes(row.size)}" mono=#true w=100
+            col "Gen" "gen {row.generation}{row.legacy ? ' · legacy' : ''}" w=130
+            col "" {
+                badge "Newest" tone="warn" when="{row.newest}"
+                badge "This machine" tone="success" when="{row.this_machine}"
+            }
+        }
+    }
+}
+
+component "game.overview" {
+    let run="{game.runner($id)}" snaps="{game.snapshots($id)}"
+    column gap=@space.5 id="overview" {
+        use "update-module"
+        card title="Latest builds" link="All builds ›" link-action="ui.set" link-args="tab builds" {
+            data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.this_machine}" {
+                col "Build" "{row.version}" mono=#true w=100
+                col "Date" "{fmt.date(row.date)}" mono=#true grow=1
+                col "Size" "{fmt.bytes(row.size)}" mono=#true w=100
+                col "" w=190 {
+                    badge "Newest" tone="warn" when="{row.newest}"
+                    badge "This machine" tone="success" when="{row.this_machine}"
+                }
+            }
+        }
+        row gap=@space.4 align="stretch" {
+            let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
+            column style="block" grow=1 when="{saves.state != disabled and saves.state != no_remote_config}" {
+                text "Saves" style="section-title"
+                row gap=8 {
+                    led tone="{saves.state == in_sync ? 'ok' : 'warn'}"
+                    text "{saves.state == in_sync ? 'In sync' : 'Need attention'}" style="status-word"
+                }
+                text "{saves.files | len} files{saves.last_sync != null ? ' · checked ' : ''}{fmt.ago(saves.last_sync)}" style="mono-lo" text-wrap=#true
+            }
+            column style="block" grow=1 when="{dlc}" {
+                text "DLC" style="section-title"
+                row style="lcd" {
+                    text "{dlc | where installed | len}/{dlc | len}" style="lcd-big"
+                }
+                text "{missing.title} missing" style="mono-lo" when="{missing}" text-wrap=#true
+                button "Add…" style="small" action="dlc.add" args="{$id} all" when="{missing}"
+            }
+            column style="block" grow=1 when="{doc.summary.warn > 0}" {
+                text "Doctor" style="section-title"
+                row gap=8 {
+                    led tone="warn"
+                    text "{doc.summary.warn} warning" style="status-word"
+                }
+                text "{doc.checks | where result == warn | first?.message}" style="mono-lo" text-wrap=#true
+            }
+        }
+        card title="Runs with" id="runs-with" {
+            form {
+                field "Renderer" { select value="{run.renderer}" options="{run.renderer_options}" action="runner.set_renderer" args="{$id} {value}" }
+                field "Runtime" { select value="{run.runtime.id}" options="{run.runtime_options}" action="runner.set_runtime" args="{$id} {value}" mono=#true }
+                field "Display mode" { select value="{run.display.mode == wayland ? 'Wayland' : 'X11'}" options="wayland x11" action="runner.set_display" args="{$id} mode={value}" }
+                field "Galaxy (Comet)" {
+                    toggle on="{run.galaxy.setting == on}" action="runner.set_galaxy" args="{$id} {on ? 'off' : 'on'}"
+                    text "{run.galaxy.state == signed_in ? 'On · signed in' : (run.galaxy.state == signed_out ? 'Signed out' : status.word(run.galaxy.state))}" style="strong"
+                }
+                field "Autosnapshot" {
+                    toggle on="{snaps.auto}" action="snapshot.set_auto" args="{$id} {not on}"
+                    text "Before updates and rollbacks" style="hint"
+                }
+            }
+        }
+        // app-owned (design 26 §5): values arrive masked; reveal and edit are the widget's own controls
+        env-table game="{$id}" row-actions="menu" title="Environment" id="env" {
+            part "title" style="card-title"
+            part "header" style="env-head"
+        }
+        card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" {
+            each "s" in="{snaps.items | sort -date | take 2}" {
+                row style="snap-row" {
+                    dot tone="{s.kind == auto ? 'accent' : 'outline'}"
+                    text "{s.label}" style="snap-label" grow=1
+                    text "{fmt.date(s.date)} · {s.kind}" style="mono-lo"
+                }
+            }
+        }
+    }
+}
+
+component "game.dlc" {
+    card title="DLC" {
+        data-table label="DLC" rows="{game.dlc($id)}" {
+            col "Title" "{row.title}" grow=1
+            col "Size" "{fmt.bytes(row.download_size)}" mono=#true w=100
+            col "" w=140 {
+                badge "Installed" tone="success" when="{row.installed}"
+                badge "Owned" tone="neutral" when="{row.owned and not row.installed}"
+            }
+        }
+        column style="card-body" {
+            row { button "Add…" style="small" action="dlc.add" args="{$id} all" }
+        }
+    }
+}
+
+component "game.saves" {
+    let s="{game.saves($id)}"
+    card title="Cloud saves" {
+        row style="card-body" {
+            text "{s.state == in_sync ? 'In sync' : (s.state == disabled ? 'Cloud saves off' : (s.state == no_remote_config ? 'No cloud saves for this game' : 'Needs attention'))}" style="strong"
+            text "checked {fmt.ago(s.checked_at)}" style="mono-lo" when="{s.checked_at > 0}"
+            spacer
+            button "Check now" style="small" action="saves.check" args="{$id}"
+        }
+        data-table label="Save files" rows="{s.files}" {
+            col "File" "{row.display_path}" mono=#true grow=1
+            col "Action" "{row.action}" w=100
+            col "" w=120 { badge "Conflict" tone="warn" when="{row.conflict}" }
+        }
+    }
+}
+
+component "game.snapshots" {
+    let snaps="{game.snapshots($id)}"
+    card title="Snapshots · {snaps.items | len}" {
+        row style="card-body" {
+            text "Autosnapshot {snaps.auto ? 'on' : 'off'}" style="hint"
+            spacer
+            button "Create snapshot" style="small" action="snapshot.create" args="{$id}"
+        }
+        each "s" in="{snaps.items | sort -date}" {
+            row style="snap-row" {
+                dot tone="{s.kind == auto ? 'accent' : 'outline'}"
+                text "{s.label}" style="snap-label" grow=1
+                text "{fmt.date(s.date)} · {s.kind}" style="mono-lo"
+            }
+        }
+    }
+}
+
+component "game.setup" {
+    let doc="{game.doctor($id)}"
+    card title="Setup" {
+        row style="card-body" {
+            text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" grow=1
+            button "Run setup" style="small key-blue" action="game.setup" args="{$id}"
+            button "Run doctor" style="small" action="doctor.run" args="{$id}"
+        }
+        each "c" in="{doc.checks}" {
+            row style="snap-row" {
+                led tone="{c.result}"
+                text "{c.result}" style="status-word"
+                text "{c.name}" style="snap-label"
+                text "{c.message}" style="mono-lo" grow=1
+            }
+        }
+    }
+}
+
+component "game.files" {
+    card title="Files" {
+        row style="card-body" {
+            spacer
+            button "Download" style="small key-blue" action="game.download" args="{$id}"
+            button "Verify files" style="small" action="game.verify" args="{$id}"
+        }
+        data-table label="Files" rows="{game.files($id)}" {
+            col "Name" "{row.name}" mono=#true grow=1
+            col "Kind" "{row.kind}" w=100
+            col "Size" "{fmt.bytes(row.size)}" mono=#true w=100
+            col "" w=150 { badge "Downloaded" tone="success" when="{row.downloaded}" }
+        }
+    }
+}

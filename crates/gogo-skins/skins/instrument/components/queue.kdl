@@ -1,0 +1,64 @@
+// One job of the `queue` route: a channel strip, with its setup steps as lit pads.
+
+component "step-pad" params="step" {
+    switch "{step.state}" {
+        case "now" {
+            column style="pad pad-lit" {
+                led tone="now"
+                text "{step.name}" style="pad-name"
+                text "now" style="status-word"
+            }
+        }
+        else {
+            column style="pad" {
+                led tone="{step.state}"
+                text "{step.name}" style="pad-name"
+                text "{step.state == asks_first ? 'asks first' : (step.state == done ? 'done' : (step.state == failed ? 'failed' : 'waiting'))}" style="status-word"
+            }
+        }
+    }
+}
+
+component "queue-job" params="job" {
+    let name="{job.game?.title else job.kind}"
+    column style="block" gap=@space.4 {
+        row gap=@space.3 {
+            led tone="{job.state}"
+            text "{name}" style="game-title"
+            text "{job.kind}" style="label" grow=1
+            badge "{job.state}" tone="{job.state}"
+        }
+        column gap=6 {
+            row style="lcd" {
+                text "{fmt.pct(job.fraction)}" style="lcd-big" when="{job.fraction != null}"
+                text "{fmt.bytes(job.bytes)}"
+                text "of {fmt.bytes(job.total)}" style="lcd-dim" when="{job.total}"
+                spacer
+                text "{fmt.rate(job.rate)}{job.eta != null ? ' · ' : ''}{fmt.eta(job.eta)}" when="{job.state == running}"
+            }
+            box style="bar" when="{job.fraction != null}" { box style="bar-fill" progress="{job.fraction}" }
+        }
+        row gap=@space.3 wrap=#true padding="0 0 4 0" when="{job.steps}" {
+            each "s" in="{job.steps}" { use "step-pad" step="{s}" }
+        }
+        column style="inset" when="{job.files}" {
+            data-table label="Files of {name}" rows="{job.files}" {
+                col "File" "{row.name}" mono=#true grow=1
+                col "Done" "{fmt.bytes(row.bytes)} of {fmt.bytes(row.total)}" mono=#true w=210
+                col "Chunks" "{row.chunks_done} / {row.chunks_total}" mono=#true w=100
+            }
+        }
+        column gap=4 when="{job.error}" {
+            text "{job.error?.title}" style="problem"
+            text "{job.error?.message}" style="hint"
+            text "{job.error?.hint}" style="mono-lo"
+        }
+        row gap=@space.3 wrap=#true padding="0 0 4 0" {
+            button "Pause" style="small" action="job.pause" args="{job.id}" label="Pause {name}" when="{job.stoppable and (job.state == running or job.state == queued)}"
+            button "Resume" style="small key-blue" action="job.resume" args="{job.id}" label="Resume {name}" when="{job.state == paused or job.state == cancelled}"
+            button "Retry" style="small key-blue" action="job.retry" args="{job.id}" label="Retry {name}" when="{job.state == failed}"
+            button "Repair" style="small" action="game.verify_fix" args="{job.game?.id}" label="Repair {name}" when="{job.state == failed and job.kind == verify and job.error?.class == 'CORRUPT' and job.game}"
+            button "Cancel" style="small red-key" action="job.cancel" args="{job.id}" label="Cancel {name}" when="{job.stoppable and (job.state == running or job.state == queued or job.state == paused)}"
+        }
+    }
+}

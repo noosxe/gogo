@@ -171,17 +171,26 @@ frame draws has changed:
 ## 7. Testing
 
 - **Goldens.**
-  - Small PNGs are drawn by vello_cpu at @1× and @2× and compared with a tolerance (08 §7):
-    an effects sheet, and the built-in skins' game and shell routes on fixture data, with a
-    library and a queue page at 1x where those differ from skin to skin.
+  - Small PNGs are drawn by vello_cpu and compared with a tolerance (08 §7): an effects
+    sheet at @1× and @2×, and pages of the built-in skins on fixture data:
+
+    | Skin | @1× and @2× | @1× only |
+    |---|---|---|
+    | `default` | `game`, `shell`, library, library scrolled | none |
+    | `slab` | `game`, `shell` | library, queue |
+    | `instrument` | `shell` | `game`, library, queue |
+
+    Instrument's `game` is kept at 1x for size: its grain makes the images large.
   - Fonts are the bundled set, and covers are procedural.
   - They are in `crates/gogo-gui-testkit/tests/goldens/`; `GOGO_BLESS=1` rewrites them.
     A failed run leaves the render and a diff picture in `target/tmp/golden/`, which CI
     uploads.
 - **GPU vs CPU.** The same scenes are drawn on vello_gpu and diffed against vello_cpu within
-  a tolerance (08 §7). This runs on lavapipe in CI. The comparisons skip on a hardware
-  adapter unless `GOGO_GPU_ANY_ADAPTER=1` (a local or host pass), and all GPU tests skip
-  without an adapter.
+  a tolerance (08 §7); a scene of many stacked translucent layers (Instrument's `game`
+  route) is allowed a higher mean difference, with the same largest one. This runs on
+  lavapipe in CI. The comparisons skip on a hardware adapter unless
+  `GOGO_GPU_ANY_ADAPTER=1` (a local or host pass), and all GPU tests skip without an
+  adapter.
   `nix develop .#lavapipe` gives the same software Vulkan on a Linux machine.
 - **Structure.** Op counts and kinds per route catch lowering changes that don't move
   pixels much.

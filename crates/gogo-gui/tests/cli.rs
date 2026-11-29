@@ -78,6 +78,10 @@ fn render_png_draws_the_goldens() {
         let name = format!("{skin}-{route}");
         for scale in ["1", "2"] {
             let name = format!("{name}@{scale}x");
+            // Kept at 1x only, for its size.
+            if name == "instrument-game@2x" {
+                continue;
+            }
             let png = dir.path().join(format!("{name}.png"));
             let run = gui(&[
                 "--render-png",

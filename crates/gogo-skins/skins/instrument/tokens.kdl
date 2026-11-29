@@ -1,0 +1,68 @@
+// Instrument tokens (design 27 §4): a warm light chassis. Colour is spent only where
+// something is on; the lamp and display colours are the skin's own.
+tokens "light" {
+    bg0 "#d9d6cf"
+    bg1 "#cfcbc3"
+    surface "#e7e4dd"
+    raised "#f4f2ee"
+    border "#b5b1a8"
+    outline "#8d897f"
+    text-hi "#1d1d1b"
+    text-md "#46443f"
+    text-lo "#514e48"
+    accent "#2448d8"
+    on-accent "#ffffff"
+    focus "#2448d8"
+    success "#1a5e35"
+    warn "#704900"
+    error "#9c2028"
+    info "#1f3ebd"
+    scrim "#1d1d1b99"
+    tone.ready "@success"
+    tone.running "@accent"
+    tone.downloading "@warn"
+    tone.setting_up "@warn"
+    tone.update "@accent"
+    tone.failed "@error"
+    tone.not_installed "@text-lo"
+    radius.sm 5
+    radius.md 6
+    radius.lg 10
+    space.1 4
+    space.2 8
+    space.3 12
+    space.4 14
+    space.5 16
+    space.6 20
+    space.7 24
+    space.8 32
+    elevation.0 0
+    elevation.1 1
+    elevation.2 2
+    elevation.3 3
+    stroke.thin 1
+    stroke.thick 2
+    motion.fast 60
+    motion.normal 120
+    motion.slow 300
+    font.body family="Noto Sans" size=13 weight=400
+    font.label family="Noto Sans" size=11 weight=700 stretch=75
+    font.title family="Noto Sans" size=15 weight=700
+    font.display family="Noto Sans" size=30 weight=700
+    font.mono family="JetBrains Mono" size=13 weight=600
+
+    face "#f7f6f2"
+    display "#161a14"
+    display-edge "#2c3028"
+    lcd "#c6f36b"
+    lcd-dim "#9fbd68"
+    led-off "#b9b5ac"
+    led-off-ring "#a29e95"
+    led-green "#3fd06a"
+    led-amber "#ffb547"
+    led-blue "#4a6bf0"
+    led-red "#e0424a"
+    bezel "#22251f"
+    track "#cbc7be"
+    key-edge "#a9a59c"
+}

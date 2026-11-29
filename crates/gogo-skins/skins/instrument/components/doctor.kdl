@@ -1,0 +1,28 @@
+// The checks of one game on the `doctor` route.
+
+component "doctor-detail" params="game_id" {
+    let doc="{game.doctor(game_id)}" found="{doctor.all | where game.id == game_id | first}"
+    column style="block" {
+        row gap=@space.3 {
+            text "{found?.game?.title else 'This game'}" style="game-title" grow=1
+            text "checked {fmt.ago(doc.checked_at)}" style="mono-lo" when="{doc.checked_at > 0}"
+        }
+        each "c" in="{doc.checks}" {
+            column gap=4 {
+                row gap=@space.3 {
+                    led tone="{c.result}"
+                    text "{c.result}" style="status-word"
+                    text "{c.name}" style="snap-label"
+                    text "{c.message}" style="hint" grow=1
+                }
+                text "{c.hint}" style="mono-lo" when="{c.hint != ''}"
+            }
+        }
+        row gap=@space.3 wrap=#true padding="0 4 4 0" {
+            button "Run again" style="small key-blue" action="doctor.run" args="{game_id}"
+            button "Run setup" style="small" action="game.setup" args="{game_id}"
+            button "Stop leftover processes" style="small" action="doctor.stop_leftovers" args="{game_id}" when="{app.os == mac}"
+            button "Close" style="small" action="nav.go" args="doctor"
+        }
+    }
+}

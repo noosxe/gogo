@@ -61,6 +61,41 @@ fn the_default_library_scrolled_matches() {
     );
 }
 
+// Instrument's grain makes its images large, so only its shell is kept at 2x.
+#[test]
+fn the_instrument_game_route_matches() {
+    check_at(
+        scenes::instrument_game().unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
+#[test]
+fn the_instrument_shell_route_matches() {
+    check(
+        scenes::built_in_route(gogo_skins::INSTRUMENT, "instrument-shell", "shell")
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+}
+
+#[test]
+fn the_instrument_library_matches() {
+    check_at(
+        scenes::built_in_library(gogo_skins::INSTRUMENT, "instrument-library", 200)
+            .unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
+#[test]
+fn the_instrument_queue_matches() {
+    check_at(
+        scenes::built_in_page(gogo_skins::INSTRUMENT, "instrument-queue", "queue")
+            .unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
 #[test]
 fn the_slab_game_route_matches() {
     check(
