@@ -104,6 +104,11 @@ fn the_default_shell_route_matches_the_cpu() {
 }
 
 #[test]
+fn the_default_light_shell_route_matches_the_cpu() {
+    compare(scenes::default_light_shell().unwrap_or_else(|e| panic!("{e}")));
+}
+
+#[test]
 fn the_instrument_game_route_agrees() {
     // Grain, gradients and soft shadows lie over one another on nearly every pixel, and
     // each layer rounds its own way: the mean is higher than on the other routes, while

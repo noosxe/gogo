@@ -11,6 +11,7 @@ use gogo_skin::{Code, Level, SkinPackage};
 
 type Files = Vec<(String, Vec<u8>)>;
 
+/// The Default skin with its dark set only: the cases build their own second mode.
 fn base() -> Files {
     fn walk(root: &Path, dir: &Path, out: &mut Files) {
         let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
@@ -33,6 +34,17 @@ fn base() -> Files {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gogo-skins/skins/default");
     let mut out = Vec::new();
     walk(&root, &root, &mut out);
+    rep(
+        &mut out,
+        "skin.kdl",
+        "modes \"dark\" \"light\"",
+        "modes \"dark\"",
+    );
+    let tokens = &mut out.iter_mut().find(|f| f.0 == "tokens.kdl").unwrap().1;
+    let text = String::from_utf8(std::mem::take(tokens)).unwrap();
+    let light = text.find("tokens \"light\"").expect("a light set");
+    *tokens = text[..light].trim_end().as_bytes().to_vec();
+    tokens.push(b'\n');
     out
 }
 

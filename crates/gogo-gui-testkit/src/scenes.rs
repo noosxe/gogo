@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use gogo_gui_model::fixture::Fixture;
-use gogo_skin::{Binding, Lists, SkinPackage, UiState, Value};
+use gogo_skin::{Binding, Lists, Mode, SkinPackage, UiState, Value};
 use gogo_skins::BuiltinSkin;
 use gogo_ui_ir::{
     Bloom, Color, Dim, Effect, Fill, Fit, GlowLayer, GradientStop, ImageSource, Kind, LayoutStyle,
@@ -71,7 +71,16 @@ pub fn all() -> Result<Vec<Scene>, SceneError> {
 /// # Errors
 /// [`SceneError`].
 pub fn default_route(name: &'static str, route: &str) -> Result<Scene, SceneError> {
-    route_of(gogo_skins::default(), name, route, None)
+    route_of((gogo_skins::default(), None), name, route, None)
+}
+
+/// The Default skin's `shell` route in its light set.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn default_light_shell() -> Result<Scene, SceneError> {
+    let skin = (gogo_skins::default(), Some(Mode::Light));
+    route_of(skin, "default-light-shell", "shell", None)
 }
 
 /// A route of a built-in skin on [`FixtureScope`], without the shell.
@@ -83,7 +92,7 @@ pub fn built_in_route(
     name: &'static str,
     route: &str,
 ) -> Result<Scene, SceneError> {
-    route_of(skin, name, route, None)
+    route_of((skin, None), name, route, None)
 }
 
 /// The Instrument skin's `game` route: gradients, grain, glow and the display effects.
@@ -111,7 +120,7 @@ pub fn built_in_page(
     name: &'static str,
     route: &str,
 ) -> Result<Scene, SceneError> {
-    route_of(skin, name, "shell", Some(route))
+    route_of((skin, None), name, "shell", Some(route))
 }
 
 fn package_of(skin: BuiltinSkin) -> Result<SkinPackage, SceneError> {
@@ -119,7 +128,7 @@ fn package_of(skin: BuiltinSkin) -> Result<SkinPackage, SceneError> {
 }
 
 fn route_of(
-    skin: BuiltinSkin,
+    (skin, mode): (BuiltinSkin, Option<Mode>),
     name: &'static str,
     route: &str,
     inside: Option<&str>,
@@ -136,7 +145,7 @@ fn route_of(
             &Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: package.manifest.drawn_mode(None),
+                mode: package.manifest.drawn_mode(mode),
                 default: None,
             },
         )

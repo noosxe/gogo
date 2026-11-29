@@ -218,7 +218,18 @@ fn styles_states_and_tokens_reach_the_nodes() {
 
 #[test]
 fn an_unknown_mode_is_an_error() {
-    let pkg = default_skin();
+    // The Default skin with its dark set only.
+    let default = gogo_skins::default();
+    let files = default.to_files().into_iter().map(|(path, data)| {
+        let text = String::from_utf8_lossy(&data).into_owned();
+        let text = match path.as_str() {
+            "skin.kdl" => text.replace("modes \"dark\" \"light\"", "modes \"dark\""),
+            "tokens.kdl" => text[..text.find("tokens \"light\"").expect("a light set")].into(),
+            _ => return (path, data),
+        };
+        (path, text.into_bytes())
+    });
+    let pkg = SkinPackage::from_files(default.name, files).unwrap_or_else(|r| panic!("{r}"));
     let scope = FixtureScope::new();
     let ui = UiState::defaults(&pkg.manifest);
     let err = pkg

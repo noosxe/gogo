@@ -1,4 +1,5 @@
-// Default skin tokens (design 27 §4): the dark set. Colours are `#rrggbb[aa]`; `@name` aliases another token.
+// Default skin tokens (design 27 §4): the dark and the light set, with the same names.
+// Colours are `#rrggbb[aa]`; `@name` aliases another token.
 tokens "dark" {
     bg0 "#121314"
     bg1 "#17181a"
@@ -17,6 +18,61 @@ tokens "dark" {
     error "#f07272"
     info "#7aa2ff"
     scrim "#000000b3"
+    cover-shadow "#00000066"
+    tone.ready "@success"
+    tone.running "@accent"
+    tone.downloading "@accent"
+    tone.setting_up "@warn"
+    tone.update "@warn"
+    tone.failed "@error"
+    tone.not_installed "@text-lo"
+    // tone.queued and tone.paused are optional (design 26 §3): text-lo and warn apply
+    radius.sm 5
+    radius.md 8
+    radius.lg 12
+    space.1 4
+    space.2 8
+    space.3 12
+    space.4 16
+    space.5 20
+    space.6 24
+    space.7 28
+    space.8 32
+    elevation.0 0
+    elevation.1 1
+    elevation.2 2
+    elevation.3 3
+    stroke.thin 1
+    stroke.thick 2
+    motion.fast 120
+    motion.normal 200
+    motion.slow 320
+    font.body family="Noto Sans" size=14 weight=400
+    font.label family="Noto Sans" size=13 weight=600
+    font.title family="Noto Sans" size=18 weight=700
+    font.display family="Noto Sans" size=34 weight=800
+    font.mono family="JetBrains Mono" size=13 weight=400
+}
+
+tokens "light" {
+    bg0 "#f4f5f7"
+    bg1 "#eceef1"
+    surface "#ffffff"
+    raised "#e4e6eb"
+    border "#d2d5dc"
+    outline "#7d818c"
+    text-hi "#17181b"
+    text-md "#3f424a"
+    text-lo "#555963"
+    accent "#2b53c0"
+    on-accent "#ffffff"
+    focus "#2b53c0"
+    success "#17653b"
+    warn "#744c00"
+    error "#a8202a"
+    info "#2b53c0"
+    scrim "#17181b80"
+    cover-shadow "#17181b2e"
     tone.ready "@success"
     tone.running "@accent"
     tone.downloading "@accent"

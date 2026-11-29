@@ -1,11 +1,12 @@
-//! Every built-in skin's own colours can be read: text at 4.5:1 or more on every ground it
-//! is drawn on, and the focus ring at 3:1 (design 26 §7, S7 and S13).
+//! Every built-in skin's own colours, in every mode it lists, can be read: text at 4.5:1
+//! or more on every ground it is drawn on, and the focus ring at 3:1 (design 26 §7, S7
+//! and S13).
 
 use gogo_gui_testkit::built_in;
-use gogo_skin::{Rgba, SkinPackage, TokenValue};
+use gogo_skin::{Mode, Rgba, SkinPackage, TokenValue};
 
-fn colour(pkg: &SkinPackage, name: &str) -> Rgba {
-    let set = &pkg.tokens[&pkg.manifest.drawn_mode(None)];
+fn colour(pkg: &SkinPackage, mode: Mode, name: &str) -> Rgba {
+    let set = &pkg.tokens[&mode];
     match set.get(name).map(|t| &t.value) {
         Some(TokenValue::Colour(c)) => *c,
         other => panic!("{}: {name} is {other:?}", pkg.manifest.name),
@@ -49,28 +50,30 @@ fn every_built_in_skin_is_legible() {
     let mut low = Vec::new();
     for skin in gogo_skins::builtin() {
         let pkg = built_in(*skin);
-        let mut check = |fg: &str, bg: &str, least: f64| {
-            let ratio = contrast(colour(&pkg, fg), colour(&pkg, bg));
-            if ratio < least {
-                low.push(format!("{}: {fg} on {bg} is {ratio:.2}", skin.name));
-            }
-        };
-        for bg in GROUNDS {
-            // The tones are read as text too: status words, and the accent in links.
-            for fg in [
-                "text-hi", "text-md", "text-lo", "success", "warn", "error", "info", "accent",
-            ] {
-                if fg == "accent" && ACCENT_NOT_TEXT.contains(&skin.name) {
-                    continue;
+        for &mode in &pkg.manifest.modes {
+            let mut check = |fg: &str, bg: &str, least: f64| {
+                let ratio = contrast(colour(&pkg, mode, fg), colour(&pkg, mode, bg));
+                if ratio < least {
+                    low.push(format!("{} {mode}: {fg} on {bg} is {ratio:.2}", skin.name));
                 }
+            };
+            for bg in GROUNDS {
+                // The tones are read as text too: status words, and the accent in links.
+                for fg in [
+                    "text-hi", "text-md", "text-lo", "success", "warn", "error", "info", "accent",
+                ] {
+                    if fg == "accent" && ACCENT_NOT_TEXT.contains(&skin.name) {
+                        continue;
+                    }
+                    check(fg, bg, 4.5);
+                }
+                check("focus", bg, 3.0);
+            }
+            // The label of the main button.
+            check("on-accent", "accent", 4.5);
+            for (_, fg, bg) in OWN.iter().filter(|(name, ..)| *name == skin.name) {
                 check(fg, bg, 4.5);
             }
-            check("focus", bg, 3.0);
-        }
-        // The label of the main button.
-        check("on-accent", "accent", 4.5);
-        for (_, fg, bg) in OWN.iter().filter(|(name, ..)| *name == skin.name) {
-            check(fg, bg, 4.5);
         }
     }
     for (name, ..) in OWN {
