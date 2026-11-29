@@ -23,7 +23,7 @@ fn route_of(skin: gogo_skins::BuiltinSkin, route: &str) -> (Bound, Laid) {
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: package.manifest.drawn_mode(),
+        mode: package.manifest.drawn_mode(None),
         default: None,
     };
     let bound = package

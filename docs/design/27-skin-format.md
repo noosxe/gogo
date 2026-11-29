@@ -81,7 +81,7 @@ skin "default" {
 | `title` | Shown in the skin picker |
 | `version` | The skin's own semver (`MAJOR.MINOR.PATCH`, optional `-pre` and `+build`) |
 | `contract` | The contract version it needs, `MAJOR.MINOR` (design 26 §8). It loads when the major is the app's and the minor is not newer (S16) |
-| `modes` | Token sets it provides: `dark`, `light`, each at most once, at least one |
+| `modes` | Token sets it provides: `dark`, `light`, each at most once, at least one. The first one listed is the skin's own: it is drawn when no mode is asked for, or one the skin lacks |
 | `routes` | The routes it covers, each a route of design 26 §6.2 and each with its `routes/<name>.kdl`. The rest fall back per route. A route file that isn't listed isn't loaded, and the loader warns |
 | `extends "<skin>"` | Optional. The skin it builds on: routes and components it doesn't define come from that skin before falling back to the default. Parsed, but not used yet: binding falls back to the default skin only (the `extends` lookup is planned) |
 | `ui { var … }` | Skin-local state (design 26 §6.4). Types: `bool`, `number`, `enum(a b …)`, `section` (the route's sections). Each `var` has a unique name, `type=` and a `default=` that fits the type: `#true`/`#false`, a number, one of the enum's words, or one of the contract's section names |
@@ -894,8 +894,8 @@ What an import takes and refuses:
   Anything else a skin can't hold (§1) refuses the import, a `README.md` or a `.git`
   included.
 - **Errors refuse it,** route errors too. Warnings don't.
-- **A `dark` mode is required** of an imported skin until a mode can be chosen (#639). A
-  skin without one, built in or in dev mode, is drawn in its `light` set.
+- **Any mode will do.** A skin may have `dark`, `light` or both: one without the mode asked
+  for is drawn in the one it has (design 25 §9).
 - **Nothing partial.** The files are written to a staging folder (`.import`) under a lock,
   loaded once more from there, and renamed into place. A refused or failed import leaves
   the skin folder as it was. Files are written as new, without execute bits, and nothing

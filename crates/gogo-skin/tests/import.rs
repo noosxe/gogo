@@ -5,7 +5,7 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use gogo_skin::limits::{MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES};
-use gogo_skin::{ImportError, SkinFolder, SkinPackage};
+use gogo_skin::{ImportError, Mode, SkinFolder, SkinPackage};
 use proptest::prelude::*;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -446,16 +446,6 @@ fn a_skin_that_does_not_load_or_may_not_be_installed_is_refused() {
         refused_zip(&zip(&files), "built-in");
     }
 
-    let mut light = skin();
-    edit(&mut light, "skin.kdl", "modes \"dark\"", "modes \"light\"");
-    edit(
-        &mut light,
-        "tokens.kdl",
-        "tokens \"dark\"",
-        "tokens \"light\"",
-    );
-    refused_zip(&zip(&light), "dark");
-
     let mut no_manifest = skin();
     no_manifest.retain(|f| f.0 != "skin.kdl");
     refused_zip(&zip(&no_manifest), "no skin.kdl");
@@ -509,4 +499,41 @@ proptest! {
             );
         }
     }
+}
+
+#[test]
+fn a_light_only_skin_installs_and_is_drawn_light() {
+    let mut light = skin();
+    edit(&mut light, "skin.kdl", "modes \"dark\"", "modes \"light\"");
+    edit(
+        &mut light,
+        "tokens.kdl",
+        "tokens \"dark\"",
+        "tokens \"light\"",
+    );
+    let case = Case::new();
+    case.import(&case.archive(&zip(&light))).unwrap();
+    let skin = SkinPackage::load(&case.folder.root().join("mine")).unwrap();
+    assert_eq!(skin.manifest.drawn_mode(Some(Mode::Dark)), Mode::Light);
+}
+
+#[test]
+fn the_drawn_mode_is_the_one_asked_for_else_the_first_listed() {
+    let mut files = skin();
+    let (_, tokens) = files.iter().find(|f| f.0 == "tokens.kdl").unwrap().clone();
+    let light = String::from_utf8(tokens)
+        .unwrap()
+        .replace("tokens \"dark\"", "tokens \"light\"");
+    let both = files.iter_mut().find(|f| f.0 == "tokens.kdl").unwrap();
+    both.1.extend_from_slice(light.as_bytes());
+    edit(
+        &mut files,
+        "skin.kdl",
+        "modes \"dark\"",
+        "modes \"light\" \"dark\"",
+    );
+    let skin = SkinPackage::from_files("mine", files).unwrap();
+    assert_eq!(skin.manifest.drawn_mode(None), Mode::Light);
+    assert_eq!(skin.manifest.drawn_mode(Some(Mode::Dark)), Mode::Dark);
+    assert_eq!(skin.manifest.drawn_mode(Some(Mode::Light)), Mode::Light);
 }

@@ -36,7 +36,7 @@ fn bind(pkg: &SkinPackage, route: &str, over: &str, tab: Option<&str>) {
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: pkg.manifest.drawn_mode(),
+        mode: pkg.manifest.drawn_mode(None),
         default: Some(DefaultSkin { skin: pkg, ui: &ui }),
     };
     let bound = pkg
@@ -95,7 +95,7 @@ fn signed_out_is_said_and_offers_to_sign_in() {
             let binding = Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: pkg.manifest.drawn_mode(),
+                mode: pkg.manifest.drawn_mode(None),
                 default: None,
             };
             let tree = pkg
@@ -125,7 +125,7 @@ fn a_jobs_state_and_a_games_status_are_written_out() {
             let binding = Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: pkg.manifest.drawn_mode(),
+                mode: pkg.manifest.drawn_mode(None),
                 default: None,
             };
             let tree = pkg

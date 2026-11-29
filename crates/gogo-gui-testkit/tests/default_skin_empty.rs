@@ -42,7 +42,7 @@ fn bind(
     let b = Binding {
         scope,
         ui: &ui,
-        mode: pkg.manifest.drawn_mode(),
+        mode: pkg.manifest.drawn_mode(None),
         default: Some(DefaultSkin { skin: pkg, ui: &ui }),
     };
     let bound = pkg

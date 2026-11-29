@@ -110,7 +110,7 @@ fn calls(pkg: &SkinPackage, route: &str, over: &str, scope: &FixtureScope) -> BT
             let binding = Binding {
                 scope: &scope,
                 ui: &ui,
-                mode: pkg.manifest.drawn_mode(),
+                mode: pkg.manifest.drawn_mode(None),
                 default: Some(DefaultSkin { skin: pkg, ui: &ui }),
             };
             let bound = pkg

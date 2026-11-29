@@ -160,14 +160,12 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// The mode to draw the skin in while there is no way to choose one: dark where the
-    /// skin has it, else light (design 27 §10).
-    pub fn drawn_mode(&self) -> Mode {
-        if self.modes.contains(&Mode::Dark) {
-            Mode::Dark
-        } else {
-            Mode::Light
-        }
+    /// The mode to draw the skin in: `want` where the skin has it, else the first mode
+    /// the manifest lists (design 27 §2). So a skin never fails to bind for the mode.
+    pub fn drawn_mode(&self, want: Option<Mode>) -> Mode {
+        want.filter(|m| self.modes.contains(m))
+            .or_else(|| self.modes.first().copied())
+            .unwrap_or(Mode::Dark)
     }
 }
 

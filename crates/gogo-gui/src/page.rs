@@ -276,7 +276,7 @@ impl Page {
             let binding = Binding {
                 scope: &scope,
                 ui: &skin.ui,
-                mode: skin.package.manifest.drawn_mode(),
+                mode: skin.package.manifest.drawn_mode(None),
                 default: Some(default),
             };
             let bound = if self.traced {
