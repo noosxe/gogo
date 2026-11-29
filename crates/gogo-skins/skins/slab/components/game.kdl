@@ -149,7 +149,7 @@ component "game.setup" {
     card title="Setup" {
         row style="card-body" {
             text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" grow=1
-            button "Run setup" style="small block-lime" action="game.setup" args="{$id}"
+            button "Run setup" style="small key-lime" action="game.setup" args="{$id}"
             button "Run doctor" style="small" action="doctor.run" args="{$id}"
         }
         each "c" in="{doc.checks}" {
@@ -166,7 +166,7 @@ component "game.files" {
     card title="Files" {
         row style="card-body" {
             spacer
-            button "Download" style="small block-lime" action="game.download" args="{$id}"
+            button "Download" style="small key-lime" action="game.download" args="{$id}"
             button "Verify files" style="small" action="game.verify" args="{$id}"
         }
         data-table label="Files" rows="{game.files($id)}" {

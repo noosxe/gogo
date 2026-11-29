@@ -1,5 +1,8 @@
-// Slab tokens (design 27 §4). Status words are read as text, so `success`, `warn` and
-// `error` are dark enough for that; the loud block colours are the skin's own.
+// Slab tokens (design 27 §4): ink on paper, and the same print inverted. Status words are
+// read as text, so `success`, `warn` and `error` contrast with the paper for that; the loud
+// block colours are the skin's own. `ink` is lines and text on paper. The bright fills are
+// the same in both sets and carry `on-bright`; the `-block` fills hold text of their own and
+// turn deep in the dark set; `solid` and the other solid fills carry `on-solid`.
 tokens "light" {
     bg0 "#e9ecf1"
     bg1 "#ffffff"
@@ -58,5 +61,76 @@ tokens "light" {
     peri "#9fb4ff"
     pink "#ff7ab8"
     cobalt "#2f4fe8"
-    cream "#fde7c0"
+    on-bright "#0e0e10"
+    solid "#0e0e10"
+    on-solid "#ffffff"
+    error-fill "#b3182e"
+    yellow-block "#ffd84a"
+    cream-block "#fde7c0"
+}
+
+tokens "dark" {
+    bg0 "#141518"
+    bg1 "#1c1d22"
+    surface "#1c1d22"
+    raised "#2a2c33"
+    border "#eef0f4"
+    outline "#eef0f4"
+    text-hi "#f4f5f8"
+    text-md "#d4d7de"
+    text-lo "#b4b8c2"
+    accent "#a3b4ff"
+    on-accent "#0e0e10"
+    focus "#a3b4ff"
+    success "#7fd98f"
+    warn "#ffd84a"
+    error "#ff8f9c"
+    info "#a3b4ff"
+    scrim "#000000b3"
+    tone.ready "@success"
+    tone.running "@accent"
+    tone.downloading "@accent"
+    tone.setting_up "@info"
+    tone.update "@warn"
+    tone.failed "@error"
+    tone.not_installed "@text-lo"
+    radius.sm 0
+    radius.md 0
+    radius.lg 0
+    space.1 4
+    space.2 8
+    space.3 12
+    space.4 16
+    space.5 24
+    space.6 32
+    space.7 40
+    space.8 48
+    elevation.0 0
+    elevation.1 1
+    elevation.2 2
+    elevation.3 3
+    stroke.thin 2
+    stroke.thick 3
+    motion.fast 60
+    motion.normal 90
+    motion.slow 200
+    font.body family="JetBrains Mono" size=13 weight=500
+    font.label family="JetBrains Mono" size=12 weight=800
+    font.title family="Noto Sans" size=22 weight=800
+    font.display family="Noto Sans" size=48 weight=800
+    font.mono family="JetBrains Mono" size=13 weight=500
+
+    ink "#eef0f4"
+    paper "#1c1d22"
+    lime "#c6f432"
+    yellow "#ffd84a"
+    peri "#9fb4ff"
+    pink "#ff7ab8"
+    cobalt "#2f4fe8"
+    on-bright "#0e0e10"
+    solid "#000000"
+    on-solid "#ffffff"
+    error-fill "#b3182e"
+    yellow-block "#3d3208"
+    cream-block "#33291a"
 }

@@ -3,7 +3,7 @@ route "updates" {
 
     row gap=@space.4 {
         text "Updates" style="page-title" grow=1
-        button "Update all" style="big block-yellow" action="updates.apply_all" when="{hints}" id="apply-all"
+        button "Update all" style="big key-yellow" action="updates.apply_all" when="{hints}" id="apply-all"
     }
     text "Everything is up to date." style="hint" id="empty" when="{(hints | len) == 0}"
 

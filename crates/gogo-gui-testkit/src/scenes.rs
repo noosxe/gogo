@@ -92,6 +92,24 @@ pub fn instrument_dark_shell() -> Result<Scene, SceneError> {
     route_of(skin, "instrument-dark-shell", "shell", None)
 }
 
+/// The Slab skin's `shell` route in its dark set.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn slab_dark_shell() -> Result<Scene, SceneError> {
+    let skin = (gogo_skins::SLAB, Some(Mode::Dark));
+    route_of(skin, "slab-dark-shell", "shell", None)
+}
+
+/// The Slab skin's `game` route in its dark set: the poster and the deep blocks.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn slab_dark_game() -> Result<Scene, SceneError> {
+    let skin = (gogo_skins::SLAB, Some(Mode::Dark));
+    route_of(skin, "slab-dark-game", "game", None)
+}
+
 /// A route of a built-in skin on [`FixtureScope`], without the shell.
 ///
 /// # Errors

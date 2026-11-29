@@ -129,6 +129,22 @@ fn the_slab_shell_route_matches() {
 }
 
 #[test]
+fn the_slab_dark_shell_route_matches() {
+    check_at(
+        scenes::slab_dark_shell().unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
+#[test]
+fn the_slab_dark_game_route_matches() {
+    check_at(
+        scenes::slab_dark_game().unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
+#[test]
 fn the_slab_library_matches() {
     check_at(
         scenes::built_in_library(gogo_skins::SLAB, "slab-library", 200)
