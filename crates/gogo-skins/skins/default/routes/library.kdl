@@ -9,8 +9,8 @@ route "library" {
     text "{stats.count} games · {stats.installed} installed · {fmt.bytes(stats.disk_bytes)} on disk · updates: {stats.updates}" style="meta" id="stats"
 
     row gap=@space.3 id="views" {
-        button "Grid" style="tab" action="ui.set" args="view grid" on="{ui.view == grid}"
-        button "List" style="tab" action="ui.set" args="view list" on="{ui.view == list}"
+        button "Grid" style="choice" action="ui.set" args="view grid" on="{ui.view == grid}"
+        button "List" style="choice" action="ui.set" args="view list" on="{ui.view == list}"
     }
 
     row style="panel" gap=@space.3 id="signed-out" when="{not account.signed_in}" {
