@@ -21,7 +21,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
-use super::local::{Built, Local, Machine};
+use super::local::{Built, Installed, Local, Machine, Unreadable};
 use super::{CoreBackend, Engine, Parts};
 use crate::data::Data;
 use crate::page::{DrawError, Page};
@@ -71,20 +71,21 @@ impl Browser for NoBrowser {
 struct Canned;
 
 impl Local for Canned {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Ok(HashMap::from([(
+            10,
+            Built {
+                linux: true,
+                bytes: 4096,
+                runtime: Some("ge-proton/1".to_string()),
+                installed_build: Some(("1.0".to_string(), "b1".to_string())),
+                ..Built::default()
+            },
+        )]))
+    }
+
     fn read(&self, _: &[u64]) -> Machine {
-        Machine {
-            built: HashMap::from([(
-                10,
-                Built {
-                    linux: true,
-                    bytes: 4096,
-                    runtime: Some("ge-proton/1".to_string()),
-                    installed_build: Some(("1.0".to_string(), "b1".to_string())),
-                    ..Built::default()
-                },
-            )]),
-            ..Machine::default()
-        }
+        Machine::default()
     }
 }
 
@@ -174,10 +175,14 @@ pub(crate) struct Rig {
 }
 
 pub(crate) fn rig(server: &MockServer, account: Arc<dyn Account>) -> Rig {
+    rig_on(server, account, Arc::new(Canned))
+}
+
+fn rig_on(server: &MockServer, account: Arc<dyn Account>, local: Arc<dyn Local>) -> Rig {
     let dir = scratch();
     let engine = Arc::new(Engine::new(Parts {
         account,
-        local: Arc::new(Canned),
+        local,
         http: reqwest::Client::new(),
         endpoints: Endpoints::at(&server.uri()),
         language: "en".to_string(),
@@ -586,4 +591,107 @@ async fn every_route_of_the_default_skin_draws_over_the_engine() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Two games with no sign-in to name them: one with a newer build cached and a runtime
+/// of the user's own, one with no title recorded.
+struct Two;
+
+impl Local for Two {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Ok(HashMap::from([
+            (
+                10,
+                Built {
+                    title: Some("Zed".to_string()),
+                    linux: true,
+                    bytes: 4096,
+                    custom_runtime: true,
+                    renderer: Some("dxvk".to_string()),
+                    dlc_count: 2,
+                    last_played: Some(60.0),
+                    update: Some(("1.0".to_string(), "1.1".to_string())),
+                    ..Built::default()
+                },
+            ),
+            (
+                11,
+                Built {
+                    unchecked: Some("2.0".to_string()),
+                    ..Built::default()
+                },
+            ),
+            (13, Built::default()),
+        ]))
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_games_and_updates_need_no_sign_in_and_no_network() {
+    let server = MockServer::start().await;
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::new(Two));
+
+    let apps = value(&mut rig.model, "apps", &[]).await;
+    assert_shape("apps", &apps);
+    let [first, _, second] = items(&apps) else {
+        panic!("{apps:?}");
+    };
+    // By title; a game with none is called by its id.
+    assert_eq!(field(field(first, "game"), "title"), &Value::str("11"));
+    assert_eq!(field(first, "entry_kind"), &Value::str("app_bundle"));
+    assert_eq!(field(first, "runtime"), &Value::str(""));
+    assert_eq!(field(first, "last_launch"), &Value::Null);
+    assert_eq!(field(second, "entry_kind"), &Value::str("menu"));
+    assert_eq!(field(second, "runtime"), &Value::str("custom path"));
+    assert_eq!(field(second, "renderer"), &Value::str("dxvk"));
+    assert_eq!(field(second, "dlc"), &Value::Num(2.0));
+    assert_eq!(field(second, "size"), &Value::Num(4096.0));
+    assert_eq!(field(second, "last_launch"), &Value::Num(60.0));
+
+    let updates = value(&mut rig.model, "updates", &[]).await;
+    assert_shape("updates", &updates);
+    // Game 13 was checked and is current: it is not listed.
+    let [update, unchecked] = items(&updates) else {
+        panic!("{updates:?}");
+    };
+    assert_eq!(field(unchecked, "from"), &Value::str("2.0"));
+    assert_eq!(field(unchecked, "to"), &Value::str("not checked"));
+    assert_eq!(field(update, "from"), &Value::str("1.0"));
+    assert_eq!(field(update, "to"), &Value::str("1.1"));
+    assert_eq!(
+        field(field(update, "game"), "status"),
+        &Value::str("update_available")
+    );
+    let asked = server.received_requests().await.expect("recorded");
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+struct Broken;
+
+impl Local for Broken {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Err(Unreadable)
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_install_records_are_an_error_and_an_empty_list() {
+    let server = MockServer::start().await;
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::new(Broken));
+    assert!(items(&value(&mut rig.model, "apps", &[]).await).is_empty());
+    rig.model.pump();
+    match rig.model.modal() {
+        Some(Modal::Error { error, .. }) => {
+            assert_eq!(error.title, "The installed games could not be read");
+        }
+        other => panic!("{:?}", other.map(|m| m.ticket())),
+    }
 }

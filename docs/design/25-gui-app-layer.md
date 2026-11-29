@@ -607,8 +607,14 @@ As built (PR F4, install flows, `core/install/`):
 As built (PR F1, `CoreBackend`, read-only):
 
 - **Sources read:** `account`, `app`, `library` (its filter and sort arguments are not
-  applied yet), `library.stats`, `game`, `game.builds`, `game.dlc`, `game.files`. Every
-  other source gets a well-shaped empty value, so no screen waits for ever.
+  applied yet), `library.stats`, `game`, `game.builds`, `game.dlc`, `game.files`, and
+  the lists below (#630). Every other source gets a well-shaped empty value, so no screen
+  waits for ever.
+- **`apps` and `updates`** are the installed games as `apps list` reads them, with no
+  sign-in and no network, read once and again after `library.refresh`, a sign-in or a
+  finished install. `updates` is the games whose cached builds list has a newer build,
+  then those with no cached list, whose `to` says "not checked": nothing asks GOG, and an
+  empty list means every game was checked. `size` is 0 and `removes_dlc` false.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer
   is over the last screen; only Esc acts. A read that fails still writes an empty value.
 - **Failures** that no call waits for go through `Failures`, which the model hands the

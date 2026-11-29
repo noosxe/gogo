@@ -195,6 +195,10 @@ impl Scratch {
 struct Nothing;
 
 impl super::super::local::Local for Nothing {
+    fn installed(&self) -> Result<super::super::local::Installed, super::super::local::Unreadable> {
+        Ok(Default::default())
+    }
+
     fn read(&self, _: &[u64]) -> super::super::local::Machine {
         super::super::local::Machine::default()
     }

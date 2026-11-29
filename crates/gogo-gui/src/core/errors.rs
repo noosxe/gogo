@@ -46,6 +46,12 @@ impl Classed for gogo::gog::depot::DepotError {
     }
 }
 
+impl Classed for super::local::Unreadable {
+    fn class(&self) -> Class {
+        Class::Other
+    }
+}
+
 /// A folder as the app shows it (design 26 §3.7).
 pub(crate) fn path(path: &str) -> String {
     clean(path)
