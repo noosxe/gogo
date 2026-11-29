@@ -61,6 +61,7 @@ pub fn all() -> Result<Vec<Scene>, SceneError> {
         effects_sheet()?,
         default_route("default-game", "game")?,
         default_route("default-shell", "shell")?,
+        instrument_game()?,
         slab_game()?,
     ])
 }
@@ -83,6 +84,14 @@ pub fn built_in_route(
     route: &str,
 ) -> Result<Scene, SceneError> {
     route_of(skin, name, route, None)
+}
+
+/// The Instrument skin's `game` route: gradients, grain, glow and the display effects.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn instrument_game() -> Result<Scene, SceneError> {
+    built_in_route(gogo_skins::INSTRUMENT, "instrument-game", "game")
 }
 
 /// The Slab skin's `game` route: hard shadows and thick borders, for the renderers.

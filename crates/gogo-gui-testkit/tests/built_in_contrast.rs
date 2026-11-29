@@ -29,8 +29,14 @@ fn contrast(a: Rgba, b: Rgba) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// The skins that never write in their accent: Instrument uses it for edges and fills, and
+/// writes its links in `info`.
+const ACCENT_NOT_TEXT: &[&str] = &["instrument"];
+
 /// Text a skin draws on grounds of its own: the skin, the text colour, the ground.
 const OWN: &[(&str, &str, &str)] = &[
+    ("instrument", "lcd", "display"),
+    ("instrument", "lcd-dim", "display"),
     ("slab", "ink", "lime"),
     ("slab", "ink", "yellow"),
     ("slab", "ink", "peri"),
@@ -54,6 +60,9 @@ fn every_built_in_skin_is_legible() {
             for fg in [
                 "text-hi", "text-md", "text-lo", "success", "warn", "error", "info", "accent",
             ] {
+                if fg == "accent" && ACCENT_NOT_TEXT.contains(&skin.name) {
+                    continue;
+                }
                 check(fg, bg, 4.5);
             }
             check("focus", bg, 3.0);

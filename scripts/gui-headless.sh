@@ -59,7 +59,9 @@
 #   installed) and then a good one through the command palette, uses it, restarts
 #   (the choice is kept) and goes back to the default skin from the palette. A
 #   screenshot of each (1-start, 3-refused, 4-card, 5-installed, 6-used,
-#   7-restarted, 8-default). Takes run's options.
+#   7-restarted, 8-default). It then chooses each other built-in skin with its
+#   settings button, restarts and goes back the same way (<name>-1-settings to
+#   <name>-4-default). Takes run's options.
 #
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
@@ -641,6 +643,51 @@ scenario_import() {
     key Return
     wait_log "gui: skin chosen default" || return 1
     shot_changed 8-default 7-restarted || return 1
+
+    stop_app
+    grep -F "gui: skin" "$OUT/app.log" >&2
+
+    # The built-in skins, by their buttons on the Default skin's settings page.
+    choose_built_in slab 589 "$@" || return 1
+    choose_built_in instrument 514 "$@" || return 1
+}
+
+# Chooses the built-in skin NAME with its settings button at X, sees that a restart keeps
+# it, and goes back to the Default skin through the palette. The harness has no way to ask
+# where a button is, so X and the row's y of 146 are read off a screenshot of the Default
+# skin's settings page (<name>-1-settings) at the default 1280x800; change them with that
+# page or with the list of built-in skins.
+choose_built_in() { # name x command…
+    local name="$1" x="$2"
+    shift 2
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    ctrl_k
+    wtype -s 200 "settings" -s 200
+    key Return
+    wait_log "gui: route settings" || return 1
+    wait_shown "$name-1-settings" || return 1
+    click "$x" 146
+    # Bounded, so that a button which moved says so instead of running out the clock.
+    for _ in $(seq 100); do
+        grep -qF -- "gui: skin chosen $name" "$OUT/app.log" && break
+        sleep 0.1
+    done
+    check "clicking at $x,146 did not choose $name: is its button still there? (see $name-1-settings.png)" \
+        grep -qF -- "gui: skin chosen $name" "$OUT/app.log" || return 1
+    shot_changed "$name-2-chosen" "$name-1-settings" || return 1
+    stop_app
+
+    start_app "$@" --fixture
+    wait_log "gui: skin chosen $name" || return 1
+    wait_log "gui: frame presented" || return 1
+    wait_shown "$name-3-restarted" || return 1
+
+    ctrl_k
+    wtype -s 200 "default skin" -s 200
+    key Return
+    wait_log "gui: skin chosen default" || return 1
+    shot_changed "$name-4-default" "$name-3-restarted" || return 1
     stop_app
     grep -F "gui: skin" "$OUT/app.log" >&2
 }

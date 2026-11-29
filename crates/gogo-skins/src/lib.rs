@@ -64,6 +64,36 @@ pub const DEFAULT: BuiltinSkin = BuiltinSkin {
     ),
 };
 
+/// Instrument: a light chassis with modules, keys, lamps and backlit displays.
+pub const INSTRUMENT: BuiltinSkin = BuiltinSkin {
+    name: "instrument",
+    files: files!("instrument":
+        "skin.kdl",
+        "tokens.kdl",
+        "styles.kdl",
+        "components/stock.kdl",
+        "components/game.kdl",
+        "components/library.kdl",
+        "components/queue.kdl",
+        "components/saves.kdl",
+        "components/apps.kdl",
+        "components/runtimes.kdl",
+        "components/doctor.kdl",
+        "routes/shell.kdl",
+        "routes/game.kdl",
+        "routes/sign-in.kdl",
+        "routes/library.kdl",
+        "routes/queue.kdl",
+        "routes/updates.kdl",
+        "routes/saves.kdl",
+        "routes/apps.kdl",
+        "routes/runtimes.kdl",
+        "routes/doctor.kdl",
+        "routes/settings.kdl",
+        "routes/about.kdl",
+    ),
+};
+
 /// Slab: flat blocks, thick ink outlines and hard shadows, in a light set.
 pub const SLAB: BuiltinSkin = BuiltinSkin {
     name: "slab",
@@ -101,7 +131,7 @@ pub fn default() -> BuiltinSkin {
 
 /// Every built-in skin, in the order they are offered: Default first.
 pub fn builtin() -> &'static [BuiltinSkin] {
-    &[DEFAULT, SLAB]
+    &[DEFAULT, INSTRUMENT, SLAB]
 }
 
 /// The built-in skin called `name`.

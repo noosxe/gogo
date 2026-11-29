@@ -1,0 +1,53 @@
+route "game" {
+    let g="{game($id)}" snaps="{game.snapshots($id)}"
+    // What the facts have so far, so a part that is missing leaves no separator (design 27 §7).
+    let named="{g.genre or g.year > 0}"
+
+    text "Library › {g.title}" style="crumb" id="crumb"
+
+    grid columns="2fr 5fr" gap=@space.5 align="start" {
+        column style="block" {
+            column style="bezel" id="cover" {
+                art "{g.art.cover}" h=280 fit="cover" style="cover" label="{g.title} cover"
+            }
+            use "status-chip" status="{g.status}"
+            button "Install" style="primary" action="game.build" args="{$id} linux" id="install" when="{g.status == not_installed and app.os == linux}"
+            button "Play" icon="play" key="P" style="primary" action="game.play" args="{$id}" id="play"
+            row gap=8 wrap=#true padding="0 0 4 0" {
+                button "Verify files" key="V" style="small" action="game.verify" args="{$id}" id="verify"
+                button "Download files" key="F" style="small" action="nav.go" args="game {$id} files" id="files"
+                menu "More" { item "Open game folder" action="game.open_folder" args="{$id} game" }
+            }
+            column style="inset" id="facts" {
+                use "stat" number="{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}" label="Genre" when="{named}"
+                use "stat" number="{fmt.hours(g.playtime)}" label="Played" when="{g.playtime != null}"
+                use "stat" number="{fmt.ago(g.last_played)}" label="Last played" when="{g.last_played != null}"
+                use "stat" number="{fmt.bytes(g.size_on_disk)}" label="On disk" when="{g.size_on_disk != null}"
+                use "stat" number="{snaps.items | len}" label="Snapshots"
+                row gap=6 {
+                    each "p" in="{g.platforms}" { badge "{p}" }
+                }
+            }
+        }
+        column gap=@space.4 min-w=0 {
+            text "{g.title}" style="h1" id="title"
+            row style="lcd" wrap=#true id="chips" {
+                text "{status.word(g.status)}" grow=1
+                text "Windows build · Linux via {g.runs_via}" when="{g.runs_via}"
+                text "Update {g.update?.to}" style="lcd-dim" when="{g.update}"
+            }
+
+            tabs bind="ui.tab" sections="overview builds dlc saves snapshots setup files" id="tabs"
+
+            switch "{ui.tab}" {
+                case "overview" { use "game.overview" }
+                case "builds" { use "game.builds" }
+                case "dlc" { use "game.dlc" }
+                case "saves" { use "game.saves" }
+                case "snapshots" { use "game.snapshots" }
+                case "setup" { use "game.setup" }
+                else { use "game.files" }
+            }
+        }
+    }
+}

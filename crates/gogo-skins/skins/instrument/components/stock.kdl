@@ -1,0 +1,25 @@
+// Pieces used across routes.
+
+// A lamp and the word for it: the word is always written beside the lamp, so state is never
+// a colour alone (S18). The lamp's colour is picked case by case.
+component "status-chip" params="status" {
+    row gap=8 {
+        switch "{status}" {
+            case "ready" { led tone="ready" }
+            case "running" { led tone="running" }
+            case "downloading" { led tone="downloading" }
+            case "setting_up" { led tone="setting_up" }
+            case "update_available" { led tone="update_available" }
+            case "failed" { led tone="failed" }
+            else { led }
+        }
+        text "{status.word(status)}" style="status-word"
+    }
+}
+
+component "stat" params="number label" {
+    row gap=@space.3 {
+        text "{label}" style="label" w=90
+        text "{number}" style="strong"
+    }
+}
