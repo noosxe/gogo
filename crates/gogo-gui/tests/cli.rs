@@ -71,7 +71,11 @@ fn render_png_draws_the_goldens() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden");
     let mut failures = Vec::new();
-    for (route, name) in [("shell", "default-shell"), ("game", "default-game")] {
+    for (skin, route) in gogo_skins::builtin()
+        .iter()
+        .flat_map(|s| [(s.name, "shell"), (s.name, "game")])
+    {
+        let name = format!("{skin}-{route}");
         for scale in ["1", "2"] {
             let name = format!("{name}@{scale}x");
             let png = dir.path().join(format!("{name}.png"));
@@ -82,6 +86,8 @@ fn render_png_draws_the_goldens() {
                 route,
                 "--scale",
                 scale,
+                "--skin",
+                skin,
             ]);
             assert!(run.status.success(), "{name}: {run:?}");
             let actual = golden::load_png(&png).expect("a PNG");

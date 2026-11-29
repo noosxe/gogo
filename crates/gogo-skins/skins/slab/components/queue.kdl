@@ -1,0 +1,49 @@
+// One job of the `queue` route: its steps as an ink log, its files as a table.
+
+component "queue-job" params="job" {
+    let name="{job.game?.title else job.kind}"
+    column style="block" gap=@space.4 {
+        row gap=@space.3 {
+            text "{name}" style="game-title"
+            text "{job.kind}" style="mono-lo" grow=1
+            badge "{job.state}" tone="{job.state}"
+        }
+        column gap=6 {
+            box style="bar" when="{job.fraction != null}" { box style="bar-fill" progress="{job.fraction}" }
+            row gap=@space.3 {
+                text "{fmt.pct(job.fraction)}" style="strong" when="{job.fraction != null}"
+                text "{fmt.bytes(job.bytes)}" style="mono-lo"
+                text "of {fmt.bytes(job.total)}" style="mono-lo" when="{job.total}"
+                text "{fmt.rate(job.rate)}{job.eta != null ? ' · ' : ''}{fmt.eta(job.eta)}" style="mono-lo" when="{job.state == running}"
+            }
+        }
+        column style="block-ink" when="{job.steps}" {
+            each "s" in="{job.steps}" {
+                row gap=@space.3 {
+                    text "$" style="log-mark"
+                    text "{s.name}" style="log" grow=1
+                    badge "{s.state}" tone="{s.state}"
+                }
+            }
+        }
+        card title="Files of {name}" when="{job.files}" {
+            data-table label="Files of {name}" rows="{job.files}" {
+                col "File" "{row.name}" mono=#true grow=1
+                col "Done" "{fmt.bytes(row.bytes)} of {fmt.bytes(row.total)}" mono=#true w=210
+                col "Chunks" "{row.chunks_done} / {row.chunks_total}" mono=#true w=110
+            }
+        }
+        column gap=4 when="{job.error}" {
+            text "{job.error?.title}" style="problem"
+            text "{job.error?.message}" style="hint"
+            text "{job.error?.hint}" style="mono-lo"
+        }
+        row gap=@space.3 wrap=#true padding="0 4 4 0" {
+            button "Pause" style="small" action="job.pause" args="{job.id}" label="Pause {name}" when="{job.stoppable and (job.state == running or job.state == queued)}"
+            button "Resume" style="small block-lime" action="job.resume" args="{job.id}" label="Resume {name}" when="{job.state == paused or job.state == cancelled}"
+            button "Retry" style="small block-lime" action="job.retry" args="{job.id}" label="Retry {name}" when="{job.state == failed}"
+            button "Repair" style="small block-yellow" action="game.verify_fix" args="{job.game?.id}" label="Repair {name}" when="{job.state == failed and job.kind == verify and job.error?.class == 'CORRUPT' and job.game}"
+            button "Cancel" style="small" action="job.cancel" args="{job.id}" label="Cancel {name}" when="{job.stoppable and (job.state == running or job.state == queued or job.state == paused)}"
+        }
+    }
+}

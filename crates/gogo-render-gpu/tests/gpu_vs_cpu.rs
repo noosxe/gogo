@@ -103,6 +103,11 @@ fn the_default_shell_route_matches_the_cpu() {
     compare(scenes::default_route("default-shell", "shell").unwrap_or_else(|e| panic!("{e}")));
 }
 
+#[test]
+fn the_slab_game_route_agrees() {
+    compare(scenes::slab_game().unwrap_or_else(|e| panic!("{e}")));
+}
+
 /// Ops the scenes do not produce: a gradient on text, and radii in the thousands.
 #[test]
 fn gradient_text_and_huge_blurs_match_the_cpu() {

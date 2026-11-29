@@ -1,0 +1,15 @@
+// A built-in skin: flat blocks, thick ink outlines, hard shadows and a monospace voice. It is
+// only a skin (S21): the same contract and limits as an installed one.
+skin "slab" {
+    title "Slab"
+    version "0.1.0"
+    contract "1.0"
+    modes "light"
+    routes "shell" "game" "sign-in" "library" "queue" "updates" "saves" "apps" "runtimes" "doctor" "settings" "about"
+    ui {
+        // Deliberately not `overview` as in Default: this skin opens a game on its builds,
+        // with the update first.
+        var "tab" type="section" default="builds"
+        var "view" type="enum(grid list)" default="grid"
+    }
+}

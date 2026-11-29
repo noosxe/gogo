@@ -1,0 +1,52 @@
+route "game" {
+    let g="{game($id)}" snaps="{game.snapshots($id)}"
+    // What the meta line has so far, so a part that is missing leaves no separator (design 27 §7).
+    let named="{g.genre or g.year > 0}" played="{g.genre or g.year > 0 or g.playtime != null}"
+
+    text "Library / {g.title}" style="crumb" id="crumb"
+
+    grid columns="2fr 5fr" gap=@space.6 align="start" {
+        column gap=@space.5 {
+            column style="poster" id="cover" {
+                art "{g.art.cover}" h=300 fit="cover" label="{g.title} cover"
+                column style="poster-band" {
+                    text "{g.title}" style="poster-title"
+                    text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}" style="stat-label" when="{named}"
+                }
+            }
+            row gap=@space.3 align="stretch" wrap=#true id="stats" {
+                use "stat" number="{fmt.hours(g.playtime)}" label="Played" when="{g.playtime != null}"
+                use "stat" number="{fmt.bytes(g.size_on_disk)}" label="On disk" when="{g.size_on_disk != null}"
+                use "stat" number="{snaps.items | len}" label="Snapshots"
+            }
+        }
+        column gap=@space.4 min-w=0 {
+            text "{g.title}" style="h1" id="title"
+            text "last played {fmt.ago(g.last_played)}" style="meta" id="meta" when="{g.last_played != null}"
+            row gap=@space.3 wrap=#true id="chips" {
+                use "status-chip" status="{g.status}"
+                chip "Windows build · Linux via {g.runs_via}" tone="info" when="{g.runs_via}"
+                chip "Update {g.update?.to} available" tone="warn" when="{g.update}"
+            }
+            row gap=@space.4 wrap=#true margin="4 0 0 0" {
+                button "Install" style="primary" action="game.build" args="{$id} linux" id="install" when="{g.status == not_installed and app.os == linux}"
+                button "Play" icon="play" key="P" style="primary" action="game.play" args="{$id}" id="play"
+                button "Verify files" key="V" style="big" action="game.verify" args="{$id}" id="verify"
+                button "Download files" key="F" style="big" action="nav.go" args="game {$id} files" id="files"
+                menu "More" { item "Open game folder" action="game.open_folder" args="{$id} game" }
+            }
+
+            tabs bind="ui.tab" sections="overview builds dlc saves snapshots setup files" id="tabs" margin="4 0 0 0"
+
+            switch "{ui.tab}" {
+                case "overview" { use "game.overview" }
+                case "builds" { use "game.builds" }
+                case "dlc" { use "game.dlc" }
+                case "saves" { use "game.saves" }
+                case "snapshots" { use "game.snapshots" }
+                case "setup" { use "game.setup" }
+                else { use "game.files" }
+            }
+        }
+    }
+}

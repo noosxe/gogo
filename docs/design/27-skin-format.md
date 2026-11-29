@@ -856,6 +856,9 @@ with the skin's variants and part styles.
   setting, action or screen another skin can't have (S21), and the safety screens stay the
   app's. The Default skin is the fallback for every route, and the skin the loader's and
   binder's tests use, so there is one copy of it.
+- **The built-in skins** are `default` (dark, the calm everyday skin) and `slab` (light:
+  flat blocks, thick ink outlines, hard shadows and nothing else of §6, key hints on its
+  buttons and along the bottom for keys that work there).
 - **What every built-in is held to:** no findings at all, every route of the contract
   covered, every action the Default skin offers on the same data, and text and focus
   colours that can be read.

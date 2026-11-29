@@ -172,7 +172,8 @@ frame draws has changed:
 
 - **Goldens.**
   - Small PNGs are drawn by vello_cpu at @1× and @2× and compared with a tolerance (08 §7):
-    an effects sheet, and the built-in skins' game and shell routes on fixture data.
+    an effects sheet, and the built-in skins' game and shell routes on fixture data, with a
+    library and a queue page at 1x where those differ from skin to skin.
   - Fonts are the bundled set, and covers are procedural.
   - They are in `crates/gogo-gui-testkit/tests/goldens/`; `GOGO_BLESS=1` rewrites them.
     A failed run leaves the render and a diff picture in `target/tmp/golden/`, which CI

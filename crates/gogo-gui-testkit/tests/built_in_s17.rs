@@ -109,3 +109,37 @@ fn signed_out_is_said_and_offers_to_sign_in() {
         }
     }
 }
+
+/// A state is a word on screen, never a colour alone (S18).
+#[test]
+fn a_jobs_state_and_a_games_status_are_written_out() {
+    for pkg in skins() {
+        for (route, word) in [
+            ("queue", "running"),
+            ("queue", "queued"),
+            ("library", "downloading"),
+            ("library", "ready"),
+        ] {
+            let scope = FixtureScope::new().on(route, None);
+            let ui = UiState::defaults(&pkg.manifest);
+            let binding = Binding {
+                scope: &scope,
+                ui: &ui,
+                mode: pkg.manifest.drawn_mode(),
+                default: None,
+            };
+            let tree = pkg
+                .bind(route, &binding)
+                .unwrap_or_else(|e| panic!("{route}: {e}"))
+                .tree;
+            let written = tree.iter().filter_map(|id| tree.get(id)).any(
+                |node| matches!(&node.kind, Kind::Text { text, .. } if text.to_lowercase() == word),
+            );
+            assert!(
+                written,
+                "{}: {route} does not say {word}",
+                pkg.manifest.name
+            );
+        }
+    }
+}

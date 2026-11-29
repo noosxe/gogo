@@ -1,0 +1,63 @@
+route "shell" {
+    column style="frame" {
+        column style="topbar" id="nav" {
+            row gap=@space.4 {
+                text "gogo" style="logo" shrink=0
+                button "> type a command or a game…" style="command" key="Ctrl K" action="palette.open" label="Search and commands" id="search"
+                let q="{queue.summary}"
+                row style="transfer" id="transfer" when="{q.current}" {
+                    text "{q.current.game?.title else q.current.kind}" lines=1 max-w=150
+                    text "{fmt.pct(q.current.fraction)}" when="{q.current.fraction != null}"
+                    text "{fmt.rate(q.rate)}"
+                    text "{fmt.eta(q.current.eta)}" when="{q.current.eta != null}"
+                }
+                row style="account" when="{account.signed_in}" {
+                    box style="account-mark"
+                    text "{account.username}" when="{account.username}"
+                    text "Signed in" when="{not account.username}"
+                }
+                button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}"
+            }
+            row style="nav-row" {
+                button "Library" style="nav" action="nav.go" args="library" on="{route.current == library}" id="nav-library"
+                button "Queue" style="nav" action="nav.go" args="queue" on="{route.current == queue}" {
+                    badge "{queue.summary.active}" style="count" tone="queue"
+                }
+                button "Updates" style="nav" action="nav.go" args="updates" on="{route.current == updates}" {
+                    badge "{library.stats.updates}" style="count" tone="update"
+                }
+                button "Saves" style="nav" action="nav.go" args="saves" on="{route.current == saves}" label="Cloud saves"
+                button "Apps" style="nav" action="nav.go" args="apps" on="{route.current == apps}" label="Installed apps"
+                button "Runtimes" style="nav" action="nav.go" args="runtimes" on="{route.current == runtimes}" label="Runtimes and renderers"
+                button "Doctor" style="nav" action="nav.go" args="doctor" on="{route.current == doctor}" {
+                    badge "{doctor.all | where summary.warn > 0 | len}" style="count" tone="update"
+                }
+                button "Settings" style="nav" action="nav.go" args="settings" on="{route.current == settings}"
+            }
+        }
+        scroll grow=1 id="main" {
+            outlet
+        }
+        // Only keys that work where they are shown.
+        row style="footer" id="keys" {
+            row style="foot-key" when="{route.current == game}" {
+                text "P" style="keycap"
+                text "play" style="foot-text"
+            }
+            row style="foot-key" {
+                text "Esc" style="keycap"
+                text "back" style="foot-text"
+            }
+            row style="foot-key" {
+                text "Tab" style="keycap"
+                text "next" style="foot-text"
+            }
+            row style="foot-key" {
+                text "Ctrl K" style="keycap"
+                text "commands" style="foot-text"
+            }
+            spacer
+            text "rate limit {queue.summary.rate_limit ? fmt.rate(queue.summary.rate_limit) : 'off'} · {queue.summary.queued} queued" style="foot-text" lines=1
+        }
+    }
+}

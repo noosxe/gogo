@@ -8,11 +8,16 @@ use gogo_gui_testkit::scenes::{self, Scene};
 use gogo_render_cpu::CpuRenderer;
 
 fn check(scene: Scene) {
+    check_at(scene, &[1, 2]);
+}
+
+/// Some pages are kept at 1x only, to keep the goldens small.
+fn check_at(scene: Scene, scales: &[u8]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden");
     let mut renderer = CpuRenderer::new();
     let mut failures = Vec::new();
-    for scale in [1u8, 2] {
+    for &scale in scales {
         let name = format!("{}@{scale}x", scene.name);
         let image = renderer
             .render_to_rgba(&scene.list, &scene.images, f64::from(scale))
@@ -53,6 +58,40 @@ fn the_default_library_scrolled_matches() {
     check(
         scenes::library_scene("default-library-scrolled", 200, "grid", 5000.0)
             .unwrap_or_else(|e| panic!("{e}")),
+    );
+}
+
+#[test]
+fn the_slab_game_route_matches() {
+    check(
+        scenes::built_in_route(gogo_skins::SLAB, "slab-game", "game")
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+}
+
+#[test]
+fn the_slab_shell_route_matches() {
+    check(
+        scenes::built_in_route(gogo_skins::SLAB, "slab-shell", "shell")
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+}
+
+#[test]
+fn the_slab_library_matches() {
+    check_at(
+        scenes::built_in_library(gogo_skins::SLAB, "slab-library", 200)
+            .unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
+#[test]
+fn the_slab_queue_matches() {
+    check_at(
+        scenes::built_in_page(gogo_skins::SLAB, "slab-queue", "queue")
+            .unwrap_or_else(|e| panic!("{e}")),
+        &[1],
     );
 }
 
