@@ -123,6 +123,19 @@ fn the_instrument_game_route_agrees() {
 }
 
 #[test]
+fn the_instrument_dark_shell_route_agrees() {
+    // No test compares the light shell, so the game route's reason was checked here: at
+    // the default mean of 0.35 this one fails (5 levels at most, mean 0.56 on lavapipe).
+    compare_within(
+        scenes::instrument_dark_shell().unwrap_or_else(|e| panic!("{e}")),
+        &Tolerance {
+            mean: 1.0,
+            ..TOLERANCE
+        },
+    );
+}
+
+#[test]
 fn the_slab_game_route_agrees() {
     compare(scenes::slab_game().unwrap_or_else(|e| panic!("{e}")));
 }

@@ -38,6 +38,16 @@ const ACCENT_NOT_TEXT: &[&str] = &["instrument"];
 const OWN: &[(&str, &str, &str)] = &[
     ("instrument", "lcd", "display"),
     ("instrument", "lcd-dim", "display"),
+    // Keys, plan buttons, lit pads and modules.
+    ("instrument", "text-hi", "key-1"),
+    ("instrument", "text-hi", "key-3"),
+    ("instrument", "error", "key-1"),
+    ("instrument", "error", "key-3"),
+    ("instrument", "text-hi", "face"),
+    ("instrument", "text-hi", "pad-lit-1"),
+    ("instrument", "text-hi", "pad-lit-2"),
+    ("instrument", "text-md", "pad-lit-1"),
+    ("instrument", "text-lo", "module-1"),
     ("slab", "ink", "lime"),
     ("slab", "ink", "yellow"),
     ("slab", "ink", "peri"),

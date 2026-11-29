@@ -87,6 +87,14 @@ fn the_instrument_shell_route_matches() {
 }
 
 #[test]
+fn the_instrument_dark_shell_route_matches() {
+    check_at(
+        scenes::instrument_dark_shell().unwrap_or_else(|e| panic!("{e}")),
+        &[1],
+    );
+}
+
+#[test]
 fn the_instrument_library_matches() {
     check_at(
         scenes::built_in_library(gogo_skins::INSTRUMENT, "instrument-library", 200)
