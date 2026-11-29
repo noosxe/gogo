@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Original artwork for gogo. SPDX-License-Identifier: MIT OR Apache-2.0 -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#3457d5"/>
+  <path d="M68 52 L128 104 L188 52" fill="none" stroke="#9db8ff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M68 112 L128 164 L188 112" fill="none" stroke="#ffffff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M60 206 L196 206" fill="none" stroke="#ffffff" stroke-width="30" stroke-linecap="round"/>
+</svg>
