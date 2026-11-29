@@ -385,7 +385,9 @@ pub enum Origin {
 /// Which keys a config file and the environment set.
 #[derive(Debug, Clone, Default)]
 pub struct Origins {
-    file: toml::Table,
+    /// The keys the file sets, as `section.name`. No value is kept: the file can hold
+    /// a secret.
+    file: std::collections::BTreeSet<String>,
     env: Vec<&'static str>,
 }
 
@@ -407,10 +409,15 @@ impl Origins {
     /// The origins behind what [`Config::load_from`] returns for the same arguments.
     /// A file that cannot be read or parsed sets nothing here: loading reports it.
     pub fn read(path: &Path, env: impl Fn(&str) -> Option<String>) -> Self {
-        let file = std::fs::read_to_string(path)
+        let table: toml::Table = std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or_default();
+        let file = table
+            .iter()
+            .filter_map(|(section, keys)| Some((section, keys.as_table()?)))
+            .flat_map(|(section, keys)| keys.keys().map(move |k| format!("{section}.{k}")))
+            .collect();
         let env = ENV_KEYS
             .iter()
             .filter(|(_, var)| env(var).is_some())
@@ -424,11 +431,7 @@ impl Origins {
         if self.env.contains(&key) {
             return Origin::Env;
         }
-        let in_file = key
-            .split_once('.')
-            .and_then(|(section, name)| self.file.get(section)?.as_table()?.get(name))
-            .is_some();
-        if in_file {
+        if self.file.contains(key) {
             Origin::File
         } else {
             Origin::Default
@@ -980,6 +983,28 @@ mod tests {
             PathBuf::from(loaded.config.download.dir.clone().unwrap()),
             home.join("games")
         );
+    }
+
+    #[test]
+    fn env_keys_are_the_variables_the_environment_layer_reads() {
+        let asked = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        apply_env(&mut Config::default(), &|name: &str| {
+            asked.borrow_mut().insert(name.to_string());
+            None
+        })
+        .unwrap();
+        let listed = ENV_KEYS.iter().map(|(_, var)| var.to_string()).collect();
+        assert_eq!(asked.into_inner(), listed);
+    }
+
+    #[test]
+    fn origins_keep_no_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[auth]\nclient_secret = \"SENTINEL\"\n").unwrap();
+        let origins = Origins::read(&path, |_| None);
+        assert_eq!(origins.of("auth.client_secret"), Origin::File);
+        assert!(!format!("{origins:?}").contains("SENTINEL"), "{origins:?}");
     }
 
     #[test]

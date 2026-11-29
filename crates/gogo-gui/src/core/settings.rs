@@ -5,13 +5,17 @@
 //! of [`Config`] is serialised as it is, so a key added to the configuration is not
 //! shown until it is listed here. The window adds its own `gui.*` rows.
 
+use std::path::{Component, Path};
+
 use gogo::config::{Config, Origin, Origins, Platform};
 use gogo_contract::Value;
 
 use super::errors;
+use super::local::is_path;
 use super::values::{line, list, map, num, opt, str};
 
-/// What a value that names a file or folder of the user's own is shown as.
+/// What a value that names a file or folder of the user's own is shown as: a path
+/// can hold a user or machine name.
 const CUSTOM_PATH: &str = "custom path";
 
 struct Setting {
@@ -57,13 +61,27 @@ fn int(n: u32) -> Value {
     num(u64::from(n))
 }
 
+/// A folder under the home folder, from `~`; any other is [`CUSTOM_PATH`].
 fn folder(dir: Option<&str>) -> Value {
-    str(dir.map(errors::path).unwrap_or_default())
+    let home = errors::home();
+    str(dir.map_or_else(String::new, |d| shown_folder(d, home.as_deref())))
+}
+
+fn shown_folder(dir: &str, home: Option<&str>) -> String {
+    let under = home
+        .and_then(|home| Path::new(dir).strip_prefix(home).ok())
+        // `..` could lead out of the home folder again.
+        .filter(|rest| rest.components().all(|c| matches!(c, Component::Normal(_))));
+    match under {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => errors::path(&format!("~/{}", rest.display())),
+        None => CUSTOM_PATH.to_string(),
+    }
 }
 
 /// A word, or [`CUSTOM_PATH`] for one that holds a path.
 fn word(text: &str) -> Value {
-    if text.starts_with("path:") || text.starts_with('/') || text.starts_with('~') {
+    if is_path(text) {
         str(CUSTOM_PATH)
     } else {
         line(text)
@@ -300,6 +318,103 @@ mod tests {
         }
         want.sort_unstable();
         assert_eq!(rows.keys().collect::<Vec<_>>(), want);
+    }
+
+    #[test]
+    fn a_folder_outside_home_is_not_shown() {
+        let home = errors::home().expect("a home folder");
+        // Outside, and a sibling that only begins with the home folder's name.
+        for dir in [
+            "/SENTINEL-disk/gog".to_string(),
+            format!("{home}SENTINEL/gog"),
+        ] {
+            let rows = load(
+                &format!("[download]\ndir = \"{dir}\"\n[library]\ndir = \"{dir}\"\n"),
+                &[],
+            );
+            for key in ["download.dir", "library.dir"] {
+                assert_eq!(rows[key]["value"], Value::str("custom path"), "{key} {dir}");
+            }
+            assert!(!format!("{rows:?}").contains("SENTINEL"), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn folders_are_shown_only_from_the_home_folder_down() {
+        let home = Some("/home/al");
+        assert_eq!(shown_folder("/home/al", home), "~");
+        assert_eq!(shown_folder("/home/al/a/b", home), "~/a/b");
+        for dir in ["/home/alice/x", "/home/al/../bo/x", "/run/media/x"] {
+            assert_eq!(shown_folder(dir, home), "custom path", "{dir}");
+        }
+        assert_eq!(shown_folder("/home/al/a", None), "custom path");
+    }
+
+    /// Does not compile once the configuration has a field this does not name: decide
+    /// whether [`SETTINGS`] shows it before adding it here.
+    #[test]
+    fn every_field_of_the_configuration_is_classified() {
+        use gogo::config::{
+            AuthConfig, CloudSavesConfig, DownloadConfig, GogConfig, LibraryConfig, LinuxConfig,
+            MacAppConfig, NetworkConfig, SnapshotsConfig, StateConfig,
+        };
+        let Config {
+            // Hidden: all of `auth`.
+            auth:
+                AuthConfig {
+                    token_store: _,
+                    client_id: _,
+                    client_secret: _,
+                },
+            // Shown.
+            gog:
+                GogConfig {
+                    language: _,
+                    platform: _,
+                    locale: _,
+                },
+            // Shown.
+            network:
+                NetworkConfig {
+                    timeout_secs: _,
+                    idle_timeout_secs: _,
+                    retries: _,
+                    api_parallel: _,
+                },
+            // Shown; `dir` through [`folder`].
+            download:
+                DownloadConfig {
+                    dir: _,
+                    workers: _,
+                    parallel_files: _,
+                    limit: _,
+                },
+            // Shown through [`folder`].
+            library: LibraryConfig { dir: _ },
+            // Shown.
+            state: StateConfig {
+                catalog_ttl_hours: _,
+            },
+            // Hidden: consent answers.
+            mac_app: MacAppConfig { d3dmetal: _ },
+            // Shown on Linux; `comet` and `default_runtime` through [`word`].
+            linux:
+                LinuxConfig {
+                    umu: _,
+                    comet: _,
+                    galaxy_default: _,
+                    proton_dir: _,
+                    default_runtime: _,
+                },
+            // Shown.
+            snapshots:
+                SnapshotsConfig {
+                    auto: _,
+                    keep_auto: _,
+                },
+            // Shown.
+            cloud_saves: CloudSavesConfig { keep_backups: _ },
+        } = Config::default();
     }
 
     #[test]
