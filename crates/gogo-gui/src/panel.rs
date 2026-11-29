@@ -56,21 +56,21 @@ impl Panel {
     /// The panel along the bottom of a window of `width` by `height` logical px.
     pub(crate) fn new(
         fonts: &mut FontSet,
-        size: (f32, f32),
+        size: impl Into<Viewport>,
         heading: &str,
         lines: &[String],
     ) -> Result<Panel, PanelError> {
-        Panel::styled(fonts, size, (heading, HEADING), BACKGROUND, lines)
+        Panel::styled(fonts, size.into(), (heading, HEADING), BACKGROUND, lines)
     }
 
     /// The app's "Loading" screen and its like: while it is up nothing under it
     /// takes input.
     pub(crate) fn waiting(
         fonts: &mut FontSet,
-        size: (f32, f32),
+        size: impl Into<Viewport>,
         heading: &str,
     ) -> Result<Panel, PanelError> {
-        Panel::styled(fonts, size, (heading, TEXT), QUIET, &[])
+        Panel::styled(fonts, size.into(), (heading, TEXT), QUIET, &[])
     }
 
     /// A layer that draws nothing and holds no text to lay out, for when no panel can
@@ -91,14 +91,14 @@ impl Panel {
 
     fn styled(
         fonts: &mut FontSet,
-        (width, height): (f32, f32),
+        view: Viewport,
         (heading, colour): (&str, Color),
         background: Color,
         lines: &[String],
     ) -> Result<Panel, PanelError> {
         let mut root = Node::new(Kind::Box);
-        root.layout.width = Dim::Px(width);
-        root.layout.height = Dim::Px(height);
+        root.layout.width = Dim::Px(view.width);
+        root.layout.height = Dim::Px(view.height);
         root.a11y.name = Some(heading.to_owned());
         let mut tree = Tree::new("panel", root);
 
@@ -106,9 +106,9 @@ impl Panel {
         style.position = Position::Absolute;
         style.inset = Sides {
             top: Dim::Auto,
-            right: Dim::Px(0.0),
-            bottom: Dim::Px(0.0),
-            left: Dim::Px(0.0),
+            right: Dim::Px(view.safe_x),
+            bottom: Dim::Px(view.safe_y),
+            left: Dim::Px(view.safe_x),
         };
         style.row_gap = 6.0;
         style.padding = Sides {
@@ -132,7 +132,7 @@ impl Panel {
             tree.add_child(panel, "panel/more", text(&more, 13.0, TEXT))?;
         }
 
-        let laid = layout(&tree, fonts, Viewport::new(width, height), &Scroll::none())?;
+        let laid = layout(&tree, fonts, view, &Scroll::none())?;
         let mut hasher = DefaultHasher::new();
         ("panel", heading, lines).hash(&mut hasher);
         Ok(Panel {

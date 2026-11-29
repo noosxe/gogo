@@ -399,8 +399,8 @@ cancels none of them: only the user does. Fixed colours (#640).
 - **Only what is on the display takes input.** A screen the model has that is not presented
   yet takes nothing, Esc included. A wake or a pump that brings up another screen asks for
   a frame even when no source changed.
-- **A change of geometry is a new screen.** When the scale or the window's size changes
-  under a screen, its controls may have moved: presses and holds under way are dropped,
+- **A change of geometry is a new screen.** When the scale, the window's size or the safe
+  area changes under a screen, its controls may have moved: presses and holds under way are dropped,
   the model is disarmed, and the screen is presented anew, so the dwell starts again.
 - **Holds.** Interaction ending a hold on its own (its control moved, was covered or
   changed with a new frame) stops the model's hold. A hold completes only up to the time
@@ -769,16 +769,21 @@ Skins and app widgets lay out in logical px. One number takes them to the displa
 - **Input is read at the scale of the last frame that reached the display,** and the shell
   keeps the pointer in device px, so a press lands on what is under it even if the scale
   changed and the pointer has not moved since (S22).
-- **Zoom** is 1, or with `gui.big_screen` on `min(1.75, width / 640, height / 400)` and at
-  least 1. The page is never laid out in less than the smallest window the app asks for,
-  so a small window is left as it is.
+- **Safe area.** With `gui.big_screen` on, 5% of the window is kept clear at each edge,
+  for a television that cuts its picture off, and less where that would leave under
+  640×400. It is layout's (`Viewport::with_safe_area`): each layer's root still fills the
+  window, so backgrounds and scrims reach the edges, and what is in flow, the popups, the
+  palette and the app's panels keep inside. The inspector (dev mode) does not.
+- **Zoom** is 1, or with `gui.big_screen` on `min(1.75, width / 640, height / 400)` of
+  what is inside the safe area, and at least 1. The page is never laid out in less than the
+  smallest window the app asks for, so a small window is left as it is.
 - Pages reflow and text is shaped again at the new size; nothing is stretched. Popups, the
   palette, the inspector and the app's own screens are zoomed with the page. A popup closes
   when the size changes, as for a resize.
-- **A safety screen that does not fit zoomed is drawn at 1×,** the whole frame with it,
-  for as long as it does not fit. Big screen never leaves a question that could have been
-  answered without it; paging and the disabled confirm (§4) work as before at whichever
-  zoom is drawn.
+- **A safety screen that does not fit zoomed is drawn at 1× with no safe area,** the whole
+  frame with it, for as long as it does not fit. Big screen never leaves a question that
+  could have been answered without it. Paging and the disabled confirm (§4) work as before
+  at whichever zoom is drawn, and the change of geometry starts the screen's dwell again.
 - `gogo-gui --big-screen` turns it on for one run without keeping it; setting
   `gui.big_screen` ends that.
 

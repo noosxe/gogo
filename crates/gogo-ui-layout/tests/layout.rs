@@ -802,3 +802,31 @@ fn a_scroll_container_clips_inside_its_border() {
     assert_eq!(l.get(rows[0]).expect("placed").visible.y0, 42.0);
     assert_eq!(l.hit(10.0, 41.0), Some(list), "the border is not a row");
 }
+
+#[test]
+fn a_safe_area_insets_the_flow_while_the_root_fills_the_window() {
+    let mut root = boxed(ls(LayoutStyle::default(), |s| s.padding = Sides::all(10.0)));
+    root.layout.align_items = Some(Align::Stretch);
+    let mut tree = Tree::new("root", root);
+    let mut grow = boxed(LayoutStyle::default());
+    grow.layout.grow = 1.0;
+    let flow = add_root(&mut tree, "flow", grow);
+    let absolute = ls(px(5.0, 5.0), |s| {
+        s.position = Position::Absolute;
+        s.inset = Sides {
+            top: Dim::Px(0.0),
+            right: Dim::Auto,
+            bottom: Dim::Auto,
+            left: Dim::Px(0.0),
+        };
+    });
+    let placed = add_root(&mut tree, "absolute", boxed(absolute));
+    let view = Viewport::new(200.0, 100.0).with_safe_area(20.0, 8.0);
+    let laid = layout(&tree, &mut FontSet::bundled(), view, &Scroll::none()).expect("layout");
+
+    assert_eq!(rect(&laid, tree.root()), (0.0, 0.0, 200.0, 100.0));
+    // Its own padding and the margin.
+    assert_eq!(rect(&laid, flow), (30.0, 18.0, 140.0, 64.0));
+    // Placed where it says.
+    assert_eq!(rect(&laid, placed), (0.0, 0.0, 5.0, 5.0));
+}

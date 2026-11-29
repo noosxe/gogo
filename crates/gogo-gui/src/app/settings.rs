@@ -128,14 +128,61 @@ fn big() -> App {
     app
 }
 
+/// Every control of what is on the display, as `(name, bounds)` in logical px.
+fn controls(app: &mut App) -> Vec<(String, f64, f64, f64, f64)> {
+    let tree = app.accessibility_tree();
+    tree.nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Button || n.role() == Role::Switch)
+        .filter_map(|(_, n)| {
+            let r = n.bounds()?;
+            Some((
+                n.label().unwrap_or_default().to_owned(),
+                r.x0,
+                r.y0,
+                r.x1,
+                r.y1,
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn big_screen_keeps_the_page_and_the_app_s_screens_inside_the_safe_area() {
+    // 5% of 1280x800, in the logical px of a frame zoomed 1.75 times.
+    let (x, y) = (64.0 / 1.75, 40.0 / 1.75);
+    let inside = |app: &mut App, what: &str| {
+        let (width, height) = (1280.0 / 1.75, 800.0 / 1.75);
+        let controls = controls(app);
+        assert!(!controls.is_empty(), "{what}");
+        for (name, x0, y0, _, y1) in controls {
+            // What a skin's column scrolls or clips may run past the far edges.
+            assert!(
+                x0 >= x - 0.5 && y0 >= y - 0.5,
+                "{what}: {name} at {x0},{y0}"
+            );
+            if what != "page" {
+                assert!(x0 <= width - x && y1 <= height - y + 0.5, "{what}: {name}");
+            }
+        }
+    };
+    let mut app = big();
+    window(&mut app, SIZE, 1.0);
+    inside(&mut app, "page");
+
+    app.skin_failed("a long enough reason to be shown");
+    window(&mut app, SIZE, 1.0);
+    inside(&mut app, "error");
+}
+
 #[test]
 fn big_screen_zooms_on_top_of_the_window_s_scale() {
     for (size, os, zoom) in [
         ((1280.0, 800.0), 1.0, 1.75),
         ((1920.0, 1080.0), 2.0, 1.75),
         // No further than the smallest window still fits.
-        ((960.0, 600.0), 1.0, 1.5),
-        ((1920.0, 480.0), 1.0, 1.2),
+        ((960.0, 600.0), 1.0, 1.35),
+        ((1920.0, 480.0), 1.0, 1.08),
         ((640.0, 400.0), 1.25, 1.0),
         ((500.0, 300.0), 1.0, 1.0),
     ] {

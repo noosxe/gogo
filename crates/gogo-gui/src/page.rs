@@ -310,13 +310,14 @@ impl Page {
         &mut self,
         data: &mut Data,
         route: &str,
-        (width, height): (f32, f32),
+        view: impl Into<Viewport>,
         input: Option<&Interaction>,
     ) -> Result<Screen, DrawError> {
+        let view = view.into();
         // Which rows of a long list to bind follows from where the last frame had them,
         // and is checked once the new one is laid out: a jump binds again.
         let mut lists = Lists {
-            height,
+            height: view.height,
             shown: self.rows.clone(),
             focus: None,
         };
@@ -338,12 +339,7 @@ impl Page {
                     scroll.set(node, 0.0, y);
                 }
             }
-            let laid = layout(
-                &bound.tree,
-                &mut self.fonts,
-                Viewport::new(width, height),
-                &scroll,
-            )?;
+            let laid = layout(&bound.tree, &mut self.fonts, view, &scroll)?;
             let mut stale = false;
             lists.shown.clear();
             for node in bound.tree.iter() {

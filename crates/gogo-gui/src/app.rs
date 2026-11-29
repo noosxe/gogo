@@ -49,6 +49,7 @@ use gogo_gui_model::{Effect, ErrorView, GuiFlag, InputEvent, Invocation, Outcome
 use gogo_skin::ActionCall;
 use gogo_ui_a11y::A11yTree;
 use gogo_ui_interact::{Config, Frame as Layers, Intent, Interaction, Layer, PopupStack, Primary};
+use gogo_ui_layout::Viewport;
 use gogo_ui_scene::DisplayList;
 use gogo_ui_shell::accesskit::{ActionRequest, TreeUpdate};
 use gogo_ui_shell::{
@@ -100,6 +101,10 @@ const MIN_SIZE: (f32, f32) = (640.0, 400.0);
 /// How much bigger big screen draws (design 26 §6.3).
 const BIG_SCREEN: f32 = 1.75;
 
+/// The share of the window big screen keeps clear at each edge, for a television that
+/// cuts its picture off (design 26 §6.3).
+const SAFE_AREA: f32 = 0.05;
+
 /// What the pending frame was built from, besides the safety screen.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Built {
@@ -134,9 +139,16 @@ struct View {
     scale: f64,
     /// The window's size in logical px.
     size: (f32, f32),
+    /// The safe area's margins, left and right then top and bottom, in logical px.
+    safe: (f32, f32),
 }
 
 impl View {
+    /// The window as its layers lay out in it.
+    fn viewport(&self) -> Viewport {
+        Viewport::new(self.size.0, self.size.1).with_safe_area(self.safe.0, self.safe.1)
+    }
+
     /// The layers, bottom first.
     fn layers(&self) -> Vec<Layer<'_>> {
         let screen = self.screen.iter().map(|s| s.layer());
@@ -616,7 +628,7 @@ impl App {
                     && page == target.layer
                 {
                     self.popups.clear();
-                    let open = popup::Open::new(page, target.key, self.shown.size);
+                    let open = popup::Open::new(page, target.key, self.shown.viewport());
                     self.popups.open(Over::Anchored(open));
                 }
             }
@@ -816,7 +828,9 @@ impl App {
         } else {
             0.0
         };
-        let page = (size.0 - beside, size.1);
+        let safe = self.pending.safe;
+        let view = Viewport::new(size.0, size.1).with_safe_area(safe.0, safe.1);
+        let page = Viewport::new(size.0 - beside, size.1).with_safe_area(safe.0, safe.1);
         let failure = match self
             .page
             .screen(&mut self.data, SHELL_ROUTE, page, scrolled)
@@ -852,7 +866,7 @@ impl App {
             loading.then_some("Loading…")
         };
         if let Some(waiting) = waiting.filter(|_| problems.is_empty()) {
-            match Panel::waiting(&mut self.page.fonts, size, waiting) {
+            match Panel::waiting(&mut self.page.fonts, view, waiting) {
                 Ok(panel) => self.pending.panel = Some(Rc::new(panel)),
                 Err(e) => {
                     tracing::error!("the loading panel could not be drawn: {e}");
@@ -861,7 +875,7 @@ impl App {
             }
         } else if !problems.is_empty() {
             let heading = "Something is wrong with this screen";
-            match Panel::new(&mut self.page.fonts, size, heading, &problems) {
+            match Panel::new(&mut self.page.fonts, view, heading, &problems) {
                 Ok(panel) => self.pending.panel = Some(Rc::new(panel)),
                 Err(e) => {
                     tracing::error!("the error panel could not be drawn: {e}");
@@ -879,7 +893,7 @@ impl App {
         }
         self.pending.size = size;
         self.pending.inspector = self.build_inspector(size);
-        self.pending.popup = self.build_popup(size);
+        self.pending.popup = self.build_popup(self.pending.viewport());
         self.list = match &self.pending.screen {
             Some(screen) => {
                 // The ring goes where focus will be once this frame is presented: on the
@@ -949,7 +963,7 @@ impl App {
 
     /// The open popup over the screen about to be shown. One that can't be drawn over
     /// it is closed.
-    fn build_popup(&mut self, size: (f32, f32)) -> Option<Rc<popup::Drawn>> {
+    fn build_popup(&mut self, view: Viewport) -> Option<Rc<popup::Drawn>> {
         let (id, over) = self.popups.top()?;
         let commands = match over {
             Over::Palette(_) => palette::commands(&mut self.data),
@@ -963,14 +977,14 @@ impl App {
             .map(|t| t.key.clone());
         let fonts = &mut self.page.fonts;
         let drawn = match (self.popups.top_mut(), screen) {
-            (Some(Over::Anchored(open)), Some(screen)) if open.size == size => {
+            (Some(Over::Anchored(open)), Some(screen)) if open.size == view => {
                 popup::Drawn::new(fonts, open, id, &screen, focus.as_deref())
             }
             (Some(Over::Palette(open)), screen) => {
                 let page = screen.map(|s| s.layer().id);
                 // The caret shows in the field however it got focus, from the start.
                 let focused = focus.as_deref().is_none_or(|key| key == palette::FIELD);
-                let drawn = open.draw(fonts, id, page, size, commands, focused);
+                let drawn = open.draw(fonts, id, page, view, commands, focused);
                 if let Ok(Some(drawn)) = &drawn
                     && let Some(scroll) = drawn.field().scroll()
                 {
@@ -994,34 +1008,49 @@ impl App {
         }
     }
 
-    /// The app's own zoom for a window of `size` OS logical px: 1, or with big screen on
-    /// up to [`BIG_SCREEN`] while [`MIN_SIZE`] still fits.
-    fn zoom(&self, size: (f32, f32)) -> f32 {
+    /// The safe area's margins in a window of `size` OS logical px: with big screen on
+    /// [`SAFE_AREA`] at each edge, less where that would leave under [`MIN_SIZE`].
+    fn margins(&self, size: (f32, f32)) -> (f32, f32) {
+        if !self.prefs.on(GuiFlag::BigScreen) {
+            return (0.0, 0.0);
+        }
+        let margin = |size: f32, least: f32| (SAFE_AREA * size).min((size - least) / 2.0).max(0.0);
+        (margin(size.0, MIN_SIZE.0), margin(size.1, MIN_SIZE.1))
+    }
+
+    /// The app's own zoom for a window of `size` OS logical px with the safe area's
+    /// `margins`: 1, or with big screen on up to [`BIG_SCREEN`] while [`MIN_SIZE`] still
+    /// fits inside them.
+    fn zoom(&self, size: (f32, f32), margins: (f32, f32)) -> f32 {
         if !self.prefs.on(GuiFlag::BigScreen) {
             return 1.0;
         }
-        (size.0 / MIN_SIZE.0)
-            .min(size.1 / MIN_SIZE.1)
+        ((size.0 - 2.0 * margins.0) / MIN_SIZE.0)
+            .min((size.1 - 2.0 * margins.1) / MIN_SIZE.1)
             .clamp(1.0, BIG_SCREEN)
     }
 
     /// Builds the frame for a window of `size` OS logical px with `scale` device px per
     /// OS logical px.
     fn draw_window(&mut self, size: (f32, f32), scale: f64) {
-        let zoom = self.zoom(size);
+        let margins = self.margins(size);
+        let zoom = self.zoom(size, margins);
         self.pending.scale = scale * f64::from(zoom);
+        self.pending.safe = (margins.0 / zoom, margins.1 / zoom);
         self.draw((size.0 / zoom, size.1 / zoom));
-        // A safety screen that does not fit zoomed is drawn at 1×: big screen never
-        // leaves a question that could be answered without it. Nothing of the zoomed
-        // frame is presented.
+        // A safety screen that does not fit zoomed is drawn at 1× with no margins: big
+        // screen never leaves a question that could be answered without it. Nothing of
+        // the zoomed frame is presented.
         let unfit = self
             .pending
             .dialog
             .as_ref()
             .is_some_and(|d| !d.answerable())
             || self.pending.stuck.is_some();
-        if zoom > 1.0 && unfit {
+        let big = zoom > 1.0 || margins != (0.0, 0.0);
+        if big && unfit {
             self.pending.scale = scale;
+            self.pending.safe = (0.0, 0.0);
             self.draw(size);
         }
     }
@@ -1323,6 +1352,7 @@ pub(super) mod tests {
             geometry: answer::Geometry {
                 scale: 1.0,
                 size: SIZE,
+                safe: (0.0, 0.0),
             },
         };
         let seen = at(1000) + DWELL;

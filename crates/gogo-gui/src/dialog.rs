@@ -984,15 +984,15 @@ impl Built {
 
 fn assemble(
     fonts: &mut FontSet,
-    (width, height): (f32, f32),
+    view: Viewport,
     ticket: Ticket,
     content: &Content,
     what: &Pick,
 ) -> Result<Built, PanelError> {
     let (title, ..) = heading(content);
     let mut root = Node::new(Kind::Box);
-    root.layout.width = Dim::Px(width);
-    root.layout.height = Dim::Px(height);
+    root.layout.width = Dim::Px(view.width);
+    root.layout.height = Dim::Px(view.height);
     root.layout.direction = Direction::Column;
     root.layout.align_items = Some(Align::Center);
     root.layout.justify = Some(Justify::Center);
@@ -1006,7 +1006,8 @@ fn assemble(
     let root = b.tree.root();
 
     let mut card = column(GAP);
-    card.layout.width = Dim::Px((width - 32.0).clamp(0.0, CARD_WIDTH));
+    let beside = 32.0_f32.max(2.0 * view.safe_x);
+    card.layout.width = Dim::Px((view.width - beside).clamp(0.0, CARD_WIDTH));
     card.layout.padding = sides(PADDING);
     // Its height is what its content takes, so that too much of it can be seen.
     card.layout.shrink = 0.0;
@@ -1046,12 +1047,7 @@ fn assemble(
     let at = b.add(card, "dialog/buttons", row(Justify::End))?;
     buttons(&mut b, at, content, what.fits)?;
 
-    let laid = layout(
-        &b.tree,
-        fonts,
-        Viewport::new(width, height),
-        &Scroll::none(),
-    )?;
+    let laid = layout(&b.tree, fonts, view, &Scroll::none())?;
     Ok(Built {
         tree: b.tree,
         laid,
@@ -1083,13 +1079,14 @@ impl Dialog {
     /// `page` is which page of a long list to show; one past the last shows the last.
     pub(crate) fn new(
         fonts: &mut FontSet,
-        size: (f32, f32),
+        size: impl Into<Viewport>,
         ticket: Ticket,
         content: &Content,
         page: usize,
     ) -> Result<Dialog, PanelError> {
+        let size = size.into();
         let count = items(content);
-        let room = size.1 - MARGIN;
+        let room = size.height - MARGIN.max(2.0 * size.safe_y);
 
         let all = Pick {
             from: 0,

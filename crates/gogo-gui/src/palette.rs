@@ -13,6 +13,7 @@ use gogo_gui_model::{Invocation, SourceKey};
 use gogo_skin::expr::Scope as _;
 use gogo_ui_interact::{LayerId, Step};
 use gogo_ui_ir::{A11y, Align, Color, Dim, Direction, Kind, Node, Paint, Role, Sides, Stroke};
+use gogo_ui_layout::Viewport;
 use gogo_ui_text::{EditBuffer, EditOp, FontSet};
 
 use crate::data::Data;
@@ -212,7 +213,7 @@ pub(crate) struct Open {
     /// The page layer it was first drawn over: another route closes it.
     page: Option<LayerId>,
     /// The window size it was first drawn for: another closes it.
-    size: Option<(f32, f32)>,
+    size: Option<Viewport>,
     /// The search field.
     field: EditBuffer,
     /// How far the field's text had moved left.
@@ -288,21 +289,22 @@ impl Open {
         fonts: &mut FontSet,
         id: LayerId,
         page: Option<LayerId>,
-        size: (f32, f32),
+        view: impl Into<Viewport>,
         commands: Vec<Command>,
         focused: bool,
     ) -> Result<Option<Drawn>, PanelError> {
-        let resized = self.size.is_some_and(|first| first != size);
+        let view = view.into();
+        let resized = self.size.is_some_and(|first| first != view);
         if resized || (self.page.is_some() && self.page != page) {
             return Ok(None);
         }
-        self.size = Some(size);
+        self.size = Some(view);
         self.page = page;
         let found = matching(commands, &self.field.text());
         let total = found.len();
         // The card's top, the field, the buttons at both ends and the margins.
-        let used = size.1 * TOP + 3.0 * ROW + 4.0 * PADDING;
-        let rows = (((size.1 - used) / ROW).floor().max(1.0) as usize).min(ROWS);
+        let used = view.height * TOP + 2.0 * view.safe_y + 3.0 * ROW + 4.0 * PADDING;
+        let rows = (((view.height - used) / ROW).floor().max(1.0) as usize).min(ROWS);
         self.highlight = self.highlight.min(total.saturating_sub(1));
         if self.highlight < self.first {
             self.first = self.highlight;
@@ -316,17 +318,18 @@ impl Open {
         root.layout.direction = Direction::Column;
         root.layout.align_items = Some(Align::Center);
         root.layout.padding = Sides {
-            top: size.1 * TOP,
+            top: view.height * TOP,
             right: 0.0,
             bottom: 0.0,
             left: 0.0,
         };
         root.paint = Paint::solid(SCRIM);
         root.a11y.name = Some(NAME.to_owned());
-        let mut b = Builder::new(id, size, root);
+        let mut b = Builder::new(id, view, root);
 
         let mut card = Node::new(Kind::Box);
-        card.layout.width = Dim::Px((size.0 - 32.0).clamp(0.0, WIDTH));
+        let beside = 32.0_f32.max(2.0 * view.safe_x);
+        card.layout.width = Dim::Px((view.width - beside).clamp(0.0, WIDTH));
         card.layout.direction = Direction::Column;
         card.layout.row_gap = PADDING;
         card.layout.padding = Sides {
@@ -404,8 +407,7 @@ impl Open {
         };
         let choices = found.into_iter().map(|c| Some(c.choice)).collect();
         let focus = (Some(FIELD.to_owned()), Some(submit));
-        b.finish(fonts, size, focus, choices, self.revision)
-            .map(Some)
+        b.finish(fonts, focus, choices, self.revision).map(Some)
     }
 }
 
