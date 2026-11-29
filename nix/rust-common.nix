@@ -20,7 +20,7 @@ let
 
   # Everything the dependency build and the package build must agree on: where
   # they differ, cargo recompiles dependencies in the second one.
-  depsArgs = {
+  args = {
     # Keep in sync with [workspace.package] version in Cargo.toml.
     version = "0.1.0";
     strictDeps = true;
@@ -57,17 +57,18 @@ let
     # rustc's usual virtual prefix.
     RUSTFLAGS = "--remap-path-prefix=${rustToolchain}=/rustc";
 
+    # Fail the build if the toolchain gets into a closure anyway, so that neither
+    # a package nor an uploaded dependency build carries it. In the dependency
+    # build this sees only what Nix itself would: paths inside its compressed
+    # `target` archive are invisible to both, so they bring nothing with them.
+    disallowedReferences = [ rustToolchain ];
+
     # bindgenHook seeds clang with a piece of the derivation's own output path,
     # which would make the two derivations' bindgen inputs differ.
     NIX_OUTPATH_USED_AS_RANDOM_SEED = "gogoseed00";
   };
 in
 {
-  inherit craneLib depsArgs;
-
-  # Merged into each package build, not the dependency build.
-  args = depsArgs // {
-    # Fail the build if the toolchain creeps back into the closure.
-    disallowedReferences = [ rustToolchain ];
-  };
+  # `args` is merged into each dependency build and each package build.
+  inherit craneLib args;
 }

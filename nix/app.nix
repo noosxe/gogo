@@ -54,7 +54,7 @@ let
     "v2_launcher_watchdog_tears_down_after_sigkill"
   ];
 
-  cargoArtifacts = craneLib.buildDepsOnly (common.depsArgs // buildDeps // {
+  cargoArtifacts = craneLib.buildDepsOnly (common.args // buildDeps // {
     pname = "gogo";
     buildPhaseCargoCommand = "cargoWithProfile build --locked ${buildSelection}";
     checkPhaseCargoCommand = "${nextest} --no-run";
