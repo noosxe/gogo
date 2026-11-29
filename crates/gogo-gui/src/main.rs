@@ -96,6 +96,12 @@ struct Cli {
     #[arg(long, value_name = "NAME", conflicts_with_all = ["dev", "check_skin"])]
     skin: Option<String>,
 
+    /// Draw dark or light, where the skin can: the window for this run only, or
+    /// `--render-png`.
+    #[arg(long, value_name = "MODE", value_parser = ["dark", "light"],
+          conflicts_with_all = ["check_skin", "import_skin", "list_skins"])]
+    mode: Option<String>,
+
     /// Draw the window larger, for a screen seen from a distance, for this run only.
     #[arg(long,
           conflicts_with_all = ["check_skin", "render_png", "import_skin", "list_skins"])]
@@ -285,6 +291,7 @@ fn render_png(out: &Path, cli: &Cli) -> Result<(), Failure> {
         };
         loaded.map_err(|lines| lines.join("\n"))?;
     }
+    page.want = mode(cli);
     let list = page.draw(&mut data, &cli.route, PNG_SIZE)?;
     let image = gogo_render_cpu::CpuRenderer::new().render_to_rgba(
         &list,
@@ -327,12 +334,12 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
     let (data, downloads, installs) = engine_data(&shell, runtime.handle())?;
     // Not for fictional data, which looks the same on every machine.
     let waker = shell.waker();
-    let motion = desktop::ReducedMotion::watch(move || waker.wake());
+    let desktop = desktop::Desktop::watch(move || waker.wake());
     let ran = app::App::new(cli.dev.as_deref(), data)
         .map(|app| {
             app.with_skins(skins::Skins::resolve(false), cli.skin.as_deref())
                 .with_prefs(prefs(cli, false))
-                .with_desktop(motion)
+                .with_desktop(desktop)
         })
         .map_err(Failure::from)
         .and_then(|app| shell.run(app, choice).map_err(Failure::from));
@@ -343,9 +350,16 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
     ran
 }
 
-/// The window's on-or-off settings, as kept and as the command line has them.
+/// `--mode`.
+fn mode(cli: &Cli) -> Option<gogo_skin::Mode> {
+    cli.mode.as_deref().and_then(gogo_skin::Mode::from_name)
+}
+
+/// The window's own settings, as kept and as the command line has them.
 fn prefs(cli: &Cli, fictional: bool) -> prefs::Prefs {
-    prefs::Prefs::load(skins::state_folder(fictional)).big_screen_once(cli.big_screen)
+    prefs::Prefs::load(skins::state_folder(fictional))
+        .big_screen_once(cli.big_screen)
+        .mode_once(mode(cli))
 }
 
 fn engine_data(

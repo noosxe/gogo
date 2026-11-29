@@ -133,7 +133,8 @@ pub fn call(name: &str) -> Invocation {
             T::Index | T::Indices | T::Bytes => Value::Num(1.0),
             T::OneOf(words) => Value::str(words[0]),
             T::Selection => Value::Map(Default::default()),
-            T::SettingKey => Value::str("gui.mode"),
+            // Not one of the window's own, which never reach the engine.
+            T::SettingKey => Value::str("download.limit"),
             _ => Value::str("1"),
         };
         invocation = invocation.arg(p.name, value);

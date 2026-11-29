@@ -1,13 +1,16 @@
 //! The window's on-or-off settings: how a skin sets them and what the sources say.
 
 use gogo_gui_model::{GuiFlag, SourceKey};
+use gogo_skin::Mode;
 use gogo_skin::expr::Scope as _;
+use gogo_ui_interact::Key;
 use gogo_ui_shell::accesskit::Role;
 
-use super::choosing::{error, go_to_settings};
+use super::choosing::{error, go_to_settings, installed, light};
 use super::commands::ctrl_k;
-use super::tests::{SIZE, app, bounds, click_at, frame, press};
+use super::tests::{SIZE, app, at, bounds, click_at, frame, press};
 use super::*;
+use crate::desktop::{Desktop, Preference};
 use crate::prefs::Prefs;
 
 /// Field `field` of the `app` source.
@@ -23,11 +26,16 @@ fn app_says(app: &mut App, field: &str) -> Option<Value> {
 
 /// Field `field` of the row of the `settings` source for `flag`.
 fn row_says(app: &App, flag: GuiFlag, field: &str) -> Option<Value> {
+    key_says(app, flag.key(), field)
+}
+
+/// Field `field` of the row of the `settings` source for `key`.
+fn key_says(app: &App, key: &str, field: &str) -> Option<Value> {
     let scope = app.data.scope();
     let Some(Value::List(rows)) = scope.var("settings") else {
         return None;
     };
-    let key = Value::str(flag.key());
+    let key = Value::str(key);
     rows.iter().find_map(|row| match row {
         Value::Map(row) if row.get("key") == Some(&key) => row.get(field).cloned(),
         _ => None,
@@ -244,7 +252,7 @@ fn turning_big_screen_on_closes_a_menu() {
 
 #[test]
 fn the_desktop_s_preference_reaches_the_sources_and_only_a_change_asks_for_a_frame() {
-    let desktop = ReducedMotion::default();
+    let desktop = Desktop::default();
     let mut app = app().with_desktop(desktop.clone());
     go_to_settings(&mut app, 10);
     assert_eq!(
@@ -254,7 +262,7 @@ fn the_desktop_s_preference_reaches_the_sources_and_only_a_change_asks_for_a_fra
     frame(&mut app);
     assert!(!app.wake(), "nothing new");
 
-    assert!(desktop.hear(true));
+    assert!(desktop.hear(Preference::ReducedMotion(true)));
     assert!(app.wake());
     frame(&mut app);
 
@@ -293,4 +301,117 @@ fn with_reduced_motion_on_nothing_moves_by_itself() {
         frame(&mut app);
         assert!(!app.wake() && !app.stale(), "frame {ms}");
     }
+}
+
+/// What `gui.mode` says, and where from.
+fn mode_row(app: &App) -> (Option<Value>, Option<Value>) {
+    (
+        key_says(app, "gui.mode", "value"),
+        key_says(app, "gui.mode", "source"),
+    )
+}
+
+fn row(value: &str, source: &str) -> (Option<Value>, Option<Value>) {
+    (Some(Value::str(value)), Some(Value::str(source)))
+}
+
+#[test]
+fn the_settings_route_sets_the_mode_and_the_next_run_has_it() {
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let mut app = kept_app(tmp.path());
+    assert_eq!(mode_row(&app), row("system", "default"));
+    assert_eq!(app.page.mode(), Mode::Dark, "Default lists dark first");
+
+    press(&mut app, Role::Button, "Use the light mode", 100);
+
+    assert_eq!(error(&app), None);
+    assert_eq!(app.page.mode(), Mode::Light);
+    assert_eq!(mode_row(&app), row("light", "file"));
+    assert!(!app.wake() && !app.stale(), "one frame");
+    let mut again = kept_app(tmp.path());
+    assert_eq!(again.page.mode(), Mode::Light);
+
+    press(&mut again, Role::Button, "Use the system mode", 100);
+    assert_eq!(again.page.mode(), Mode::Dark);
+    assert_eq!(mode_row(&again), row("system", "file"));
+}
+
+#[test]
+fn a_mode_the_window_does_not_know_is_refused() {
+    let mut app = app().with_prefs(Prefs::load(None));
+    app.set_mode("mauve");
+    frame(&mut app);
+
+    let error = error(&app).expect("an error");
+    assert!(error.contains("gui.mode takes system, dark or light"));
+    assert_eq!(app.page.mode(), Mode::Dark);
+}
+
+#[test]
+fn only_a_change_of_the_mode_drawn_asks_for_a_frame() {
+    let desktop = Desktop::default();
+    let mut app = app().with_desktop(desktop.clone());
+    frame(&mut app);
+
+    // Followed while nothing is chosen.
+    assert!(desktop.hear(Preference::Mode(Some(Mode::Light))));
+    assert!(app.wake());
+    frame(&mut app);
+    assert_eq!(app.page.mode(), Mode::Light);
+    assert!(!app.wake() && !app.stale());
+
+    // Nothing to redraw under a choice, whatever the desktop turns to.
+    app.set_mode("light");
+    frame(&mut app);
+    for heard in [Some(Mode::Dark), None, Some(Mode::Light)] {
+        assert!(desktop.hear(Preference::Mode(heard)));
+        assert!(!app.wake(), "{heard:?}");
+        assert_eq!(app.page.mode(), Mode::Light);
+    }
+}
+
+#[test]
+fn a_skin_without_the_mode_asked_for_is_drawn_in_its_own() {
+    let (_tmp, skins) = installed();
+    light(&skins);
+    let mut app = app().with_skins(Some(skins), Some("paper"));
+    app.set_mode("dark");
+    frame(&mut app);
+
+    assert_eq!(error(&app), None);
+    assert_eq!(app.page.mode(), Mode::Light);
+    // The choice stands for the next skin that has it.
+    assert_eq!(key_says(&app, "gui.mode", "value"), None, "not read yet");
+    go_to_settings(&mut app, 10);
+    assert_eq!(mode_row(&app).0, Some(Value::str("dark")));
+    app.set_skin("default");
+    frame(&mut app);
+    assert_eq!(app.page.mode(), Mode::Dark);
+}
+
+#[test]
+fn a_change_of_mode_closes_a_menu_and_keeps_the_page() {
+    let mut app = app().with_prefs(Prefs::load(None));
+    super::menus::open(&mut app, Role::Button, "More", 10);
+    assert!(app.shown.popup.is_some());
+    let page = app.data.location().route.clone();
+
+    app.set_mode("light");
+    frame(&mut app);
+
+    assert!(app.shown.popup.is_none());
+    assert_eq!(app.data.location().route, page);
+}
+
+#[test]
+fn the_palette_chooses_a_mode() {
+    let mut app = app().with_prefs(Prefs::load(None));
+    frame(&mut app);
+    ctrl_k(&mut app, 10);
+    app.input(Input::Text("appearance: li".to_owned()), at(20));
+    frame(&mut app);
+    super::tests::key(&mut app, Key::Enter, 30);
+
+    assert_eq!(app.page.mode(), Mode::Light);
+    assert!(app.shown.popup.is_none());
 }

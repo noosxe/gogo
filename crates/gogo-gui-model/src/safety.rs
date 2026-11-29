@@ -217,6 +217,8 @@ pub enum Effect {
     },
     /// Draw with another skin: the name `settings.set gui.skin` gave, unchecked.
     SetSkin(String),
+    /// Draw in another mode: what `settings.set gui.mode` gave, unchecked.
+    SetMode(String),
     /// Keep one of the window's own on-or-off settings: what `settings.set` gave,
     /// unchecked.
     SetFlag {

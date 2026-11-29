@@ -12,8 +12,12 @@ use gogo_gui_model::{
 use gogo_ui_interact::{ImeInput, Key, Modifiers, PointerButton};
 use gogo_ui_shell::accesskit::{Action, ActionData, ActionRequest, Role, Toggled, TreeId};
 
+use gogo_skin::Mode;
+
+use super::choosing::{installed, light};
 use super::tests::{SIZE, app, at, bounds};
 use super::*;
+use crate::desktop::{Desktop, Preference};
 use crate::dialog;
 
 /// The smallest window the app asks for.
@@ -785,16 +789,158 @@ fn a_screen_that_changed_geometry_starts_its_dwell_again() {
 
 #[test]
 fn a_screen_redrawn_in_another_mode_starts_its_dwell_again() {
-    // Default is drawn dark and Instrument light.
+    // Default is drawn dark where nothing asks for a mode.
     let mut app = read_card(FALLEN_BACK, false);
-    app.show_skin("instrument").expect("it loads");
+    app.set_mode("light");
     window_at(&mut app, FALLEN_BACK, 2000);
     click_verify(&mut app, 2100);
     tap_enter_without_a_frame(&mut app, 2150);
+    // Still inside 500 ms of the recoloured frame.
+    click_verify(&mut app, 2490);
+    assert_eq!(screen(&app), "card");
     assert_eq!(runs(&mut app), 0);
     window_at(&mut app, FALLEN_BACK, 2700);
     click_verify(&mut app, 2700);
     assert_eq!(runs(&mut app), 1, "after the dwell");
+}
+
+/// A card past its dwell in a window that follows `desktop`, with nothing chosen.
+fn read_card_following(desktop: &Desktop) -> App {
+    let mut app = read_card(FALLEN_BACK, false).with_desktop(desktop.clone());
+    window_at(&mut app, FALLEN_BACK, 1550);
+    app
+}
+
+#[test]
+fn a_screen_the_desktop_redraws_starts_its_dwell_again() {
+    let light = Preference::Mode(Some(Mode::Light));
+    let desktop = Desktop::default();
+    let mut app = read_card_following(&desktop);
+    assert!(desktop.hear(light));
+    assert!(app.wake(), "a frame is asked for");
+    window_at(&mut app, FALLEN_BACK, 2000);
+    click_verify(&mut app, 2100);
+    tap_enter_without_a_frame(&mut app, 2150);
+    click_verify(&mut app, 2490);
+    assert_eq!(runs(&mut app), 0);
+    window_at(&mut app, FALLEN_BACK, 2700);
+    click_verify(&mut app, 2700);
+    assert_eq!(runs(&mut app), 1, "after the dwell");
+
+    // A press held while the desktop turns.
+    let desktop = Desktop::default();
+    let mut app = read_card_following(&desktop);
+    let verify = bounds(&mut app, Role::Button, "Verify");
+    down(&mut app, verify, 1600);
+    assert!(desktop.hear(light));
+    app.wake();
+    window_at(&mut app, FALLEN_BACK, 1610);
+    up(&mut app, verify, 2900);
+    assert_eq!(runs(&mut app), 0, "held");
+}
+
+#[test]
+fn a_screen_redrawn_by_a_skin_of_another_mode_starts_its_dwell_again() {
+    let (_tmp, skins) = installed();
+    light(&skins);
+    let mut app = read_card(FALLEN_BACK, false);
+    app.skins = Some(skins);
+    app.show_skin("paper").expect("it loads");
+    window_at(&mut app, FALLEN_BACK, 2000);
+    click_verify(&mut app, 2100);
+    click_verify(&mut app, 2490);
+    assert_eq!(runs(&mut app), 0);
+    window_at(&mut app, FALLEN_BACK, 2700);
+    click_verify(&mut app, 2700);
+    assert_eq!(runs(&mut app), 1, "after the dwell");
+}
+
+#[test]
+fn a_press_held_across_a_change_of_mode_does_nothing() {
+    // Space: focus Verify, hold the key, switch, release.
+    let mut app = read_card(ZOOMED, false);
+    for ms in 0..6 {
+        if focused(&mut app).is_some_and(|key| key == dialog::CONFIRM) {
+            break;
+        }
+        tap(&mut app, Key::Tab, 1600 + ms * 10);
+    }
+    window_at(&mut app, ZOOMED, 1700);
+    key_down(&mut app, Key::Space, 1800);
+    app.set_mode("light");
+    window_at(&mut app, ZOOMED, 1810);
+    app.input(Input::KeyUp { key: Key::Space }, at(2900));
+    assert_eq!(runs(&mut app), 0, "Space");
+
+    // The pointer: down on Verify, switch, up on it.
+    let mut app = read_card(ZOOMED, false);
+    let verify = bounds(&mut app, Role::Button, "Verify");
+    down(&mut app, verify, 1600);
+    app.set_mode("light");
+    window_at(&mut app, ZOOMED, 1610);
+    up(&mut app, verify, 2900);
+    assert_eq!(runs(&mut app), 0, "the pointer");
+}
+
+#[test]
+fn a_hold_starts_over_when_the_mode_changes() {
+    let mut app = hold_screen();
+    window_at(&mut app, ZOOMED, 2000);
+    window_at(&mut app, ZOOMED, 2600);
+    for ms in 0..6 {
+        if focused(&mut app).is_some_and(|key| key == dialog::HOLD_BUTTON) {
+            break;
+        }
+        tap(&mut app, Key::Tab, 2700 + ms * 10);
+    }
+    window_at(&mut app, ZOOMED, 2800);
+    key_down(&mut app, Key::Space, 3400);
+    window_at(&mut app, ZOOMED, 3410);
+    window_at(&mut app, ZOOMED, 3700);
+    assert!(app.holding.is_some(), "holding");
+
+    app.set_mode("light");
+    window_at(&mut app, ZOOMED, 3800);
+
+    assert!(app.holding.is_none(), "stopped");
+    for ms in [4300, 4800, 5300, 5800] {
+        window_at(&mut app, ZOOMED, ms);
+    }
+    assert_eq!(runs(&mut app), 0);
+}
+
+#[test]
+fn a_change_that_leaves_the_mode_drawn_keeps_the_screen_armed() {
+    // Asking for what is drawn already.
+    let mut app = read_card(FALLEN_BACK, false);
+    app.set_mode("dark");
+    window_at(&mut app, FALLEN_BACK, 2000);
+    click_verify(&mut app, 2001);
+    assert_eq!(runs(&mut app), 1, "asked for");
+
+    // The desktop flips under a choice.
+    let desktop = Desktop::default();
+    let mut app = read_card(FALLEN_BACK, false).with_desktop(desktop.clone());
+    app.set_mode("dark");
+    window_at(&mut app, FALLEN_BACK, 1700);
+    assert!(desktop.hear(Preference::Mode(Some(Mode::Light))));
+    app.wake();
+    window_at(&mut app, FALLEN_BACK, 2000);
+    click_verify(&mut app, 2001);
+    assert_eq!(runs(&mut app), 1, "the desktop under a choice");
+
+    // A skin with one mode has nothing to switch to.
+    let (_tmp, skins) = installed();
+    light(&skins);
+    let mut app = read_card(FALLEN_BACK, false);
+    app.skins = Some(skins);
+    app.show_skin("paper").expect("it loads");
+    window_at(&mut app, FALLEN_BACK, 2000);
+    window_at(&mut app, FALLEN_BACK, 2600);
+    app.set_mode("dark");
+    window_at(&mut app, FALLEN_BACK, 3000);
+    click_verify(&mut app, 3001);
+    assert_eq!(runs(&mut app), 1, "one mode");
 }
 
 fn tap_enter_without_a_frame(app: &mut App, ms: u64) {

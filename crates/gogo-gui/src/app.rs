@@ -60,15 +60,15 @@ use gogo_ui_text::EditOp;
 
 use crate::check;
 use crate::colors;
-use crate::data::{Data, FlagSetting, Images, SkinSetting};
-use crate::desktop::ReducedMotion;
+use crate::data::{Data, FlagSetting, Images, ModeSetting, SkinSetting};
+use crate::desktop::Desktop;
 use crate::dialog::{self, Dialog};
 use crate::inspector::{self, Inspector};
 use crate::page::{DrawError, Page, Screen};
 use crate::palette;
 use crate::panel::Panel;
 use crate::popup;
-use crate::prefs::Prefs;
+use crate::prefs::{self, Prefs};
 use crate::skins::{self, DEFAULT, Skins};
 use crate::{act, render};
 
@@ -114,6 +114,8 @@ struct Built {
     revision: u64,
     /// Whether it says "Signing in…", which no source tells.
     signing_in: bool,
+    /// The mode it is drawn in: what the desktop prefers is no source.
+    mode: Option<Mode>,
 }
 
 /// What is open over the page.
@@ -218,10 +220,10 @@ pub(crate) struct App {
     skins: Option<Skins>,
     /// The name of the skin drawn, outside dev mode.
     on_screen: String,
-    /// The window's on-or-off settings.
+    /// The window's own settings.
     prefs: Prefs,
-    /// What the desktop asks of motion, for a setting the user has not chosen.
-    desktop: ReducedMotion,
+    /// What the desktop prefers, for the settings the user has not chosen.
+    desktop: Desktop,
     /// Where a skin import is, and the question it waits on.
     importing: Option<(Ticket, import::Step)>,
 }
@@ -265,10 +267,10 @@ impl App {
             skins: None,
             on_screen: DEFAULT.to_owned(),
             prefs: Prefs::default(),
-            desktop: ReducedMotion::default(),
+            desktop: Desktop::default(),
             importing: None,
         };
-        app.offer_flags();
+        app.offer_prefs();
         if app.dev.is_some() {
             app.reload("loaded");
         }
@@ -278,14 +280,14 @@ impl App {
     /// Takes the kept settings. Without this, a choice lasts the run.
     pub(crate) fn with_prefs(mut self, prefs: Prefs) -> App {
         self.prefs = prefs;
-        self.offer_flags();
+        self.offer_prefs();
         self
     }
 
-    /// Follows the desktop's motion preference.
-    pub(crate) fn with_desktop(mut self, desktop: ReducedMotion) -> App {
+    /// Follows the desktop's preferences.
+    pub(crate) fn with_desktop(mut self, desktop: Desktop) -> App {
         self.desktop = desktop;
-        self.offer_flags();
+        self.offer_prefs();
         self
     }
 
@@ -374,13 +376,45 @@ impl App {
         if let Err(e) = self.prefs.set(flag, on) {
             self.setting_failed(&format!("The choice could not be saved: {e}"));
         }
-        self.offer_flags();
+        self.offer_prefs();
         say(format_args!("gui: setting {} {on}", flag.key()));
     }
 
-    /// Tells the sources what the window's on-or-off settings are.
-    fn offer_flags(&mut self) {
-        self.prefs.desktop_reduces_motion(self.desktop.asked());
+    /// `settings.set gui.mode`.
+    fn set_mode(&mut self, value: &str) {
+        let mode = match value {
+            prefs::SYSTEM => None,
+            word => match Mode::from_name(word) {
+                Some(mode) => Some(mode),
+                None => {
+                    self.setting_failed("gui.mode takes system, dark or light.");
+                    return;
+                }
+            },
+        };
+        if let Err(e) = self.prefs.set_mode(mode) {
+            self.setting_failed(&format!("The choice could not be saved: {e}"));
+        }
+        self.offer_prefs();
+        say(format_args!("gui: setting gui.mode {value}"));
+    }
+
+    /// Draws in the mode now asked for, and tells the sources what the window's own
+    /// settings are.
+    fn offer_prefs(&mut self) {
+        self.prefs
+            .desktop_reduces_motion(self.desktop.reduced_motion());
+        self.prefs.desktop_prefers(self.desktop.mode());
+        let before = self.page.mode();
+        self.page.want = self.prefs.mode();
+        if self.page.mode() != before {
+            // It was built in the old mode's colours.
+            self.popups.clear();
+        }
+        self.data.offer_mode(ModeSetting {
+            value: self.prefs.mode_setting(),
+            stored: self.prefs.mode_kept(),
+        });
         let flags = GuiFlag::ALL.map(|flag| FlagSetting {
             flag,
             on: self.prefs.on(flag),
@@ -787,6 +821,7 @@ impl App {
             match effect {
                 Effect::SetUi { var, value } => self.set_ui(&var, value),
                 Effect::SetSkin(name) => self.set_skin(&name),
+                Effect::SetMode(value) => self.set_mode(&value),
                 Effect::SetFlag { flag, value } => self.set_flag(flag, &value),
                 Effect::Answered { ticket, answer } => self.import_answered(ticket, answer),
                 // Named only: an effect can carry the user's data.
@@ -867,6 +902,7 @@ impl App {
         self.built = Built {
             revision: self.data.read_at(),
             signing_in: self.data.signing_in(),
+            mode: Some(self.page.mode()),
         };
         // Binding takes what the sources sent, which can raise a safety screen.
         self.effects();
@@ -1107,6 +1143,7 @@ impl App {
         let now = Built {
             revision: self.data.revision(),
             signing_in: self.data.signing_in(),
+            mode: Some(self.page.mode()),
         };
         self.built != now || self.data.modal_ticket() != dialog
     }
@@ -1152,7 +1189,7 @@ impl ShellApp for App {
     fn wake(&mut self) -> bool {
         self.data.pump();
         // Nothing changes, and no frame is asked for, if the desktop says what it did.
-        self.offer_flags();
+        self.offer_prefs();
         self.effects();
         // A question or an error that arrived by itself changes no source.
         self.stale()

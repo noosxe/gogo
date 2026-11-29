@@ -72,6 +72,13 @@
 #   6-hidpi, 7-hidpi-library, 8-small, 9-small-big). Takes run's options; the
 #   points assume the default size.
 #
+# mode [options] -- GOGO_GUI
+#   the mode check: starts GOGO_GUI on fictional data with a scratch GOGO_HOME,
+#   chooses the light mode from the command palette, restarts (the choice is kept),
+#   draws one run dark with --mode, and follows the desktop again from the palette.
+#   A screenshot of each (1-start, 2-light, 3-restarted, 4-once, 5-system). Takes
+#   run's options.
+#
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
@@ -701,6 +708,49 @@ choose_built_in() { # name x command…
     grep -F "gui: skin" "$OUT/app.log" >&2
 }
 
+# "Appearance: WHAT" from the palette.
+appearance() { # what
+    ctrl_k
+    wtype -s 200 "appearance: $1" -s 200
+    key Return
+}
+
+scenario_mode() {
+    export GOGO_HOME="$OUT/home/gogo"
+    start_keyboard
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    wait_shown 1-start || return 1
+
+    appearance "light"
+    wait_log "gui: setting gui.mode light" || return 1
+    shot_changed 2-light 1-start || return 1
+    stop_app
+
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    wait_shown 3-restarted || return 1
+    check "the choice was not kept" differ 1-start 3-restarted || return 1
+    stop_app
+
+    start_app "$@" --fixture --mode dark
+    wait_log "gui: frame presented" || return 1
+    wait_shown 4-once || return 1
+    check "--mode dark did not draw the dark page" \
+        test "$(changed "$OUT/1-start.png" "$OUT/4-once.png")" = 0 || return 1
+
+    # Nothing prefers a mode here, so following the desktop is the skin's own.
+    appearance "follow"
+    wait_log "gui: setting gui.mode system" || return 1
+    stop_app
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    wait_shown 5-system || return 1
+    check "following the desktop was not kept" \
+        test "$(changed "$OUT/1-start.png" "$OUT/5-system.png")" = 0 || return 1
+    stop_app
+}
+
 # An output of SIZE and SCALE from now on, for the next application to open on.
 resize_output() { # size scale
     swaymsg -q output HEADLESS-1 resolution "$1" scale "$2"
@@ -1008,7 +1058,7 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 cmd="$1"
 shift
 case "$cmd" in
-run | reload | input | idle | inspect | import | scale) cmd_run "$cmd" "$@" ;;
+run | reload | input | idle | inspect | import | scale | mode) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 __inside) inside "$@" ;;
 -h | --help | help) usage ;;
