@@ -528,7 +528,8 @@ shaders.
   shadows, `bloom-text none` the bloom. Every effect but `shadow` is set once per block; a
   second one wins and the loader warns.
 - **Reduced motion.** Under reduced motion, transforms and loops are removed and fades are
-  capped at 150 ms (S15).
+  capped at 150 ms (S15). Whether it is on is the effective value, the user's choice, else
+  the desktop's preference: `app.reduced_motion` (design 25 §9).
 - **Motion declarations** (`motion "led" { on-change duration=120 easing="ease-out" }`):
   **planned**: nothing handles them yet. When they land, they take only values
   from the motion tokens' ranges.

@@ -105,7 +105,7 @@ flowchart LR
 | `gogo-ui-shell` | The window: winit loop, surfaces, frame pacing, damage, IME, clipboard, platform a11y, hot-reload watching | `Shell::{new, waker, run(app, RendererChoice)}`, `ShellApp` (frames, `input`, the accessibility tree and requests), `Waker`, `WindowRenderer`, `PixelRenderer`, `WindowTarget` | winit, accesskit, accesskit_winit, notify, softbuffer; smithay-clipboard (Wayland), arboard (X11, macOS) |
 | `gogo-gui-model` | The app layer (design 25): sources, dispatch, the safety flow, jobs | `Model`, `trait Backend`, `SourceStore`, `SafetyFlow`, `JobTable`, its own `Invocation` and `Effect` types (`gogo-gui` translates them from and to the engine's), `FakeBackend` behind the `fake` feature; later, the persistence of each skin's `ui` values | — |
 | `gogo-skins` | Built-in skins as data | `builtin()`, `default()`: each skin as a name and a static list of `(path, bytes)` embedded with `include_bytes!`, the shape `SkinPackage::from_files` takes. The Default skin is `crates/gogo-skins/skins/default/` | — |
-| `gogo-gui` | The binary: wires gogo-core in, owns the tokio runtime, picks a renderer | bin `gogo-gui`, `CoreBackend: Backend` | tokio, image (`jpeg`, `webp`) |
+| `gogo-gui` | The binary: wires gogo-core in, owns the tokio runtime, picks a renderer | bin `gogo-gui`, `CoreBackend: Backend` | tokio, image (`jpeg`, `webp`); zbus (Linux) |
 | `gogo-gui-testkit` | Test support, dev-dependency only | `FixtureScope` (a skin scope over `gogo-gui-model`'s fixture data), `covers`, golden compare, headless render | png |
 
 Built-in skins and bundled fonts live under `crates/`, because the nix package's source
@@ -195,6 +195,7 @@ them under "GUI".
 | Present (no GPU) | softbuffer | 0.4.8 | decision 5; features `x11`, `x11-dlopen`, `wayland`, `wayland-dlopen` (no `kms`) |
 | Clipboard | smithay-clipboard / arboard | 0.7.3 / 3.7.0 | Wayland via `wl_data_device` (works on GNOME, which lacks the data-control protocols); arboard on macOS |
 | Images | image (`jpeg`, `webp` only) | 0.25.10 | Decode limits, and `catch_unwind` around decoders for cover art |
+| Desktop settings (Linux) | zbus | 5.19.0 | `gogo-gui` only: the settings portal's reduced-motion preference (design 25 §9). Already in the graph through AccessKit and the keyring |
 
 Licences:
 - Everything on this path is permissive. The vello_gpu shader build tooling (wesl,

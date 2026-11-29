@@ -1,5 +1,6 @@
 //! The window's own on-or-off settings, `gui.big_screen` and `gui.reduced_motion`
-//! (design 25 §9). Each is a file in the GUI's state folder, beside the chosen skin.
+//! (design 25 §9). Each is a file in the GUI's state folder, beside the chosen skin. Until
+//! the user chooses, reduced motion follows the desktop.
 
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -23,6 +24,8 @@ pub(crate) struct Prefs {
     flags: [Flag; GuiFlag::ALL.len()],
     /// Big screen for this run only (`--big-screen`), until it is set.
     big_screen_once: bool,
+    /// The desktop asks for reduced motion.
+    desktop_reduced: bool,
 }
 
 fn index(flag: GuiFlag) -> usize {
@@ -63,7 +66,13 @@ impl Prefs {
             state,
             flags,
             big_screen_once: false,
+            desktop_reduced: false,
         }
+    }
+
+    /// Says what the desktop asks of motion.
+    pub(crate) fn desktop_reduces_motion(&mut self, reduced: bool) {
+        self.desktop_reduced = reduced;
     }
 
     /// Turns big screen on for this run, without keeping it, if `once`.
@@ -72,9 +81,11 @@ impl Prefs {
         self
     }
 
-    /// Whether `flag` is on: for this run only, else what the user chose, else off.
+    /// Whether `flag` is on: for this run only, else what the user chose, either way,
+    /// else for reduced motion what the desktop asks, else off.
     pub(crate) fn on(&self, flag: GuiFlag) -> bool {
-        self.once(flag) || self.flags[index(flag)].choice.unwrap_or(false)
+        let unchosen = flag == GuiFlag::ReducedMotion && self.desktop_reduced;
+        self.once(flag) || self.flags[index(flag)].choice.unwrap_or(unchosen)
     }
 
     fn once(&self, flag: GuiFlag) -> bool {
@@ -165,6 +176,27 @@ mod tests {
 
         assert!(!prefs.on(GuiFlag::BigScreen) && prefs.kept(GuiFlag::BigScreen));
         assert!(!Prefs::load(Some(state)).on(GuiFlag::BigScreen));
+    }
+
+    #[test]
+    fn reduced_motion_follows_the_desktop_until_the_user_chooses() {
+        for chosen in [false, true] {
+            let mut prefs = Prefs::load(None);
+            for asked in [true, false] {
+                prefs.desktop_reduces_motion(asked);
+                assert_eq!(prefs.on(GuiFlag::ReducedMotion), asked);
+                assert!(!prefs.on(GuiFlag::BigScreen));
+            }
+
+            prefs
+                .set(GuiFlag::ReducedMotion, chosen)
+                .expect("nothing to write");
+
+            for asked in [true, false] {
+                prefs.desktop_reduces_motion(asked);
+                assert_eq!(prefs.on(GuiFlag::ReducedMotion), chosen);
+            }
+        }
     }
 
     #[test]

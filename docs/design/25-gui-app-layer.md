@@ -746,8 +746,9 @@ and `$GOGO_HOME/gui-cache/` (cache), so state and cache stay apart.
 has no part, and no `config.toml` key.
 
 - Each is a file in the GUI's state folder, `big-screen` and `reduced-motion`, holding
-  `on` or `off`, written atomically. No file, or anything else in it, means no choice, and
-  the setting is off.
+  `on` or `off`, written atomically. No file, or anything else in it, means no choice: big
+  screen is off, and reduced motion follows the desktop. A choice, either way, wins over
+  the desktop.
 - The window adds their rows to the `settings` source (`source` is `file` once a choice is
   kept) and puts their values in `app.big_screen` and `app.reduced_motion`.
 - `settings.set` takes `true` or `false`; anything else is refused with an error. A choice
@@ -755,6 +756,17 @@ has no part, and no `config.toml` key.
 - Setting a value that already stands changes no source, so no frame is drawn.
 - `--fixture` reads and writes them only when `GOGO_HOME` is set, as for skins;
   `--render-png` never does.
+- **The desktop's preference** (Linux) is the XDG settings portal's
+  `org.freedesktop.appearance` `reduced-motion`, where `1` asks for it: read with `ReadOne`
+  (`Read` on an older portal) and followed through `SettingChanged`, on a thread of its
+  own, with `zbus`. No session bus, portal or key, and any other value, is no preference,
+  logged only at debug level. A change wakes the window; one that says what was said before
+  draws nothing. Fictional data does not read it. Reading it on macOS is not done yet.
+- **Motion** (S15). Nothing the engine draws moves by itself today: the one thing that
+  changes over time is the fill of a hold-to-confirm button, which is the progress of the
+  user's own action and stays. Whatever adds motion (motion declarations, #749; smooth
+  scrolling, #716) takes the effective value, the one in `app.reduced_motion`, and with it
+  on removes transforms and loops and caps fades at 150 ms.
 
 ### Scale and big screen
 
