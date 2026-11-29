@@ -4,6 +4,7 @@
 # Separate from ./app.nix, so the CLI package stays free of GUI code.
 {
   pkgs,
+  crane,
   # Build with the `fixture` feature. Off in the real package (#613), which
   # carries no fictional data.
   fixture ? false,
@@ -11,8 +12,28 @@
 
 let
   inherit (pkgs) lib;
-  common = import ./rust-common.nix { inherit pkgs; };
-  inherit (common) rustPlatform;
+  common = import ./rust-common.nix { inherit pkgs crane; };
+  inherit (common) craneLib;
+
+  # gog-warp: openssl-sys, and bindgen over xdelta3 (see ./app.nix).
+  buildDeps = {
+    nativeBuildInputs = [
+      pkgs.pkg-config
+      pkgs.rustPlatform.bindgenHook
+    ];
+    buildInputs = [ pkgs.openssl ];
+  };
+
+  # One for both packages: `fixture` only changes workspace crates, and the
+  # dependency build stubs those. So nothing here may depend on `fixture`.
+  # The test build takes the whole package: stub sources have no `--test cli`.
+  cargoArtifacts = craneLib.buildDepsOnly (common.depsArgs // buildDeps // {
+    pname = "gogo-gui";
+    buildPhaseCargoCommand = "cargoWithProfile build --locked -p gogo-gui";
+    checkPhaseCargoCommand = "cargoWithProfile test --locked -p gogo-gui --no-run";
+  });
+
+  features = lib.optionalString fixture "--features fixture";
 
   # The fixture package's command always passes `--fixture`: without it the
   # window would read the real account. It has its own name, so both packages
@@ -41,23 +62,20 @@ let
     pkgs.libxi
   ];
 in
-rustPlatform.buildRustPackage (common.args // {
+craneLib.buildPackage (common.args // buildDeps // {
   pname = command;
+  inherit cargoArtifacts;
+  passthru = { inherit cargoArtifacts; };
 
-  buildFeatures = lib.optional fixture "fixture";
-  cargoBuildFlags = [ "-p" "gogo-gui" ];
+  cargoExtraArgs = "--locked -p gogo-gui ${features}";
   # `--render-png` against the committed goldens, `--check-skin` and the exit
   # codes. The tests turn `fixture` on for their own build (the crate's
   # dev-dependency on itself); the installed binary is the build phase's. The
   # rest of the GUI crates' tests run in CI's `gui` job.
-  cargoTestFlags = [ "-p" "gogo-gui" "--test" "cli" ];
+  cargoTestExtraArgs = "--test cli";
 
-  # gog-warp: openssl-sys, and bindgen over xdelta3 (see ./app.nix).
-  nativeBuildInputs = [
-    pkgs.pkg-config
-    rustPlatform.bindgenHook
-  ] ++ [ (if fixture then pkgs.makeBinaryWrapper else pkgs.librsvg) ];
-  buildInputs = [ pkgs.openssl ];
+  nativeBuildInputs = buildDeps.nativeBuildInputs
+    ++ [ (if fixture then pkgs.makeBinaryWrapper else pkgs.librsvg) ];
 
   postInstall = if fixture then ''
     mkdir -p $out/libexec
