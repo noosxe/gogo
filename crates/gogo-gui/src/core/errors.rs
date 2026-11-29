@@ -121,13 +121,43 @@ pub(crate) fn locked() -> ErrorView {
     )
 }
 
+/// The home folder, with no slash at its end; `None` if there is none to hide.
+pub(super) fn home() -> Option<String> {
+    let home = std::env::var_os("HOME")?.into_string().ok()?;
+    let home = home.trim_end_matches('/');
+    (!home.is_empty()).then(|| home.to_string())
+}
+
+/// `text` with `home` written `~` wherever it is the whole leading part of a path: not
+/// where another name only begins or ends with it.
+fn shorten(text: &str, home: &str) -> String {
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (at, found) in text.match_indices(home) {
+        let before = text[..at].chars().next_back();
+        let mut after = text[at + found.len()..].chars();
+        // A full stop ends a sentence unless more of a name follows it.
+        let ends = match after.next() {
+            None => true,
+            Some('.') => !after.next().is_some_and(in_name),
+            Some(c) => !in_name(c),
+        };
+        if ends && !before.is_some_and(in_name) {
+            out.push_str(&text[copied..at]);
+            out.push('~');
+            copied = at + found.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 /// `text` safe to show.
 fn clean(text: &str) -> String {
     let mut out = gogo::redact::scrub_text(text);
-    if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok())
-        && home.len() > 1
-    {
-        out = out.replace(home.trim_end_matches('/'), "~");
+    if let Some(home) = home() {
+        out = shorten(&out, &home);
     }
     out.replace(" — run `gogo login`", "")
         .replace("run `gogo login`", "sign in")
@@ -169,6 +199,27 @@ mod tests {
         let v = view("The library could not be read", &ApiError::from(raw));
         assert_eq!(v.class, "Network", "{v:?}");
         assert!(!format!("{v:?}").contains("FAKE-"), "{v:?}");
+    }
+
+    #[test]
+    fn only_the_home_folder_itself_is_shortened() {
+        let home = "/home/al";
+        for (text, want) in [
+            ("/home/al", "~"),
+            ("/home/al/games", "~/games"),
+            (
+                "could not read /home/al/x: denied",
+                "could not read ~/x: denied",
+            ),
+            ("nothing in /home/al.", "nothing in ~."),
+            ("\"/home/al\" and path:/home/al/y", "\"~\" and path:~/y"),
+            ("/home/alice/x", "/home/alice/x"),
+            ("/home/al.old/x", "/home/al.old/x"),
+            ("/home/al-2", "/home/al-2"),
+            ("/mnt/disk/home/al/x", "/mnt/disk/home/al/x"),
+        ] {
+            assert_eq!(shorten(text, home), want, "{text}");
+        }
     }
 
     #[test]

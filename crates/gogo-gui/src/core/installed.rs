@@ -2,6 +2,7 @@
 //! machine, whoever is signed in and with no network.
 
 use gogo::gog::catalog::Os;
+use gogo::macapp::catalog;
 use gogo_contract::Value;
 
 use super::engine::{Engine, record, summary};
@@ -76,14 +77,22 @@ impl Engine {
         Ok(list(newer.chain(unchecked)))
     }
 
-    pub(super) async fn catalog(&self, renderers: bool) -> Result<Value, ErrorView> {
-        let (installed, machine) = self.here().await?;
-        let os = if cfg!(target_os = "macos") {
-            Os::Mac
-        } else {
-            Os::Linux
+    /// The installed games give `used_by` its titles, nothing more: the shelves show
+    /// even when they cannot be read.
+    pub(super) async fn catalog(&self, renderers: bool) -> Value {
+        let installed = self.installed().await.unwrap_or_else(|e| {
+            tracing::warn!("{e}");
+            Default::default()
+        });
+        let machine = Machine {
+            built: (*installed).clone(),
+            ..Machine::default()
         };
-        Ok(list(self.shelf(renderers).await.into_iter().map(|entry| {
+        let os = match catalog::Os::current() {
+            catalog::Os::Macos => Os::Mac,
+            catalog::Os::Linux => Os::Linux,
+        };
+        list(self.shelf(renderers).await.into_iter().map(|entry| {
             let used_by = entry.used_by.iter().map(|&id| {
                 let title = installed.get(&id).and_then(|b| b.title.clone());
                 let title = title.or_else(|| self.known_title(id));
@@ -97,7 +106,7 @@ impl Engine {
                 ("used_by", list(used_by)),
                 ("os", os_word(os)),
             ])
-        })))
+        }))
     }
 
     /// The installed games, and the machine as it concerns them.

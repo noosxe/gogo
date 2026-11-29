@@ -405,8 +405,8 @@ impl Engine {
             }
             ("apps", _) => or_nothing(name, APPS_UNREAD, self.apps().await),
             ("updates", _) => or_nothing(name, APPS_UNREAD, self.updates().await),
-            ("runtimes", _) => or_nothing(name, APPS_UNREAD, self.catalog(false).await),
-            ("renderers", _) => or_nothing(name, APPS_UNREAD, self.catalog(true).await),
+            ("runtimes", _) => (self.catalog(false).await, Vec::new()),
+            ("renderers", _) => (self.catalog(true).await, Vec::new()),
             ("settings", _) => (self.parts.settings.clone(), Vec::new()),
             ("game", Some(id)) => self.game(id).await,
             ("game.builds", Some(id)) => {

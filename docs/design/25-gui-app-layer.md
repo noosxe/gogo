@@ -624,9 +624,9 @@ As built (PR F1, `CoreBackend`, read-only):
   builds, named by their folders, are left out.
 - **`settings`** is an allow-list of configuration keys, written row by row, with the
   values the app loaded at start and whether each comes from the file, the environment or
-  the default. `auth.*`, `mac_app.*` and anything not listed are absent; folders are
-  home-shortened and a `path:` value says "custom path". The window adds its `gui.*`
-  rows.
+  the default. `auth.*`, `mac_app.*` and anything not listed are absent. A folder under
+  the home folder is shown from `~`; any other folder, and a runtime or tool named by a
+  path, says "custom path". The window adds its `gui.*` rows.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer
   is over the last screen; only Esc acts. A read that fails still writes an empty value.
 - **Failures** that no call waits for go through `Failures`, which the model hands the

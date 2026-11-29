@@ -799,3 +799,31 @@ async fn opening_a_route_reads_the_installed_games_again() {
     rig.model.invoke(&back, InputEvent(3));
     grown_to(&mut rig.model, 3);
 }
+
+/// Shelves that can be read on a machine whose install records cannot.
+struct ShelvesOnly;
+
+impl Local for ShelvesOnly {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Err(Unreadable)
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine::default()
+    }
+
+    fn shelf(&self, renderers: bool) -> Vec<Shelved> {
+        Two.shelf(renderers)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shelves_show_when_the_installed_games_cannot_be_read() {
+    let server = MockServer::start().await;
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::new(ShelvesOnly));
+    let runtimes = value(&mut rig.model, "runtimes", &[]).await;
+    let users = items(field(&items(&runtimes)[0], "used_by"));
+    assert_eq!(field(&users[0], "title"), &Value::str("10"));
+    rig.model.pump();
+    assert!(rig.model.modal().is_none());
+}
