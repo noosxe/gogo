@@ -315,6 +315,7 @@ impl Scratch {
             download_dir: downloads,
             browser: Arc::new(NoBrowser),
             config,
+            settings: gogo_contract::Value::List(Vec::new()),
             free_space: Arc::new(Space(free)),
             pipelines: Arc::clone(&self.fake) as Arc<dyn Pipelines>,
         }));

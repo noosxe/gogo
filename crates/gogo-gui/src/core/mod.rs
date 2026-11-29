@@ -15,6 +15,7 @@ mod errors;
 mod install;
 mod installed;
 mod local;
+pub(crate) mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod text;
@@ -24,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use gogo::config::Config;
+use gogo::config::{Config, Origins};
 use gogo::gog::endpoints::Endpoints;
 use gogo_contract::{Gates, PlanFacts};
 use gogo_gui_model::{
@@ -72,7 +73,9 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
             _ => "`gogo config` shows what is wrong".to_string(),
         })
     })?;
+    let origins = Origins::read(&loaded.path, |k| std::env::var(k).ok());
     let cfg = loaded.config;
+    let settings = settings::rows(&cfg, &origins);
     let store = gogo::auth::store::open(cfg.auth.token_store);
     let download_dir = PathBuf::from(cfg.download.dir.clone().unwrap_or_default());
     let http = reqwest::Client::builder()
@@ -99,6 +102,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
         download_dir,
         browser: Arc::new(browser::SystemBrowser),
         config: cfg,
+        settings,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     })
 }

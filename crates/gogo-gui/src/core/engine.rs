@@ -42,6 +42,8 @@ pub(crate) struct Parts {
     pub browser: Arc<dyn Browser>,
     /// The configuration downloads run with; `download.dir` is [`Parts::download_dir`].
     pub config: Config,
+    /// The `settings` source, as [`super::settings::rows`] makes it of `config`.
+    pub settings: Value,
     pub free_space: Arc<dyn FreeSpace>,
     /// The install pipelines.
     pub pipelines: Arc<dyn Pipelines>,
@@ -405,6 +407,7 @@ impl Engine {
             ("updates", _) => or_nothing(name, APPS_UNREAD, self.updates().await),
             ("runtimes", _) => or_nothing(name, APPS_UNREAD, self.catalog(false).await),
             ("renderers", _) => or_nothing(name, APPS_UNREAD, self.catalog(true).await),
+            ("settings", _) => (self.parts.settings.clone(), Vec::new()),
             ("game", Some(id)) => self.game(id).await,
             ("game.builds", Some(id)) => {
                 or_nothing(name, "The builds could not be read", self.builds(id).await)
