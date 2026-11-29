@@ -5,7 +5,7 @@ route "updates" {
         text "Updates" style="page-title" grow=1
         button "Update all" style="big key-blue" action="updates.apply_all" when="{hints}" id="apply-all"
     }
-    text "Everything is up to date." style="hint" id="empty" when="{(hints | len) == 0}"
+    text "No updates found." style="hint" id="empty" when="{(hints | len) == 0}"
 
     card title="Available updates" when="{hints}" id="available" {
         data-table label="Updates" rows="{hints}" highlight="{row.removes_dlc}" {

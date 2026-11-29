@@ -56,6 +56,8 @@ not after gogo-core:
 pub trait Backend {
     /// Start feeding a source; values arrive through the slot (§3).
     fn subscribe(&mut self, key: &SourceKey, slot: Slot) -> Subscription;
+    /// A route has come on screen (`nav.go`, `nav.back`).
+    fn opened(&mut self, route: &str) {}
     /// The settings that gate actions, as they are now.
     fn gates(&self) -> Gates;
     fn rate_limit(&self) -> Option<u64>;
@@ -611,8 +613,9 @@ As built (PR F1, `CoreBackend`, read-only):
   the lists below (#630). Every other source gets a well-shaped empty value, so no screen
   waits for ever.
 - **`apps` and `updates`** are the installed games as `apps list` reads them, with no
-  sign-in and no network, read once and again after `library.refresh`, a sign-in or a
-  finished install. `updates` is the games whose cached builds list has a newer build,
+  sign-in and no network. They are read again after `library.refresh`, a sign-in, a
+  finished install, and when the `apps`, `saves` or `updates` route is opened, since
+  nothing reports what the CLI changed. A read that fails is not kept. `updates` is the games whose cached builds list has a newer build,
   then those with no cached list, whose `to` says "not checked": nothing asks GOG, and an
   empty list means every game was checked. `size` is 0 and `removes_dlc` false.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

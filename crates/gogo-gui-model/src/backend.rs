@@ -27,6 +27,12 @@ pub trait Backend {
     /// Start feeding a source; values arrive through the slot.
     fn subscribe(&mut self, key: &SourceKey, slot: Slot) -> Subscription;
 
+    /// `route` has come on screen, by `nav.go` or `nav.back`: a source it reads that
+    /// nothing reports changes of can be read again.
+    fn opened(&mut self, route: &str) {
+        let _ = route;
+    }
+
     /// The settings that gate actions, as they are now.
     fn gates(&self) -> Gates;
 

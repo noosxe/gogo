@@ -97,6 +97,12 @@ impl<B: Backend> Model<B> {
         &self.history[self.history.len() - 1]
     }
 
+    /// Tell the backend which route is on screen now.
+    fn opened(&mut self) {
+        let at = self.history.len() - 1;
+        self.backend.opened(&self.history[at].route);
+    }
+
     // --- sources ---
 
     /// Make sure `key` is being fed.
@@ -222,11 +228,13 @@ impl<B: Backend> Model<B> {
                     if self.history.len() > HISTORY {
                         self.history.remove(0);
                     }
+                    self.opened();
                 }
             }
             "nav.back" => {
                 if self.history.len() > 1 {
                     self.history.pop();
+                    self.opened();
                 }
             }
             "palette.open" => self.flow.push_effect(Effect::OpenPalette {
