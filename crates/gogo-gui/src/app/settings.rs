@@ -241,3 +241,56 @@ fn turning_big_screen_on_closes_a_menu() {
 
     assert!(app.shown.popup.is_none());
 }
+
+#[test]
+fn the_desktop_s_preference_reaches_the_sources_and_only_a_change_asks_for_a_frame() {
+    let desktop = ReducedMotion::default();
+    let mut app = app().with_desktop(desktop.clone());
+    go_to_settings(&mut app, 10);
+    assert_eq!(
+        app_says(&mut app, "reduced_motion"),
+        Some(Value::Bool(false))
+    );
+    frame(&mut app);
+    assert!(!app.wake(), "nothing new");
+
+    assert!(desktop.hear(true));
+    assert!(app.wake());
+    frame(&mut app);
+
+    assert_eq!(
+        app_says(&mut app, "reduced_motion"),
+        Some(Value::Bool(true))
+    );
+    let reduced = GuiFlag::ReducedMotion;
+    assert_eq!(row_says(&app, reduced, "value"), Some(Value::Bool(true)));
+    assert_eq!(
+        row_says(&app, reduced, "source"),
+        Some(Value::str("default"))
+    );
+    assert!(!app.wake(), "heard already");
+
+    // The toggle now reads on, and turning it off wins over the desktop.
+    press(&mut app, Role::Switch, "Reduced motion", 100);
+    assert_eq!(
+        app_says(&mut app, "reduced_motion"),
+        Some(Value::Bool(false))
+    );
+    app.wake();
+    assert_eq!(
+        app_says(&mut app, "reduced_motion"),
+        Some(Value::Bool(false))
+    );
+}
+
+/// S15 today: nothing in the engine moves by itself, so with reduced motion on a window
+/// that is left alone asks for no frame.
+#[test]
+fn with_reduced_motion_on_nothing_moves_by_itself() {
+    let mut app = app();
+    app.set_flag(GuiFlag::ReducedMotion, &Value::Bool(true));
+    for ms in 0..3 {
+        frame(&mut app);
+        assert!(!app.wake() && !app.stale(), "frame {ms}");
+    }
+}

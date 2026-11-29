@@ -60,6 +60,7 @@ use gogo_ui_text::EditOp;
 
 use crate::check;
 use crate::data::{Data, FlagSetting, Images, SkinSetting};
+use crate::desktop::ReducedMotion;
 use crate::dialog::{self, Dialog};
 use crate::inspector::{self, Inspector};
 use crate::page::{DrawError, Page, Screen};
@@ -216,6 +217,8 @@ pub(crate) struct App {
     on_screen: String,
     /// The window's on-or-off settings.
     prefs: Prefs,
+    /// What the desktop asks of motion, for a setting the user has not chosen.
+    desktop: ReducedMotion,
     /// Where a skin import is, and the question it waits on.
     importing: Option<(Ticket, import::Step)>,
 }
@@ -259,6 +262,7 @@ impl App {
             skins: None,
             on_screen: DEFAULT.to_owned(),
             prefs: Prefs::default(),
+            desktop: ReducedMotion::default(),
             importing: None,
         };
         app.offer_flags();
@@ -271,6 +275,13 @@ impl App {
     /// Takes the kept settings. Without this, a choice lasts the run.
     pub(crate) fn with_prefs(mut self, prefs: Prefs) -> App {
         self.prefs = prefs;
+        self.offer_flags();
+        self
+    }
+
+    /// Follows the desktop's motion preference.
+    pub(crate) fn with_desktop(mut self, desktop: ReducedMotion) -> App {
+        self.desktop = desktop;
         self.offer_flags();
         self
     }
@@ -366,6 +377,7 @@ impl App {
 
     /// Tells the sources what the window's on-or-off settings are.
     fn offer_flags(&mut self) {
+        self.prefs.desktop_reduces_motion(self.desktop.asked());
         let flags = GuiFlag::ALL.map(|flag| FlagSetting {
             flag,
             on: self.prefs.on(flag),
@@ -1132,6 +1144,8 @@ impl ShellApp for App {
 
     fn wake(&mut self) -> bool {
         self.data.pump();
+        // Nothing changes, and no frame is asked for, if the desktop says what it did.
+        self.offer_flags();
         self.effects();
         // A question or an error that arrived by itself changes no source.
         self.stale()

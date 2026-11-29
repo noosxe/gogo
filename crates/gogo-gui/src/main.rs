@@ -30,6 +30,7 @@ mod app;
 mod check;
 mod core;
 mod data;
+mod desktop;
 mod dialog;
 mod inspector;
 mod page;
@@ -323,10 +324,14 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
         .enable_all()
         .build()?;
     let (data, downloads, installs) = engine_data(&shell, runtime.handle())?;
+    // Not for fictional data, which looks the same on every machine.
+    let waker = shell.waker();
+    let motion = desktop::ReducedMotion::watch(move || waker.wake());
     let ran = app::App::new(cli.dev.as_deref(), data)
         .map(|app| {
             app.with_skins(skins::Skins::resolve(false), cli.skin.as_deref())
                 .with_prefs(prefs(cli, false))
+                .with_desktop(motion)
         })
         .map_err(Failure::from)
         .and_then(|app| shell.run(app, choice).map_err(Failure::from));

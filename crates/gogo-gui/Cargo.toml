@@ -44,6 +44,9 @@ thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 # The tests run on fictional data too.
 gogo-gui = { path = ".", features = ["fixture"] }
@@ -56,3 +59,7 @@ md-5.workspace = true
 tempfile.workspace = true
 log.workspace = true
 tracing-log.workspace = true
+
+# The tests stand in for the portal over a connection with no bus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["p2p"] }
