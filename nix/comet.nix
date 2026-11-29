@@ -46,6 +46,11 @@ rustPlatform.buildRustPackage (finalAttrs: {
   ];
   env.PROTOC = "${pkgs.protobuf}/bin/protoc";
 
+  # Panic locations point into the toolchain's rust-src, which would make the
+  # whole toolchain a runtime dependency: remapped as in ./rust-common.nix.
+  env.RUSTFLAGS = "--remap-path-prefix=${rustToolchain}=/rustc";
+  disallowedReferences = [ rustToolchain ];
+
   # Not gogo's tests to run; the upstream suite needs network access.
   doCheck = false;
 
