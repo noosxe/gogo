@@ -71,14 +71,14 @@ impl Snapshot {
 
 type Cell<T> = Arc<OnceCell<Arc<T>>>;
 
-type InstalledCell = Arc<OnceCell<Result<Arc<Installed>, Unreadable>>>;
+type InstalledCell = Arc<OnceCell<Arc<Installed>>>;
 
 pub(crate) struct Engine {
     parts: Parts,
     /// Replaced by [`Engine::forget`].
     snapshot: Mutex<Cell<Snapshot>>,
     /// The games set up here, read once for the library and the lists of them.
-    /// Replaced by [`Engine::forget`].
+    /// Replaced by [`Engine::forget`] and [`Engine::forget_installed`].
     installed: Mutex<InstalledCell>,
     overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
     /// One token refresh at a time: gog-warp has no lock of its own.
@@ -205,8 +205,13 @@ impl Engine {
     /// Drop what was read, so that the next read asks again.
     pub(crate) fn forget(&self) {
         *lock(&self.snapshot) = Cell::default();
-        *lock(&self.installed) = Arc::default();
+        self.forget_installed();
         lock(&self.overviews).clear();
+    }
+
+    /// Drop the games read as set up here: the CLI changes them behind the app's back.
+    pub(crate) fn forget_installed(&self) {
+        *lock(&self.installed) = Arc::default();
     }
 
     pub(crate) async fn persist(&self) {
@@ -320,12 +325,12 @@ impl Engine {
             .map(|p| p.title.clone())
     }
 
-    /// The games set up here, as last read.
+    /// The games set up here, as last read. A read that failed is not kept.
     pub(super) async fn installed(&self) -> Result<Arc<Installed>, Unreadable> {
         let cell = Arc::clone(&lock(&self.installed));
-        cell.get_or_init(|| async { self.read_installed().await.map(Arc::new) })
+        cell.get_or_try_init(|| async { self.read_installed().await.map(Arc::new) })
             .await
-            .clone()
+            .map(Arc::clone)
     }
 
     async fn read_installed(&self) -> Result<Installed, Unreadable> {

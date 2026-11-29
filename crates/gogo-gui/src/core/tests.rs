@@ -695,3 +695,75 @@ async fn unreadable_install_records_are_an_error_and_an_empty_list() {
         other => panic!("{:?}", other.map(|m| m.ticket())),
     }
 }
+
+/// Holds one more game each time it is read, after failing `failures` times.
+#[derive(Default)]
+struct Growing {
+    failures: usize,
+    reads: AtomicUsize,
+}
+
+impl Local for Growing {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        let read = self.reads.fetch_add(1, Ordering::SeqCst);
+        if read < self.failures {
+            return Err(Unreadable);
+        }
+        Ok((0..=read as u64).map(|id| (id, Built::default())).collect())
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_of_the_installed_games_is_not_kept() {
+    let server = MockServer::start().await;
+    let local = Arc::new(Growing {
+        failures: 1,
+        ..Growing::default()
+    });
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), local);
+    assert!(items(&value(&mut rig.model, "updates", &[]).await).is_empty());
+    // The next source to ask has the machine read again.
+    assert_eq!(items(&value(&mut rig.model, "apps", &[]).await).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_a_route_reads_the_installed_games_again() {
+    let server = MockServer::start().await;
+    let mut rig = rig_on(
+        &server,
+        Arc::new(SignedIn(false)),
+        Arc::new(Growing::default()),
+    );
+    assert_eq!(items(&value(&mut rig.model, "apps", &[]).await).len(), 1);
+    let go = |route: &str| {
+        Invocation::new(actions::action("nav.go").expect("an action"))
+            .arg("route", Value::str(route))
+    };
+    let key = SourceKey::new("apps", &[]).expect("a source");
+    let grown_to = |model: &mut Model<CoreBackend>, count: usize| {
+        let started = Instant::now();
+        loop {
+            model.pump();
+            if matches!(model.value(&key), Some(Value::List(games)) if games.len() == count) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "not read again"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    rig.model.invoke(&go("apps"), InputEvent(1));
+    grown_to(&mut rig.model, 2);
+    // A route that lists no installed game reads nothing; going back to one does.
+    rig.model.invoke(&go("settings"), InputEvent(2));
+    let back = Invocation::new(actions::action("nav.back").expect("an action"));
+    rig.model.invoke(&back, InputEvent(3));
+    grown_to(&mut rig.model, 3);
+}

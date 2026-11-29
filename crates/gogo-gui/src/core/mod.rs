@@ -184,11 +184,17 @@ impl Shared {
     /// Read the file list of `product` again, if it is being fed.
     fn refresh_files(self: &Arc<Self>, product: u64) {
         let product = product.to_string();
+        self.refresh_where(|key| {
+            key.name() == "game.files" && key.args().first() == Some(&product)
+        });
+    }
+
+    /// Read again what is being fed and `wanted`.
+    fn refresh_where(self: &Arc<Self>, wanted: impl Fn(&SourceKey) -> bool) {
         let mut fed = lock(&self.fed);
         fed.retain(|f| f.alive.strong_count() > 0);
         for f in fed.iter() {
-            if f.key.name() == "game.files"
-                && f.key.args().first() == Some(&product)
+            if wanted(&f.key)
                 && let Some(feed) = f.alive.upgrade()
             {
                 self.feed(f.key.clone(), f.slot.clone(), &feed);
@@ -349,6 +355,16 @@ impl Backend for CoreBackend {
         });
         drop(fed);
         Box::new(feed)
+    }
+
+    /// The routes that list installed games read them again: nothing tells the app when
+    /// the CLI changed them.
+    fn opened(&mut self, route: &str) {
+        if matches!(route, "apps" | "saves" | "updates") {
+            self.shared.engine.forget_installed();
+            self.shared
+                .refresh_where(|key| matches!(key.name(), "apps" | "updates"));
+        }
     }
 
     fn gates(&self) -> Gates {

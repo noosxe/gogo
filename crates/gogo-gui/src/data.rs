@@ -51,6 +51,10 @@ impl Backend for Engine {
         engine!(self, e => e.subscribe(key, slot))
     }
 
+    fn opened(&mut self, route: &str) {
+        engine!(self, e => e.opened(route))
+    }
+
     fn gates(&self) -> Gates {
         engine!(self, e => e.gates())
     }

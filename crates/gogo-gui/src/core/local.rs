@@ -161,10 +161,10 @@ fn built(app: &App) -> Built {
     }
 }
 
-/// A runtime named by its folder (`path:<dir>`) holds a local path, which a skin
-/// never gets.
-fn is_path(runtime: &str) -> bool {
-    runtime.starts_with("path:") || runtime.starts_with('/')
+/// Whether a value that names a runtime, renderer or tool holds a local path
+/// (`path:<dir>`, an absolute or a home-relative one), which a skin never gets.
+pub(super) fn is_path(value: &str) -> bool {
+    value.starts_with("path:") || value.starts_with('/') || value.starts_with('~')
 }
 
 fn running(root: &Path) -> bool {
@@ -210,6 +210,7 @@ mod tests {
     #[test]
     fn a_runtime_given_by_its_folder_is_not_shown() {
         assert!(is_path("path:/somewhere/proton"));
+        assert!(is_path("/somewhere") && is_path("~/somewhere"));
         assert!(!is_path("ge-proton/10-1"));
         assert!(local_seconds("2001-02-03 04:05").is_some());
         assert!(local_seconds("yesterday").is_none());

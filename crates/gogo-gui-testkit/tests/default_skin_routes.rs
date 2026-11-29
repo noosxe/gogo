@@ -194,7 +194,7 @@ fn updates_lists_the_hints_and_says_when_there_are_none() {
     let mut scope = on("updates");
     scope.set_var("updates", list(Vec::new()));
     let w = words(&bind("updates", &scope, &[]));
-    shows(&w, &["Everything is up to date"]);
+    shows(&w, &["No updates found"]);
     hides(&w, &["Update all"]);
 }
 
