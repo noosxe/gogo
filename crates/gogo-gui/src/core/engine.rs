@@ -25,7 +25,7 @@ use super::account::Account;
 use super::browser::Browser;
 use super::errors;
 use super::install::Pipelines;
-use super::local::{Local, Machine};
+use super::local::{Installed, Local, Machine, Unreadable};
 use super::text;
 use super::values;
 use super::values::{art, line, list, map, num, opt, os_word, str};
@@ -71,10 +71,15 @@ impl Snapshot {
 
 type Cell<T> = Arc<OnceCell<Arc<T>>>;
 
+type InstalledCell = Arc<OnceCell<Result<Arc<Installed>, Unreadable>>>;
+
 pub(crate) struct Engine {
     parts: Parts,
     /// Replaced by [`Engine::forget`].
     snapshot: Mutex<Cell<Snapshot>>,
+    /// The games set up here, read once for the library and the lists of them.
+    /// Replaced by [`Engine::forget`].
+    installed: Mutex<InstalledCell>,
     overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
     /// One token refresh at a time: gog-warp has no lock of its own.
     refresh: tokio::sync::Mutex<()>,
@@ -96,6 +101,7 @@ impl Engine {
         Engine {
             parts,
             snapshot: Mutex::default(),
+            installed: Mutex::default(),
             overviews: Mutex::default(),
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
@@ -199,6 +205,7 @@ impl Engine {
     /// Drop what was read, so that the next read asks again.
     pub(crate) fn forget(&self) {
         *lock(&self.snapshot) = Cell::default();
+        *lock(&self.installed) = Arc::default();
         lock(&self.overviews).clear();
     }
 
@@ -276,7 +283,14 @@ impl Engine {
             }
         }
         let ids = products.iter().map(|p| p.id).collect();
-        let machine = self.machine(ids).await;
+        let mut machine = self.records(ids).await;
+        machine.built = match self.installed().await {
+            Ok(installed) => (*installed).clone(),
+            Err(e) => {
+                tracing::warn!("{e}");
+                Installed::new()
+            }
+        };
         Snapshot {
             username,
             signed_in: session.is_some(),
@@ -296,11 +310,47 @@ impl Engine {
             .await
     }
 
-    async fn machine(&self, ids: Vec<u64>) -> Machine {
+    /// The title `id` has in the library, if that has been read.
+    pub(super) fn known_title(&self, id: u64) -> Option<String> {
+        let cell = Arc::clone(&lock(&self.snapshot));
+        let products = &cell.get()?.library.products;
+        products
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.title.clone())
+    }
+
+    /// The games set up here, as last read.
+    pub(super) async fn installed(&self) -> Result<Arc<Installed>, Unreadable> {
+        let cell = Arc::clone(&lock(&self.installed));
+        cell.get_or_init(|| async { self.read_installed().await.map(Arc::new) })
+            .await
+            .clone()
+    }
+
+    async fn read_installed(&self) -> Result<Installed, Unreadable> {
+        let local = Arc::clone(&self.parts.local);
+        tokio::task::spawn_blocking(move || local.installed())
+            .await
+            .unwrap_or(Err(Unreadable))
+    }
+
+    /// What the download records and caches say about `ids`.
+    pub(super) async fn records(&self, ids: Vec<u64>) -> Machine {
         let local = Arc::clone(&self.parts.local);
         tokio::task::spawn_blocking(move || local.read(&ids))
             .await
             .unwrap_or_default()
+    }
+
+    /// The machine as it stands now, about `ids`.
+    async fn machine(&self, ids: Vec<u64>) -> Machine {
+        let mut machine = self.records(ids).await;
+        match self.read_installed().await {
+            Ok(installed) => machine.built = installed,
+            Err(e) => tracing::warn!("{e}"),
+        }
+        machine
     }
 
     pub(super) async fn detail(&self, id: u64) -> Result<Option<Product>, ApiError> {
@@ -339,6 +389,8 @@ impl Engine {
                 let s = self.snapshot().await;
                 (stats(&s.library), s.take_failures())
             }
+            ("apps", _) => or_nothing(name, APPS_UNREAD, self.apps().await),
+            ("updates", _) => or_nothing(name, APPS_UNREAD, self.updates().await),
             ("game", Some(id)) => self.game(id).await,
             ("game.builds", Some(id)) => {
                 or_nothing(name, "The builds could not be read", self.builds(id).await)
@@ -486,6 +538,8 @@ impl Engine {
     }
 }
 
+const APPS_UNREAD: &str = "The installed games could not be read";
+
 fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read {
     match read {
         Ok(value) => (value, Vec::new()),
@@ -497,11 +551,11 @@ fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read
 }
 
 /// The `GameSummary` fields of an owned product.
-fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 11] {
+pub(super) fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 11] {
     let built = machine.built.get(&id);
     let status = match built {
         Some(b) if b.running => "running",
-        Some(b) if b.update_available => "update_available",
+        Some(b) if b.update.is_some() => "update_available",
         Some(_) => "ready",
         None => "not_installed",
     };
@@ -533,7 +587,7 @@ fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 1
     ]
 }
 
-fn record<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
+pub(super) fn record<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
     Value::Map(
         fields
             .into_iter()
@@ -566,7 +620,7 @@ fn stats(library: &Library) -> Value {
         })
         .sum();
     let updates = ids()
-        .filter(|id| machine.built.get(id).is_some_and(|b| b.update_available))
+        .filter(|id| machine.built.get(id).is_some_and(|b| b.update.is_some()))
         .count();
     map([
         ("count", num(library.products.len() as u64)),

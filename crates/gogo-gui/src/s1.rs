@@ -34,7 +34,7 @@ use crate::core::account::{Account, StoredAccount};
 use crate::core::art::ArtStore;
 use crate::core::browser::Browser;
 use crate::core::tests::{NoBrowser, scratch, value};
-use crate::core::{CoreBackend, Engine, Local, Machine, Parts};
+use crate::core::{CoreBackend, Engine, Installed, Local, Machine, Parts, Unreadable};
 use crate::data::Data;
 
 const ACCESS: &str = "FAKE-ACCESS-Qm7x1c9e4b2a";
@@ -183,6 +183,10 @@ impl Account for Exchange {
 struct Nothing;
 
 impl Local for Nothing {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Ok(Installed::new())
+    }
+
     fn read(&self, _: &[u64]) -> Machine {
         Machine::default()
     }

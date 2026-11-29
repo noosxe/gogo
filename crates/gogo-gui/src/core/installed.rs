@@ -1,0 +1,103 @@
+//! The `apps` and `updates` sources: the games set up on this machine, whoever is
+//! signed in and with no network.
+
+use gogo_contract::Value;
+
+use super::engine::{Engine, record, summary};
+use super::errors;
+use super::local::{Built, Installed, Machine};
+use super::values::{line, list, map, num, opt, str};
+use gogo_gui_model::ErrorView;
+
+/// What a runtime given by its folder is called: the folder is not shown.
+const CUSTOM_RUNTIME: &str = "custom path";
+
+/// The new version of a game whose builds list was never read.
+const UNCHECKED: &str = "not checked";
+
+struct Game<'a> {
+    id: u64,
+    title: String,
+    built: &'a Built,
+}
+
+impl Engine {
+    pub(super) async fn apps(&self) -> Result<Value, ErrorView> {
+        let (installed, machine) = self.here().await?;
+        Ok(list(self.by_title(&installed).into_iter().map(|g| {
+            let b = g.built;
+            let runtime = match &b.runtime {
+                Some(r) => r.as_str(),
+                None if b.custom_runtime => CUSTOM_RUNTIME,
+                None => "",
+            };
+            map([
+                ("game", record(summary(g.id, &g.title, &machine))),
+                (
+                    "entry_kind",
+                    str(if b.linux { "menu" } else { "app_bundle" }),
+                ),
+                ("runtime", line(runtime)),
+                ("renderer", line(b.renderer.as_deref().unwrap_or_default())),
+                ("dlc", num(b.dlc_count as u64)),
+                ("size", num(b.bytes)),
+                ("last_launch", opt(b.last_played.map(Value::Num))),
+            ])
+        })))
+    }
+
+    /// The games whose cached builds list has a newer build, then those nothing was
+    /// ever read about, so that an empty list means every game was checked. Neither the
+    /// size of an update nor what it removes is cached: 0 and no.
+    pub(super) async fn updates(&self) -> Result<Value, ErrorView> {
+        let (installed, machine) = self.here().await?;
+        let games = self.by_title(&installed);
+        let row = |g: &Game<'_>, from: &str, to: &str| {
+            map([
+                ("game", record(summary(g.id, &g.title, &machine))),
+                ("from", line(from)),
+                ("to", line(to)),
+                ("size", num(0)),
+                ("removes_dlc", Value::Bool(false)),
+            ])
+        };
+        let newer = games.iter().filter_map(|g| {
+            let (from, to) = g.built.update.as_ref()?;
+            Some(row(g, from, to))
+        });
+        let unchecked = games.iter().filter_map(|g| {
+            let from = g.built.unchecked.as_ref()?;
+            Some(row(g, from, UNCHECKED))
+        });
+        Ok(list(newer.chain(unchecked)))
+    }
+
+    /// The installed games, and the machine as it concerns them.
+    pub(super) async fn here(&self) -> Result<(std::sync::Arc<Installed>, Machine), ErrorView> {
+        let installed = self
+            .installed()
+            .await
+            .map_err(|e| errors::view("The installed games could not be read", &e))?;
+        let mut machine = self.records(installed.keys().copied().collect()).await;
+        machine.built = (*installed).clone();
+        Ok((installed, machine))
+    }
+
+    /// By title, as the records or else the library have it.
+    fn by_title<'a>(&self, installed: &'a Installed) -> Vec<Game<'a>> {
+        let mut games: Vec<Game<'a>> = installed
+            .iter()
+            .map(|(&id, built)| Game {
+                id,
+                title: built
+                    .title
+                    .clone()
+                    .or_else(|| self.known_title(id))
+                    .unwrap_or_else(|| id.to_string()),
+                built,
+            })
+            .collect();
+        games.sort_by_cached_key(|g| (g.title.to_lowercase(), g.id));
+        games
+    }
+}
