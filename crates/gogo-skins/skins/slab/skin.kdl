@@ -4,7 +4,7 @@ skin "slab" {
     title "Slab"
     version "0.1.0"
     contract "1.0"
-    modes "light"
+    modes "light" "dark"
     routes "shell" "game" "sign-in" "library" "queue" "updates" "saves" "apps" "runtimes" "doctor" "settings" "about"
     ui {
         // Deliberately not `overview` as in Default: this skin opens a game on its builds,

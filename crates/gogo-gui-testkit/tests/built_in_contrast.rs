@@ -48,11 +48,28 @@ const OWN: &[(&str, &str, &str)] = &[
     ("instrument", "text-hi", "pad-lit-2"),
     ("instrument", "text-md", "pad-lit-1"),
     ("instrument", "text-lo", "module-1"),
-    ("slab", "ink", "lime"),
-    ("slab", "ink", "yellow"),
-    ("slab", "ink", "peri"),
-    ("slab", "ink", "pink"),
+    ("slab", "on-bright", "lime"),
+    ("slab", "on-bright", "yellow"),
+    ("slab", "on-bright", "peri"),
+    ("slab", "on-bright", "pink"),
+    ("slab", "on-solid", "cobalt"),
+    ("slab", "on-solid", "solid"),
+    ("slab", "on-solid", "error-fill"),
+    ("slab", "lime", "solid"),
+    ("slab", "text-hi", "yellow-block"),
+    ("slab", "text-lo", "yellow-block"),
+    ("slab", "text-hi", "cream-block"),
+    ("slab", "text-lo", "cream-block"),
 ];
+
+#[test]
+fn every_built_in_skin_has_a_dark_and_a_light_set() {
+    for skin in gogo_skins::builtin() {
+        let mut modes = built_in(*skin).manifest.modes.clone();
+        modes.sort();
+        assert_eq!(modes, Mode::ALL, "{}", skin.name);
+    }
+}
 
 #[test]
 fn every_built_in_skin_is_legible() {

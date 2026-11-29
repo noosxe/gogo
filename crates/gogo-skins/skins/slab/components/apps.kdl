@@ -14,7 +14,7 @@ component "app-entry" params="entry" {
             text "Never launched" style="mono-lo" when="{entry.last_launch == null}"
         }
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
-            button "Play" style="small block-lime" action="game.play" args="{id}" label="Play {title}" when="{entry.game.status == ready or entry.game.status == update_available}"
+            button "Play" style="small key-lime" action="game.play" args="{id}" label="Play {title}" when="{entry.game.status == ready or entry.game.status == update_available}"
             button "Details" style="small" action="nav.go" args="game {id}" label="Details of {title}"
             button "Open folder" style="small" action="game.open_folder" args="{id} game" label="Open the folder of {title}"
             button "Verify" style="small" action="game.verify" args="{id}" label="Verify {title}"
