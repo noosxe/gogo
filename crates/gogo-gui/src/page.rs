@@ -128,13 +128,8 @@ impl Page {
         })
     }
 
-    /// Takes the skin in `dir`, if it loads without errors. Otherwise the skin on screen
-    /// stays, and the errors come back, one line each.
-    pub(crate) fn load(&mut self, dir: &Path) -> Result<(), Vec<String>> {
-        self.take(dir).0
-    }
-
-    /// [`load`](Self::load), with what the loader found, errors and warnings.
+    /// Takes the skin in `dir`, if it loads without errors, and says what the loader
+    /// found, errors and warnings. Otherwise the skin on screen stays.
     fn take(&mut self, dir: &Path) -> (Result<(), Vec<String>>, Report) {
         self.adopt(SkinPackage::load(dir))
     }
@@ -168,7 +163,8 @@ impl Page {
     }
 
     /// Takes the skin in `dir` in place of the one on screen, with its own `ui` values.
-    /// As [`load`](Self::load), a skin that does not load changes nothing.
+    /// A skin that does not load changes nothing,
+    /// and its errors come back, one line each.
     pub(crate) fn choose(&mut self, dir: &Path) -> Result<(), Vec<String>> {
         self.replace(SkinPackage::load(dir))
     }
@@ -216,7 +212,7 @@ impl Page {
         skin.ui.set(&skin.package.manifest, var, value)
     }
 
-    /// Like [`load`](Self::load), for a reload of the dev mode's folder: the new skin must
+    /// Like [`choose`](Self::choose), for a reload of the dev mode's folder: the new skin must
     /// also bind `route`, and the loader's report is kept for the inspector.
     pub(crate) fn reload(
         &mut self,
@@ -225,7 +221,7 @@ impl Page {
         route: &str,
     ) -> Result<(), Vec<String>> {
         let before = self.active.take();
-        // `load` carries the `ui` values over from the skin it replaces.
+        // `take` carries the `ui` values over from the skin it replaces.
         self.active = before.as_ref().map(|s| Skin {
             package: s.package.clone(),
             ui: s.ui.clone(),
