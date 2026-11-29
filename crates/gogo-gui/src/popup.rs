@@ -24,6 +24,7 @@ use gogo_ui_layout::{Laid, Rect, Scroll, Viewport, layout};
 use gogo_ui_scene::{DisplayList, SceneState, build};
 use gogo_ui_text::FontSet;
 
+use crate::colors::Colors;
 use crate::dialog::FieldAt;
 use crate::page::Screen;
 use crate::palette;
@@ -47,13 +48,6 @@ const WIDEST: f64 = 360.0;
 const GAP: f64 = 4.0;
 /// Left free at the window's edges.
 const MARGIN: f64 = 8.0;
-
-pub(crate) const CARD: Color = Color([0x1c, 0x1f, 0x26, 0xff]);
-pub(crate) const EDGE: Color = Color([0x8a, 0x92, 0xa6, 0xff]);
-pub(crate) const CHOSEN: Color = Color([0x2b, 0x50, 0xa8, 0xff]);
-pub(crate) const RING: Color = Color([0x9d, 0xba, 0xff, 0xff]);
-pub(crate) const TEXT: Color = Color([0xf5, 0xf5, 0xf5, 0xff]);
-pub(crate) const DIM: Color = Color([0xa6, 0xad, 0xbd, 0xff]);
 
 /// A popup that is open: which control of which screen it hangs from.
 #[derive(Debug, Clone)]
@@ -202,11 +196,17 @@ pub(crate) struct Builder {
     tree: Tree,
     identity: Vec<u64>,
     id: LayerId,
+    pub(crate) colors: &'static Colors,
 }
 
 impl Builder {
     /// A popup under the id `id`, in a window of `size`.
-    pub(crate) fn new(id: LayerId, view: impl Into<Viewport>, mut root: Node) -> Builder {
+    pub(crate) fn new(
+        id: LayerId,
+        view: impl Into<Viewport>,
+        mut root: Node,
+        colors: &'static Colors,
+    ) -> Builder {
         let view = view.into();
         root.layout.width = Dim::Px(view.width);
         root.layout.height = Dim::Px(view.height);
@@ -215,6 +215,7 @@ impl Builder {
             tree: Tree::new("popup", root),
             identity: Vec::new(),
             id,
+            colors,
         }
     }
 
@@ -250,11 +251,11 @@ impl Builder {
 
     /// A button at an end of a window of rows.
     pub(crate) fn end(&mut self, parent: NodeId, key: &str, label: &str) -> Result<(), PanelError> {
-        let mut node = row(CARD);
+        let mut node = row(self.colors, self.colors.card);
         node.a11y = A11y::control(Role::Button, label);
         self.control(&mut node, hash(key));
         let id = self.add(parent, key, node)?;
-        self.text(id, &format!("{key}/text"), label, DIM, 1.0)
+        self.text(id, &format!("{key}/text"), label, self.colors.dim, 1.0)
     }
 
     /// Makes `node` a control the app drew, which does `what`.
@@ -302,7 +303,7 @@ impl Builder {
 }
 
 /// A row's box: also how a focused one looks.
-pub(crate) fn row(fill: Color) -> Node {
+pub(crate) fn row(colors: &Colors, fill: Color) -> Node {
     let mut node = Node::new(Kind::Box);
     node.layout.direction = Direction::Row;
     node.layout.align_items = Some(Align::Center);
@@ -320,7 +321,7 @@ pub(crate) fn row(fill: Color) -> Node {
     node.paint = paint.clone();
     paint.ring = Some(Stroke {
         width: 2.0,
-        color: RING,
+        color: colors.ring,
     });
     node.focus_paint = Some(paint);
     node
@@ -434,6 +435,7 @@ impl Drawn {
         id: LayerId,
         screen: &Screen,
         focused: Option<&str>,
+        colors: &'static Colors,
     ) -> Result<Option<Drawn>, PanelError> {
         if screen.layer().id != open.page {
             return Ok(None);
@@ -472,7 +474,7 @@ impl Drawn {
             .unwrap_or_default();
         let select = matches!(slot.content, PopupContent::Select(_));
 
-        let mut b = Builder::new(id, open.size, Node::new(Kind::Box));
+        let mut b = Builder::new(id, open.size, Node::new(Kind::Box), colors);
 
         let earlier = shown.buttons && first > 0;
         let later = shown.buttons && first + rows < entries.len();
@@ -496,11 +498,11 @@ impl Drawn {
             bottom: PADDING,
             left: PADDING,
         };
-        card.paint = Paint::solid(CARD);
+        card.paint = Paint::solid(colors.card);
         card.paint.radius = [8.0; 4];
         card.paint.border = [Some(Stroke {
             width: 1.0,
-            color: EDGE,
+            color: colors.edge,
         }); 4];
         card.a11y.role = if select { Role::ListBox } else { Role::Menu };
         card.a11y.name = Some(name);
@@ -515,7 +517,7 @@ impl Drawn {
         for (i, entry) in entries.iter().enumerate().skip(first).take(rows) {
             let key = format!("{ITEM}{i}");
             let chosen = entry.current == Some(true);
-            let mut node = row(if chosen { CHOSEN } else { CARD });
+            let mut node = row(colors, if chosen { colors.chosen } else { colors.card });
             node.layout.height = Dim::Px(shown.row);
             let role = if select {
                 Role::ListOption
@@ -535,7 +537,7 @@ impl Drawn {
                 node.a11y.disabled = true;
             }
             let id = b.add(card, &key, node)?;
-            let color = if enabled { TEXT } else { DIM };
+            let color = if enabled { colors.text } else { colors.dim };
             if let Some(icon) = &entry.icon {
                 let mut mark = Node::new(Kind::Icon(icon.as_str().into()));
                 mark.layout.width = Dim::Px(12.0);
@@ -545,7 +547,9 @@ impl Drawn {
             }
             b.text(id, &format!("{key}/text"), &entry.label, color, 1.0)?;
             if let Some(hint) = &entry.hint {
-                b.text(id, &format!("{key}/hint"), hint, DIM, 0.0)?;
+                // Dim text is too faint on the chosen row.
+                let color = if chosen { colors.text } else { colors.dim };
+                b.text(id, &format!("{key}/hint"), hint, color, 0.0)?;
             }
         }
         if later {

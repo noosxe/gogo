@@ -25,6 +25,9 @@ use gogo_ui_text::{EditBuffer, EditOp};
 
 use super::{App, say};
 use crate::act;
+use gogo_skin::Mode;
+
+use crate::colors;
 use crate::dialog::{self, Ask, Content, Dialog, Field, FieldView, Hold};
 use crate::panel::Panel;
 
@@ -62,7 +65,8 @@ pub(super) struct Shown {
     pub(super) geometry: Geometry,
 }
 
-/// What decides where on the display a screen's controls are, besides its content.
+/// How a screen is drawn, besides its content: where on the display its controls are, and
+/// in which colours.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Geometry {
     /// Device px per logical px.
@@ -71,6 +75,8 @@ pub(super) struct Geometry {
     pub(super) size: (f32, f32),
     /// The safe area's margins.
     pub(super) safe: (f32, f32),
+    /// The mode, which picks the colours.
+    pub(super) mode: Option<Mode>,
 }
 
 impl Shown {
@@ -301,12 +307,14 @@ impl App {
         };
         let view =
             Viewport::new(size.0, size.1).with_safe_area(self.pending.safe.0, self.pending.safe.1);
+        let colors = colors::of(self.page.mode());
         let built = Dialog::new(
             &mut self.page.fonts,
             view,
             ticket,
             &content,
             self.entry.page,
+            colors,
         );
         #[cfg(test)]
         let built = if self.break_dialogs {
@@ -342,7 +350,7 @@ impl App {
                 self.pending.stuck = Some(ticket);
                 let lines = ["Press Esc to cancel it.".to_owned()];
                 let heading = "A question could not be shown";
-                let panel = Panel::new(&mut self.page.fonts, view, heading, &lines);
+                let panel = Panel::new(&mut self.page.fonts, view, heading, &lines, colors);
                 #[cfg(test)]
                 let panel = if self.break_panels {
                     Err(crate::panel::PanelError::broken())
@@ -382,8 +390,10 @@ impl App {
             scale: self.shown.scale,
             size: self.shown.size,
             safe: self.shown.safe,
+            mode: self.shown.mode,
         };
-        // Another scale, size or safe area moves controls under the pointer: it is a new screen.
+        // Another scale, size or safe area moves controls under the pointer, and another mode
+        // redraws all of it: any change to how the screen is drawn makes it a new one.
         // The dwell starts again, and nothing begun before acts on it.
         let moved = self
             .since
