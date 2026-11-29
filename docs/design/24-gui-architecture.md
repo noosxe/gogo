@@ -305,14 +305,14 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
   - A `gui-lavapipe` job runs the vello_gpu tests on ubuntu in the nix shell
     (`.#lavapipe`: the dev shell with Mesa's software Vulkan as the only Vulkan driver). It
     runs for the same changes as `gui`, and for the shell's own files.
-  - A `gui-headless` job runs `scripts/gui-headless.sh self-test`, then `gogo-gui` in the
-    headless compositor: hot reload on the GPU path (lavapipe) and the CPU path, the
-    pointer and keyboard check, the idle check on both paths (it fails if a frame is
-    presented while nothing changes), the dev mode inspector on both paths (open, pick a
-    node, close, reload; design 25 §8), skin import, big screen at output scales 1 and 2
-    and in the smallest window, and the fallback without a Vulkan driver. It runs
-    for the same changes as `gui-lavapipe`, and for the script, its tools and the helpers
-    it borrows from the e2e harness.
+  - A `gui-headless` job runs `scripts/gui-headless.sh ci`: the script's self-test, then
+    `gogo-gui` in the headless compositor: hot reload on the GPU path (lavapipe) and the
+    CPU path, the pointer and keyboard check, the idle check on both paths (it fails if a
+    frame is presented while nothing changes), the dev mode inspector on both paths (open,
+    pick a node, close, reload; design 25 §8), skin import, big screen at output scales 1
+    and 2 and in the smallest window, dark and light mode, and the fallback without a
+    Vulkan driver. The list lives in the script, so a new check doesn't edit the workflow. It runs for the same changes as `gui-lavapipe`, and for the script, its tools
+    and the helpers it borrows from the e2e harness.
   - All of it is wired into `CI result` (`ci-jobs.yml` names the three places).
   - The same job checks the dependency rules in §2.1 with `scripts/gui-deps-check.py`
     (`cargo metadata`, direct edges only), whose own tests run first.

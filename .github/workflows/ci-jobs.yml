@@ -498,8 +498,9 @@ jobs:
           if-no-files-found: ignore
 
   # scripts/gui-headless.sh (design 24 §5): its self-test, then gogo-gui in a
-  # headless sway, with the application's libraries from the dev shell: hot reload
-  # on the GPU path (lavapipe) and the CPU path, and the fallback without Vulkan.
+  # headless sway, with the application's libraries from the dev shell. Which
+  # checks run is the script's own list (`ci`), so a new one needs no edit
+  # here.
   gui_headless:
     name: gui-headless
     needs: changes
@@ -511,71 +512,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
-      # Ubuntu's AppArmor keeps unprivileged user namespaces from bwrap. Lifting
-      # that is deliberate and only for CI's throwaway runner: each step that runs
-      # the sandbox lifts it and puts it back.
-      - name: Self-test
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          scripts/gui-headless.sh self-test
       - name: Build gogo-gui
         run: nix develop .#lavapipe -c cargo build -p gogo-gui --features fixture
-      - name: Hot reload on the GPU and CPU paths
+      # Ubuntu's AppArmor keeps unprivileged user namespaces from bwrap. Lifting
+      # that is deliberate and only for CI's throwaway runner: the step that runs
+      # the sandbox lifts it and puts it back.
+      - name: Headless checks
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          for renderer in gpu cpu; do
-            nix develop .#lavapipe -c scripts/gui-headless.sh reload \
-              --renderer "$renderer" --name "reload-$renderer" -- target/debug/gogo-gui
-            grep -F "renderer=$renderer" target/gui-headless/reload-"$renderer".*/app.log
-          done
-      - name: Pointer and keyboard input
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          nix develop .#lavapipe -c scripts/gui-headless.sh input \
-            --name input -- target/debug/gogo-gui
-      - name: Idle draws nothing, on the GPU and CPU paths
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          for renderer in gpu cpu; do
-            nix develop .#lavapipe -c scripts/gui-headless.sh idle \
-              --renderer "$renderer" --name "idle-$renderer" -- target/debug/gogo-gui
-            grep -F "renderer=$renderer" target/gui-headless/idle-"$renderer".*/app.log
-          done
-      - name: Skin dev mode inspector, on the GPU and CPU paths
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          for renderer in gpu cpu; do
-            nix develop .#lavapipe -c scripts/gui-headless.sh inspect \
-              --renderer "$renderer" --name "inspect-$renderer" -- target/debug/gogo-gui
-            grep -F "renderer=$renderer" target/gui-headless/inspect-"$renderer".*/app.log
-          done
-      - name: Skin import, choice and restart
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          nix develop .#lavapipe -c scripts/gui-headless.sh import -- target/debug/gogo-gui
-      - name: Big screen, HiDPI and a small window
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          nix develop .#lavapipe -c scripts/gui-headless.sh scale -- target/debug/gogo-gui
-      - name: Dark and light mode, and restart
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          nix develop .#lavapipe -c scripts/gui-headless.sh mode -- target/debug/gogo-gui
-      - name: Fallback without a Vulkan driver
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          nix develop .#lavapipe -c scripts/gui-headless.sh run --no-vulkan \
-            --name fallback -- target/debug/gogo-gui --fixture
-          grep -F "renderer=cpu" target/gui-headless/fallback.*/app.log
+          nix develop .#lavapipe -c scripts/gui-headless.sh ci -- target/debug/gogo-gui
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

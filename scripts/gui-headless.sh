@@ -6,6 +6,7 @@
 #   cargo build -p gogo-gui --features fixture   (without it there is no --fixture)
 #   nix develop .#lavapipe -c scripts/gui-headless.sh run -- target/debug/gogo-gui --fixture
 #   nix develop -c scripts/gui-headless.sh self-test
+#   nix develop .#lavapipe -c scripts/gui-headless.sh ci -- target/debug/gogo-gui
 #
 # run [options] -- COMMAND [ARG...]
 #   starts sway (headless, software rendering) in a sandbox, starts COMMAND in
@@ -82,6 +83,13 @@
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
+#
+# ci [--shard 1/2|2/2] -- GOGO_GUI
+#   everything CI runs: the self-test and every check above on GOGO_GUI (built with
+#   the fixture feature), or one of the two halves CI runs side by side. Run it in the
+#   .#lavapipe shell. A failed check doesn't stop the rest; the end names those that
+#   failed and the exit code is 1. A new check goes in ci_checks and ci_check below,
+#   not in the workflow.
 #
 # Output: target/gui-headless/<name>.<pid>/ with screenshots and logs; its path
 # is the last line on stdout. Exit codes: 0 ok; 1 the application didn't show,
@@ -1052,6 +1060,95 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
     log "self-test: all passed"
 }
 
+# --- ci -----------------------------------------------------------------------
+
+# The checks of a shard. The two take about as long as each other: put a new one in
+# the shorter.
+ci_checks() { # shard
+    case "$1" in
+    1) echo self-test reload input inspect ;;
+    2) echo idle import scale mode fallback ;;
+    esac
+}
+
+# Runs one run of `run`'s kind and requires the application to have drawn with RENDERER.
+ci_drawn_with() { # renderer args…
+    local renderer="$1" out status=0
+    shift
+    out="$("$SELF" "$@")" || status=$?
+    printf '%s\n' "$out"
+    [ "$status" = 0 ] || return "$status"
+    grep -F "renderer=$renderer" "$(tail -n 1 <<<"$out")/app.log" ||
+        { log "the application did not draw with the $renderer renderer"; return 1; }
+}
+
+# errexit is off in here (the caller tests the status): every step returns itself.
+ci_check() { # check gogo-gui
+    local check="$1" gui="$2" renderer
+    case "$check" in
+    self-test) "$SELF" self-test ;;
+    reload | idle | inspect)
+        for renderer in gpu cpu; do
+            ci_drawn_with "$renderer" "$check" --renderer "$renderer" \
+                --name "$check-$renderer" -- "$gui" || return
+        done
+        ;;
+    input | import | scale | mode) "$SELF" "$check" -- "$gui" ;;
+    # Without a Vulkan driver the CPU renderer takes over.
+    fallback) ci_drawn_with cpu run --no-vulkan --name fallback -- "$gui" --fixture ;;
+    *) log "no such check: $check"; return 2 ;;
+    esac
+}
+
+cmd_ci() {
+    local shards="1 2"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --shard)
+            case "${2:-}" in
+            1/2 | 2/2) shards="${2%/2}" ;;
+            *) usage ;;
+            esac
+            shift 2
+            ;;
+        --) shift; break ;;
+        *) usage ;;
+        esac
+    done
+    [ $# = 1 ] || usage
+    local gui="$1"
+    [ -x "$gui" ] || die "not a program: $gui" 2
+    resolve_tools
+    export GUI_HEADLESS_TOOLS="$TOOLS"
+    trap 'exit 130' INT TERM HUP
+
+    local shard check status start results=() failed=()
+    for shard in $shards; do
+        for check in $(ci_checks "$shard"); do
+            [ -z "${GITHUB_ACTIONS:-}" ] || echo "::group::$check"
+            log "ci: $check"
+            start=$SECONDS status=0
+            ci_check "$check" "$gui" || status=$?
+            [ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"
+            if [ "$status" = 0 ]; then
+                results+=("ok      $check ($((SECONDS - start)) s)")
+            else
+                results+=("FAILED  $check ($((SECONDS - start)) s, exit $status)")
+                failed+=("$check")
+                # Outside the closed group, so the log shows it unfolded.
+                [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error::gui-headless: $check failed (exit $status)"
+                log "ci: $check FAILED (exit $status)"
+            fi
+        done
+    done
+
+    log "ci: summary"
+    local line
+    for line in "${results[@]}"; do log "  $line"; done
+    [ "${#failed[@]}" = 0 ] || die "ci: failed: ${failed[*]}" 1
+    log "ci: all passed"
+}
+
 # ------------------------------------------------------------------------------
 
 [ $# -ge 1 ] || usage
@@ -1060,6 +1157,7 @@ shift
 case "$cmd" in
 run | reload | input | idle | inspect | import | scale | mode) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
+ci) cmd_ci "$@" ;;
 __inside) inside "$@" ;;
 -h | --help | help) usage ;;
 *) log "unknown command: $cmd"; usage ;;
