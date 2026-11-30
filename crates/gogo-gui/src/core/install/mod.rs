@@ -28,10 +28,13 @@ use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use self::pipeline::Build;
 #[cfg(test)]
 pub(crate) use self::pipeline::NoPipelines;
 pub(crate) use self::pipeline::{Core, Failed, Pipelines};
-use self::plan::{Asked, Computed, Planning};
+use self::plan::Asked;
+pub(in crate::core) use self::plan::{Change, Computed, Planning, comet as comet_plan};
 use self::steps::Steps;
 use super::download::{Downloads, Schedule};
 use super::engine::Engine;
@@ -215,8 +218,10 @@ const CANT_PLAN: &str = "Install can't be planned";
 
 /// What to plan.
 enum What {
-    Setup,
+    /// A set-up, on this runtime if given.
+    Setup(Option<String>),
     Build(Box<Asked>),
+    Comet(String),
 }
 
 impl Installs {
@@ -262,7 +267,7 @@ impl Installs {
         given: Vec<PromptAnswer>,
     ) -> Result<Planning, ErrorView> {
         let session = match &what {
-            What::Setup => None,
+            What::Setup(_) | What::Comet(_) => None,
             // Refreshes under the engine's lock before core talks to GOG itself.
             What::Build(_) => {
                 self.engine
@@ -281,23 +286,37 @@ impl Installs {
         tokio::task::spawn_blocking(move || {
             let pipelines = engine.pipelines();
             let space = engine.free_space();
+            let setup = |runtime: Option<&str>| {
+                plan::setup(
+                    pipelines.as_ref(),
+                    space.as_ref(),
+                    engine.config().snapshots.auto,
+                    &gogid,
+                    runtime,
+                    known.clone(),
+                    &given,
+                )
+            };
             match (what, session) {
                 (What::Build(asked), Some(session)) => plan::build(
                     pipelines.as_ref(),
                     space.as_ref(),
                     session,
                     *asked,
-                    known,
+                    known.clone(),
                     &given,
                 ),
-                _ => plan::setup(
-                    pipelines.as_ref(),
-                    space.as_ref(),
-                    engine.config().snapshots.auto,
-                    &gogid,
-                    known,
-                    &given,
-                ),
+                (What::Comet(title), _) => {
+                    match plan::comet(pipelines.as_ref(), space.as_ref(), &gogid, &title)? {
+                        Some(computed) => Ok(Planning::Ready(Box::new(computed))),
+                        None => Err(ErrorView::usage(
+                            "Nothing to download",
+                            "Comet is here already; turn it on again.",
+                        )),
+                    }
+                }
+                (What::Setup(runtime), _) => setup(runtime.as_deref()),
+                (What::Build(_), None) => setup(None),
             }
         })
         .await
@@ -372,7 +391,7 @@ impl Installs {
                     .asked(id, build)
                     .await
                     .map(|a| What::Build(Box::new(a))),
-                None => Ok(What::Setup),
+                None => Ok(What::Setup(None)),
             };
             let planned = match what {
                 Ok(what) => this.preview(gogid, what, Answers::default(), given).await,
@@ -395,16 +414,52 @@ impl Installs {
         });
     }
 
+    /// The game's title, for a card.
+    pub(in crate::core) async fn title(&self, id: u64) -> String {
+        let installed = self.engine.installed().await.unwrap_or_default();
+        installed
+            .get(&id)
+            .and_then(|game| game.title.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// What switching `gogid` to `runtime` would do, once `given` answers its
+    /// questions.
+    pub(in crate::core) async fn plan_runtime(
+        self: &Arc<Self>,
+        gogid: String,
+        runtime: String,
+        given: Vec<PromptAnswer>,
+    ) -> Result<Planning, ErrorView> {
+        self.preview(gogid, What::Setup(Some(runtime)), Answers::default(), given)
+            .await
+    }
+
     /// `Backend::run`: queue what was confirmed.
     pub(crate) fn run(self: &Arc<Self>, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
         let (id, _) = product(run.call())?;
         let Some(planned) = run.into_plan().and_then(PlanHandle::take::<Computed>) else {
             return Err(ErrorView::failed("Set-up can't start", "it has no plan"));
         };
+        self.queue(id, planned, jobs)
+    }
+
+    /// Queue a confirmed set-up, build or change of the game `id`.
+    pub(in crate::core) fn queue(
+        self: &Arc<Self>,
+        id: u64,
+        planned: Computed,
+        jobs: &mut Jobs<'_>,
+    ) -> Result<(), ErrorView> {
         if self.live(id) {
             return Err(already(&planned.title));
         }
-        let mut status = JobStatus::queued(JobKind::Setup);
+        let comet = planned.change == Some(Change::Comet);
+        let mut status = JobStatus::queued(if comet {
+            JobKind::RuntimeInstall
+        } else {
+            JobKind::Setup
+        });
         status.game = Some(self.engine.setup_game(id, &planned.title));
         Steps::new(&planned.phases).report(&mut status);
         let cancel = CancellationToken::new();
@@ -417,7 +472,8 @@ impl Installs {
                 agreed: planned,
             }),
         });
-        let sink = jobs.add(
+        // Listed even for a plain plan: it downloads, and can't be stopped.
+        let sink = jobs.add_listed(
             status,
             Box::new(Control {
                 installs: Arc::clone(self),
@@ -484,9 +540,11 @@ impl Installs {
         before: JobState,
     ) -> bool {
         let agreed = lock(&job.state).agreed.clone();
-        let what = match &agreed.build {
-            Some((asked, _)) => What::Build(Box::new(asked.clone())),
-            None => What::Setup,
+        let what = match (&agreed.build, &agreed.change) {
+            (Some((asked, _)), _) => What::Build(Box::new(asked.clone())),
+            (None, Some(Change::Comet)) => What::Comet(agreed.title.clone()),
+            (None, Some(Change::Runtime(runtime))) => What::Setup(Some(runtime.clone())),
+            (None, None) => What::Setup(None),
         };
         let fresh = self
             .preview(
@@ -638,9 +696,10 @@ impl Installs {
             state.report();
             state.agreed.clone()
         };
-        let title = match agreed.build {
-            Some(_) => "Install failed",
-            None => "Set-up failed",
+        let title = match (&agreed.build, &agreed.change) {
+            (Some(_), _) => "Install failed",
+            (None, Some(Change::Comet)) => "Comet was not installed",
+            (None, _) => "Set-up failed",
         };
         let engine = Arc::clone(&self.engine);
         let running = Arc::clone(job);
@@ -660,7 +719,13 @@ impl Installs {
                 (Some((_, build)), Some(session)) => {
                     pipelines.build(session, build, &agreed.answers, &mut emit)
                 }
-                _ => pipelines.setup(&agreed.gogid, &agreed.answers, &mut emit),
+                _ => match &agreed.change {
+                    Some(Change::Comet) => pipelines.comet(&agreed.gogid, &mut emit),
+                    Some(Change::Runtime(runtime)) => {
+                        pipelines.setup(&agreed.gogid, Some(runtime), &agreed.answers, &mut emit)
+                    }
+                    None => pipelines.setup(&agreed.gogid, None, &agreed.answers, &mut emit),
+                },
             };
             let mut steps = lock(&steps);
             if done.is_ok() {

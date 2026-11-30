@@ -889,7 +889,7 @@ impl SafetyFlow {
                 destructive: tier == Tier::Destructive,
             };
             self.origins.insert(id.clone(), origin);
-            if listed {
+            if jobs.is_listed(id) {
                 self.effects.push(Effect::Toast {
                     job: id.clone(),
                     toast: Toast::Started,

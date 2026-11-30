@@ -22,23 +22,34 @@ use super::super::errors;
 use super::pipeline::{Build, Pipelines};
 use super::steps::Phase;
 
+/// A change to a game that has to download something first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::core) enum Change {
+    /// Another runtime, written and then set up on.
+    Runtime(String),
+    /// Comet beside the game.
+    Comet,
+}
+
 /// A build or set-up the user can agree to.
 #[derive(Debug, Clone)]
-pub(super) struct Computed {
-    pub gogid: String,
-    pub title: String,
-    pub answers: Answers,
-    pub plan: Plan,
-    pub inputs: u64,
-    pub downloads: Vec<Download>,
-    pub tools: Tools,
-    pub phases: Vec<Phase>,
+pub(in crate::core) struct Computed {
+    pub(super) gogid: String,
+    pub(super) title: String,
+    pub(super) answers: Answers,
+    pub(in crate::core) plan: Plan,
+    pub(in crate::core) inputs: u64,
+    pub(super) downloads: Vec<Download>,
+    pub(super) tools: Tools,
+    pub(super) phases: Vec<Phase>,
     /// A build, with what it was asked for; `None` for a set-up.
-    pub build: Option<(Asked, Build)>,
+    pub(super) build: Option<(Asked, Build)>,
+    /// A set-up that changes the game first, or Comet alone.
+    pub(super) change: Option<Change>,
     /// A build replaces a game that is there.
-    pub rebuild: bool,
+    pub(super) rebuild: bool,
     /// The game's folder.
-    pub dir: PathBuf,
+    pub(super) dir: PathBuf,
 }
 
 /// The arguments of a `game.build`.
@@ -66,8 +77,11 @@ fn same_build(now: &Build, agreed: &Build) -> bool {
 }
 
 impl Computed {
-    pub(super) fn facts(&self) -> PlanFacts {
-        PlanFacts::changes()
+    pub(in crate::core) fn facts(&self) -> PlanFacts {
+        PlanFacts {
+            needs_download: self.change.is_some(),
+            ..PlanFacts::changes()
+        }
     }
 
     /// Whether this does nothing `agreed` didn't.
@@ -78,6 +92,7 @@ impl Computed {
             _ => false,
         };
         build
+            && self.change == agreed.change
             && self.rebuild == agreed.rebuild
             && self.dir == agreed.dir
             && self.tools.umu == agreed.tools.umu
@@ -88,7 +103,7 @@ impl Computed {
     }
 }
 
-pub(super) enum Planning {
+pub(in crate::core) enum Planning {
     Ask(PromptSpec),
     Ready(Box<Computed>),
 }
@@ -349,17 +364,22 @@ pub(super) fn setup(
     space: &dyn FreeSpace,
     snapshots: bool,
     gogid: &str,
+    runtime: Option<&str>,
     known: Answers,
     given: &[PromptAnswer],
 ) -> Result<Planning, ErrorView> {
     let previewed = answered(NO_SETUP, known, given, |a| {
-        pipelines.preview_setup(gogid, a)
+        pipelines.preview_setup(gogid, runtime, a)
     })?;
     let (answers, preview) = match previewed {
         Ok(ready) => ready,
         Err(question) => return Ok(Planning::Ask(question)),
     };
     let (mut plan, phases) = card(&preview, &answers, snapshots);
+    if let Some(runtime) = runtime {
+        plan.verb = "Download".to_string();
+        plan.title = format!("Switch {} to {}?", plan.subject, errors::path(runtime));
+    }
     let inputs = digest(&(&plan, &preview.tools, &preview.runtime_change, &answers));
     let root: PathBuf = pipelines.data_root();
     plan.free = free_at(space, &root);
@@ -378,6 +398,7 @@ pub(super) fn setup(
         tools: preview.tools,
         phases,
         build: None,
+        change: runtime.map(|r| Change::Runtime(r.to_string())),
         rebuild: false,
         dir: preview.dirs.root,
     })))
@@ -566,6 +587,72 @@ fn build_card(asked: &Asked, preview: &BuildPreview, build: &Build) -> (Plan, Ve
     (plan, phases)
 }
 
+/// What turning Comet on would download for `gogid`; `None` when nothing has to be.
+pub(in crate::core) fn comet(
+    pipelines: &dyn Pipelines,
+    space: &dyn FreeSpace,
+    gogid: &str,
+    title: &str,
+) -> Result<Option<Computed>, ErrorView> {
+    let Some((version, bytes)) = pipelines.comet_download() else {
+        return Ok(None);
+    };
+    let steps = vec![
+        step(
+            StepKind::Download,
+            format!("Comet {version} into gogo's store"),
+            Some(bytes),
+        ),
+        step(StepKind::Info, "Comet runs beside the game", None),
+        step(
+            StepKind::Info,
+            "On its first start Comet downloads GOG's GalaxyPeer files itself",
+            None,
+        ),
+    ];
+    let title = errors::path(title);
+    let mut plan = Plan {
+        verb: "Download".to_string(),
+        title: format!("Turn Comet on for {title}?"),
+        subject: title.clone(),
+        steps,
+        download: Some(bytes),
+        disk_delta: None,
+        free: None,
+        warnings: vec![
+            "The download can't be stopped once it starts, and the window stays open until \
+             it ends."
+                .to_string(),
+        ],
+        reversible: true,
+    };
+    let inputs = digest(&(&plan, &version));
+    plan.free = free_at(space, &pipelines.data_root());
+    if plan.free.is_some_and(|free| bytes > free) {
+        return Err(too_little());
+    }
+    Ok(Some(Computed {
+        gogid: gogid.to_string(),
+        title,
+        answers: Answers::default(),
+        plan,
+        inputs,
+        downloads: Vec::new(),
+        tools: Tools {
+            umu: UmuMode::System,
+            runtime: String::new(),
+            downloads: Vec::new(),
+            galaxy: true,
+            install_comet: true,
+        },
+        phases: vec![Phase::Comet],
+        build: None,
+        change: Some(Change::Comet),
+        rebuild: false,
+        dir: PathBuf::new(),
+    }))
+}
+
 fn too_little() -> ErrorView {
     ErrorView::new(
         "Disk",
@@ -657,6 +744,7 @@ pub(super) fn build(
         tools: preview.tools,
         phases,
         build: Some((asked, build)),
+        change: None,
         rebuild: preview.rebuild,
         dir: preview.dirs.root,
     })))

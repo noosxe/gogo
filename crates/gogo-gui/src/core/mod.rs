@@ -506,7 +506,7 @@ impl Backend for CoreBackend {
         match run.call().name() {
             "game.download" => self.downloads.run(run, jobs),
             "game.setup" | "game.build" => self.installs.run(run, jobs),
-            name if Actions::handles(name) => self.actions.run(run),
+            name if Actions::handles(name) => self.actions.run(run, jobs),
             "queue.set_rate_limit" => {
                 self.downloads
                     .set_rate_limit(download::rate_arg(run.call()));

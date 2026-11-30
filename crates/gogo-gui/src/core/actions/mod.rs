@@ -11,14 +11,21 @@ mod tests;
 
 use std::sync::{Arc, Mutex};
 
-use gogo_gui_model::{Call, ErrorView, PlanHandle, PlanReply, Planned, Run};
+use gogo_contract::PlanFacts;
+use gogo_gui_model::{Call, ErrorView, Jobs, Plan, PlanHandle, PlanReply, Planned, Run};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
-use self::runner::Edit;
+use self::runner::{Computed, Edit};
 use super::engine::Engine;
-use super::install::Installs;
+use super::install::{self, Installs};
 use super::{errors, lock};
+
+/// What a planned action runs.
+enum Agreed {
+    Write(Edit),
+    Download(Box<install::Computed>),
+}
 
 /// One write, waiting its turn.
 struct Write {
@@ -83,29 +90,51 @@ impl Actions {
             Ok(asked) => asked,
             Err(e) => return reply.send(Err(e)),
         };
-        let engine = Arc::clone(&self.engine);
+        let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
+        let given = reply.answers().to_vec();
         self.runtime.spawn(async move {
-            let planned = runner::plan(&engine, id, edit).await;
+            let planned = runner::plan(&engine, &installs, id, edit, given).await;
+            engine.persist().await;
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(planned.map(|planned| Planned {
-                plan: planned.plan,
-                facts: planned.facts,
-                inputs: planned.inputs,
-                handle: PlanHandle::new(planned.edit),
+            let computed = match planned {
+                Ok(Computed::Ask(question)) => return reply.ask(question),
+                Ok(computed) => computed,
+                Err(e) => return reply.send(Err(e)),
+            };
+            reply.send(Ok(match computed {
+                Computed::Download(computed) => Planned {
+                    plan: computed.plan.clone(),
+                    facts: computed.facts(),
+                    inputs: computed.inputs,
+                    handle: PlanHandle::new(Agreed::Download(computed)),
+                },
+                Computed::Write(edit) => Planned {
+                    plan: Plan::default(),
+                    facts: PlanFacts::nothing_to_do(),
+                    inputs: 0,
+                    handle: PlanHandle::new(Agreed::Write(edit)),
+                },
+                Computed::Ask(_) => unreachable!("asked above"),
             }));
         });
     }
 
     /// `Backend::run`: queue the write.
-    pub(super) fn run(&self, run: Run) -> Result<(), ErrorView> {
+    pub(super) fn run(&self, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
         let (id, edit) = self.asked(run.call())?;
         // A planned action runs what was planned.
         let edit = match run.into_plan() {
-            Some(handle) => handle
-                .take::<Edit>()
-                .ok_or_else(|| ErrorView::failed("This action can't run", "it has no plan"))?,
+            Some(handle) => match handle.take::<Agreed>() {
+                Some(Agreed::Write(edit)) => edit,
+                Some(Agreed::Download(computed)) => {
+                    return self.installs.queue(id, *computed, jobs);
+                }
+                None => {
+                    return Err(ErrorView::failed("This action can't run", "it has no plan"));
+                }
+            },
             None => edit,
         };
         let queue = lock(&self.queue);
