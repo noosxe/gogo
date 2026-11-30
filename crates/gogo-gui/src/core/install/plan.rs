@@ -140,7 +140,7 @@ fn core_answer(answer: &PromptAnswer) -> Option<CoreAnswer> {
 /// A failure while planning, in the app's own phrases: the core's text holds paths
 /// and parser output, and goes to the log only.
 fn refused(title: &str, error: &MacAppError) -> ErrorView {
-    tracing::warn!("planning failed: {}", errors::path(&error.to_string()));
+    tracing::warn!("planning failed: {}", errors::logged(error));
     let (class, message, hint) = match error {
         MacAppError::CatalogUnreachable { .. } | MacAppError::RuntimeDownloadFailed { .. } => (
             "Network",

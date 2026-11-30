@@ -29,6 +29,8 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::super::errors;
+
 /// What of a run failed.
 #[derive(Debug)]
 pub(crate) enum Failed {
@@ -126,6 +128,39 @@ pub(crate) trait Pipelines: Send + Sync {
     fn data_root(&self) -> PathBuf;
 }
 
+/// Run the set-up `work` on `runtime`, as `--retarget` does, but keep the game as
+/// it was if it fails: set-up reads the runtime from the override file, so the key
+/// is written first and put back after a failure. A running game is refused, since
+/// set-up would change its prefix.
+pub(in crate::core) fn on_runtime<T>(
+    gogid: &str,
+    runtime: &str,
+    work: impl FnOnce() -> Result<T, MacAppError>,
+) -> Result<T, MacAppError> {
+    let dirs = gogo::macapp::launch::GameDirs::for_game(gogid)?;
+    game::refuse_running(gogid, &dirs.root, &dirs.prefix)?;
+    let before = compat::load_user_for(gogid, Os::Linux)?.entry.runtime;
+    compat::set_user_keys_for(gogid, &[("runtime", Some(runtime))], Os::Linux)?;
+    work().inspect_err(|_| {
+        let back = [("runtime", before.as_deref())];
+        if let Err(e) = compat::set_user_keys_for(gogid, &back, Os::Linux) {
+            tracing::warn!("the runtime was not put back: {}", errors::logged(&e));
+        }
+    })
+}
+
+/// Install Comet, then turn it on for `gogid`: a download that fails leaves the
+/// game's settings as they were.
+pub(in crate::core) fn enable_comet(
+    gogid: &str,
+    install: impl FnOnce() -> Result<(), MacAppError>,
+) -> Result<(), Failed> {
+    install().map_err(Failed::Comet)?;
+    galaxy_switch::set_galaxy(gogid, Some(GalaxyMode::Comet))
+        .map(drop)
+        .map_err(Failed::Pipeline)
+}
+
 /// This machine's pipelines.
 pub(crate) struct Core {
     /// `[snapshots] auto` and `keep_auto`.
@@ -190,30 +225,30 @@ impl Pipelines for Core {
         answers: &Answers,
         emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
-        if let Some(runtime) = runtime {
-            // Set-up would change the prefix under a running game.
-            let dirs = gogo::macapp::launch::GameDirs::for_game(gogid).map_err(Failed::Pipeline)?;
-            game::refuse_running(gogid, &dirs.root, &dirs.prefix).map_err(Failed::Pipeline)?;
-            compat::set_user_keys_for(gogid, &[("runtime", Some(runtime))], Os::Linux)
-                .map_err(Failed::Pipeline)?;
+        let (snapshots, keep_auto) = (self.snapshots, self.keep_auto);
+        let mut run = || {
+            answers.store(&Config::path())?;
+            // The only question left is setup's own about Galaxy.
+            let known = answers.clone();
+            let replay = move |spec: &PromptSpec| known.replay(spec);
+            setup::setup(
+                gogid,
+                &SetupOptions {
+                    refresh: false,
+                    prompt: Some(&replay),
+                    runtime_snapshot: Some(AutoOptions {
+                        skip: !snapshots,
+                        keep_auto,
+                        ..AutoOptions::default()
+                    }),
+                },
+                emit,
+            )
+        };
+        let outcome = match runtime {
+            Some(runtime) => on_runtime(gogid, runtime, run),
+            None => run(),
         }
-        answers.store(&Config::path()).map_err(Failed::Pipeline)?;
-        // The only question left is setup's own about Galaxy.
-        let known = answers.clone();
-        let replay = move |spec: &PromptSpec| known.replay(spec);
-        let outcome = setup::setup(
-            gogid,
-            &SetupOptions {
-                refresh: false,
-                prompt: Some(&replay),
-                runtime_snapshot: Some(AutoOptions {
-                    skip: !self.snapshots,
-                    keep_auto: self.keep_auto,
-                    ..AutoOptions::default()
-                }),
-            },
-            emit,
-        )
         .map_err(Failed::Pipeline)?;
         if outcome.galaxy_asked_on && answers.install_comet == Some(true) {
             let env = Env::real().map_err(Failed::Comet)?;
@@ -244,9 +279,8 @@ impl Pipelines for Core {
     }
 
     fn comet(&self, gogid: &str, emit: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed> {
-        galaxy_switch::set_galaxy(gogid, Some(GalaxyMode::Comet)).map_err(Failed::Pipeline)?;
         let env = Env::real().map_err(Failed::Comet)?;
-        preview::install_comet(&env, emit).map_err(Failed::Comet)
+        enable_comet(gogid, || preview::install_comet(&env, emit))
     }
 
     fn gogo_cli(&self) -> Option<PathBuf> {
