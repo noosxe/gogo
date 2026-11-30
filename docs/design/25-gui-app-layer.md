@@ -424,6 +424,19 @@ cancels none of them: only the user does. Fixed colours (#640).
 - **Not drawn yet:** inline `plan-card` previews, so a skin's slot for one stays empty;
   toasts, so a confirmed plan that turned out empty closes without a word.
 
+### As built: the env table (#745)
+
+- The binder builds the table under the widget's slot from `game.env(game)`, so the app,
+  the testkit and `--render-png` draw the same one. It is the first inline app widget.
+- A row is the name, the value or a mask, and the source with what it beats. A secret
+  value never reaches the app, so there is nothing to show but the mask, which AccessKit
+  reads as "hidden value". Names and values are never capitalised by a style, and each is
+  one line, cut with `…`.
+- With no rows it says "No variables set"; with no list to read, "Nothing to show".
+- A part starts from the app's layout and the page's text, then takes the style
+  `env-table.<part>` and the skin's `part`. Unstyled parts therefore stay in the page's
+  text colour, on its background. The built-in skins style the parts in both modes.
+
 ### As built: popups (#546)
 
 - A skin `menu` or `select` opens the app's popup by the control, from the items and
@@ -650,8 +663,8 @@ As built (PR F1, `CoreBackend`, read-only):
   beats; a name that is secret by `is_secret` has no value at all (the app never reads
   it). Display switches count as `override`, `gogo-launch.toml`'s as `compat`.
   `compat.items` are the effective values with their layers; secrets are hidden,
-  addresses and folders outside home are not shown. Nothing draws `env-table` yet
-  (#745).
+  addresses and folders outside home are not shown. `env-table` draws the rows (#745,
+  "As built: the env table").
 - **`game.snapshots` and `game.exes`** (#624, #627) are of built Linux games. Snapshots
   come from the store's own listing, never `linuxapp::snapshots::list`, which settles a
   pending rollback first: only finished snapshots that exist (or whose drive is away),

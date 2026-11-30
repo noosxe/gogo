@@ -172,3 +172,12 @@ style "plan-step" { family "JetBrains Mono"; color @lcd; upper #true }
 style "plan-confirm" { h 38; radius 5; padding 0 18; weight 700; gap 10; color "#ffffff"; fill @key-blue-fill; border 1 "#3c5ce0"; key-hint #true }
 style "plan-cancel" { h 38; radius 5; padding 0 14; weight 700; gap 10; color @text-hi; fill @face; border 1 @key-line; key-hint #true }
 style "env-head" { padding 10 14 }
+style "env-table.frame" {
+    gradient linear 170 @module-1 @module-2 @module-3; border 1 @border; radius 10
+    inner-shadow 1 1 0 @module-light; shadow 0 6 14 @shade-deep; noise 0.03; padding 0 0 6 0
+}
+style "env-table.row" { gap 12; padding 6 14; border-top 1 @border }
+style "env-table.name" { family "JetBrains Mono"; font-size 12; weight 700; color @text-hi }
+style "env-table.value" { family "JetBrains Mono"; font-size 12; color @text-md }
+style "env-table.masked" { family "JetBrains Mono"; font-size 12; color @text-lo }
+style "env-table.source" { font "@font.label"; tracking 0.1; upper #true; color @text-lo }

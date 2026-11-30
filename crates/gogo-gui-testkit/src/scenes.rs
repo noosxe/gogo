@@ -150,6 +150,35 @@ pub fn built_in_page(
     route_of((skin, None), name, "shell", Some(route))
 }
 
+/// The size of the [`env_table`] scenes in logical px.
+pub const TABLE_SIZE: (f32, f32) = (720.0, 240.0);
+
+/// A built-in skin's `env-table` on its own, with the part styles its `game` route gives
+/// it. The `game` route's picture may end above the table.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn env_table(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Scene, SceneError> {
+    const ROUTE: &str = r#"route "game" {
+    column padding=16 {
+        env-table game="{$id}" row-actions="menu" title="Environment" {
+            part "title" style="card-title"
+            part "header" style="env-head"
+        }
+    }
+}
+"#;
+    let mut files = skin.to_files();
+    for (path, data) in &mut files {
+        if path == "routes/game.kdl" {
+            *data = ROUTE.as_bytes().to_vec();
+        }
+    }
+    let package =
+        SkinPackage::from_files(skin.name, files).map_err(|r| SceneError::Skin(r.to_string()))?;
+    bound_scene(package, Some(mode), name, "game", None, TABLE_SIZE)
+}
+
 fn package_of(skin: BuiltinSkin) -> Result<SkinPackage, SceneError> {
     SkinPackage::from_files(skin.name, skin.to_files()).map_err(|r| SceneError::Skin(r.to_string()))
 }
@@ -160,7 +189,17 @@ fn route_of(
     route: &str,
     inside: Option<&str>,
 ) -> Result<Scene, SceneError> {
-    let package = package_of(skin)?;
+    bound_scene(package_of(skin)?, mode, name, route, inside, ROUTE_SIZE)
+}
+
+fn bound_scene(
+    package: SkinPackage,
+    mode: Option<Mode>,
+    name: &'static str,
+    route: &str,
+    inside: Option<&str>,
+    size: (f32, f32),
+) -> Result<Scene, SceneError> {
     let mut scope = FixtureScope::new();
     if let Some(inside) = inside {
         scope.set_route(inside, None);
@@ -180,7 +219,7 @@ fn route_of(
     let laid = layout(
         &bound.tree,
         &mut FontSet::bundled(),
-        Viewport::new(ROUTE_SIZE.0, ROUTE_SIZE.1),
+        Viewport::new(size.0, size.1),
         &Scroll::none(),
     )?;
     Ok(scene(name, build(&bound.tree, &laid, &SceneState::new())))

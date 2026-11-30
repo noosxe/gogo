@@ -762,6 +762,84 @@ fn progress_outside_zero_to_one_fails_the_route() {
 
 // ---- app widgets ----
 
+/// The texts under the `env-table` slot.
+fn table_texts(b: &Bound) -> Vec<String> {
+    let table = b
+        .widgets
+        .iter()
+        .find(|w| w.widget.name == "env-table")
+        .expect("an env-table");
+    b.tree
+        .iter()
+        .filter_map(|id| {
+            let node = b.tree.get(id)?;
+            let DrawnBy::App(part) = node.drawn_by else {
+                return None;
+            };
+            match &node.kind {
+                Kind::Text { text, .. } if part.widget == table.id => Some(text.clone()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_env_table_draws_a_row_a_variable_with_secrets_masked() {
+    let b = bind(&default_skin(), "game", &FixtureScope::new());
+    assert_eq!(
+        table_texts(&b),
+        [
+            // The skin's own `part "title" style="card-title"` is capitals.
+            "ENVIRONMENT",
+            "DXVK_HUD",
+            "fps",
+            "override · beats default",
+            "EXAMPLE_API_TOKEN",
+            "••••••",
+            "override",
+            "PROTON_ENABLE_WAYLAND",
+            "1",
+            "renderer",
+            "WINEDLLOVERRIDES",
+            "d3d11=n,b",
+            "launcher",
+        ]
+    );
+    let mask = b
+        .tree
+        .iter()
+        .filter_map(|id| b.tree.get(id))
+        .find(|n| matches!(&n.kind, Kind::Text { text, .. } if text == "••••••"))
+        .expect("the mask");
+    assert_eq!(mask.a11y.name.as_deref(), Some("hidden value"));
+}
+
+#[test]
+fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
+    let mut f = base();
+    append(
+        &mut f,
+        "styles.kdl",
+        "\nstyle \"env-table.title\" { family \"JetBrains Mono\" }\n",
+    );
+    let pkg = skin("default", f);
+    let mut scope = FixtureScope::new();
+    scope.set_call("game.env", GAME_ID, Value::List(Vec::new()));
+    let b = bind(&pkg, "game", &scope);
+    assert_eq!(table_texts(&b), ["ENVIRONMENT", "No variables set"]);
+    let tracked = b.tree.iter().any(|id| {
+        matches!(
+            b.tree.get(id).map(|n| &n.kind),
+            Some(Kind::Text { text, style }) if text == "ENVIRONMENT" && &*style.family == "JetBrains Mono"
+        )
+    });
+    assert!(tracked, "the `env-table.title` style applies");
+    scope.set_call("game.env", GAME_ID, Value::Null);
+    let b = bind(&pkg, "game", &scope);
+    assert_eq!(table_texts(&b), ["ENVIRONMENT", "Nothing to show"]);
+}
+
 #[test]
 fn an_app_widget_is_a_slot_for_the_app_with_the_skins_choices() {
     let pkg = default_skin();

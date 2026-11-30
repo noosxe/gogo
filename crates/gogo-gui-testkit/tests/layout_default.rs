@@ -2,18 +2,21 @@
 //! every node is placed, boxes stay sane, and a few text-driven sizes are pinned so a font
 //! or measure change shows up.
 
-use gogo_gui_testkit::FixtureScope;
-use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState};
+use gogo_gui_testkit::{FixtureScope, GAME_ID};
+use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
 use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
 
 fn bind(route: &str) -> Bound {
+    bind_with(route, &FixtureScope::new())
+}
+
+fn bind_with(route: &str, scope: &FixtureScope) -> Bound {
     let d = gogo_skins::default();
     let pkg = SkinPackage::from_files(d.name, d.to_files()).unwrap_or_else(|r| panic!("{r}"));
-    let scope = FixtureScope::new();
     let ui = UiState::defaults(&pkg.manifest);
     let b = Binding {
-        scope: &scope,
+        scope,
         ui: &ui,
         mode: Mode::Dark,
         default: None,
@@ -98,4 +101,28 @@ fn the_same_route_at_two_widths_reflows_without_overlap_in_the_title_row() {
     let id = bound.tree.by_name("play").expect("play");
     let r = narrow.rect(id).expect("rect");
     assert_eq!(narrow.hit(r.x0 + 1.0, r.y0 + 1.0), Some(id));
+}
+
+#[test]
+fn a_long_word_in_an_env_row_is_cut_inside_its_column() {
+    let mut scope = FixtureScope::new();
+    let row = [
+        ("name", Value::str("A".repeat(200))),
+        ("value", Value::str("/".repeat(400))),
+        ("source", Value::str("override")),
+    ];
+    let row = Value::Map(row.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    scope.set_call("game.env", GAME_ID, Value::List(vec![row]));
+    let bound = bind_with("game", &scope);
+    for width in [700.0, 1280.0] {
+        let laid = lay(&bound, width, 800.0);
+        for id in bound.tree.iter() {
+            let key = bound.tree.key(id).unwrap_or("?");
+            if let (Some(t), Some(r)) = (laid.text(id), laid.rect(id))
+                && key.contains("env-table")
+            {
+                assert!(t.width() <= r.width() as f32 + 1.0, "{width} {key}");
+            }
+        }
+    }
 }
