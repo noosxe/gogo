@@ -97,6 +97,10 @@ component "game.overview" {
                     toggle on="{run.galaxy.on}" action="runner.set_galaxy" args="{$id} {on ? 'off' : 'on'}"
                     text "{run.galaxy.state == not_installed ? status.word(run.galaxy.state) : (run.galaxy.on ? (run.galaxy.state == signed_in ? 'On · signed in' : 'On · signed out') : 'Off')}" style="strong"
                 }
+                field "Launch options" {
+                    button "Arguments…" style="small" label="Edit arguments" action="runner.edit_args" args="{$id}"
+                    button "Wrapper…" style="small" label="Edit wrapper" action="runner.edit_wrapper" args="{$id}"
+                }
                 field "Autosnapshot" {
                     toggle on="{snaps.auto}" action="snapshot.set_auto" args="{$id} {not on}"
                     text "Before updates and rollbacks" style="hint"

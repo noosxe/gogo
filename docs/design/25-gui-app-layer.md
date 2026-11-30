@@ -737,6 +737,24 @@ As built: a game's runner settings (#801, `core/actions/`):
 - **Warnings** the setters return are only logged (#817).
 - **Listed jobs.** The app lists these jobs in `queue` whatever the action's kind
   (`Jobs::add_listed`).
+- **Typed values.** `runner.edit_args`, `edit_wrapper` and `env.edit` ask in the app's
+  prompt. An answer that can't be saved is asked again with the reason, and no reason
+  quotes what was typed. A card comes first only when there is something to warn about
+  (a `gamescope` wrapper without `--`, a variable gogo sets itself); it shows no value.
+  - Args and the wrapper are one line, split as a shell splits words
+    (`envargs::split_words`: quotes and backslash, nothing expanded), prefilled from the
+    game's own settings. A word that holds a secret (by `is_secret`, or one the
+    scrubber knows) shows as `@hidden-1@` and is put back when saved; a changed
+    placeholder is refused. A line too long for the field is not edited in the app.
+  - A secret-named variable's value is pasted into the secret screen, never typed into
+    a field, so the planning step may now ask for a secret. Other values start from the
+    game's own setting, unless the scrubber knows something in it; an empty answer to
+    an empty field keeps what is there. Without a name, the name is asked first.
+- **`env.unset`** shows a card: the variable and what takes its place, no value. A row
+  that isn't the user's own is refused.
+- **The environment** can be set for a game that isn't set up yet, as in the CLI; the
+  runner settings need a set-up game. Core's errors and warnings about words and values
+  may quote them, so the app neither shows nor logs them.
 
 ## 8. Skin dev mode
 

@@ -14,12 +14,14 @@ use gogo::linuxapp::preview::{
     Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
 };
 use gogo::linuxapp::source::{self, Source};
+use gogo::linuxapp::{envargs, galaxy_switch};
 use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
-    DWELL, InputEvent, Invocation, JobState, Modal, Model, Outcome, Press, Ticket,
+    DWELL, InputEvent, Invocation, JobState, Modal, Model, Outcome, Press, PromptAnswer,
+    PromptSpec, Secret, Ticket,
 };
 use tokio_util::sync::CancellationToken;
 use wiremock::MockServer;
@@ -198,6 +200,26 @@ impl Driven {
         assert_eq!(self.model.confirm(ticket, press), Outcome::Accepted);
         self.model.pump();
         said
+    }
+
+    /// Wait for a question and answer it. The question, as asked.
+    pub(super) async fn answer(
+        &mut self,
+        answer: impl FnOnce(&PromptSpec) -> PromptAnswer,
+    ) -> PromptSpec {
+        self.until("a question", |d| {
+            matches!(d.model.modal(), Some(Modal::Prompt { .. }))
+        })
+        .await;
+        let Some(Modal::Prompt { ticket, spec, .. }) = self.model.modal() else {
+            unreachable!("just seen");
+        };
+        let spec = spec.clone();
+        let answer = answer(&spec);
+        let press = self.press(ticket);
+        assert_eq!(self.model.answer(ticket, answer, press), Outcome::Accepted);
+        self.model.pump();
+        spec
     }
 
     /// A fresh press on the screen `ticket`, after it was shown long enough.
@@ -502,6 +524,140 @@ fn a_download_that_fails_or_a_running_game_leaves_the_settings() {
         assert_eq!(ended(&mut app).await, JobState::Failed);
         assert_eq!(settings(), before);
         assert!(!marker("set-up").is_file(), "nothing was set up");
+    });
+}
+
+fn text_answer(text: &str) -> impl FnOnce(&PromptSpec) -> PromptAnswer + use<> {
+    let text = text.to_string();
+    move |_| PromptAnswer::Text(text)
+}
+
+fn field_of(spec: &PromptSpec) -> (&str, &str) {
+    match spec {
+        PromptSpec::Text { label, default } => (label, default),
+        other => panic!("not a text field: {other:?}"),
+    }
+}
+
+#[test]
+fn args_and_a_wrapper_are_typed_and_their_secrets_stay_hidden() {
+    if !isolated(
+        "args_and_a_wrapper_are_typed_and_their_secrets_stay_hidden",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    envargs::set_args(
+        ID,
+        Some(vec!["--password".to_string(), "CANARY-arg".to_string()]),
+    )
+    .expect("args");
+    run(async {
+        let mut app = Driven::new().await;
+        let before = tree(&root());
+        app.invoke("runner.edit_args", &[]);
+        app.until("a question", |d| {
+            matches!(d.model.modal(), Some(Modal::Prompt { .. }))
+        })
+        .await;
+        let shown = format!("{:?}", app.model.modal());
+        assert!(!shown.contains("CANARY"), "{shown}");
+        let ticket = app.model.modal().expect("the question").ticket();
+        app.model.cancel(ticket);
+        app.model.pump();
+        assert_eq!(tree(&root()), before, "a cancel writes nothing");
+
+        app.invoke("runner.edit_args", &[]);
+        let asked = app.answer(text_answer("'open")).await;
+        let default = field_of(&asked).1.to_string();
+        // Asked again, with what was typed and why.
+        let again = app
+            .answer(text_answer(&format!("{default} -windowed 'two words'")))
+            .await;
+        assert!(field_of(&again).0.contains("quote"), "{again:?}");
+        app.until("the args", |_| settings().contains("two words"))
+            .await;
+        assert!(settings().contains("CANARY-arg"), "kept: {}", settings());
+        assert!(settings().contains("-windowed"), "{}", settings());
+
+        app.invoke("runner.edit_wrapper", &[]);
+        app.answer(text_answer("--nope CANARY-wrapper")).await;
+        let again = app.answer(text_answer("gamescope -f")).await;
+        assert!(!field_of(&again).0.contains("CANARY"), "{again:?}");
+        let card = app.confirm().await;
+        assert!(card.contains("gamescope"), "{card}");
+        app.until("the wrapper", |_| settings().contains("gamescope"))
+            .await;
+
+        // Empty clears it, with nothing to warn about.
+        app.invoke("runner.edit_wrapper", &[]);
+        app.answer(text_answer("")).await;
+        app.until("no wrapper", |_| !settings().contains("wrapper"))
+            .await;
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+    });
+}
+
+#[test]
+fn a_variable_is_set_and_unset_and_a_secret_is_only_pasted() {
+    if !isolated(
+        "a_variable_is_set_and_unset_and_a_secret_is_only_pasted",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    run(async {
+        let mut app = Driven::new().await;
+        // A new one: its name, then its value on the secret screen.
+        app.invoke("env.edit", &[]);
+        app.answer(text_answer("WINEPREFIX")).await;
+        let again = app.answer(text_answer("MADE_UP_TOKEN")).await;
+        assert!(field_of(&again).0.contains("launcher"), "{again:?}");
+        let value = app
+            .answer(|_| PromptAnswer::Secret(Secret::new("CANARY-env")))
+            .await;
+        assert!(matches!(value, PromptSpec::Secret { .. }), "{value:?}");
+        app.until("the variable", |_| settings().contains("CANARY-env"))
+            .await;
+
+        app.invoke("env.edit", &[("name", Value::str("MADE_UP_TOKEN"))]);
+        let spec = app
+            .answer(|_| PromptAnswer::Secret(Secret::new("CANARY-env2")))
+            .await;
+        assert!(!format!("{spec:?}").contains("CANARY"), "{spec:?}");
+        app.until("the new value", |_| settings().contains("CANARY-env2"))
+            .await;
+
+        // A plain one starts from its value, and left alone it stays.
+        envargs::set_env(ID, &[("MADE_UP".to_string(), "plain".to_string())]).expect("env");
+        let before = settings();
+        app.invoke("env.edit", &[("name", Value::str("MADE_UP"))]);
+        let spec = app.answer(text_answer("plain")).await;
+        assert_eq!(field_of(&spec).1, "plain");
+        app.until("the plan", |d| d.model.modal().is_none()).await;
+        app.written().await;
+        assert_eq!(settings(), before);
+
+        // Unsetting asks first, and never shows the value.
+        app.invoke("env.unset", &[("name", Value::str("MADE_UP_TOKEN"))]);
+        let card = app.confirm().await;
+        assert!(card.contains("MADE_UP_TOKEN"), "{card}");
+        assert!(!card.contains("CANARY"), "{card}");
+        app.until("the variable gone", |_| !settings().contains("CANARY"))
+            .await;
+        app.written().await;
+
+        for (name, why) in [("NOT_THERE", "no such variable"), ("bad name", "no such")] {
+            app.invoke("env.unset", &[("name", Value::str(name))]);
+            let said = app.error().await;
+            assert!(said.contains(why), "{said}");
+        }
+        app.invoke("env.edit", &[("name", Value::str("NOT_THERE"))]);
+        app.answer(text_answer("x")).await;
+        let said = app.error().await;
+        assert!(said.contains("no such variable"), "{said}");
     });
 }
 

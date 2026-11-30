@@ -461,11 +461,11 @@ impl Backend for CoreBackend {
         self.downloads.rate_limit()
     }
 
-    fn plan(&mut self, call: &Call, _answer: Option<&PromptAnswer>, reply: PlanReply) {
+    fn plan(&mut self, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply) {
         match call.name() {
             "game.download" => return self.downloads.plan(call, reply),
             "game.setup" | "game.build" => return self.installs.plan(call, reply),
-            name if Actions::handles(name) => return self.actions.plan(call, reply),
+            name if Actions::handles(name) => return self.actions.plan(call, answer, reply),
             "account.sign_in" => {}
             _ => return reply.send(Err(errors::unavailable())),
         }
@@ -490,6 +490,9 @@ impl Backend for CoreBackend {
     }
 
     fn prompt_for(&mut self, call: &Call) -> Result<PromptSpec, ErrorView> {
+        if Actions::handles(call.name()) {
+            return self.actions.prompt_for(call);
+        }
         if call.name() != "account.sign_in" {
             return Err(errors::unavailable());
         }

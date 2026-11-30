@@ -84,7 +84,7 @@ fn text_driven_sizes_of_the_game_route_are_pinned() {
     assert_eq!(size_of(&bound, &laid, "verify"), (106.0, 40.0));
     assert_eq!(size_of(&bound, &laid, "files"), (135.0, 40.0));
     assert_eq!(size_of(&bound, &laid, "builds"), (713.0, 253.0));
-    assert_eq!(size_of(&bound, &laid, "runs-with"), (420.0, 261.0));
+    assert_eq!(size_of(&bound, &laid, "runs-with"), (420.0, 311.0));
 }
 
 #[test]

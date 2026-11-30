@@ -218,6 +218,51 @@ pub fn launch_args(game_args: &[String], eff: &Effective) -> Vec<String> {
     out
 }
 
+/// The words of a line typed for `args` or a wrapper: split at blanks, with
+/// `'…'`, `"…"` (where `\"` and `\\` escape) and `\` as a shell reads them.
+/// Nothing is expanded, and nothing runs through a shell. It reads back what
+/// [`shell_words`] wrote. The error never quotes the line.
+pub fn split_words(line: &str) -> Result<Vec<String>, &'static str> {
+    const OPEN: &str = "a quote is not closed";
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => words.extend(word.take()),
+            '\'' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next().ok_or(OPEN)? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next().ok_or(OPEN)? {
+                        '"' => break,
+                        '\\' => match chars.next().ok_or(OPEN)? {
+                            c @ ('"' | '\\') => word.push(c),
+                            c => word.extend(['\\', c]),
+                        },
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                let c = chars.next().ok_or("the line ends in a backslash")?;
+                word.get_or_insert_default().push(c);
+            }
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    Ok(words)
+}
+
 /// A command line for humans: each word `sh_quote`d unless it's plain.
 pub fn shell_words(words: &[String]) -> String {
     words
@@ -861,6 +906,32 @@ pub fn set_wrapper(gogid: &str, words: Option<Vec<String>>) -> Result<EditOutcom
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn split_words_reads_what_shell_words_wrote() {
+        let words: Vec<String> = [
+            "-windowed",
+            "two words",
+            "it's",
+            "",
+            "a\"b",
+            "c:\\x",
+            "$HOME",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            super::split_words(&super::shell_words(&words)).unwrap(),
+            words
+        );
+        assert_eq!(
+            super::split_words(r#"  a  "b \" c" d\ e '' "#).unwrap(),
+            ["a", "b \" c", "d e", ""]
+        );
+        for open in ["'a", "\"a", "a\\"] {
+            assert!(super::split_words(open).is_err(), "{open}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -5,6 +5,7 @@
 //! order it was asked, and none runs while the game's set-up or build is in the
 //! queue. A write lands in the game's override file; the next launch applies it.
 
+mod prompts;
 mod runner;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -12,13 +13,16 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use gogo_contract::PlanFacts;
-use gogo_gui_model::{Call, ErrorView, Jobs, Plan, PlanHandle, PlanReply, Planned, Run};
+use gogo_gui_model::{
+    Call, ErrorView, Jobs, Plan, PlanHandle, PlanReply, Planned, PromptAnswer, PromptSpec, Run,
+};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
 use self::runner::{Computed, Edit};
 use super::engine::Engine;
 use super::install::{self, Installs};
+use super::local::Installed;
 use super::{errors, lock};
 
 /// What a planned action runs.
@@ -81,52 +85,82 @@ impl Actions {
 
     /// Whether `action` is one of these.
     pub(super) fn handles(action: &str) -> bool {
-        runner::ACTIONS.contains(&action)
+        runner::ACTIONS.contains(&action) || prompts::ACTIONS.contains(&action)
+    }
+
+    /// `Backend::prompt_for`: reads the game's override file, and nothing else.
+    pub(super) fn prompt_for(&self, call: &Call) -> Result<PromptSpec, ErrorView> {
+        let id = self.game(call)?;
+        prompts::prompt(&id.to_string(), call)
     }
 
     /// `Backend::plan`: returns at once.
-    pub(super) fn plan(self: &Arc<Self>, call: &Call, reply: PlanReply) {
-        let (id, edit) = match self.asked(call) {
-            Ok(asked) => asked,
+    pub(super) fn plan(
+        self: &Arc<Self>,
+        call: &Call,
+        answer: Option<&PromptAnswer>,
+        reply: PlanReply,
+    ) {
+        let planned = self.game(call).and_then(|id| {
+            let edit = if prompts::ACTIONS.contains(&call.name()) {
+                None
+            } else {
+                Some(runner::edit(call)?)
+            };
+            Ok((id, edit))
+        });
+        let (id, edit) = match planned {
+            Ok(planned) => planned,
             Err(e) => return reply.send(Err(e)),
         };
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
         let given = reply.answers().to_vec();
+        let action = call.name();
+        let name = call.text("name").map(str::to_string);
+        let answers: Vec<PromptAnswer> = answer.cloned().into_iter().chain(given.clone()).collect();
         self.runtime.spawn(async move {
-            let planned = runner::plan(&engine, &installs, id, edit, given).await;
+            let planned = match edit {
+                Some(edit) => runner::plan(&engine, &installs, id, edit, given).await,
+                None => prompted(&engine, &installs, id, action, name, answers).await,
+            };
             engine.persist().await;
             if reply.is_abandoned() {
                 return;
             }
-            let computed = match planned {
-                Ok(Computed::Ask(question)) => return reply.ask(question),
-                Ok(computed) => computed,
-                Err(e) => return reply.send(Err(e)),
+            let nothing = |edit| Planned {
+                plan: Plan::default(),
+                facts: PlanFacts::nothing_to_do(),
+                inputs: 0,
+                handle: PlanHandle::new(Agreed::Write(edit)),
             };
-            reply.send(Ok(match computed {
-                Computed::Download(computed) => Planned {
+            match planned {
+                Ok(Computed::Ask(question)) => reply.ask(question),
+                Ok(Computed::Write(edit)) => reply.send(Ok(nothing(edit))),
+                Ok(Computed::Card { edit, plan, inputs }) => reply.send(Ok(Planned {
+                    plan: *plan,
+                    facts: PlanFacts::changes(),
+                    inputs,
+                    handle: PlanHandle::new(Agreed::Write(edit)),
+                })),
+                Ok(Computed::Download(computed)) => reply.send(Ok(Planned {
                     plan: computed.plan.clone(),
                     facts: computed.facts(),
                     inputs: computed.inputs,
                     handle: PlanHandle::new(Agreed::Download(computed)),
-                },
-                Computed::Write(edit) => Planned {
-                    plan: Plan::default(),
-                    facts: PlanFacts::nothing_to_do(),
-                    inputs: 0,
-                    handle: PlanHandle::new(Agreed::Write(edit)),
-                },
-                Computed::Ask(_) => unreachable!("asked above"),
-            }));
+                })),
+                Err(e) => reply.send(Err(e)),
+            }
         });
     }
 
     /// `Backend::run`: queue the write.
     pub(super) fn run(&self, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
-        let (id, edit) = self.asked(run.call())?;
+        let id = self.game(run.call())?;
+        let name = run.call().name();
         // A planned action runs what was planned.
+        let call = run.call().clone();
         let edit = match run.into_plan() {
-            Some(handle) => match handle.take::<Agreed>() {
+            Some(plan) => match plan.take::<Agreed>() {
                 Some(Agreed::Write(edit)) => edit,
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
@@ -135,7 +169,10 @@ impl Actions {
                     return Err(ErrorView::failed("This action can't run", "it has no plan"));
                 }
             },
-            None => edit,
+            None if prompts::ACTIONS.contains(&name) => {
+                return Err(ErrorView::failed("This action can't run", "it has no plan"));
+            }
+            None => runner::edit(&call)?,
         };
         let queue = lock(&self.queue);
         let Some(queue) = queue.as_ref() else {
@@ -148,8 +185,8 @@ impl Actions {
         Ok(())
     }
 
-    /// The game and the edit `call` asks for, checked as far as the arguments go.
-    fn asked(&self, call: &Call) -> Result<(u64, Edit), ErrorView> {
+    /// The game `call` is about, where its settings can be changed now.
+    fn game(&self, call: &Call) -> Result<u64, ErrorView> {
         if !cfg!(target_os = "linux") {
             return Err(errors::unavailable());
         }
@@ -163,7 +200,7 @@ impl Actions {
                 "Change its settings once the queue has finished with it.",
             ));
         }
-        Ok((id, runner::edit(call)?))
+        Ok(id)
     }
 
     /// Whether a write is asked and not yet done.
@@ -192,12 +229,55 @@ fn refused(why: &str) -> ErrorView {
     ErrorView::usage("This action can't run", why)
 }
 
+/// What a prompted action comes to, off the runtime's workers.
+async fn prompted(
+    engine: &Engine,
+    installs: &Installs,
+    id: u64,
+    action: &'static str,
+    name: Option<String>,
+    answers: Vec<PromptAnswer>,
+) -> Result<Computed, ErrorView> {
+    if action.starts_with("env.") {
+        for_linux(engine, id).await?;
+    } else {
+        built(engine, id).await?;
+    }
+    let title = installs.title(id).await;
+    tokio::task::spawn_blocking(move || {
+        prompts::plan(&id.to_string(), &title, action, name.as_deref(), &answers)
+    })
+    .await
+    .unwrap_or_else(|_| Err(ErrorView::failed("Not changed", "it stopped")))
+}
+
+/// A game's environment can be set before it is set up, but not for a Mac build,
+/// which never reads Linux keys.
+async fn for_linux(engine: &Engine, id: u64) -> Result<(), ErrorView> {
+    let installed = installed(engine).await?;
+    if installed.get(&id).is_some_and(|game| !game.linux) {
+        return Err(ErrorView::usage(
+            "Not a Linux build",
+            "This game is set up as a Mac app.",
+        ));
+    }
+    Ok(())
+}
+
+async fn installed(engine: &Engine) -> Result<Arc<Installed>, ErrorView> {
+    engine
+        .installed()
+        .await
+        .map_err(|e| ErrorView::failed("The game could not be read", errors::clean(&e.to_string())))
+}
+
 /// Only a game set up for Linux here has these settings.
 async fn built(engine: &Engine, id: u64) -> Result<(), ErrorView> {
-    let installed = engine.installed().await.map_err(|e| {
-        ErrorView::failed("The game could not be read", errors::clean(&e.to_string()))
-    })?;
-    if installed.get(&id).is_some_and(|game| game.linux) {
+    if installed(engine)
+        .await?
+        .get(&id)
+        .is_some_and(|game| game.linux)
+    {
         Ok(())
     } else {
         Err(ErrorView::usage(
@@ -209,14 +289,25 @@ async fn built(engine: &Engine, id: u64) -> Result<(), ErrorView> {
 
 async fn make(engine: &Engine, hears: &Hears, write: Write) {
     let Write { id, edit } = write;
-    if let Err(e) = built(engine, id).await {
+    // The environment is the one thing set before a game is.
+    let allowed = if matches!(edit, Edit::SetEnv { .. } | Edit::UnsetEnv(_)) {
+        for_linux(engine, id).await
+    } else {
+        built(engine, id).await
+    };
+    if let Err(e) = allowed {
         return (hears.failed)(e);
     }
+    let secretive = edit.secretive();
     let done = tokio::task::spawn_blocking(move || edit.apply(&id.to_string()))
         .await
         .unwrap_or_else(|_| Err(ErrorView::failed("Not changed", "it stopped")));
     match done {
-        // Nothing shows them yet (#817).
+        // Nothing shows them yet (#817). Those about words or values may quote
+        // them, and their cards said what mattered.
+        Ok(warnings) if secretive => {
+            tracing::debug!("{} warnings", warnings.len());
+        }
         Ok(warnings) => {
             for warning in warnings {
                 tracing::warn!("{}", errors::clean(&warning));

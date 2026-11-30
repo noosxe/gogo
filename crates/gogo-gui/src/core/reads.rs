@@ -127,7 +127,7 @@ pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
 }
 
 /// The contract's word for where an env value comes from.
-fn env_source(source: &EnvSource) -> &'static str {
+pub(super) fn env_source(source: &EnvSource) -> &'static str {
     match source {
         EnvSource::GogoDefault => "default",
         EnvSource::Display => "override",
