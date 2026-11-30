@@ -7,29 +7,38 @@ use gogo_contract::Value;
 use gogo_gui_model::ErrorView;
 
 use super::engine::{Engine, Read, lock};
-use super::local::{Local, Runner, Unread};
+use super::local::{Compat, EnvVar, Local, Runner, Unread};
 use super::values::{self, line, list, map, opt, str};
 
 /// The sources read here, so that opening the game page reads them again: nothing tells
 /// the app when the CLI changed them.
-pub(super) const LOCAL_SOURCES: &[&str] = &["game.runner"];
+pub(super) const LOCAL_SOURCES: &[&str] = &["game.runner", "game.env", "game.compat"];
 
 impl Engine {
-    /// `read` of the built Linux game `id`, off the runtime's workers. Any other game
-    /// gets the source's neutral value, and no error.
-    async fn of_built<T: Send + 'static>(
+    /// `read` of what Linux would run `id` with, built or not. A Mac, and a Mac
+    /// build, have none of it.
+    async fn of_linux<T: Send + Default + 'static>(
         &self,
         source: &'static str,
         id: u64,
-        read: impl FnOnce(&dyn Local) -> Result<Option<T>, Unread> + Send + 'static,
-    ) -> Result<Option<T>, Vec<ErrorView>> {
+        read: impl FnOnce(&dyn Local) -> Result<T, Unread> + Send + 'static,
+    ) -> Result<T, Vec<ErrorView>> {
         let installed = match self.installed().await {
             Ok(installed) => installed,
             Err(e) => return Err(self.unread(source, id, &e.to_string())),
         };
-        if !installed.get(&id).is_some_and(|b| b.linux) {
-            return Ok(None);
+        if !cfg!(target_os = "linux") || installed.get(&id).is_some_and(|b| !b.linux) {
+            return Ok(T::default());
         }
+        self.read_off(source, id, read).await
+    }
+
+    async fn read_off<T: Send + 'static>(
+        &self,
+        source: &'static str,
+        id: u64,
+        read: impl FnOnce(&dyn Local) -> Result<T, Unread> + Send + 'static,
+    ) -> Result<T, Vec<ErrorView>> {
         let local: Arc<dyn Local> = self.local();
         match tokio::task::spawn_blocking(move || read(local.as_ref()))
             .await
@@ -62,6 +71,41 @@ impl Engine {
         )]
     }
 
+    pub(super) async fn env(&self, id: u64) -> Read {
+        let name = "game.env";
+        match self.of_linux(name, id, move |local| local.env(id)).await {
+            Ok(vars) => (list(vars.iter().map(env_value)), Vec::new()),
+            Err(errors) => (values::nothing(name), errors),
+        }
+    }
+
+    pub(super) async fn compat(&self, id: u64) -> Read {
+        let name = "game.compat";
+        match self.of_linux(name, id, move |local| local.compat(id)).await {
+            Ok(Some(compat)) => (compat_value(&compat), Vec::new()),
+            Ok(None) => (values::nothing(name), Vec::new()),
+            Err(errors) => (values::nothing(name), errors),
+        }
+    }
+
+    /// `read` of the built Linux game `id`, off the runtime's workers. Any other game
+    /// gets the source's neutral value, and no error.
+    async fn of_built<T: Send + 'static>(
+        &self,
+        source: &'static str,
+        id: u64,
+        read: impl FnOnce(&dyn Local) -> Result<Option<T>, Unread> + Send + 'static,
+    ) -> Result<Option<T>, Vec<ErrorView>> {
+        let installed = match self.installed().await {
+            Ok(installed) => installed,
+            Err(e) => return Err(self.unread(source, id, &e.to_string())),
+        };
+        if !installed.get(&id).is_some_and(|b| b.linux) {
+            return Ok(None);
+        }
+        self.read_off(source, id, read).await
+    }
+
     pub(super) async fn runner(&self, id: u64) -> Read {
         let name = "game.runner";
         match self.of_built(name, id, move |local| local.runner(id)).await {
@@ -78,6 +122,36 @@ impl Engine {
 
 fn texts(items: &[String]) -> Value {
     list(items.iter().map(|s| line(s)))
+}
+
+fn env_value(var: &EnvVar) -> Value {
+    map([
+        ("name", line(&var.name)),
+        ("value", var.value.as_deref().map_or(Value::Masked, line)),
+        ("source", str(var.source)),
+        ("beats", list(var.beats.iter().map(|&s| str(s)))),
+        ("locked", Value::Bool(var.locked)),
+    ])
+}
+
+fn compat_value(compat: &Compat) -> Value {
+    let items = compat.items.iter().map(|(key, value, source)| {
+        map([
+            ("key", line(key)),
+            ("value", line(value)),
+            ("source", str(*source)),
+        ])
+    });
+    map([
+        ("items", list(items)),
+        ("protonfix", opt(compat.protonfix.as_deref().map(line))),
+        ("checked_at", Value::Num(now())),
+    ])
+}
+
+/// Unix seconds.
+pub(super) fn now() -> f64 {
+    jiff::Timestamp::now().as_second() as f64
 }
 
 fn runner_value(r: &Runner, signed_in: bool) -> Value {

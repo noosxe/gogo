@@ -644,6 +644,13 @@ As built (PR F1, `CoreBackend`, read-only):
   read again, with `game`, when the game page is opened. A word of `wrapper` or `args`
   with a space in it is hidden whole. A game that can't be read raises one error screen,
   not one for each source or each visit.
+- **`game.env` and `game.compat`** (#626, #628) are `linux-app env list` and `compat`,
+  for built games and others, on Linux. `env` has one row per name, with the sources it
+  beats; a name that is secret by `is_secret` has no value at all (the app never reads
+  it). Display switches count as `override`, `gogo-launch.toml`'s as `compat`.
+  `compat.items` are the effective values with their layers; secrets are hidden,
+  addresses and folders outside home are not shown. Nothing draws `env-table` yet
+  (#745).
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

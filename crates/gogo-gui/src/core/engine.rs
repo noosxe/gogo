@@ -434,6 +434,8 @@ impl Engine {
             ("doctor.all", _) => or_nothing(name, APPS_UNREAD, self.doctor_all().await),
             ("game", Some(id)) => self.game(id).await,
             ("game.runner", Some(id)) => self.runner(id).await,
+            ("game.env", Some(id)) => self.env(id).await,
+            ("game.compat", Some(id)) => self.compat(id).await,
             ("game.builds", Some(id)) => {
                 or_nothing(name, "The builds could not be read", self.builds(id).await)
             }
