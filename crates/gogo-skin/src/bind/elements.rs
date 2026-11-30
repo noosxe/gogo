@@ -547,7 +547,7 @@ impl<'a> Binder<'a> {
 
     /// The paint a node has while it has keyboard focus, if a style gives it one. `layers`
     /// are the ones the node was computed with.
-    fn focus_paint(
+    pub(super) fn focus_paint(
         &self,
         layers: &[String],
         n: Option<&'a AstNode>,

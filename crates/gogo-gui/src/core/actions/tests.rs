@@ -835,6 +835,85 @@ fn an_empty_value_keeps_a_variable_that_is_there() {
     });
 }
 
+/// The environment is set before a game is set up, and confirming a value as it is
+/// changes nothing there too.
+#[test]
+fn an_unchanged_value_on_a_game_not_set_up_is_no_error() {
+    if !isolated("an_unchanged_value_on_a_game_not_set_up_is_no_error", false) {
+        return;
+    }
+    envargs::set_env(ID, &[("MADE_UP".to_string(), "plain".to_string())]).expect("env");
+    run(async {
+        let mut app = Driven::new().await;
+        let before = settings();
+        app.invoke("env.edit", &[("name", Value::str("MADE_UP"))]);
+        app.answer(text_answer("plain")).await;
+        app.until("no question left", |d| d.model.modal().is_none())
+            .await;
+        app.written().await;
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+        assert_eq!(settings(), before);
+    });
+}
+
+/// The table's own controls reach the core: a row's menu and the header's Add.
+#[test]
+fn the_env_tables_controls_edit_unset_and_add() {
+    if !isolated("the_env_tables_controls_edit_unset_and_add", false) {
+        return;
+    }
+    build_game();
+    envargs::set_env(ID, &[("MADE_UP".to_string(), "plain".to_string())]).expect("env");
+    run(async {
+        let server = gog().await;
+        let this = ThisMachine {
+            download_dir: root().join("downloads"),
+        };
+        let rig = rig_with(
+            &server,
+            Arc::new(SignedIn(true)),
+            Arc::new(this),
+            Arc::new(Stub),
+        );
+        let backend = CoreBackend::new(rig.engine, tokio::runtime::Handle::current(), None);
+        let data = Data::core(backend, None, || {});
+        let mut window = Window {
+            app: App::new(None, data).expect("the app"),
+            now: Duration::ZERO,
+            seen: String::new(),
+        };
+        window.until("Made Up").await;
+        window.press("Details of Made Up");
+        let before = settings();
+
+        window.until("Add a variable").await;
+        window.press("Add a variable");
+        window.until("Name of the new variable").await;
+        window.press("Cancel");
+
+        window.until("Actions for MADE_UP").await;
+        window.press("Actions for MADE_UP");
+        window.until("Unset MADE_UP").await;
+        window.press("Edit MADE_UP");
+        window.until("Value of MADE_UP").await;
+        window.press("Cancel");
+
+        window.until("Actions for MADE_UP").await;
+        assert_eq!(settings(), before);
+        window.press("Actions for MADE_UP");
+        window.until("Unset MADE_UP").await;
+        window.press("Unset MADE_UP");
+        window.until("Unset MADE_UP for Made Up?").await;
+        window.press("Unset");
+        let started = Instant::now();
+        while settings().contains("MADE_UP") {
+            window.step();
+            assert!(started.elapsed() < Duration::from_secs(20), "never unset");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+}
+
 /// The built-in skins' own buttons reach the core and open the app's fields.
 #[test]
 fn the_skins_buttons_open_the_args_and_wrapper_fields() {

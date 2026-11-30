@@ -365,7 +365,8 @@ impl Driven {
             .iter()
             // The last one: a page's button comes after the shell's of the same name.
             .rfind(|(_, n)| {
-                matches!(n.role(), Role::Button | Role::Tab) && n.label() == Some(label)
+                matches!(n.role(), Role::Button | Role::Tab | Role::MenuItem)
+                    && n.label() == Some(label)
             })
             .unwrap_or_else(|| panic!("no button {label}: {:?}", words(&tree)));
         let request = ActionRequest {

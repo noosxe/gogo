@@ -792,18 +792,22 @@ fn the_env_table_draws_a_row_a_variable_with_secrets_masked() {
         [
             // The skin's own `part "title" style="card-title"` is capitals.
             "ENVIRONMENT",
+            "Add",
             "DXVK_HUD",
-            "fps",
             "override · beats default",
+            "fps",
+            "…",
             "EXAMPLE_API_TOKEN",
-            "••••••",
             "override",
+            "••••••",
+            "…",
             "PROTON_ENABLE_WAYLAND",
-            "1",
             "renderer",
+            "1",
+            "…",
             "WINEDLLOVERRIDES",
-            "d3d11=n,b",
             "launcher",
+            "d3d11=n,b",
         ]
     );
     let mask = b
@@ -813,6 +817,122 @@ fn the_env_table_draws_a_row_a_variable_with_secrets_masked() {
         .find(|n| matches!(&n.kind, Kind::Text { text, .. } if text == "••••••"))
         .expect("the mask");
     assert_eq!(mask.a11y.name.as_deref(), Some("hidden value"));
+}
+
+/// The call behind an [`ActionRef`], as `name arg…`.
+fn spelled(b: &Bound, action: gogo_skin::ir::ActionRef) -> String {
+    let call = b.actions.get(action).expect("in the table");
+    let mut words = vec![call.spec.name.to_owned()];
+    for arg in &call.args {
+        match &arg.value {
+            ArgValue::Value(v) => words.push(v.display()),
+            other => panic!("{other:?}"),
+        }
+    }
+    words.join(" ")
+}
+
+/// The controls of the table by accessible name, with what each one calls.
+fn table_controls(b: &Bound) -> Vec<(String, Option<String>)> {
+    b.tree
+        .iter()
+        .filter_map(|id| {
+            let node = b.tree.get(id)?;
+            let DrawnBy::App(_) = node.drawn_by else {
+                return None;
+            };
+            node.a11y.focusable.then(|| {
+                (
+                    node.a11y.name.clone().unwrap_or_default(),
+                    node.action.map(|a| spelled(b, a)),
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_rows_menu_holds_edit_and_unset_where_they_apply() {
+    let b = bind(&default_skin(), "game", &FixtureScope::new());
+    let add = format!("env.edit {GAME_ID}");
+    assert_eq!(
+        table_controls(&b),
+        [
+            ("Add a variable".to_owned(), Some(add)),
+            ("Actions for DXVK_HUD".to_owned(), None),
+            ("Actions for EXAMPLE_API_TOKEN".to_owned(), None),
+            ("Actions for PROTON_ENABLE_WAYLAND".to_owned(), None),
+            // WINEDLLOVERRIDES is gogo's own: it has no menu.
+        ]
+    );
+    let menus: Vec<Vec<String>> = b
+        .popups
+        .iter()
+        .filter(|p| {
+            matches!(
+                b.tree.get(p.node).map(|n| n.drawn_by),
+                Some(DrawnBy::App(_))
+            )
+        })
+        .map(|p| {
+            let PopupContent::Menu(items) = &p.content else {
+                panic!("a menu");
+            };
+            items
+                .iter()
+                .map(|i| spelled(&b, i.action.expect("an action")))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        menus,
+        [
+            vec![
+                format!("env.edit {GAME_ID} DXVK_HUD"),
+                format!("env.unset {GAME_ID} DXVK_HUD"),
+            ],
+            vec![
+                format!("env.edit {GAME_ID} EXAMPLE_API_TOKEN"),
+                format!("env.unset {GAME_ID} EXAMPLE_API_TOKEN"),
+            ],
+            // The renderer sets it: it can be overridden, not unset.
+            vec![format!("env.edit {GAME_ID} PROTON_ENABLE_WAYLAND")],
+        ]
+    );
+}
+
+#[test]
+fn an_inline_env_table_shows_every_control_and_a_mac_build_has_no_add() {
+    let mut f = base();
+    rep(
+        &mut f,
+        "routes/game.kdl",
+        r#"row-actions="menu" title="Environment""#,
+        r#"row-actions="inline" title="Environment""#,
+    );
+    let pkg = skin("default", f);
+    let mut scope = FixtureScope::new();
+    let names = |b: &Bound| -> Vec<String> {
+        table_controls(b)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let b = bind(&pkg, "game", &scope);
+    assert_eq!(
+        names(&b),
+        [
+            "Add a variable",
+            "Edit DXVK_HUD",
+            "Unset DXVK_HUD",
+            "Edit EXAMPLE_API_TOKEN",
+            "Unset EXAMPLE_API_TOKEN",
+            "Edit PROTON_ENABLE_WAYLAND",
+        ]
+    );
+    scope.set_in_call("game", GAME_ID, "lane", Value::str("mac_app"));
+    let b = bind(&pkg, "game", &scope);
+    assert!(!names(&b).contains(&"Add a variable".to_owned()));
 }
 
 #[test]
@@ -846,7 +966,7 @@ fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
     let mut scope = FixtureScope::new();
     scope.set_call("game.env", GAME_ID, Value::List(Vec::new()));
     let b = bind(&pkg, "game", &scope);
-    assert_eq!(table_texts(&b), ["ENVIRONMENT", "No variables set"]);
+    assert_eq!(table_texts(&b), ["ENVIRONMENT", "Add", "No variables set"]);
     let tracked = b.tree.iter().any(|id| {
         matches!(
             b.tree.get(id).map(|n| &n.kind),
@@ -856,7 +976,7 @@ fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
     assert!(tracked, "the `env-table.title` style applies");
     scope.set_call("game.env", GAME_ID, Value::Null);
     let b = bind(&pkg, "game", &scope);
-    assert_eq!(table_texts(&b), ["ENVIRONMENT", "Nothing to show"]);
+    assert_eq!(table_texts(&b), ["ENVIRONMENT", "Add", "Nothing to show"]);
 }
 
 #[test]

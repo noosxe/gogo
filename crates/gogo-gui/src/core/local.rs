@@ -157,6 +157,8 @@ pub(crate) struct EnvVar {
     pub beats: Vec<&'static str>,
     /// gogo sets it itself.
     pub locked: bool,
+    /// The per-game override sets it, so it can be unset.
+    pub own: bool,
 }
 
 /// A game's compat values and where each comes from.

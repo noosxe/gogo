@@ -115,7 +115,7 @@ update: UpdateHint? }`. `BuildRef` = `{ version, build_id }`.
 | `game.saves(id)` | `{ state: in_sync\|to_pull\|to_push\|conflicts\|disabled\|no_remote_config\|unchecked, last_sync: Time?, counts{pull: Number, push: Number, delete: Number, conflict: Number}, files: List<SaveFile{ display_path, action, conflict: Bool, local_time: Time?, cloud_time: Time? }>, quota: Bytes?, checked_at: Time? }` | on demand + event | `saves status`, `saves locations` |
 | `game.snapshots(id)` | `{ auto: Bool, items: List<Snapshot{ n: Number, date: Time, kind: initial\|manual\|auto, label, build, dlc_count: Number, exclusive: Bytes?, estimate: Bool }> }` | event | `snapshot list` |
 | `game.runner(id)` | `{ platform: linux\|mac, renderer, renderer_options: [Text], runtime{id, version}, runtime_options: [Text], display{mode: wayland\|x11, hdr: Bool, monitor?}, galaxy{setting: on\|off\|default, state: signed_in\|signed_out\|not_installed, on: Bool}, wrapper: [Text], args: [Text] }` | event | `compat`, `galaxy`, `display`, `args`, `wrapper` |
-| `game.env(id)` | `List<EnvVar{ name, value: Masked<Text>, source: default\|renderer\|compat\|override\|launcher\|protonfix, beats: [source], locked: Bool }>` | event | `env list` |
+| `game.env(id)` | `List<EnvVar{ name, value: Masked<Text>, source: default\|renderer\|compat\|override\|launcher\|protonfix, beats: [source], locked: Bool, own: Bool }>` | event | `env list` |
 | `game.exes(id)` | `List<Exe{ n: Number, name, category, primary: Bool, launched: Bool, bits: Number }>` | on demand | `exes` |
 | `game.doctor(id)` | `{ checked_at: Time?, summary{ok: Number, warn: Number, fail: Number}, checks: List<Check{ name, result: ok\|warn\|fail, message, hint, fix: ActionRef? }> }` | on demand | `linux-app doctor`, `mac-app doctor` |
 | `game.compat(id)` | `{ items: List<CompatValue{ key, value, source }>, protonfix: Text?, checked_at: Time? }` | on demand | `compat` |
@@ -375,7 +375,7 @@ semantic tokens (§6.1). They come in three **depths**:
 | `secret-input` | A | — | Sign-in code, env value edit. The input never enters the binding scope |
 | `picker` | B | variant `layout: list\|grid\|keys` | Choices inside a plan flow (runtime, renderer, build, DLC). Skins build their own selectors for immediate actions from `game.runner` |
 | `saves-conflicts` | B | parts `row, side.local, side.cloud, choice` | One decision per file; nothing applied until all are decided |
-| `env-table` | B | parts `frame, header, title, row, name, value, source, masked, reveal, edit`; variant `row-actions: inline\|menu` | Masking and reveal are the app's. A reveal shows the value for 30 s, inside the widget only |
+| `env-table` | B | parts `frame, header, title, row, name, value, source, masked, reveal, edit, unset, add, menu`; variant `row-actions: inline\|menu` | Masking and reveal are the app's. A reveal shows the value for 30 s, inside the widget only. Its own controls run `env.edit` (a row, or `add` without a name) and `env.unset` (a row the override sets, `own`); with `menu` those two are behind the row's `menu` button |
 | `log-view` | B | parts `frame, line, line.warn, line.error, timestamp` | Virtualised, scrubbed text; skins never get log lines as data |
 | `error` | B | parts `frame, title, message, hint, actions` | The class word is always shown |
 | `toast` | B | parts `frame, icon, title, message, action, dismiss`; variant `corner: bottom-right\|bottom-left\|top-right\|top-left` | Start, finish and failure only. Always an overlay on top of the page, never inline; the corner defaults to `bottom-right` |
@@ -386,7 +386,7 @@ semantic tokens (§6.1). They come in three **depths**:
 - **What the prototype has proven.** `plan-card` with `placement=inline`, the `labels`,
   `layout` and `markers` variants, and the parts `frame, body, header, title, badge, steps,
   step, footnote, actions, confirm, cancel`. `env-table` with every part listed here except
-  `source`. `env-table` is built, `source` included. Everything else in this table is
+  `source`. `env-table` is built, with all its parts and variants. Everything else in this table is
   **specified but not yet built**: the other widgets, `placement=modal`, `density`,
   `step.kind-icon`, `totals` and `warning`. PR B2 encodes the table, and each is reconciled when its widget
   is built.

@@ -57,6 +57,7 @@ tools, or binaries from the host system — no exceptions.**
   `import -- target/debug/gogo-gui` for skin import,
   `scale -- target/debug/gogo-gui` for big screen and output scale,
   `mode -- target/debug/gogo-gui` for dark and light,
+  `env --size 1600x1000 -- target/debug/gogo-gui` for the env table's controls,
   `ci -- target/debug/gogo-gui` for all of these as CI runs them; a new check goes in the
   script's `ci` list, not in the workflow),
   or `scripts/vm-test.sh` with the GUI's
