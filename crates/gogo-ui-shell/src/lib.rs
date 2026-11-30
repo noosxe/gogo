@@ -8,10 +8,14 @@
 //!
 //! # Frames
 //!
-//! Nothing is drawn on a timer. A frame is drawn after a resize or a scale change, after a
-//! watched file changed, after [`Waker::wake`] if [`ShellApp::wake`] says so, and when the
-//! window system asks. Requests between two frames become one frame, and the window
-//! system's frame callbacks set the pace (design 25 §3).
+//! Nothing is drawn on a clock. A frame is drawn after a resize or a scale change, after a
+//! watched file changed, after [`Waker::wake`] if [`ShellApp::wake`] says so, after
+//! [`ShellApp::timer`] if it says so, and when the window system asks. Requests between
+//! two frames become one frame, and the window system's frame callbacks set the pace
+//! (design 25 §3).
+//!
+//! The one timed wait is the application's own: [`ShellApp::next_deadline`]. Without one
+//! the loop sleeps until something happens.
 //!
 //! # Which renderer
 //!
@@ -239,6 +243,26 @@ pub trait ShellApp {
 
     /// [`Waker::wake`] was called. Returns whether anything on screen changed.
     fn wake(&mut self) -> bool {
+        false
+    }
+
+    /// When, on the shell's clock, the application wants [`ShellApp::timer`] called if
+    /// nothing happens first. Asked whenever the loop is about to sleep.
+    fn next_deadline(&self) -> Option<Duration> {
+        None
+    }
+
+    /// The clock has reached [`ShellApp::next_deadline`]: `at` is now. A deadline that is
+    /// still past afterwards is not waited for again. Returns whether to draw again.
+    fn timer(&mut self, at: Duration) -> bool {
+        let _ = at;
+        false
+    }
+
+    /// The window system says nothing of the window can be seen, as when it is minimised
+    /// or covered. Not every system says so (Wayland does not). Returns whether to draw
+    /// again.
+    fn occluded(&mut self) -> bool {
         false
     }
 

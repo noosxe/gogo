@@ -125,6 +125,11 @@ seconds behind a 10 Hz progress feed because every update queued a frame (design
     any later event re-syncs it.
   - Rate and ETA are smoothed over a short window in the adapter. Skins get numbers, never
     pre-formatted strings.
+- **One timed wait.** Slots wake the loop; time does not. Where something must end on its
+  own, the app gives the shell a deadline (`ShellApp::next_deadline`), and the loop sleeps
+  until then and calls `ShellApp::timer`. Without a deadline it sleeps until something
+  happens, so idle still draws nothing. The shell also tells the app when the window
+  system says nothing of the window can be seen (`ShellApp::occluded`; not on Wayland).
 - **Re-binding cost.** Templates are parsed once at load (design 27 §9), so a re-bind only
   evaluates. If that ever shows up in a profile, progress nodes are marked in the IR
   (design 27 §5.6) and can be patched without a full bind.

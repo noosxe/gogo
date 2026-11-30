@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::clipboard::Clipboard;
@@ -213,6 +213,23 @@ fn report_shown(
     renderer: &'static str,
 ) -> bool {
     matches!(drawn, Ok(Presented::Shown)) && app.presented(at, renderer)
+}
+
+/// Runs the application's timer if its deadline has come, and says how long the loop may
+/// sleep: until the next deadline, or until something happens.
+fn before_sleep(app: &mut impl ShellApp, started: Instant, now: Instant) -> (ControlFlow, bool) {
+    let elapsed = now.saturating_duration_since(started);
+    let due = app.next_deadline().is_some_and(|d| d <= elapsed);
+    let redraw = due && app.timer(elapsed);
+    // A deadline still past is not waited for: the loop would spin on it.
+    let until = app
+        .next_deadline()
+        .filter(|d| *d > elapsed)
+        .and_then(|d| started.checked_add(d));
+    (
+        until.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        redraw,
+    )
 }
 
 impl<A: ShellApp> Runner<A> {
@@ -421,6 +438,11 @@ impl<A: ShellApp> ApplicationHandler<UserEvent> for Runner<A> {
                 }
             }
             ref e if asks_for_frame(e) => open.window.request_redraw(),
+            WindowEvent::Occluded(true) => {
+                if self.app.occluded() {
+                    open.window.request_redraw();
+                }
+            }
             WindowEvent::RedrawRequested => self.draw(event_loop),
             _ => {}
         }
@@ -453,6 +475,14 @@ impl<A: ShellApp> ApplicationHandler<UserEvent> for Runner<A> {
                 accesskit_winit::WindowEvent::AccessibilityDeactivated => false,
             },
         };
+        if redraw {
+            self.redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (flow, redraw) = before_sleep(&mut self.app, self.started, Instant::now());
+        event_loop.set_control_flow(flow);
         if redraw {
             self.redraw();
         }
@@ -553,5 +583,83 @@ mod tests {
         let shown = Ok(Presented::Shown);
         assert!(report_shown(&mut app, &shown, Duration::ZERO, "cpu"));
         assert_eq!(app.presented, 1);
+    }
+
+    #[derive(Default)]
+    struct Timed {
+        deadline: Option<Duration>,
+        fired: Vec<Duration>,
+        /// Leave the deadline where it is when it fires.
+        stuck: bool,
+    }
+
+    impl ShellApp for Timed {
+        fn window(&self) -> WindowOptions {
+            unreachable!("not asked")
+        }
+
+        fn frame(&mut self, _width: f32, _height: f32, _scale: f64) -> Frame<'_> {
+            unreachable!("not asked")
+        }
+
+        fn gpu(
+            &mut self,
+            _target: WindowTarget,
+            _width: u32,
+            _height: u32,
+        ) -> Result<Box<dyn WindowRenderer>, RenderError> {
+            unreachable!("not asked")
+        }
+
+        fn cpu(&mut self) -> Box<dyn PixelRenderer> {
+            unreachable!("not asked")
+        }
+
+        fn next_deadline(&self) -> Option<Duration> {
+            self.deadline
+        }
+
+        fn timer(&mut self, at: Duration) -> bool {
+            self.fired.push(at);
+            if !self.stuck {
+                self.deadline = None;
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn the_loop_sleeps_until_the_applications_deadline() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut app = Timed::default();
+        // No deadline: asleep until something happens.
+        assert_eq!(
+            before_sleep(&mut app, start, at(1)),
+            (ControlFlow::Wait, false)
+        );
+        app.deadline = Some(Duration::from_secs(30));
+        assert_eq!(
+            before_sleep(&mut app, start, at(2)),
+            (ControlFlow::WaitUntil(at(30)), false)
+        );
+        assert!(app.fired.is_empty());
+        assert_eq!(
+            before_sleep(&mut app, start, at(30)),
+            (ControlFlow::Wait, true)
+        );
+        assert_eq!(app.fired, [Duration::from_secs(30)]);
+    }
+
+    #[test]
+    fn a_deadline_left_in_the_past_does_not_spin_the_loop() {
+        let start = Instant::now();
+        let mut app = Timed {
+            deadline: Some(Duration::from_secs(1)),
+            stuck: true,
+            ..Timed::default()
+        };
+        let (flow, _) = before_sleep(&mut app, start, start + Duration::from_secs(5));
+        assert_eq!(flow, ControlFlow::Wait);
     }
 }
