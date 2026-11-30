@@ -5,6 +5,7 @@
 use std::fmt::Display;
 
 use gogo::gog::error::{ApiError, AuthError};
+use gogo::macapp::MacAppError;
 use gogo_gui_model::ErrorView;
 
 /// What a failure is, for the class word and exit code (design 07 §2).
@@ -153,6 +154,18 @@ pub(super) fn shorten(text: &str, home: &str) -> String {
     out
 }
 
+/// A core error as the log may have it. One about a settings file quotes the line
+/// it can't read, which may hold a secret: only its kind and file are kept.
+pub(super) fn logged(error: &MacAppError) -> String {
+    match error {
+        MacAppError::Compat { path: file, .. } => format!(
+            "a settings file can't be read or written: {}",
+            path(&file.display().to_string())
+        ),
+        other => path(&other.to_string()),
+    }
+}
+
 /// A doctor run that could not check `games` games. The causes are left out: they name
 /// folders.
 pub(crate) fn unchecked(games: u32) -> ErrorView {
@@ -196,6 +209,19 @@ pub(crate) fn unavailable() -> ErrorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_settings_file_is_logged_without_its_text() {
+        let error = MacAppError::Compat {
+            path: "/made/up/10.toml".into(),
+            reason: "TOML parse error: MY_TOKEN = \"CANARY".into(),
+        };
+        let said = logged(&error);
+        assert!(
+            !said.contains("CANARY") && said.contains("10.toml"),
+            "{said}"
+        );
+    }
 
     /// A real reqwest error, whose own text carries the whole address.
     #[tokio::test]

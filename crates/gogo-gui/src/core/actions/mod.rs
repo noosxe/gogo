@@ -47,11 +47,11 @@ impl Actions {
         engine: Arc<Engine>,
         installs: Arc<Installs>,
         runtime: Handle,
+        going: watch::Sender<usize>,
         changed: impl Fn(u64) + Send + Sync + 'static,
         failed: impl Fn(ErrorView) + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (queue, mut writes) = mpsc::unbounded_channel::<Write>();
-        let going = watch::Sender::new(0);
         let hears = Hears {
             changed: Box::new(changed),
             failed: Box::new(failed),
@@ -141,6 +141,12 @@ impl Actions {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn busy(&self) -> bool {
         *self.going.borrow() > 0
+    }
+
+    /// The count of writes asked and not yet done.
+    #[cfg(test)]
+    pub(crate) fn writes(&self) -> &watch::Sender<usize> {
+        &self.going
     }
 
     /// Take nothing more, and wait for what was asked to be written.

@@ -299,10 +299,12 @@ impl CoreBackend {
             files.refresh_files(product);
         });
         let installed = Arc::clone(&shared);
+        let writing = tokio::sync::watch::Sender::new(0);
         let installs = Installs::new(
             Arc::clone(&engine),
             runtime.clone(),
             Arc::clone(&downloads),
+            writing.clone(),
             move |id| {
                 installed.engine.forget_checks(id);
                 installed.refresh();
@@ -313,6 +315,7 @@ impl CoreBackend {
             engine,
             Arc::clone(&installs),
             runtime,
+            writing,
             move |id| changed.refresh_setup(id),
             move |error| failed.report(error),
         );
