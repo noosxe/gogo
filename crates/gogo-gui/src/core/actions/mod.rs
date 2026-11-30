@@ -16,6 +16,9 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use gogo::linuxapp::rollback;
+use gogo::snapshot::saves::BuildFiles;
+
 use gogo_contract::PlanFacts;
 use gogo_gui_model::{
     Call, ErrorView, Jobs, Plan, PlanHandle, PlanReply, Planned, PromptAnswer, PromptSpec, Run,
@@ -158,6 +161,8 @@ impl Actions {
             let call = call.clone();
             self.runtime.spawn(async move {
                 let planned = snapshot_plan(&engine, &installs, id, call, answers).await;
+                // A rollback may have renewed the sign-in to read the build's files.
+                engine.persist().await;
                 if reply.is_abandoned() {
                     return;
                 }
@@ -311,14 +316,37 @@ async fn snapshot_plan(
 ) -> Result<(snapshots::Planned, String), ErrorView> {
     built(engine, id).await?;
     let title = installs.title(id).await;
+    let files = if call.name() == "snapshot.rollback" {
+        build_files(engine, id).await
+    } else {
+        None
+    };
     let (pipelines, named) = (engine.pipelines(), title.clone());
     tokio::task::spawn_blocking(move || {
-        let (backends, _) = pipelines.snapshots();
-        snapshots::plan(&id.to_string(), &named, &backends, &call, &answers)
+        let (backends, keep_auto) = pipelines.snapshots();
+        let gogid = id.to_string();
+        if call.name() == "snapshot.rollback" {
+            snapshots::plan_rollback(&gogid, &named, &backends, &call, keep_auto, files)
+        } else {
+            snapshots::plan(&gogid, &named, &backends, &call, &answers)
+        }
     })
     .await
     .unwrap_or_else(|_| Err(ErrorView::failed("Can't be done now", "it stopped")))
     .map(|planned| (planned, title))
+}
+
+/// The build's file list for a rollback, as the CLI fetches it when the depot
+/// cache lacks the game's build. `None`, signed out or offline, and the card then
+/// says it checked without a list.
+async fn build_files(engine: &Engine, id: u64) -> Option<BuildFiles> {
+    let want = tokio::task::spawn_blocking(move || rollback::depot_fetch_wanted(&id.to_string()))
+        .await
+        .ok()
+        .flatten()?;
+    engine.access_token().await.ok()?;
+    let session = engine.session().await.ok()??;
+    rollback::fetch_build_files(session.gog_warp_core()?, &want).await
 }
 
 /// What a prompted action comes to, off the runtime's workers.

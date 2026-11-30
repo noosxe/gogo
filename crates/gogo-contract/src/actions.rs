@@ -646,7 +646,7 @@ pub const ACTIONS: &[ActionSpec] = &[
             p("n", T::Index),
             p("drop_saves", T::Bool),
         ],
-        Plan,
+        PlanThenJob,
         Destructive,
     ),
     esc(

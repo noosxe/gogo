@@ -1,22 +1,37 @@
-//! `snapshot.create`, `delete` and `set_auto` (design 20 §8, 26 §4.7), as the CLI
-//! runs them: gogo-core plans, refuses and locks. A plan writes nothing.
+//! `snapshot.create`, `delete`, `rollback` and `set_auto` (design 20 §8, 26 §4.7),
+//! as the CLI runs them: gogo-core plans, refuses and locks. A plan writes nothing.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use gogo::linuxapp::rollback;
+use gogo::linuxapp::rollback::{self, RollbackOptions, RollbackPlan};
 use gogo::linuxapp::snapshots::{self, Backends, Convert, ConvertProgress};
 use gogo::macapp::MacAppError;
+use gogo::snapshot::saves::BuildFiles;
 use gogo_contract::{PlanFacts, Value};
 use gogo_gui_model::{Call, ErrorView, Plan, PlanStep, PromptAnswer, PromptSpec, StepKind};
 
 use super::super::{errors, text};
 use super::refused;
 
-pub(super) const ACTIONS: &[&str] = &["snapshot.create", "snapshot.delete", "snapshot.set_auto"];
+pub(super) const ACTIONS: &[&str] = &[
+    "snapshot.create",
+    "snapshot.delete",
+    "snapshot.rollback",
+    "snapshot.set_auto",
+];
+
+/// A confirmed rollback.
+pub(super) struct Rollback {
+    n: u32,
+    plan: RollbackPlan,
+    options: RollbackOptions,
+}
 
 /// What a confirmed snapshot action does.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Op {
+    Rollback(Box<Rollback>),
+    /// Finish a rollback that stopped part way.
+    Settle,
     /// `convert`: the card said the game's folder is converted first.
     Create {
         label: Option<String>,
@@ -223,7 +238,7 @@ pub(super) fn plan(
         }
     };
     let said: Vec<&str> = plan.steps.iter().map(|s| s.text.as_str()).collect();
-    let inputs = digest(&(&said, format!("{op:?}")));
+    let inputs = digest(&(&plan.title, &said));
     Ok(Planned {
         op,
         plan,
@@ -235,12 +250,14 @@ pub(super) fn plan(
 impl Op {
     /// Whether it removes data: such a job is never taken up again.
     pub(super) fn destructive(&self) -> bool {
-        matches!(self, Op::Delete(_))
+        matches!(self, Op::Delete(_) | Op::Rollback(_) | Op::Settle)
     }
 
     /// What its failure is titled.
     pub(super) fn failure(&self) -> &'static str {
         match self {
+            Op::Rollback(_) => "The rollback did not finish",
+            Op::Settle => "The interrupted rollback was not finished",
             Op::Create { .. } => "The snapshot was not taken",
             Op::Delete(_) => "The snapshot was not deleted",
             Op::Auto { .. } => "Autosnapshot was not changed",
@@ -249,15 +266,21 @@ impl Op {
 
     /// Do it, as the CLI does: an interrupted change is settled first, and core
     /// takes its locks and checks its refusals again. Blocks.
+    ///
+    /// What it says is what the user should still know: where saves went.
     pub(super) fn run(
         &self,
         gogid: &str,
         backends: &Backends,
         keep_auto: usize,
         progress: &dyn Fn(f64),
-    ) -> Result<(), MacAppError> {
-        for line in rollback::settle_pending(gogid, backends)? {
-            tracing::info!("{}", errors::clean(&line));
+    ) -> Result<Vec<String>, MacAppError> {
+        let mut said: Vec<String> = rollback::settle_pending(gogid, backends)?
+            .iter()
+            .map(|line| errors::clean(line))
+            .collect();
+        for line in &said {
+            tracing::info!("{line}");
         }
         let copied = |p: ConvertProgress| match p {
             ConvertProgress::Copying { done, total } if total > 0 => {
@@ -275,6 +298,17 @@ impl Op {
         // A conversion the card didn't show is not agreed: core refuses it.
         let agreed = |convert: bool| convert.then_some(&conv);
         match self {
+            Op::Settle => return Ok(said),
+            Op::Rollback(agreed) => {
+                let Rollback { n, plan, options } = agreed.as_ref();
+                let done = rollback::rollback(gogid, backends, *n, plan, options)?;
+                for warning in &done.warnings {
+                    tracing::warn!("{}", errors::clean(warning));
+                }
+                said.extend(done.recovered.iter().map(|l| errors::clean(l)));
+                said.push(errors::clean(&done.last_line()));
+                return Ok(said);
+            }
             Op::Create { label, convert } => {
                 snapshots::create_with(gogid, backends, label.as_deref(), agreed(*convert))?;
             }
@@ -285,8 +319,106 @@ impl Op {
                 snapshots::set_auto_with(gogid, backends, *on, keep_auto, agreed(*convert))?;
             }
         }
-        Ok(())
+        Ok(Vec::new())
     }
+}
+
+/// The card of a rollback, or of finishing one that stopped. Blocks, and writes
+/// nothing. `build_files` is the list fetched for a game whose cache lacks its
+/// build.
+pub(super) fn plan_rollback(
+    gogid: &str,
+    title: &str,
+    backends: &Backends,
+    call: &Call,
+    keep_auto: usize,
+    build_files: Option<BuildFiles>,
+) -> Result<Planned, ErrorView> {
+    let title = errors::path(title);
+    let card = |verb: &str, question: String, steps, warnings| Plan {
+        verb: verb.to_string(),
+        title: question,
+        subject: title.clone(),
+        steps,
+        warnings,
+        reversible: true,
+        ..Plan::default()
+    };
+    let planned = |op, plan: Plan| {
+        let said: Vec<&str> = plan.steps.iter().map(|s| s.text.as_str()).collect();
+        let inputs = digest(&(&plan.title, &said));
+        Planned {
+            op,
+            plan,
+            facts: PlanFacts::changes(),
+            inputs,
+        }
+    };
+    if rollback::pending(gogid) {
+        let steps = vec![step(
+            StepKind::Replace,
+            "Finishes or undoes the rollback that stopped part way",
+        )];
+        let plan = card(
+            "Finish",
+            format!("Finish the interrupted rollback of {title}?"),
+            steps,
+            vec![
+                "Nothing else is rolled back now: ask again once it has finished.".to_string(),
+                CANT_STOP.to_string(),
+            ],
+        );
+        return Ok(planned(Op::Settle, plan));
+    }
+    let n = match call.arg("n") {
+        Some(Value::Num(n)) => u32::try_from(*n as u64).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| refused("there is no such snapshot"))?;
+    let options = RollbackOptions {
+        drop_saves: call.bool("drop_saves") == Some(true),
+        keep_auto,
+        build_files,
+        ..RollbackOptions::default()
+    };
+    let plan =
+        match rollback::plan(gogid, backends, n, &options).map_err(|e| failed(CANT_PLAN, &e))? {
+            rollback::Planned::Plan(plan) => *plan,
+            rollback::Planned::Unknown(why) => {
+                return Err(refused(&errors::clean(&why)));
+            }
+        };
+    let mut steps = vec![
+        step(
+            StepKind::Snapshot,
+            "Takes a snapshot of the game as it is now, so this can be undone",
+        ),
+        step(
+            StepKind::Replace,
+            format!("Replaces the game, its prefix and saves with snapshot {n}"),
+        ),
+    ];
+    steps.extend(
+        plan.lines(false)
+            .iter()
+            .map(|l| step(StepKind::Info, errors::clean(l.trim_end()))),
+    );
+    let mut warnings = vec![CANT_STOP.to_string()];
+    if options.drop_saves {
+        warnings.insert(
+            0,
+            "Newer saves are not copied aside: they stay in the snapshot taken first only."
+                .to_string(),
+        );
+    }
+    let card = card(
+        "Roll back",
+        format!("Roll {title} back to snapshot {n}?"),
+        steps,
+        warnings,
+    );
+    let op = Op::Rollback(Box::new(Rollback { n, plan, options }));
+    Ok(planned(op, card))
 }
 
 #[cfg(test)]

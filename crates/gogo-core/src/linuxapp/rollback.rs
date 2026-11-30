@@ -136,6 +136,12 @@ fn write_journal(path: &Path, j: &Journal) -> Result<(), MacAppError> {
     Ok(())
 }
 
+/// Whether a rollback of the game stopped part way: [`settle_pending`] finishes
+/// it.
+pub fn pending(gogid: &str) -> bool {
+    journal_path(gogid).is_file()
+}
+
 fn journal_path(gogid: &str) -> PathBuf {
     crate::state::data_root()
         .join("snapshots")
@@ -191,6 +197,20 @@ fn keys(text: Option<&str>) -> BTreeMap<String, String> {
     out
 }
 
+/// `value` of the override key `key` as it may be shown: a secret-named key's
+/// value, args or a wrapper that name a secret, and anything the scrubber knows
+/// are hidden.
+fn shown_value(key: &str, value: &str) -> String {
+    use crate::macapp::compat::{HIDDEN, is_secret};
+    let name = key.rsplit('.').next().unwrap_or(key);
+    let words = matches!(name, "extra_args" | "wrapper") && is_secret(value);
+    if is_secret(name) || words || crate::redact::scrub_text(value) != value {
+        HIDDEN.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 /// The keys that differ between the L4 file now (`now`) and the one the
 /// snapshot holds (`then`), as `key now -> then`. A file that doesn't parse
 /// shows as one `(the whole file)` line when its bytes differ.
@@ -215,8 +235,8 @@ pub fn override_changes(now: Option<&str>, then: Option<&str>) -> Vec<OverrideCh
         .filter(|k| a.get(*k) != b.get(*k))
         .map(|k| OverrideChange {
             key: k.clone(),
-            old: a.get(k).cloned(),
-            new: b.get(k).cloned(),
+            old: a.get(k).map(|v| shown_value(k, v)),
+            new: b.get(k).map(|v| shown_value(k, v)),
         })
         .collect()
 }
@@ -766,6 +786,36 @@ pub struct FetchWant {
     pub language: String,
     /// The base game and its DLC, as product ids.
     pub products: Vec<String>,
+}
+
+/// The build's file list from its depot manifests (design 20 §6.1), for a
+/// game whose depot cache doesn't hold its build. `None` (the plan then says it
+/// checked without a list) when GOG can't be reached or no longer lists the
+/// build.
+pub async fn fetch_build_files(core: &gog_warp::Core, want: &FetchWant) -> Option<BuildFiles> {
+    use crate::gog::{depot, dlc_filter};
+    let depot::InstalledBuild {
+        listed: Some((_, _, manifest)),
+        ..
+    } = depot::installed_build(core, want.product_id, Some(&want.build_id))
+        .await
+        .ok()?
+    else {
+        return None;
+    };
+    let depots = dlc_filter::fetch_depots(
+        core.reqwest_client(),
+        &manifest,
+        Some((&want.products, std::slice::from_ref(&want.language))),
+    )
+    .await
+    .ok()?;
+    Some(depots_list(
+        &depots,
+        &manifest.install_directory(),
+        &want.language,
+        &want.products,
+    ))
 }
 
 /// A depot-lane game whose depot cache doesn't hold its build: what to fetch
@@ -1570,6 +1620,18 @@ pub fn remove_saves_aside(gogid: &str) -> Result<Option<PathBuf>, MacAppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn override_changes_hide_secrets() {
+        let now = "[platforms.linux]\nextra_args = [\"--password\", \"CANARY-a\"]\n\
+                   [platforms.linux.env]\nMADE_UP_TOKEN = \"CANARY-b\"\n";
+        let then = "[platforms.linux]\nwrapper = [\"env\", \"API_KEY=CANARY-c\"]\n\
+                    [platforms.linux.env]\nMADE_UP_TOKEN = \"CANARY-d\"\n";
+        let changes = override_changes(Some(now), Some(then));
+        let said = format!("{changes:?}");
+        assert_eq!(changes.len(), 3, "{said}");
+        assert!(!said.contains("CANARY"), "{said}");
+    }
 
     #[test]
     fn override_changes_are_key_old_new() {

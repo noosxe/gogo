@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gogo_gui_model::{ErrorView, JobControl, JobKind, JobSink, JobState, JobStatus, Jobs};
+use gogo_gui_model::{
+    ErrorView, JobControl, JobKind, JobSink, JobState, JobStatus, Jobs, Step, StepState,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::super::lock;
@@ -64,7 +66,10 @@ impl Actions {
         if self.closing.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut status = JobStatus::queued(JobKind::Snapshot);
+        let mut status = JobStatus::queued(match op {
+            Op::Rollback(_) | Op::Settle => JobKind::Rollback,
+            _ => JobKind::Snapshot,
+        });
         status.game = Some(self.engine.setup_game(id, title));
         let cancel = CancellationToken::new();
         let job = Arc::new(Job {
@@ -138,10 +143,19 @@ impl Actions {
         })
         .await;
         match done {
-            Ok(Ok(())) => job.update(|s| {
+            Ok(Ok(said)) => job.update(|s| {
                 s.state = JobState::Done;
                 s.stoppable = true;
                 s.fraction = Some(1.0);
+                // Where saves went is only said here.
+                s.steps = said
+                    .into_iter()
+                    .map(|name| Step {
+                        name,
+                        state: StepState::Done,
+                        took: None,
+                    })
+                    .collect();
             }),
             other => {
                 let error = match other {

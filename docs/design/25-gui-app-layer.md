@@ -764,6 +764,15 @@ As built: a game's runner settings (#801, `core/actions/`):
   `plan_delete` and `plan_auto` and write nothing; a card says when the game's folder
   is converted to a subvolume first. A running game and core's other refusals refuse
   the plan, and core checks them again under its locks.
+- **Rollback** is a plan card and then the typed title, and its job is of the kind
+  `rollback`. The card is core's plan: the target, the snapshot taken first, the
+  override lines that change (secrets hidden by core, for the CLI too) and the saves
+  copied aside. `drop_saves` is the action's; the override is always restored (the
+  CLI's `--keep-override` is not offered). The build's file list, when the depot cache
+  lacks the build, is fetched as the CLI does (`rollback::fetch_build_files`); signed
+  out or offline the card says it checked without one. The finished job's steps say
+  where the saves went. A rollback that stopped part way is offered as its own card,
+  which only finishes it.
 - **Turning autosnapshot off** is a plain write on the settings queue, with no job
   and no wait for the game.
 - **Snapshot jobs** are listed in `queue` with the kind `snapshot`. A job that removes
