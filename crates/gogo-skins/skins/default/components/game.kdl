@@ -74,7 +74,8 @@ component "game.setup" {
     let doc="{game.doctor($id)}"
     card title="Setup" when="{built}" {
         row gap=@space.3 {
-            text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint"
+            text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" when="{doc.checked_at != null}"
+            text "Doctor: not checked yet" style="hint" when="{doc.checked_at == null}"
             spacer
             button "Run setup" action="game.setup" args="{$id}"
             button "Run doctor" action="doctor.run" args="{$id}"

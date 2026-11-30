@@ -631,7 +631,9 @@ As built (PR F1, `CoreBackend`, read-only):
   `doctor.run` found. `doctor.run` checks the built Linux games (or one) one at a time,
   keeps the counts in memory until the app closes, and drops a game's when it is set up
   again. Notes are not counted. The keyring is not asked again for the Galaxy check.
-  `game.doctor` is still empty.
+  `game.doctor` is what that run found about the game (#625): each check with its
+  message and hint, scrubbed like other text, and when it ran. Reading it runs nothing;
+  `fix` is always null (#798). A game no longer built has none. The built-in skins say "not checked yet" before a run.
 - **`game.runner`** (#622) is the built Linux game as `linux-app compat`, `galaxy`,
   `display`, `wrapper` and `args` read it, from local files only. `renderer` and
   `runtime.id` drop their version, and the current value is always among the options.

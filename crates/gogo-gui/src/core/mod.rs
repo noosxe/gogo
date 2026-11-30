@@ -311,7 +311,8 @@ impl CoreBackend {
         }
     }
 
-    /// Run the doctor on the runtime; `doctor.all` is read again after each game.
+    /// Run the doctor on the runtime; `doctor.all` and `game.doctor` are read again
+    /// after each game.
     fn start_doctor(&mut self, only: Option<u64>) -> Result<(), ErrorView> {
         if !self.shared.engine.start_checking() {
             return Err(ErrorView::usage(
@@ -321,7 +322,7 @@ impl CoreBackend {
         }
         let shared = Arc::clone(&self.shared);
         self.shared.runtime.spawn(async move {
-            let all = |key: &SourceKey| key.name() == "doctor.all";
+            let all = |key: &SourceKey| matches!(key.name(), "doctor.all" | "game.doctor");
             let done = shared
                 .engine
                 .run_doctor(only, || shared.refresh_where(all))
@@ -399,6 +400,11 @@ impl Backend for CoreBackend {
             self.shared.engine.forget_installed();
             self.shared
                 .refresh_where(|key| matches!(key.name(), "apps" | "updates"));
+        }
+        if route == "doctor" {
+            self.shared.engine.forget_installed();
+            self.shared
+                .refresh_where(|key| matches!(key.name(), "doctor.all" | "game.doctor"));
         }
         if route == "game" {
             self.shared.engine.forget_installed();

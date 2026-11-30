@@ -10,10 +10,14 @@ const LINE_MAX: usize = 200;
 /// One line of server text: control characters become spaces, and it is cut at a
 /// bound.
 pub(crate) fn line(text: &str) -> String {
+    bounded(text, LINE_MAX)
+}
+
+fn bounded(text: &str, max: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .take(LINE_MAX)
+        .take(max)
         .collect();
     flat.trim().to_string()
 }
@@ -82,25 +86,30 @@ pub(crate) fn shown(value: &str, home: Option<&str>) -> String {
 /// Prose (a note, a title): each word as [`shown`] has it.
 pub(crate) fn prose(text: &str, home: Option<&str>) -> String {
     let words: Vec<String> = text.split_whitespace().map(|w| shown(w, home)).collect();
-    line(&words.join(" "))
+    bounded(&words.join(" "), PROSE_MAX)
 }
+
+/// The longest note or hint, in characters.
+const PROSE_MAX: usize = 1000;
 
 /// Whether `value` names a folder or file of this machine outside home. A Windows
 /// path on `C:` is inside the game's own prefix, except a user's folder that may carry
 /// this machine's user name; any other drive may be the host's.
 fn outside(value: &str) -> bool {
-    value.split([';', ',', '"', '\'', '=', ' ']).any(|part| {
-        let part = part.strip_prefix("path:").unwrap_or(part);
-        match part.as_bytes() {
-            [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => {
-                !drive.eq_ignore_ascii_case(&b'c') || a_users_folder(&part[3..])
+    value
+        .split([';', ',', '"', '\'', '`', '(', ')', '=', ' '])
+        .any(|part| {
+            let part = part.strip_prefix("path:").unwrap_or(part);
+            match part.as_bytes() {
+                [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => {
+                    !drive.eq_ignore_ascii_case(&b'c') || a_users_folder(&part[3..])
+                }
+                // A second slash tells a path from a `/switch`.
+                _ => part.split(':').any(|p| {
+                    p.starts_with("\\\\") || p.strip_prefix('/').is_some_and(|p| p.contains('/'))
+                }),
             }
-            // A second slash tells a path from a `/switch`.
-            _ => part.split(':').any(|p| {
-                p.starts_with("\\\\") || p.strip_prefix('/').is_some_and(|p| p.contains('/'))
-            }),
-        }
-    })
+        })
 }
 
 /// Whether `path`, below `C:\`, is a user's folder of another name than Proton's own.

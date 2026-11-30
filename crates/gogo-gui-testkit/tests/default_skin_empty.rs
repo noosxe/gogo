@@ -284,6 +284,27 @@ fn a_runner_with_nothing_to_say_has_no_card() {
 }
 
 #[test]
+fn a_doctor_that_never_ran_says_so() {
+    let mut scope = FixtureScope::new();
+    let zero = map(&[
+        ("ok", Value::Num(0.0)),
+        ("warn", Value::Num(0.0)),
+        ("fail", Value::Num(0.0)),
+    ]);
+    scope.set_in_call("game.doctor", GAME_ID, "checked_at", Value::Null);
+    scope.set_in_call("game.doctor", GAME_ID, "summary", zero);
+    scope.set_in_call("game.doctor", GAME_ID, "checks", Value::List(Vec::new()));
+    every_screen(&scope);
+    for skin in gogo_skins::builtin() {
+        let w = game_tab(skin, &scope, "setup");
+        has(&w, "Doctor: not checked yet");
+        assert!(!w.iter().any(|w| w.contains("0 warnings")), "{w:#?}");
+        let ran = game_tab(skin, &FixtureScope::new(), "setup");
+        lacks(&ran, "Doctor: not checked yet");
+    }
+}
+
+#[test]
 fn the_saves_tile_is_only_there_for_a_game_with_cloud_saves() {
     for state in ["disabled", "no_remote_config"] {
         let mut scope = FixtureScope::new();

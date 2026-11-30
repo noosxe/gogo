@@ -65,25 +65,47 @@ pub(crate) struct Shelved {
     pub used_by: Vec<u64>,
 }
 
-/// What the doctor found for one game, by how bad.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What the doctor found for one game: the counts by how bad, and each check.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Checks {
     pub ok: u64,
     pub warn: u64,
     pub fail: u64,
+    pub rows: Vec<Check>,
+    /// Unix seconds, once the run has ended.
+    pub checked_at: f64,
+}
+
+/// One check, with nothing in it a skin may not see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Check {
+    pub name: &'static str,
+    pub result: &'static str,
+    pub message: String,
+    /// Empty if there is nothing to do.
+    pub hint: String,
 }
 
 impl Checks {
-    /// A note is not a check result: it is not counted.
-    fn count<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Checks {
+    /// A note is not a check result: it is neither counted nor listed.
+    fn of<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Checks {
         let mut checks = Checks::default();
+        let home = super::errors::home();
+        let shown = |text: &str| super::text::prose(&super::errors::clean(text), home.as_deref());
         for finding in findings {
-            match finding.level {
-                Level::Ok => checks.ok += 1,
-                Level::Warn => checks.warn += 1,
-                Level::Fail => checks.fail += 1,
-                Level::Info => {}
-            }
+            let (count, result) = match finding.level {
+                Level::Ok => (&mut checks.ok, "ok"),
+                Level::Warn => (&mut checks.warn, "warn"),
+                Level::Fail => (&mut checks.fail, "fail"),
+                Level::Info => continue,
+            };
+            *count += 1;
+            checks.rows.push(Check {
+                name: finding.check,
+                result,
+                message: shown(&finding.message),
+                hint: finding.hint.as_deref().map(shown).unwrap_or_default(),
+            });
         }
         checks
     }
@@ -284,7 +306,7 @@ impl Local for ThisMachine {
         // The app knows already: the token store is not asked again.
         host.signed_in = Some(Box::new(move || signed_in));
         let report = doctor(&id.to_string(), &host).ok()?;
-        Some(Checks::count(&report.findings))
+        Some(Checks::of(&report.findings))
     }
 
     fn runner(&self, id: u64) -> Result<Option<Runner>, Unread> {
@@ -492,14 +514,9 @@ mod tests {
             detail: Vec::new(),
         };
         let findings = [Level::Ok, Level::Info, Level::Warn, Level::Fail, Level::Ok].map(found);
-        assert_eq!(
-            Checks::count(&findings),
-            Checks {
-                ok: 2,
-                warn: 1,
-                fail: 1
-            }
-        );
+        let checks = Checks::of(&findings);
+        assert_eq!((checks.ok, checks.warn, checks.fail), (2, 1, 1));
+        assert_eq!(checks.rows.len(), 4);
     }
 
     #[test]

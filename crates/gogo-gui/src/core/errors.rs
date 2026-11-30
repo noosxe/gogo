@@ -166,7 +166,7 @@ pub(crate) fn unchecked(games: u32) -> ErrorView {
 }
 
 /// `text` safe to show.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     let mut out = gogo::redact::scrub_text(text);
     if let Some(home) = home() {
         out = shorten(&out, &home);

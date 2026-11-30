@@ -1,5 +1,5 @@
-//! The `doctor.all` source and the `doctor.run` action. Reading the source runs
-//! nothing: every skin's shell reads it, and a check starts processes and walks the
+//! The `doctor.all` and `game.doctor` sources and the `doctor.run` action. Reading a
+//! source runs nothing: every skin's shell reads it, and a check starts processes and walks the
 //! game's folders. It holds what the runs the user asked for found.
 
 use std::sync::atomic::Ordering;
@@ -9,7 +9,7 @@ use gogo_gui_model::ErrorView;
 
 use super::engine::{Engine, lock, record, summary};
 use super::errors;
-use super::values::{list, map, num};
+use super::values::{self, list, map, num, str};
 
 /// Clears [`Engine::checking`] however the run ends.
 struct Running<'a>(&'a Engine);
@@ -44,6 +44,44 @@ impl Engine {
         )))
     }
 
+    /// What the last run found about `id`; neutral if there was none, or the game is no
+    /// longer built here.
+    pub(super) async fn game_doctor(&self, id: u64) -> Value {
+        let built = self
+            .installed()
+            .await
+            .is_ok_and(|games| games.get(&id).is_some_and(|b| b.linux));
+        if !built {
+            return values::nothing("game.doctor");
+        }
+        let checks = lock(&self.checks);
+        let Some(found) = checks.get(&id) else {
+            return values::nothing("game.doctor");
+        };
+        let rows = found.rows.iter().map(|c| {
+            map([
+                ("name", str(c.name)),
+                ("result", str(c.result)),
+                ("message", str(c.message.clone())),
+                ("hint", str(c.hint.clone())),
+                // Nothing maps a finding to an action yet.
+                ("fix", Value::Null),
+            ])
+        });
+        map([
+            ("checked_at", Value::Num(found.checked_at)),
+            (
+                "summary",
+                map([
+                    ("ok", num(found.ok)),
+                    ("warn", num(found.warn)),
+                    ("fail", num(found.fail)),
+                ]),
+            ),
+            ("checks", list(rows)),
+        ])
+    }
+
     /// Claim the one doctor run there may be. `false` when one is going.
     pub(super) fn start_checking(&self) -> bool {
         !self.checking.swap(true, Ordering::AcqRel)
@@ -73,7 +111,8 @@ impl Engine {
         let mut missed = 0;
         for id in ids {
             match self.check(id, signed_in).await {
-                Some(found) => {
+                Some(mut found) => {
+                    found.checked_at = super::pages::now();
                     lock(&self.checks).insert(id, found);
                 }
                 None => {
