@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gogo_contract::Value;
 use gogo_gui_model::ErrorView;
 
-use super::engine::{Engine, Read};
+use super::engine::{Engine, Read, lock};
 use super::local::{Local, Runner, Unread};
 use super::values::{self, line, list, map, opt, str};
 
@@ -19,22 +19,47 @@ impl Engine {
     /// gets the source's neutral value, and no error.
     async fn of_built<T: Send + 'static>(
         &self,
-        source: &str,
+        source: &'static str,
         id: u64,
         read: impl FnOnce(&dyn Local) -> Result<Option<T>, Unread> + Send + 'static,
-    ) -> Result<Option<T>, ErrorView> {
-        let installed = self
-            .installed()
-            .await
-            .map_err(|e| unread(source, &e.to_string()))?;
+    ) -> Result<Option<T>, Vec<ErrorView>> {
+        let installed = match self.installed().await {
+            Ok(installed) => installed,
+            Err(e) => return Err(self.unread(source, id, &e.to_string())),
+        };
         if !installed.get(&id).is_some_and(|b| b.linux) {
             return Ok(None);
         }
         let local: Arc<dyn Local> = self.local();
-        tokio::task::spawn_blocking(move || read(local.as_ref()))
+        match tokio::task::spawn_blocking(move || read(local.as_ref()))
             .await
             .unwrap_or(Err(Unread))
-            .map_err(|e| unread(source, &e.to_string()))
+        {
+            Ok(read) => {
+                lock(&self.unread).remove(&(id, source));
+                Ok(read)
+            }
+            Err(e) => Err(self.unread(source, id, &e.to_string())),
+        }
+    }
+
+    /// What to say about `source` of the game `id` not reading: one screen a game, however
+    /// many of its sources fail and however often the page is opened.
+    fn unread(&self, source: &'static str, id: u64, message: &str) -> Vec<ErrorView> {
+        tracing::warn!("{source}: {message}");
+        let mut unread = lock(&self.unread);
+        let said = unread.iter().any(|&(game, _)| game == id);
+        unread.insert((id, source));
+        if said {
+            return Vec::new();
+        }
+        vec![ErrorView::new(
+            "Error",
+            "The game could not be read",
+            message,
+            "",
+            "1",
+        )]
     }
 
     pub(super) async fn runner(&self, id: u64) -> Read {
@@ -46,14 +71,9 @@ impl Engine {
                 (runner_value(&runner, signed_in), Vec::new())
             }
             Ok(None) => (values::nothing(name), Vec::new()),
-            Err(error) => (values::nothing(name), vec![error]),
+            Err(errors) => (values::nothing(name), errors),
         }
     }
-}
-
-fn unread(source: &str, message: &str) -> ErrorView {
-    tracing::warn!("{source}: {message}");
-    ErrorView::new("Error", "The game could not be read", message, "", "1")
 }
 
 fn texts(items: &[String]) -> Value {

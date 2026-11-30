@@ -243,6 +243,46 @@ fn a_game_that_is_not_set_up_has_no_cards_about_its_setup() {
     has(&w, "Runs with");
 }
 
+/// What one built-in skin draws on a tab of the game page.
+fn game_tab(skin: &gogo_skins::BuiltinSkin, scope: &FixtureScope, tab: &str) -> Vec<String> {
+    let pkg = gogo_gui_testkit::built_in(*skin);
+    let scope = scope.clone().on("game", Some(GAME_ID));
+    let mode = pkg.manifest.drawn_mode(None);
+    words(&bind_in(&pkg, mode, "game", &scope, Some(("tab", tab))))
+}
+
+#[test]
+fn every_skin_says_so_on_the_tabs_of_a_game_that_is_not_set_up() {
+    let mut scope = FixtureScope::new();
+    scope.set_in_call("game", GAME_ID, "lane", Value::str("none"));
+    for skin in gogo_skins::builtin() {
+        for tab in ["snapshots", "setup"] {
+            let w = game_tab(skin, &scope, tab);
+            has(&w, "Not set up on this machine.");
+            lacks(&w, "Autosnapshot");
+            lacks(&w, "Run doctor");
+            lacks(
+                &game_tab(skin, &FixtureScope::new(), tab),
+                "Not set up on this machine.",
+            );
+        }
+        lacks(&game_tab(skin, &scope, "overview"), "Runs with");
+    }
+}
+
+#[test]
+fn a_runner_with_nothing_to_say_has_no_card() {
+    let mut scope = FixtureScope::new();
+    scope.set_in_call("game.runner", GAME_ID, "renderer", Value::str(""));
+    for skin in gogo_skins::builtin() {
+        lacks(&game_tab(skin, &scope, "overview"), "Runs with");
+        has(
+            &game_tab(skin, &FixtureScope::new(), "overview"),
+            "Runs with",
+        );
+    }
+}
+
 #[test]
 fn the_saves_tile_is_only_there_for_a_game_with_cloud_saves() {
     for state in ["disabled", "no_remote_config"] {

@@ -22,12 +22,18 @@ const CANARIES: [&str; 3] = ["CANARY-wrapper", "CANARY-flag", "CANARY-env"];
 
 /// `true` in the child, which runs the test; the parent waits for it and returns.
 fn isolated(test: &str) -> bool {
+    isolated_with(test, false)
+}
+
+/// [`isolated`]; `comet` gives the child a made-up Comet of its own.
+fn isolated_with(test: &str, comet: bool) -> bool {
     if std::env::var_os(MARKER).is_some() {
         return true;
     }
     let scratch = scratch();
     let home = scratch.path().canonicalize().expect("a scratch home");
-    let status = std::process::Command::new(std::env::current_exe().expect("this binary"))
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
+    child
         .args([
             &format!("core::local_tests::{test}"),
             "--exact",
@@ -42,9 +48,15 @@ fn isolated(test: &str) -> bool {
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env_remove("GOGO_CONFIG")
         .env_remove("GOGO_COMPAT_DIR")
-        .env_remove("GOGO_COMET")
-        .output()
-        .expect("the child runs");
+        .env_remove("GOGO_COMET");
+    if comet {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = home.join("comet");
+        std::fs::write(&file, "#!/bin/sh\n").expect("a made-up Comet");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+        child.env("GOGO_COMET", file);
+    }
+    let status = child.output().expect("the child runs");
     let out = String::from_utf8_lossy(&status.stdout);
     assert!(
         status.status.success() && out.contains("1 passed"),
@@ -124,7 +136,10 @@ fn strings(value: &Value) -> Vec<&str> {
 
 #[test]
 fn the_runner_is_read_from_the_games_settings_and_nothing_is_written() {
-    if !isolated("the_runner_is_read_from_the_games_settings_and_nothing_is_written") {
+    if !isolated_with(
+        "the_runner_is_read_from_the_games_settings_and_nothing_is_written",
+        true,
+    ) {
         return;
     }
     build_game();
@@ -146,6 +161,8 @@ fn the_runner_is_read_from_the_games_settings_and_nothing_is_written() {
             "--password",
             "CANARY-flag",
             "--mods=/somewhere/mods",
+            "game --password CANARY-flag",
+            "/somewhere/else/run=1",
         ])),
     )
     .expect("args");
@@ -176,9 +193,58 @@ fn the_runner_is_read_from_the_games_settings_and_nothing_is_written() {
     );
     assert_eq!(
         strings(field(&runner, "args")),
-        ["-windowed", "--password", "<hidden>", "--mods=custom path"]
+        [
+            "-windowed",
+            "--password",
+            "<hidden>",
+            "--mods=custom path",
+            "<hidden>",
+            "custom path=1"
+        ]
     );
     assert_eq!(tree(&root()), before, "a read writes nothing");
+}
+
+#[test]
+fn without_comet_a_launch_runs_none_and_the_switch_says_so() {
+    if !isolated("without_comet_a_launch_runs_none_and_the_switch_says_so") {
+        return;
+    }
+    build_game();
+    galaxy_switch::set_galaxy(ID, Some(GalaxyMode::Comet)).expect("galaxy");
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let runner = rt.block_on(async {
+        let server = gog().await;
+        value(&mut model(&server), "game.runner", &[ID]).await
+    });
+    let galaxy = field(&runner, "galaxy");
+    assert_eq!(field(galaxy, "setting"), &Value::str("on"));
+    assert_eq!(field(galaxy, "state"), &Value::str("not_installed"));
+    assert_eq!(field(galaxy, "on"), &Value::Bool(false));
+}
+
+#[test]
+fn a_bad_settings_file_is_one_error_however_often_the_page_is_read() {
+    if !isolated("a_bad_settings_file_is_one_error_however_often_the_page_is_read") {
+        return;
+    }
+    build_game();
+    std::fs::create_dir_all(root().join("compat")).expect("a folder");
+    std::fs::write(root().join("compat/10.toml"), "not toml [").expect("a bad file");
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    rt.block_on(async {
+        let server = gog().await;
+        let mut model = model(&server);
+        let engine_sources = ["game.runner", "game.env", "game.compat"];
+        for source in engine_sources {
+            value(&mut model, source, &[ID]).await;
+        }
+        model.pump();
+        assert!(model.modal().is_some());
+        model.dismiss();
+        model.pump();
+        assert!(model.modal().is_none(), "one screen for the game");
+    });
 }
 
 #[test]

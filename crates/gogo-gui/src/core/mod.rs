@@ -402,8 +402,10 @@ impl Backend for CoreBackend {
         }
         if route == "game" {
             self.shared.engine.forget_installed();
-            self.shared
-                .refresh_where(|key| pages::LOCAL_SOURCES.contains(&key.name()));
+            // `game` too: its `lane` says which of the page's cards there are.
+            self.shared.refresh_where(|key| {
+                key.name() == "game" || pages::LOCAL_SOURCES.contains(&key.name())
+            });
         }
     }
 

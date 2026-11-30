@@ -18,20 +18,30 @@ pub(crate) fn line(text: &str) -> String {
     flat.trim().to_string()
 }
 
-/// The words of a command line or of settings as a skin may see them: the value of
-/// anything named like a secret is hidden, addresses are scrubbed, home is `~` and any
-/// other folder is not shown.
+/// The words of a command line as a skin may see them: the value of anything named like
+/// a secret is hidden, addresses are scrubbed, home is `~` and any other folder is not
+/// shown. A word with a space in it is hidden whole: it can be a script of its own
+/// (`sh -c "…"`), whose secrets no rule here would find.
 pub(crate) fn words(words: &[String]) -> Vec<String> {
     let home = super::errors::home();
     let mut secret_next = false;
     words
         .iter()
         .map(|word| {
-            let hide = std::mem::take(&mut secret_next);
+            // A switch after a secret's switch is not its value.
+            let hide = std::mem::take(&mut secret_next) && !word.starts_with('-');
+            if hide || word.contains(char::is_whitespace) {
+                return HIDDEN.to_string();
+            }
             match word.split_once('=') {
-                _ if hide => HIDDEN.to_string(),
-                Some((name, _)) if is_secret_name(name) => format!("{name}={HIDDEN}"),
-                Some((name, value)) => format!("{}={}", line(name), shown(value, home.as_deref())),
+                Some((name, _)) if is_secret_name(name) => {
+                    format!("{}={HIDDEN}", shown(name, home.as_deref()))
+                }
+                Some((name, value)) => format!(
+                    "{}={}",
+                    shown(name, home.as_deref()),
+                    shown(value, home.as_deref())
+                ),
                 None => {
                     secret_next = word.starts_with('-') && is_secret_name(word);
                     shown(word, home.as_deref())
@@ -180,6 +190,25 @@ fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_words_hide_secrets_scripts_and_folders() {
+        let words = |w: &[&str]| super::words(&w.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            words(&["sh", "-c", "cd /opt/made/up && WINEDEBUG=-all ./run"]),
+            ["sh", "-c", "<hidden>"]
+        );
+        assert_eq!(
+            words(&["-c", "curl -u someone:secret x"]),
+            ["-c", "<hidden>"]
+        );
+        assert_eq!(words(&["game --password secret"]), ["<hidden>"]);
+        assert_eq!(words(&["/opt/made/run=1"]), ["custom path=1"]);
+        assert_eq!(
+            words(&["--token", "--windowed", "--token", "secret", "-v"]),
+            ["--token", "--windowed", "--token", "<hidden>", "-v"]
+        );
+    }
 
     #[test]
     fn html_becomes_paragraphs_without_addresses() {
