@@ -243,7 +243,7 @@ impl Installs {
     }
 
     /// Whether an install of `product` is queued, running or paused.
-    fn live(&self, product: u64) -> bool {
+    pub(super) fn live(&self, product: u64) -> bool {
         self.jobs()
             .iter()
             .any(|j| j.product == product && !lock(&j.state).status.state.is_terminal())

@@ -331,7 +331,7 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let (data, downloads, installs) = engine_data(&shell, runtime.handle())?;
+    let (data, closing) = engine_data(&shell, runtime.handle())?;
     // Not for fictional data, which looks the same on every machine.
     let waker = shell.waker();
     let desktop = desktop::Desktop::watch(move || waker.wake());
@@ -344,7 +344,8 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
         .map_err(Failure::from)
         .and_then(|app| shell.run(app, choice).map_err(Failure::from));
     // Stopped by their tokens, so that what is on disk can be resumed.
-    runtime.block_on(core::shutdown(&downloads, &installs));
+    let (actions, downloads, installs) = closing;
+    runtime.block_on(core::shutdown(&actions, &downloads, &installs));
     // A keychain nobody answers parks its thread: do not wait for it.
     runtime.shutdown_background();
     ran
@@ -362,10 +363,17 @@ fn prefs(cli: &Cli, fictional: bool) -> prefs::Prefs {
         .mode_once(mode(cli))
 }
 
+/// What closing the app waits for.
+type Closing = (
+    Arc<core::Actions>,
+    Arc<core::Downloads>,
+    Arc<core::Installs>,
+);
+
 fn engine_data(
     shell: &Shell,
     runtime: &tokio::runtime::Handle,
-) -> Result<(data::Data, Arc<core::Downloads>, Arc<core::Installs>), Failure> {
+) -> Result<(data::Data, Closing), Failure> {
     let engine = Arc::new(core::Engine::new(core::parts()?));
     let arrived = shell.waker();
     let art = core::art::ArtStore::new(
@@ -379,8 +387,9 @@ fn engine_data(
     let waker = shell.waker();
     let downloads = backend.downloads();
     let installs = backend.installs();
+    let actions = backend.actions();
     let data = data::Data::core(backend, Some(art), move || waker.wake());
-    Ok((data, downloads, installs))
+    Ok((data, (actions, downloads, installs)))
 }
 
 #[cfg(test)]

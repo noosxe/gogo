@@ -7,6 +7,7 @@
 //! PRs.
 
 pub(crate) mod account;
+mod actions;
 pub(crate) mod art;
 pub(crate) mod browser;
 mod doctor;
@@ -17,7 +18,7 @@ mod install;
 mod installed;
 mod local;
 #[cfg(all(test, target_os = "linux"))]
-mod local_tests;
+pub(crate) mod local_tests;
 mod pages;
 mod reads;
 pub(crate) mod settings;
@@ -41,6 +42,7 @@ use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
+pub(crate) use actions::Actions;
 pub(crate) use download::Downloads;
 pub(crate) use engine::{Engine, Parts};
 pub(crate) use install::Installs;
@@ -61,10 +63,11 @@ pub(crate) enum SetupError {
 }
 
 /// Stop the app's work once its window is gone.
-pub(crate) async fn shutdown(downloads: &Downloads, installs: &Installs) {
+pub(crate) async fn shutdown(actions: &Actions, downloads: &Downloads, installs: &Installs) {
     // Installs close first: a download that stops frees its game, and an install
     // waiting for it must not take that as its turn.
     installs.close();
+    actions.shutdown().await;
     downloads.shutdown().await;
     installs.wait().await;
 }
@@ -198,6 +201,18 @@ impl Shared {
         });
     }
 
+    /// Read again what shows the setup of the game `id`, after it changed.
+    fn refresh_setup(self: &Arc<Self>, id: u64) {
+        self.engine.forget_installed();
+        self.engine.forget_checks(id);
+        let id = id.to_string();
+        self.refresh_where(|key| {
+            key.name() == "apps"
+                || (key.args().first() == Some(&id)
+                    && (key.name() == "game" || pages::LOCAL_SOURCES.contains(&key.name())))
+        });
+    }
+
     /// Read again what is being fed and `wanted`.
     fn refresh_where(self: &Arc<Self>, wanted: impl Fn(&SourceKey) -> bool) {
         let mut fed = lock(&self.fed);
@@ -232,6 +247,7 @@ pub(crate) struct CoreBackend {
     shared: Arc<Shared>,
     downloads: Arc<Downloads>,
     installs: Arc<Installs>,
+    actions: Arc<Actions>,
 }
 
 /// What the window needs of sign-in beside the model.
@@ -283,20 +299,39 @@ impl CoreBackend {
             files.refresh_files(product);
         });
         let installed = Arc::clone(&shared);
-        let installs = Installs::new(engine, runtime, Arc::clone(&downloads), move |id| {
-            installed.engine.forget_checks(id);
-            installed.refresh();
-        });
+        let installs = Installs::new(
+            Arc::clone(&engine),
+            runtime.clone(),
+            Arc::clone(&downloads),
+            move |id| {
+                installed.engine.forget_checks(id);
+                installed.refresh();
+            },
+        );
+        let (changed, failed) = (Arc::clone(&shared), Arc::clone(&shared));
+        let actions = Actions::new(
+            engine,
+            Arc::clone(&installs),
+            runtime,
+            move |id| changed.refresh_setup(id),
+            move |error| failed.report(error),
+        );
         CoreBackend {
             shared,
             downloads,
             installs,
+            actions,
         }
     }
 
     /// The installs, for closing the app: [`Installs::shutdown`].
     pub(crate) fn installs(&self) -> Arc<Installs> {
         Arc::clone(&self.installs)
+    }
+
+    /// The game's own changes, for closing the app.
+    pub(crate) fn actions(&self) -> Arc<Actions> {
+        Arc::clone(&self.actions)
     }
 
     /// The downloads, for closing the app: [`Downloads::shutdown`].
@@ -427,6 +462,7 @@ impl Backend for CoreBackend {
         match call.name() {
             "game.download" => return self.downloads.plan(call, reply),
             "game.setup" | "game.build" => return self.installs.plan(call, reply),
+            name if Actions::handles(name) => return self.actions.plan(call, reply),
             "account.sign_in" => {}
             _ => return reply.send(Err(errors::unavailable())),
         }
@@ -467,6 +503,7 @@ impl Backend for CoreBackend {
         match run.call().name() {
             "game.download" => self.downloads.run(run, jobs),
             "game.setup" | "game.build" => self.installs.run(run, jobs),
+            name if Actions::handles(name) => self.actions.run(run),
             "queue.set_rate_limit" => {
                 self.downloads
                     .set_rate_limit(download::rate_arg(run.call()));
