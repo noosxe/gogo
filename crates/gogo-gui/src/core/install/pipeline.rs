@@ -11,15 +11,20 @@ use gogo::engine::FreeSpace;
 use gogo::engine::events::ProgressEvent;
 use gogo::gog::depot::{self, DepotError, DepotEvent};
 use gogo::linuxapp::build::{self, LinuxAppOptions};
+use gogo::linuxapp::game;
 use gogo::linuxapp::preview::{
     self, Answers, BuildPreview, BuildRequest, Env, Preview, SetupPreview,
 };
+use gogo::linuxapp::proton::ProtonRef;
 use gogo::linuxapp::setup::{self, SetupOptions};
 use gogo::linuxapp::snapshots::{AutoOptions, Backends, SnapshotOptions};
 use gogo::linuxapp::source::{self, Files, Source};
+use gogo::linuxapp::{comet, galaxy_switch};
+use gogo::macapp::compat::{self, GalaxyMode, Os};
 use gogo::macapp::launch::Library;
+use gogo::macapp::lutris;
 use gogo::macapp::prompt::PromptSpec;
-use gogo::macapp::{MacAppError, RendererChoice};
+use gogo::macapp::{MacAppError, RendererChoice, catalog};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -52,20 +57,33 @@ pub(crate) trait Pipelines: Send + Sync {
     /// Whether this system has these pipelines.
     fn supported(&self) -> bool;
 
-    /// What setting up `gogid` would do. Writes nothing.
+    /// What setting up `gogid` would do, on `runtime` if given. Writes nothing.
     fn preview_setup(
         &self,
         gogid: &str,
+        runtime: Option<&str>,
         answers: &Answers,
     ) -> Result<Preview<SetupPreview>, MacAppError>;
 
-    /// Store the answers and set `gogid` up: only after the user confirmed.
+    /// Store the answers and set `gogid` up: only after the user confirmed. A
+    /// `runtime` is written to the game first, as `--retarget` does.
     fn setup(
         &self,
         gogid: &str,
+        runtime: Option<&str>,
         answers: &Answers,
         emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed>;
+
+    /// Whether the catalogue runtime `id` is here and whole.
+    fn runtime_here(&self, id: &str) -> Result<bool, MacAppError>;
+
+    /// The Comet a game turned on would download first: its version and bytes.
+    /// `None` when none is needed, offered, or its size can't be read.
+    fn comet_download(&self) -> Option<(String, u64)>;
+
+    /// Turn Comet on for `gogid` and install it: only after the user confirmed.
+    fn comet(&self, gogid: &str, emit: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed>;
 
     /// The `gogo` CLI a built game's launcher will run: never this app.
     fn gogo_cli(&self) -> Option<PathBuf>;
@@ -159,17 +177,26 @@ impl Pipelines for Core {
     fn preview_setup(
         &self,
         gogid: &str,
+        runtime: Option<&str>,
         answers: &Answers,
     ) -> Result<Preview<SetupPreview>, MacAppError> {
-        preview::setup(gogid, answers, &Env::real()?)
+        preview::setup_on(gogid, runtime, answers, &Env::real()?)
     }
 
     fn setup(
         &self,
         gogid: &str,
+        runtime: Option<&str>,
         answers: &Answers,
         emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
+        if let Some(runtime) = runtime {
+            // Set-up would change the prefix under a running game.
+            let dirs = gogo::macapp::launch::GameDirs::for_game(gogid).map_err(Failed::Pipeline)?;
+            game::refuse_running(gogid, &dirs.root, &dirs.prefix).map_err(Failed::Pipeline)?;
+            compat::set_user_keys_for(gogid, &[("runtime", Some(runtime))], Os::Linux)
+                .map_err(Failed::Pipeline)?;
+        }
         answers.store(&Config::path()).map_err(Failed::Pipeline)?;
         // The only question left is setup's own about Galaxy.
         let known = answers.clone();
@@ -193,6 +220,33 @@ impl Pipelines for Core {
             preview::install_comet(&env, emit).map_err(Failed::Comet)?;
         }
         Ok(())
+    }
+
+    fn runtime_here(&self, id: &str) -> Result<bool, MacAppError> {
+        let reference = ProtonRef::parse(id).map_err(MacAppError::Proton)?;
+        Ok(setup::find_proton(&reference)?
+            .is_some_and(|build| setup::changed_managed(&reference, &build.dir).is_none()))
+    }
+
+    fn comet_download(&self) -> Option<(String, u64)> {
+        let env = Env::real().ok()?;
+        let mode = comet::mode_at(&env.config).ok()?;
+        if !galaxy_switch::offer_applies(&env.host, &mode) {
+            return None;
+        }
+        let entry = catalog::find(catalog::COMET)?;
+        // As the CLI: a size that can't be read means no offer.
+        let size = lutris::block_on_detached(catalog::probe(entry, None, &env.http, &env.api))
+            .ok()?
+            .size;
+        let version = setup::pinned_version(catalog::COMET).unwrap_or_default();
+        Some((version.to_string(), size))
+    }
+
+    fn comet(&self, gogid: &str, emit: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed> {
+        galaxy_switch::set_galaxy(gogid, Some(GalaxyMode::Comet)).map_err(Failed::Pipeline)?;
+        let env = Env::real().map_err(Failed::Comet)?;
+        preview::install_comet(&env, emit).map_err(Failed::Comet)
     }
 
     fn gogo_cli(&self) -> Option<PathBuf> {
@@ -327,11 +381,34 @@ impl Pipelines for NoPipelines {
         false
     }
 
-    fn preview_setup(&self, _: &str, _: &Answers) -> Result<Preview<SetupPreview>, MacAppError> {
+    fn preview_setup(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: &Answers,
+    ) -> Result<Preview<SetupPreview>, MacAppError> {
         unreachable!("not supported")
     }
 
-    fn setup(&self, _: &str, _: &Answers, _: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed> {
+    fn setup(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: &Answers,
+        _: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<(), Failed> {
+        unreachable!("not supported")
+    }
+
+    fn runtime_here(&self, _: &str) -> Result<bool, MacAppError> {
+        unreachable!("not supported")
+    }
+
+    fn comet_download(&self) -> Option<(String, u64)> {
+        unreachable!("not supported")
+    }
+
+    fn comet(&self, _: &str, _: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed> {
         unreachable!("not supported")
     }
 

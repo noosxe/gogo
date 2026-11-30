@@ -223,6 +223,17 @@ pub fn setup(
     answers: &Answers,
     env: &Env<'_>,
 ) -> Result<Preview<SetupPreview>, MacAppError> {
+    setup_on(gogid, None, answers, env)
+}
+
+/// [`setup`], as if the game's own `runtime` were this one: what a `--retarget`
+/// would do. Writes nothing.
+pub fn setup_on(
+    gogid: &str,
+    runtime: Option<&str>,
+    answers: &Answers,
+    env: &Env<'_>,
+) -> Result<Preview<SetupPreview>, MacAppError> {
     let dirs = GameDirs::for_game(gogid)?;
     refuse_private_tmp("gogo's data dir", &crate::state::data_root())?;
     let prior = LinuxState::load(&dirs.state_toml)?;
@@ -240,7 +251,10 @@ pub fn setup(
         Preview::Ready(g) => g,
     };
 
-    let runtime = l4.entry.runtime.clone().unwrap_or(baked.runtime.clone());
+    let runtime = runtime
+        .map(str::to_string)
+        .or_else(|| l4.entry.runtime.clone())
+        .unwrap_or(baked.runtime.clone());
     let r = ProtonRef::parse(&runtime).map_err(MacAppError::Proton)?;
     let mut downloads = Vec::new();
     let reference = match proton(&r, answers, env, &mut downloads)? {

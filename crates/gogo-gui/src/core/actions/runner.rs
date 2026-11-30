@@ -1,16 +1,18 @@
 //! `runner.*`: renderer, runtime, display mode and Galaxy.
 
-use gogo::linuxapp::proton::ProtonRef;
-use gogo::linuxapp::{display, galaxy_switch, manage, setup};
+use std::sync::Arc;
+
+use gogo::linuxapp::{display, galaxy_switch, manage};
 use gogo::macapp::MacAppError;
 use gogo::macapp::catalog;
 use gogo::macapp::compat::{self, DisplayMode, GalaxyMode, Hdr, Os};
 use gogo::macapp::renderer::{PROTON_DEFAULT, Renderer};
-use gogo_contract::{PlanFacts, Value};
-use gogo_gui_model::{Call, ErrorView, Plan};
+use gogo_contract::Value;
+use gogo_gui_model::{Call, ErrorView, PromptAnswer, PromptSpec};
 
 use super::super::engine::Engine;
 use super::super::errors;
+use super::super::install::{self, Installs, Planning};
 use super::{built, refused};
 
 pub(super) const ACTIONS: &[&str] = &[
@@ -42,11 +44,13 @@ pub(super) enum Edit {
 }
 
 /// What an action that plans came to.
-pub(super) struct Computed {
-    pub plan: Plan,
-    pub facts: PlanFacts,
-    pub inputs: u64,
-    pub edit: Edit,
+pub(super) enum Computed {
+    /// Nothing to show: write it at once.
+    Write(Edit),
+    /// A download first, as a job of the installs' queue.
+    Download(Box<install::Computed>),
+    /// Planning needs an answer.
+    Ask(PromptSpec),
 }
 
 /// The choices a `game.runner` select offers. A folder of the user's own is never
@@ -114,43 +118,62 @@ pub(super) fn edit(call: &Call) -> Result<Edit, ErrorView> {
 }
 
 /// A planned action's plan. With nothing to download there is nothing to show, so it
-/// runs at once.
-pub(super) async fn plan(engine: &Engine, id: u64, edit: Edit) -> Result<Computed, ErrorView> {
+/// is written at once.
+pub(super) async fn plan(
+    engine: &Arc<Engine>,
+    installs: &Arc<Installs>,
+    id: u64,
+    edit: Edit,
+    given: Vec<PromptAnswer>,
+) -> Result<Computed, ErrorView> {
     built(engine, id).await?;
-    let edit = match edit {
+    let gogid = id.to_string();
+    match edit {
         Edit::Runtime(runtime) => {
-            tokio::task::spawn_blocking(move || runtime_edit(&id.to_string(), runtime))
-                .await
-                .unwrap_or_else(|_| Err(ErrorView::failed(NOT_CHANGED, "it stopped")))?
+            let (pipelines, game, wanted) = (engine.pipelines(), gogid.clone(), runtime.clone());
+            let (same, here) = off(move || {
+                let current = manage::compat(&game).map_err(|e| failed(&e))?.runtime;
+                let same = current.is_some_and(|c| c.split('/').next() == Some(wanted.as_str()));
+                let here = same || pipelines.runtime_here(&wanted).map_err(|e| failed(&e))?;
+                Ok((same, here))
+            })
+            .await?;
+            // Picking what the game already has keeps its pinned version.
+            if same {
+                return Ok(Computed::Write(Edit::Nothing));
+            }
+            if here {
+                return Ok(Computed::Write(Edit::Runtime(runtime)));
+            }
+            Ok(match installs.plan_runtime(gogid, runtime, given).await? {
+                Planning::Ask(question) => Computed::Ask(question),
+                Planning::Ready(computed) => Computed::Download(computed),
+            })
         }
-        other => other,
-    };
-    Ok(Computed {
-        plan: Plan::default(),
-        facts: PlanFacts::nothing_to_do(),
-        inputs: 0,
-        edit,
-    })
+        Edit::Galaxy(Some(GalaxyMode::Comet)) => {
+            let pipelines = engine.pipelines();
+            let space = engine.free_space();
+            let title = installs.title(id).await;
+            let download = off(move || {
+                install::comet_plan(pipelines.as_ref(), space.as_ref(), &gogid, &title)
+            })
+            .await?;
+            Ok(match download {
+                Some(computed) => Computed::Download(Box::new(computed)),
+                None => Computed::Write(Edit::Galaxy(Some(GalaxyMode::Comet))),
+            })
+        }
+        other => Ok(Computed::Write(other)),
+    }
 }
 
-/// The runtime to write. Only a build that is here and whole is a plain write.
-fn runtime_edit(gogid: &str, runtime: String) -> Result<Edit, ErrorView> {
-    let reference = ProtonRef::parse(&runtime).map_err(|_| refused("the runtime is unknown"))?;
-    let here = setup::find_proton(&reference)
-        .map_err(|e| failed(&e))?
-        .is_some_and(|build| setup::changed_managed(&reference, &build.dir).is_none());
-    // Picking what the game already has keeps its pinned version.
-    let current = manage::compat(gogid).map_err(|e| failed(&e))?.runtime;
-    if current.is_some_and(|c| c.split('/').next() == Some(runtime.as_str())) {
-        return Ok(Edit::Nothing);
-    }
-    if !here {
-        return Err(ErrorView::usage(
-            "Not downloaded yet",
-            "This runtime has to be downloaded first; this version of the app can't do that.",
-        ));
-    }
-    Ok(Edit::Runtime(runtime))
+/// Run `work` off the runtime's workers.
+async fn off<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ErrorView> + Send + 'static,
+) -> Result<T, ErrorView> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err(ErrorView::failed(NOT_CHANGED, "it stopped")))
 }
 
 /// A core error in the app's words; the core's own go to the log.

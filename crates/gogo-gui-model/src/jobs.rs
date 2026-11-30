@@ -644,11 +644,26 @@ pub struct Jobs<'a> {
 impl Jobs<'_> {
     /// Add a job that `control` steers, and get the sink it reports to.
     pub fn add(&mut self, status: JobStatus, control: Box<dyn JobControl>) -> JobSink {
-        let sink = self.table.add(self.listed, status, control);
+        self.push(self.listed, status, control)
+    }
+
+    /// [`add`](Self::add), listed in `queue` whatever the action's kind: for work
+    /// that is long enough to be seen.
+    pub fn add_listed(&mut self, status: JobStatus, control: Box<dyn JobControl>) -> JobSink {
+        self.push(true, status, control)
+    }
+
+    fn push(&mut self, listed: bool, status: JobStatus, control: Box<dyn JobControl>) -> JobSink {
+        let sink = self.table.add(listed, status, control);
         if let Some(e) = self.table.entries.last() {
             self.added.push(e.id.clone());
         }
         sink
+    }
+
+    /// Whether the job `id` is listed in `queue`.
+    pub(crate) fn is_listed(&self, id: &JobId) -> bool {
+        self.table.entries.iter().any(|e| e.id == *id && e.listed)
     }
 
     /// The jobs added so far.

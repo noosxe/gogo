@@ -4,32 +4,199 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
+use gogo::auth::TokenProvider;
+use gogo::config::UmuMode;
+use gogo::engine::events::ProgressEvent;
+use gogo::gog::depot::{DepotError, DepotEvent};
+use gogo::linuxapp::galaxy_switch;
+use gogo::linuxapp::preview::{
+    Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
+};
+use gogo::linuxapp::source::{self, Source};
+use gogo::macapp::MacAppError;
+use gogo::macapp::compat::{self, GalaxyMode, Os};
+use gogo::macapp::launch::GameDirs;
 use gogo_contract::{Value, actions};
-use gogo_gui_model::{InputEvent, Invocation, Modal, Model};
+use gogo_gui_model::{DWELL, InputEvent, Invocation, Modal, Model, Outcome, Press, Ticket};
+use tokio_util::sync::CancellationToken;
 use wiremock::MockServer;
 
 use super::super::CoreBackend;
-use super::super::local_tests::{ID, build_game, isolated_in, model, root, tree};
-use super::super::tests::{field, gog, value};
+use super::super::install::{Build, Failed, Pipelines};
+use super::super::local::ThisMachine;
+use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
+use super::super::tests::{SignedIn, field, gog, rig_with, value};
 
 fn isolated(test: &str, comet: bool) -> bool {
     isolated_in("core::actions::tests", test, comet)
+}
+
+/// Runtimes and Comet as files say, with no download. A set-up writes what core
+/// would and a marker.
+struct Stub;
+
+fn marker(name: &str) -> PathBuf {
+    root().join(name)
+}
+
+impl Pipelines for Stub {
+    fn supported(&self) -> bool {
+        true
+    }
+
+    fn preview_setup(
+        &self,
+        gogid: &str,
+        runtime: Option<&str>,
+        _: &Answers,
+    ) -> Result<Preview<SetupPreview>, MacAppError> {
+        let runtime = runtime.unwrap_or("ge-proton").to_string();
+        Ok(Preview::Ready(SetupPreview {
+            title: "Made Up".to_string(),
+            dirs: GameDirs::for_game(gogid)?,
+            prefix_exists: true,
+            runtime_change: None,
+            tools: Tools {
+                umu: UmuMode::System,
+                runtime: runtime.clone(),
+                downloads: vec![Download {
+                    item: Item::Proton,
+                    version: runtime,
+                    bytes: 500,
+                    into: None,
+                }],
+                galaxy: false,
+                install_comet: false,
+            },
+        }))
+    }
+
+    fn setup(
+        &self,
+        gogid: &str,
+        runtime: Option<&str>,
+        _: &Answers,
+        _: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<(), Failed> {
+        if let Some(runtime) = runtime {
+            compat::set_user_keys_for(gogid, &[("runtime", Some(runtime))], Os::Linux)
+                .map_err(Failed::Pipeline)?;
+        }
+        std::fs::write(marker("set-up"), b"").map_err(|e| Failed::Pipeline(e.into()))
+    }
+
+    fn runtime_here(&self, id: &str) -> Result<bool, MacAppError> {
+        Ok(marker(&format!("here-{id}")).is_file())
+    }
+
+    fn comet_download(&self) -> Option<(String, u64)> {
+        (!marker("comet").is_file()).then(|| ("1.0".to_string(), 100))
+    }
+
+    fn comet(&self, gogid: &str, _: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed> {
+        galaxy_switch::set_galaxy(gogid, Some(GalaxyMode::Comet)).map_err(Failed::Pipeline)?;
+        std::fs::write(marker("comet"), b"").map_err(|e| Failed::Pipeline(e.into()))
+    }
+
+    fn gogo_cli(&self) -> Option<PathBuf> {
+        unreachable!("no build")
+    }
+
+    fn source(&self, _: Arc<dyn TokenProvider>, _: &source::Request) -> Result<Source, DepotError> {
+        unreachable!("no build")
+    }
+
+    fn preview_build(
+        &self,
+        _: &BuildRequest<'_>,
+        _: &Answers,
+    ) -> Result<Preview<BuildPreview>, MacAppError> {
+        unreachable!("no build")
+    }
+
+    fn fetch(
+        &self,
+        _: Arc<dyn TokenProvider>,
+        _: &Build,
+        _: Option<u64>,
+        _: &CancellationToken,
+        _: &mut dyn FnMut(&DepotEvent),
+    ) -> Result<(), DepotError> {
+        unreachable!("no build")
+    }
+
+    fn build(
+        &self,
+        _: Arc<dyn TokenProvider>,
+        _: &Build,
+        _: &Answers,
+        _: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<(), Failed> {
+        unreachable!("no build")
+    }
+
+    fn data_root(&self) -> PathBuf {
+        root()
+    }
 }
 
 /// The app over the made-up home, as a user presses it.
 pub(super) struct Driven {
     pub model: Model<CoreBackend>,
     _server: MockServer,
+    _rig: tempfile::TempDir,
     input: u64,
+    now: Duration,
 }
 
 impl Driven {
     pub(super) async fn new() -> Self {
         let server = gog().await;
+        let this = ThisMachine {
+            download_dir: root().join("downloads"),
+        };
+        let rig = rig_with(
+            &server,
+            Arc::new(SignedIn(true)),
+            Arc::new(this),
+            Arc::new(Stub),
+        );
         Driven {
-            model: model(&server),
+            model: rig.model,
             _server: server,
+            _rig: rig.dir,
             input: 0,
+            now: Duration::ZERO,
+        }
+    }
+
+    /// Wait for the plan card and press its confirm control. Its title and lines.
+    pub(super) async fn confirm(&mut self) -> String {
+        self.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let Some(Modal::PlanCard { ticket, plan, .. }) = self.model.modal() else {
+            unreachable!("just seen");
+        };
+        let said = format!("{plan:?}");
+        let press = self.press(ticket);
+        assert_eq!(self.model.confirm(ticket, press), Outcome::Accepted);
+        self.model.pump();
+        said
+    }
+
+    /// A fresh press on the screen `ticket`, after it was shown long enough.
+    pub(super) fn press(&mut self, ticket: Ticket) -> Press {
+        let latest = InputEvent(self.input);
+        self.model.presented(ticket, latest, self.now);
+        self.now += DWELL;
+        Press {
+            event: self.event(),
+            at: self.now,
+            repeat: false,
         }
     }
 
@@ -114,6 +281,7 @@ fn the_runner_setters_write_the_games_override() {
         return;
     }
     build_game();
+    std::fs::write(marker("comet"), b"").expect("Comet is here");
     run(async {
         let mut app = Driven::new().await;
         let runner = value(&mut app.model, "game.runner", &[ID]).await;
@@ -191,6 +359,73 @@ fn the_runner_setters_write_the_games_override() {
             .await;
         }
         assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+    });
+}
+
+#[test]
+fn a_download_asks_first_and_runs_as_a_job() {
+    if !isolated("a_download_asks_first_and_runs_as_a_job", false) {
+        return;
+    }
+    build_game();
+    run(async {
+        let mut app = Driven::new().await;
+        let before = tree(&root());
+        // Cancelled: nothing is written.
+        app.invoke("runner.set_galaxy", &[("setting", Value::str("on"))]);
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let ticket = app.model.modal().expect("the card").ticket();
+        app.model.cancel(ticket);
+        app.model.pump();
+        assert_eq!(tree(&root()), before);
+
+        app.invoke("runner.set_galaxy", &[("setting", Value::str("on"))]);
+        let card = app.confirm().await;
+        assert!(card.contains("Comet 1.0"), "{card}");
+        app.until("Comet", |_| marker("comet").is_file()).await;
+        assert!(settings().contains("galaxy = \"comet\""), "{}", settings());
+        assert_eq!(app.model.jobs().ids().count(), 1, "listed in the queue");
+
+        // The game on a runtime of the user's own, and the catalogue's not here: the
+        // card names the download, the job writes it and sets the game up.
+        app.until("the job to end", |d| !d.model.backend().installs().live(10))
+            .await;
+        compat::set_user_keys_for(ID, &[("runtime", Some("path:/made-up"))], Os::Linux)
+            .expect("a runtime");
+        app.invoke(
+            "runner.set_runtime",
+            &[("runtime", Value::str("ge-proton"))],
+        );
+        let card = app.confirm().await;
+        assert!(card.contains("Download"), "{card}");
+        app.until("the set-up", |_| marker("set-up").is_file())
+            .await;
+        assert!(
+            settings().contains("runtime = \"ge-proton\""),
+            "{}",
+            settings()
+        );
+
+        // One that is here is just written.
+        app.until("the job to end", |d| !d.model.backend().installs().live(10))
+            .await;
+        compat::set_user_keys_for(ID, &[("runtime", Some("path:/made-up"))], Os::Linux)
+            .expect("a runtime");
+        std::fs::write(marker("here-ge-proton"), b"").expect("a marker");
+        std::fs::remove_file(marker("set-up")).expect("a marker");
+        app.invoke(
+            "runner.set_runtime",
+            &[("runtime", Value::str("ge-proton"))],
+        );
+        app.until("the new runtime", |_| {
+            settings().contains("runtime = \"ge-proton\"")
+        })
+        .await;
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+        assert!(!marker("set-up").is_file(), "nothing set up");
     });
 }
 

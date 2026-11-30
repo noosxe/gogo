@@ -125,6 +125,7 @@ impl Pipelines for Fake {
     fn preview_setup(
         &self,
         gogid: &str,
+        _runtime: Option<&str>,
         answers: &Answers,
     ) -> Result<Preview<SetupPreview>, MacAppError> {
         if let Some(question) = self.question(answers) {
@@ -139,9 +140,22 @@ impl Pipelines for Fake {
         }))
     }
 
+    fn runtime_here(&self, id: &str) -> Result<bool, MacAppError> {
+        Ok(self.root.join(format!("here-{id}")).is_file())
+    }
+
+    fn comet_download(&self) -> Option<(String, u64)> {
+        (!self.root.join("comet-here").is_file()).then(|| ("1.0".to_string(), 1_000))
+    }
+
+    fn comet(&self, gogid: &str, emit: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed> {
+        self.setup(&format!("comet-{gogid}"), None, &Answers::default(), emit)
+    }
+
     fn setup(
         &self,
         gogid: &str,
+        _runtime: Option<&str>,
         answers: &Answers,
         emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
@@ -249,7 +263,7 @@ impl Pipelines for Fake {
         answers: &Answers,
         emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
-        self.setup(&build.product.to_string(), answers, emit)
+        self.setup(&build.product.to_string(), None, answers, emit)
     }
 
     fn data_root(&self) -> PathBuf {

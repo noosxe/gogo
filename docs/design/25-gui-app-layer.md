@@ -710,8 +710,15 @@ As built: a game's runner settings (#801, `core/actions/`):
   launch applies them; unlike `--retarget`, nothing is set up at once.
 - **Only what a select offers.** A renderer or a runtime must be one of the catalogue's,
   so a skin can't name a folder (S3). Picking the runtime the game already has changes
-  nothing, which keeps its pinned version. A runtime that would have to be downloaded
-  is refused for now.
+  nothing, which keeps its pinned version.
+- **Downloads ask first.** A runtime that isn't here (or whose managed copy changed) and
+  Comet turned on without one show a card with the download and its size. Confirming
+  queues a job beside the set-ups, in their one-at-a-time lane: the runtime job writes
+  the key and runs set-up, as `--retarget` does, asking set-up's questions first
+  (`linuxapp::preview::setup_on`); the Comet job turns Comet on and installs it. Neither
+  can be stopped once it runs. The runtime job refuses a running game, which the CLI
+  does not check. When Comet's size can't be read, nothing is offered and the setting
+  is written alone, as the CLI does.
 - **Where.** Linux, a game set up here. A Mac build is refused: core would write Linux
   keys it never reads.
 - **One at a time.** The setters take no lock in core, so the app writes them from one
@@ -726,6 +733,8 @@ As built: a game's runner settings (#801, `core/actions/`):
   the broken line.
 - **After a write** the game's sources are read again and its doctor findings dropped.
 - **Warnings** the setters return are only logged (#817).
+- **Listed jobs.** The app lists these jobs in `queue` whatever the action's kind
+  (`Jobs::add_listed`).
 
 ## 8. Skin dev mode
 

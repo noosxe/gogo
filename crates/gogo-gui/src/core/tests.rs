@@ -171,7 +171,7 @@ pub(crate) fn scratch() -> tempfile::TempDir {
 pub(crate) struct Rig {
     pub model: Model<CoreBackend>,
     pub engine: Arc<Engine>,
-    dir: tempfile::TempDir,
+    pub(crate) dir: tempfile::TempDir,
 }
 
 pub(crate) fn rig(server: &MockServer, account: Arc<dyn Account>) -> Rig {
@@ -179,6 +179,20 @@ pub(crate) fn rig(server: &MockServer, account: Arc<dyn Account>) -> Rig {
 }
 
 pub(crate) fn rig_on(server: &MockServer, account: Arc<dyn Account>, local: Arc<dyn Local>) -> Rig {
+    rig_with(
+        server,
+        account,
+        local,
+        Arc::new(super::install::NoPipelines),
+    )
+}
+
+pub(crate) fn rig_with(
+    server: &MockServer,
+    account: Arc<dyn Account>,
+    local: Arc<dyn Local>,
+    pipelines: Arc<dyn super::install::Pipelines>,
+) -> Rig {
     let dir = scratch();
     let engine = Arc::new(Engine::new(Parts {
         account,
@@ -190,7 +204,7 @@ pub(crate) fn rig_on(server: &MockServer, account: Arc<dyn Account>, local: Arc<
         browser: Arc::new(NoBrowser),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
-        pipelines: Arc::new(super::install::NoPipelines),
+        pipelines,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(Arc::clone(&engine), tokio::runtime::Handle::current(), None);
