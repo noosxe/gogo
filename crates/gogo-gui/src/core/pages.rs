@@ -7,7 +7,7 @@ use gogo_contract::Value;
 use gogo_gui_model::ErrorView;
 
 use super::engine::{Engine, Read, lock};
-use super::local::{Compat, EnvVar, Exe, Local, Runner, Snapshots, Unread};
+use super::local::{Compat, EnvVar, Exe, Local, Runner, Saves, Snapshots, Unread};
 use super::values::{self, line, list, map, num, opt, str};
 
 /// The sources read here, so that opening the game page reads them again: nothing tells
@@ -19,6 +19,7 @@ pub(super) const LOCAL_SOURCES: &[&str] = &[
     "game.snapshots",
     "game.exes",
     "game.doctor",
+    "game.saves",
 ];
 
 impl Engine {
@@ -134,6 +135,15 @@ impl Engine {
         }
     }
 
+    pub(super) async fn saves(&self, id: u64) -> Read {
+        let name = "game.saves";
+        match self.of_built(name, id, move |local| local.saves(id)).await {
+            Ok(Some(saves)) => (saves_value(&saves), Vec::new()),
+            Ok(None) => (values::nothing(name), Vec::new()),
+            Err(errors) => (values::nothing(name), errors),
+        }
+    }
+
     pub(super) async fn runner(&self, id: u64) -> Read {
         let name = "game.runner";
         match self.of_built(name, id, move |local| local.runner(id)).await {
@@ -180,6 +190,21 @@ fn exe_value(exe: &Exe) -> Value {
         ("launched", Value::Bool(exe.launched)),
         ("bits", num(exe.bits)),
     ])
+}
+
+/// Nothing has compared the saves with the cloud: no counts, no files, no check time.
+fn saves_value(saves: &Saves) -> Value {
+    let mut value = values::nothing("game.saves");
+    if let Value::Map(fields) = &mut value {
+        if saves.disabled {
+            fields.insert("state".to_string(), str("disabled"));
+        }
+        fields.insert(
+            "last_sync".to_string(),
+            opt(saves.last_sync.map(Value::Num)),
+        );
+    }
+    value
 }
 
 fn env_value(var: &EnvVar) -> Value {

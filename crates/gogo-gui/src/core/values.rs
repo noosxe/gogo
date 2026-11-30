@@ -117,7 +117,7 @@ pub(crate) fn nothing(source: &str) -> Value {
     if let Value::Map(fields) = &mut value {
         match source {
             "game.saves" => {
-                fields.insert("state".to_string(), str("disabled"));
+                fields.insert("state".to_string(), str("unchecked"));
                 fields.insert("checked_at".to_string(), Value::Null);
             }
             "game.runner" => {

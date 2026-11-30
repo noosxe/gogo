@@ -203,6 +203,15 @@ pub(crate) struct Exe {
     pub bits: u64,
 }
 
+/// What this machine alone knows of a game's cloud saves.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Saves {
+    /// The cached cloud configuration has them off.
+    pub disabled: bool,
+    /// Unix seconds, from the sync record.
+    pub last_sync: Option<f64>,
+}
+
 pub(crate) trait Local: Send + Sync {
     /// The games set up here. Walks their folders for the sizes: call it off the
     /// runtime's workers.
@@ -244,6 +253,12 @@ pub(crate) trait Local: Send + Sync {
 
     /// `linux-app exes` of the built Linux game `id`: its play tasks.
     fn exes(&self, _id: u64) -> Result<Option<Vec<Exe>>, Unread> {
+        Ok(None)
+    }
+
+    /// The sync record and the cached cloud configuration of the built game `id`.
+    /// Nothing is asked of the cloud.
+    fn saves(&self, _id: u64) -> Result<Option<Saves>, Unread> {
         Ok(None)
     }
 
@@ -327,6 +342,10 @@ impl Local for ThisMachine {
 
     fn exes(&self, id: u64) -> Result<Option<Vec<Exe>>, Unread> {
         super::reads::exes(id).map(Some)
+    }
+
+    fn saves(&self, id: u64) -> Result<Option<Saves>, Unread> {
+        super::reads::saves(id)
     }
 
     fn shelf(&self, renderers: bool) -> Vec<Shelved> {

@@ -420,6 +420,7 @@ pub static SAVES: Shape = shape(
                 "conflicts",
                 "disabled",
                 "no_remote_config",
+                "unchecked",
             ]),
         ),
         f("last_sync", OPT_TIME),

@@ -11,10 +11,11 @@ component "game-cloud-saves" params="entry" {
                 case "to_push" { badge "Newer on this machine" tone="warn" }
                 case "conflicts" { badge "Conflicts" tone="error" }
                 case "disabled" { badge "Cloud saves off" tone="neutral" }
+                case "unchecked" { badge "Not checked yet" tone="neutral" }
                 else { badge "No cloud saves for this game" tone="neutral" }
             }
         }
-        text "To pull {s.counts.pull} · to push {s.counts.push} · to delete {s.counts.delete} · conflicts {s.counts.conflict}" style="mono-lo"
+        text "To pull {s.counts.pull} · to push {s.counts.push} · to delete {s.counts.delete} · conflicts {s.counts.conflict}" style="mono-lo" when="{s.state != unchecked}"
         row gap=@space.3 {
             text "Checked {fmt.ago(s.checked_at)}" style="tile-sub" when="{s.checked_at > 0}"
             text "Last sync {fmt.ago(s.last_sync)}" style="tile-sub" when="{s.last_sync != null}"
@@ -30,9 +31,9 @@ component "game-cloud-saves" params="entry" {
         }
         row gap=6 {
             button "Check now" style="small" action="saves.check" args="{entry.id}" label="Check saves of {entry.title}"
-            button "Pull" style="small" action="saves.pull" args="{entry.id}" label="Pull saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config}"
-            button "Push" style="small" action="saves.push" args="{entry.id}" label="Push saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config}"
-            button "Sync" style="small" action="saves.sync" args="{entry.id}" label="Sync saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config}"
+            button "Pull" style="small" action="saves.pull" args="{entry.id}" label="Pull saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
+            button "Push" style="small" action="saves.push" args="{entry.id}" label="Push saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
+            button "Sync" style="small" action="saves.sync" args="{entry.id}" label="Sync saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
             button "Open folder" style="small ghost" action="game.open_folder" args="{entry.id} saves" label="Open the save folder of {entry.title}"
         }
     }

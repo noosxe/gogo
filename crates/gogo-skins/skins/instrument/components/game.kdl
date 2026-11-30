@@ -58,7 +58,12 @@ component "game.overview" {
         }
         row gap=@space.4 align="stretch" {
             let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
-            column style="block" grow=1 when="{saves.state != disabled and saves.state != no_remote_config}" {
+            column style="block" grow=1 when="{saves.state == unchecked and built}" {
+                text "Saves" style="section-title"
+                text "Not checked yet" style="status-word"
+                text "Last sync {fmt.ago(saves.last_sync)}" style="mono-lo" text-wrap=#true when="{saves.last_sync != null}"
+            }
+            column style="block" grow=1 when="{saves.state != disabled and saves.state != no_remote_config and saves.state != unchecked}" {
                 text "Saves" style="section-title"
                 row gap=8 {
                     led tone="{saves.state == in_sync ? 'ok' : 'warn'}"
@@ -135,7 +140,7 @@ component "game.saves" {
     let s="{game.saves($id)}"
     card title="Cloud saves" {
         row style="card-body" {
-            text "{s.state == in_sync ? 'In sync' : (s.state == disabled ? 'Cloud saves off' : (s.state == no_remote_config ? 'No cloud saves for this game' : 'Needs attention'))}" style="strong"
+            text "{s.state == in_sync ? 'In sync' : (s.state == disabled ? 'Cloud saves off' : (s.state == no_remote_config ? 'No cloud saves for this game' : (s.state == unchecked ? 'Not checked yet' : 'Needs attention')))}" style="strong"
             text "checked {fmt.ago(s.checked_at)}" style="mono-lo" when="{s.checked_at > 0}"
             spacer
             button "Check now" style="small" action="saves.check" args="{$id}"

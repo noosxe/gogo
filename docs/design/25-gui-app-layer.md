@@ -658,6 +658,11 @@ As built (PR F1, `CoreBackend`, read-only):
   pending rollback first: only finished snapshots that exist (or whose drive is away),
   with the space as last measured. `exes` are the play tasks of `linux-app exes`, with a
   file name where a task has no name.
+- **`game.saves`** (#623) is local only: the sync record's `last_sync`, and `disabled`
+  when the cached cloud configuration says so. Anything else is `unchecked`, with no
+  counts, files or check time: only a cloud listing could say more, and reading a source
+  never asks one (#800). The built-in skins offer only "Check now" for `unchecked`. A game with no cloud saves reads `unchecked` until then, as a
+  404 is not cached.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

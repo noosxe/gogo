@@ -208,6 +208,7 @@ fn every_screen_binds_with_every_saves_and_galaxy_state() {
         "conflicts",
         "disabled",
         "no_remote_config",
+        "unchecked",
     ] {
         for galaxy in ["signed_in", "signed_out", "not_installed"] {
             let mut scope = FixtureScope::new();
@@ -316,6 +317,48 @@ fn the_saves_tile_is_only_there_for_a_game_with_cloud_saves() {
     let w = overview(&scope);
     has(&w, "Saves in sync");
     assert!(w.iter().any(|w| w == "1 files"), "{w:#?}");
+}
+
+#[test]
+fn saves_nobody_compared_are_not_checked_rather_than_in_trouble() {
+    let mut scope = FixtureScope::new();
+    scope.set_in_call("game.saves", GAME_ID, "state", Value::str("unchecked"));
+    let w = overview(&scope);
+    has(&w, "Saves not checked yet");
+    lacks(&w, "Saves need attention");
+    scope.set_in_call("game", GAME_ID, "lane", Value::str("none"));
+    lacks(&overview(&scope), "Saves not checked yet");
+}
+
+#[test]
+fn every_skin_says_saves_were_not_checked_and_offers_only_to_check() {
+    let mut scope = FixtureScope::new();
+    for id in [GAME_ID, "9", "11", "12", "13"] {
+        scope.set_in_call("game.saves", id, "state", Value::str("unchecked"));
+    }
+    for skin in gogo_skins::builtin() {
+        let pkg = gogo_gui_testkit::built_in(*skin);
+        let route = scope.clone().on("saves", None);
+        let mode = pkg.manifest.drawn_mode(None);
+        let w = words(&bind_in(&pkg, mode, "saves", &route, None));
+        let any = |start: &str| w.iter().any(|w| w.starts_with(start));
+        assert!(any("Not checked yet") && any("Check saves of"), "{w:#?}");
+        for start in ["Pull saves of", "Push saves of", "Sync saves of", "To pull"] {
+            assert!(!any(start), "{start}: {w:#?}");
+        }
+        for tab in ["overview", "saves"] {
+            // Instrument and Slab set some words in capitals.
+            let w: Vec<String> = game_tab(skin, &scope, tab)
+                .iter()
+                .map(|w| w.to_lowercase())
+                .collect();
+            assert!(
+                w.iter().any(|w| w.contains("not checked yet")),
+                "{tab}: {w:#?}"
+            );
+            assert!(!w.iter().any(|w| w.contains("attention")), "{tab}: {w:#?}");
+        }
+    }
 }
 
 #[test]
