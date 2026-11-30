@@ -14,6 +14,7 @@ use gogo::linuxapp::envargs;
 use gogo::linuxapp::preview::{
     Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
 };
+use gogo::linuxapp::rollback::{self, RbStep, RollbackOptions};
 use gogo::linuxapp::snapshots::{self, Backends};
 use gogo::linuxapp::source::{self, Source};
 use gogo::macapp::MacAppError;
@@ -1044,6 +1045,49 @@ fn a_rollback_asks_for_the_title_and_hides_secrets() {
             &[("n", Value::Num(9.0)), ("drop_saves", Value::Bool(false))],
         );
         app.error().await;
+    });
+}
+
+#[test]
+fn a_rollback_that_stopped_part_way_is_finished_first() {
+    if !isolated("a_rollback_that_stopped_part_way_is_finished_first", false) {
+        return;
+    }
+    build_game();
+    let data = root().join("games").join(ID).join("game").join("data");
+    std::fs::write(&data, b"old").expect("a file");
+    let (backends, _) = Stub.snapshots();
+    snapshots::create(ID, &backends, Some("before")).expect("a snapshot");
+    std::fs::write(&data, b"new").expect("a change");
+    let options = RollbackOptions {
+        fail_at: Some(RbStep::Staged),
+        ..RollbackOptions::default()
+    };
+    let Ok(rollback::Planned::Plan(plan)) = rollback::plan(ID, &backends, 1, &options) else {
+        panic!("no plan");
+    };
+    rollback::rollback(ID, &backends, 1, &plan, &options).expect_err("stopped part way");
+    assert!(rollback::pending(ID));
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke(
+            "snapshot.rollback",
+            &[("n", Value::Num(1.0)), ("drop_saves", Value::Bool(false))],
+        );
+        let card = app.confirm().await;
+        assert!(card.contains("Finish the interrupted rollback"), "{card}");
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        let ticket = app.model.modal().expect("the screen").ticket();
+        let press = app.press(ticket);
+        app.model.type_name(ticket, "Made Up", press);
+        app.until("it is finished", |d| {
+            !rollback::pending(ID) && !d.model.backend().actions().busy()
+        })
+        .await;
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
     });
 }
 

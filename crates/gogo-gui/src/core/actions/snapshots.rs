@@ -275,11 +275,11 @@ impl Op {
         keep_auto: usize,
         progress: &dyn Fn(f64),
     ) -> Result<Vec<String>, MacAppError> {
-        let mut said: Vec<String> = rollback::settle_pending(gogid, backends)?
+        let mut lines: Vec<String> = rollback::settle_pending(gogid, backends)?
             .iter()
-            .map(|line| errors::clean(line))
+            .map(|line| said(line))
             .collect();
-        for line in &said {
+        for line in &lines {
             tracing::info!("{line}");
         }
         let copied = |p: ConvertProgress| match p {
@@ -298,16 +298,16 @@ impl Op {
         // A conversion the card didn't show is not agreed: core refuses it.
         let agreed = |convert: bool| convert.then_some(&conv);
         match self {
-            Op::Settle => return Ok(said),
+            Op::Settle => return Ok(lines),
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;
                 for warning in &done.warnings {
                     tracing::warn!("{}", errors::clean(warning));
                 }
-                said.extend(done.recovered.iter().map(|l| errors::clean(l)));
-                said.push(errors::clean(&done.last_line()));
-                return Ok(said);
+                lines.extend(done.recovered.iter().map(|l| said(l)));
+                lines.push(said(&done.last_line()));
+                return Ok(lines);
             }
             Op::Create { label, convert } => {
                 snapshots::create_with(gogid, backends, label.as_deref(), agreed(*convert))?;
@@ -321,6 +321,13 @@ impl Op {
         }
         Ok(Vec::new())
     }
+}
+
+/// What tells a confirmed rollback from another: the snapshot, whether the saves
+/// are dropped, and what the card says.
+fn rollback_inputs(asked: (u32, bool), plan: &Plan) -> u64 {
+    let steps: Vec<&str> = plan.steps.iter().map(|s| s.text.as_str()).collect();
+    digest(&(asked, &plan.title, &steps, &plan.warnings))
 }
 
 /// The card of a rollback, or of finishing one that stopped. Blocks, and writes
@@ -344,9 +351,8 @@ pub(super) fn plan_rollback(
         reversible: true,
         ..Plan::default()
     };
-    let planned = |op, plan: Plan| {
-        let said: Vec<&str> = plan.steps.iter().map(|s| s.text.as_str()).collect();
-        let inputs = digest(&(&plan.title, &said));
+    let planned = |op, plan: Plan, asked: (u32, bool)| {
+        let inputs = rollback_inputs(asked, &plan);
         Planned {
             op,
             plan,
@@ -368,7 +374,7 @@ pub(super) fn plan_rollback(
                 CANT_STOP.to_string(),
             ],
         );
-        return Ok(planned(Op::Settle, plan));
+        return Ok(planned(Op::Settle, plan, (0, false)));
     }
     let n = match call.arg("n") {
         Some(Value::Num(n)) => u32::try_from(*n as u64).ok(),
@@ -417,13 +423,23 @@ pub(super) fn plan_rollback(
         steps,
         warnings,
     );
+    let asked = (n, options.drop_saves);
     let op = Op::Rollback(Box::new(Rollback { n, plan, options }));
-    Ok(planned(op, card))
+    Ok(planned(op, card, asked))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_snapshot_or_saves_choice_is_another_rollback() {
+        let plan = Plan::default();
+        let of = |asked| rollback_inputs(asked, &plan);
+        assert_ne!(of((1, false)), of((2, false)));
+        assert_ne!(of((1, false)), of((1, true)));
+        assert_eq!(of((1, true)), of((1, true)));
+    }
 
     #[test]
     fn a_jobs_words_name_no_folder_outside_home() {
