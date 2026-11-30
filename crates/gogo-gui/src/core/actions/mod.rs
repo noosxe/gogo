@@ -5,12 +5,15 @@
 //! order it was asked, and none runs while the game's set-up or build is in the
 //! queue. A write lands in the game's override file; the next launch applies it.
 
+mod job;
 mod prompts;
 mod runner;
+mod snapshots;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use gogo_contract::PlanFacts;
@@ -21,6 +24,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
 use self::runner::{Computed, Edit};
+use super::download::Downloads;
 use super::engine::Engine;
 use super::install::{self, Installs};
 use super::local::Installed;
@@ -30,6 +34,7 @@ use super::{errors, lock};
 enum Agreed {
     Write(Edit),
     Download(Box<install::Computed>),
+    Snapshot { op: snapshots::Op, title: String },
 }
 
 /// One write, waiting its turn.
@@ -40,37 +45,49 @@ struct Write {
 
 /// Hears of what a write changed, and of what failed.
 struct Hears {
-    changed: Box<dyn Fn(u64) + Send + Sync>,
+    changed: Arc<Changed>,
     failed: Box<dyn Fn(ErrorView) + Send + Sync>,
 }
+
+type Changed = dyn Fn(u64) + Send + Sync;
 
 pub(crate) struct Actions {
     /// What each args or wrapper field was last filled from, by game and action.
     filled: Mutex<HashMap<(u64, &'static str), u64>>,
     engine: Arc<Engine>,
     installs: Arc<Installs>,
+    downloads: Arc<Downloads>,
     runtime: Handle,
     /// Gone once the app is closing.
     queue: Mutex<Option<mpsc::UnboundedSender<Write>>>,
     /// Writes asked and not yet done.
+    writing: watch::Sender<usize>,
+    /// Snapshot jobs asked.
+    jobs: Mutex<Vec<job::Held>>,
+    /// Snapshot jobs that haven't ended their run.
     going: watch::Sender<usize>,
+    closing: AtomicBool,
+    /// Hears that something of a game changed.
+    changed: Arc<Changed>,
 }
 
 impl Actions {
     pub(super) fn new(
         engine: Arc<Engine>,
         installs: Arc<Installs>,
+        downloads: Arc<Downloads>,
         runtime: Handle,
-        going: watch::Sender<usize>,
+        writing: watch::Sender<usize>,
         changed: impl Fn(u64) + Send + Sync + 'static,
         failed: impl Fn(ErrorView) + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (queue, mut writes) = mpsc::unbounded_channel::<Write>();
+        let changed: Arc<Changed> = Arc::new(changed);
         let hears = Hears {
-            changed: Box::new(changed),
+            changed: Arc::clone(&changed),
             failed: Box::new(failed),
         };
-        let (worker, done) = (Arc::clone(&engine), going.clone());
+        let (worker, done) = (Arc::clone(&engine), writing.clone());
         runtime.spawn(async move {
             while let Some(write) = writes.recv().await {
                 make(&worker, &hears, write).await;
@@ -81,20 +98,30 @@ impl Actions {
             filled: Mutex::default(),
             engine,
             installs,
+            downloads,
             runtime,
             queue: Mutex::new(Some(queue)),
-            going,
+            writing,
+            jobs: Mutex::default(),
+            going: watch::Sender::new(0),
+            closing: AtomicBool::new(false),
+            changed,
         })
     }
 
     /// Whether `action` is one of these.
     pub(super) fn handles(action: &str) -> bool {
-        runner::ACTIONS.contains(&action) || prompts::ACTIONS.contains(&action)
+        [runner::ACTIONS, prompts::ACTIONS, snapshots::ACTIONS]
+            .iter()
+            .any(|actions| actions.contains(&action))
     }
 
     /// `Backend::prompt_for`: reads the game's override file, and nothing else.
     pub(super) fn prompt_for(&self, call: &Call) -> Result<PromptSpec, ErrorView> {
         let id = self.game(call)?;
+        if call.name() == "snapshot.create" {
+            return Ok(snapshots::prompt());
+        }
         let (spec, filled_from) = prompts::prompt(&id.to_string(), call)?;
         if let Some(filled_from) = filled_from {
             lock(&self.filled).insert((id, call.name()), filled_from);
@@ -110,10 +137,10 @@ impl Actions {
         reply: PlanReply,
     ) {
         let planned = self.game(call).and_then(|id| {
-            let edit = if prompts::ACTIONS.contains(&call.name()) {
-                None
-            } else {
+            let edit = if runner::ACTIONS.contains(&call.name()) {
                 Some(runner::edit(call)?)
+            } else {
+                None
             };
             Ok((id, edit))
         });
@@ -127,6 +154,25 @@ impl Actions {
         let name = call.text("name").map(str::to_string);
         let filled_from = lock(&self.filled).get(&(id, action)).copied();
         let answers: Vec<PromptAnswer> = answer.cloned().into_iter().chain(given.clone()).collect();
+        if snapshots::ACTIONS.contains(&action) {
+            let call = call.clone();
+            self.runtime.spawn(async move {
+                let planned = snapshot_plan(&engine, &installs, id, call, answers).await;
+                if reply.is_abandoned() {
+                    return;
+                }
+                reply.send(planned.map(|(planned, title)| gogo_gui_model::Planned {
+                    plan: planned.plan,
+                    facts: planned.facts,
+                    inputs: planned.inputs,
+                    handle: PlanHandle::new(Agreed::Snapshot {
+                        op: planned.op,
+                        title,
+                    }),
+                }));
+            });
+            return;
+        }
         self.runtime.spawn(async move {
             let planned = match edit {
                 Some(edit) => runner::plan(&engine, &installs, id, edit, given).await,
@@ -162,8 +208,8 @@ impl Actions {
         });
     }
 
-    /// `Backend::run`: queue the write.
-    pub(super) fn run(&self, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
+    /// `Backend::run`: queue the write or the job.
+    pub(super) fn run(self: &Arc<Self>, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
         let id = self.game(run.call())?;
         let name = run.call().name();
         // A planned action runs what was planned.
@@ -174,11 +220,14 @@ impl Actions {
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
                 }
+                Some(Agreed::Snapshot { op, title }) => {
+                    return self.queue_job(id, &title, op, jobs);
+                }
                 None => {
                     return Err(ErrorView::failed("This action can't run", "it has no plan"));
                 }
             },
-            None if prompts::ACTIONS.contains(&name) => {
+            None if !runner::ACTIONS.contains(&name) => {
                 return Err(ErrorView::failed("This action can't run", "it has no plan"));
             }
             None => runner::edit(&call)?,
@@ -187,9 +236,9 @@ impl Actions {
         let Some(queue) = queue.as_ref() else {
             return Ok(());
         };
-        self.going.send_modify(|n| *n += 1);
+        self.writing.send_modify(|n| *n += 1);
         if queue.send(Write { id, edit }).is_err() {
-            self.going.send_modify(|n| *n -= 1);
+            self.writing.send_modify(|n| *n -= 1);
         }
         Ok(())
     }
@@ -209,33 +258,62 @@ impl Actions {
                 "Change its settings once the queue has finished with it.",
             ));
         }
+        if self.working_on(id) {
+            return Err(ErrorView::usage(
+                "The game's snapshots are busy",
+                "Try again once the queue has finished with it.",
+            ));
+        }
         Ok(id)
     }
 
     /// Whether a write is asked and not yet done.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn busy(&self) -> bool {
-        *self.going.borrow() > 0
+        *self.writing.borrow() > 0 || *self.going.borrow() > 0
     }
 
     /// The count of writes asked and not yet done.
     #[cfg(test)]
     pub(crate) fn writes(&self) -> &watch::Sender<usize> {
-        &self.going
+        &self.writing
     }
 
-    /// Take nothing more, and wait for what was asked to be written.
+    /// Take nothing more, cancel the jobs that wait, and wait for what was asked to
+    /// be written and for a running job.
     pub(crate) async fn shutdown(&self) {
         lock(&self.queue).take();
-        let mut going = self.going.subscribe();
-        // The sender lives as long as `self`, so this only ends at zero.
-        let _ = going.wait_for(|&n| n == 0).await;
+        self.close_jobs();
+        for mut count in [self.writing.subscribe(), self.going.subscribe()] {
+            // The senders live as long as `self`, so this only ends at zero.
+            let _ = count.wait_for(|&n| n == 0).await;
+        }
     }
 }
 
 /// An argument the app can't take. The message never quotes it.
 fn refused(why: &str) -> ErrorView {
     ErrorView::usage("This action can't run", why)
+}
+
+/// A snapshot action's plan, off the runtime's workers, and the game's title.
+async fn snapshot_plan(
+    engine: &Arc<Engine>,
+    installs: &Installs,
+    id: u64,
+    call: Call,
+    answers: Vec<PromptAnswer>,
+) -> Result<(snapshots::Planned, String), ErrorView> {
+    built(engine, id).await?;
+    let title = installs.title(id).await;
+    let (pipelines, named) = (engine.pipelines(), title.clone());
+    tokio::task::spawn_blocking(move || {
+        let (backends, _) = pipelines.snapshots();
+        snapshots::plan(&id.to_string(), &named, &backends, &call, &answers)
+    })
+    .await
+    .unwrap_or_else(|_| Err(ErrorView::failed("Can't be done now", "it stopped")))
+    .map(|planned| (planned, title))
 }
 
 /// What a prompted action comes to, off the runtime's workers.

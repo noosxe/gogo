@@ -126,6 +126,9 @@ pub(crate) trait Pipelines: Send + Sync {
 
     /// Where free space is measured.
     fn data_root(&self) -> PathBuf;
+
+    /// The snapshot backends, and `[snapshots] keep_auto`.
+    fn snapshots(&self) -> (Backends, usize);
 }
 
 /// Run the set-up `work` on `runtime`, as `--retarget` does, but keep the game as
@@ -403,6 +406,10 @@ impl Pipelines for Core {
     fn data_root(&self) -> PathBuf {
         gogo::state::data_root()
     }
+
+    fn snapshots(&self) -> (Backends, usize) {
+        (Backends::real(), self.keep_auto)
+    }
 }
 
 /// For the tests of everything else: no pipeline to run.
@@ -484,6 +491,10 @@ impl Pipelines for NoPipelines {
     }
 
     fn data_root(&self) -> PathBuf {
+        unreachable!("not supported")
+    }
+
+    fn snapshots(&self) -> (Backends, usize) {
         unreachable!("not supported")
     }
 }

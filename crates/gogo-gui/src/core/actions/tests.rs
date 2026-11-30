@@ -14,14 +14,16 @@ use gogo::linuxapp::envargs;
 use gogo::linuxapp::preview::{
     Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
 };
+use gogo::linuxapp::snapshots::{self, Backends};
 use gogo::linuxapp::source::{self, Source};
 use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
+use gogo::snapshot::fake::Fake;
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
     DWELL, InputEvent, Invocation, JobState, Modal, Model, Outcome, Press, PromptAnswer,
-    PromptSpec, Secret, Ticket,
+    PromptSpec, Secret, Strength, Ticket,
 };
 use tokio_util::sync::CancellationToken;
 use wiremock::MockServer;
@@ -156,6 +158,10 @@ impl Pipelines for Stub {
 
     fn data_root(&self) -> PathBuf {
         root()
+    }
+
+    fn snapshots(&self) -> (Backends, usize) {
+        (Backends::fixed(Arc::new(Fake::new())), 5)
     }
 }
 
@@ -661,6 +667,105 @@ fn a_variable_is_set_and_unset_and_a_secret_is_only_pasted() {
         app.answer(text_answer("x")).await;
         let said = app.error().await;
         assert!(said.contains("no such variable"), "{said}");
+    });
+}
+
+/// The snapshots as the CLI would list them.
+fn listed() -> Vec<(u32, String)> {
+    let (backends, keep) = Stub.snapshots();
+    snapshots::list(ID, &backends, keep, false)
+        .expect("a listing")
+        .snapshots
+        .iter()
+        .map(|s| (s.id, s.label.clone().unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn snapshots_are_created_and_deleted_after_asking() {
+    if !isolated("snapshots_are_created_and_deleted_after_asking", false) {
+        return;
+    }
+    build_game();
+    let game = root().join("games").join(ID);
+    std::fs::write(game.join("game").join("data"), b"made up").expect("a file");
+    run(async {
+        let mut app = Driven::new().await;
+        let before = tree(&root());
+        app.invoke("snapshot.create", &[]);
+        app.answer(text_answer("before mods")).await;
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let ticket = app.model.modal().expect("the card").ticket();
+        app.model.cancel(ticket);
+        app.model.pump();
+        assert_eq!(tree(&root()), before, "a plan writes nothing");
+
+        app.invoke("snapshot.create", &[]);
+        app.answer(text_answer("before mods")).await;
+        let card = app.confirm().await;
+        assert!(card.contains("before mods"), "{card}");
+        app.until("the snapshot", |_| listed().len() == 1).await;
+        app.written().await;
+        assert_eq!(listed(), [(1, "before mods".to_string())]);
+        assert_eq!(app.model.jobs().ids().count(), 1, "listed in the queue");
+
+        // Autosnapshot: on asks, off does not.
+        let auto = |on: bool| {
+            let (backends, keep) = Stub.snapshots();
+            snapshots::auto(ID, &backends, keep).expect("auto").auto == on
+        };
+        if auto(true) {
+            // A new game dir may start with it on.
+            app.invoke("snapshot.set_auto", &[("on", Value::Bool(false))]);
+            app.until("off", |d| auto(false) && d.model.modal().is_none())
+                .await;
+        }
+        app.invoke("snapshot.set_auto", &[("on", Value::Bool(true))]);
+        app.confirm().await;
+        app.until("autosnapshot on", |_| auto(true)).await;
+        app.written().await;
+        app.invoke("snapshot.set_auto", &[("on", Value::Bool(false))]);
+        app.until("autosnapshot off", |d| {
+            auto(false) && d.model.modal().is_none()
+        })
+        .await;
+        app.written().await;
+        assert_eq!(app.model.jobs().ids().count(), 2, "off is not listed");
+
+        // No such snapshot: refused.
+        app.invoke(
+            "snapshot.delete",
+            &[("n", Value::List(vec![Value::Num(7.0)]))],
+        );
+        let said = app.error().await;
+        assert!(said.contains("no such snapshot"), "{said}");
+
+        // A delete takes the card and then the game's title, typed.
+        app.invoke(
+            "snapshot.delete",
+            &[("n", Value::List(vec![Value::Num(1.0)]))],
+        );
+        app.confirm().await;
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        assert_eq!(listed().len(), 1, "nothing yet");
+        let Some(Modal::Strong {
+            ticket, strength, ..
+        }) = app.model.modal()
+        else {
+            unreachable!("just seen");
+        };
+        assert_eq!(strength, &Strength::Typed("Made Up".to_string()));
+        let press = app.press(ticket);
+        app.model.type_name(ticket, "Made Up", press);
+        app.until("the snapshot gone", |_| listed().is_empty())
+            .await;
+        app.written().await;
     });
 }
 

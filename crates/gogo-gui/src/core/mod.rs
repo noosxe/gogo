@@ -314,6 +314,7 @@ impl CoreBackend {
         let actions = Actions::new(
             engine,
             Arc::clone(&installs),
+            Arc::clone(&downloads),
             runtime,
             writing,
             move |id| changed.refresh_setup(id),

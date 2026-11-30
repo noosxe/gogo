@@ -151,6 +151,7 @@ component "game.snapshots" {
                 dot tone="{s.kind == auto ? 'accent' : 'outline'}"
                 text "{s.label}" style="snap-label" grow=1
                 text "{fmt.date(s.date)} · {s.kind}" style="mono-lo"
+                button "Delete…" style="small" label="Delete snapshot {s.label}" action="snapshot.delete" args="{$id} {s.n}"
             }
         }
     }

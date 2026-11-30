@@ -137,7 +137,7 @@ Live job sources update at most 10 times a second each, and keep only the newest
 | `job(id)` | `Job` | live | same |
 | `job.log(id)` | log lines, **only** through the app-owned `log-view` widget | live | run logs, setup output |
 
-`Job` = `{ id: JobId, kind: download|depot|update|setup|dlc_add|dlc_remove|saves|runtime_install|move|rollback|verify,
+`Job` = `{ id: JobId, kind: download|depot|update|setup|dlc_add|dlc_remove|saves|runtime_install|move|rollback|verify|snapshot,
 game: GameSummary?, state: queued|running|paused|failed|done|cancelled, steps: List<Step{ name,
 state: done|now|pending|failed|asks_first, took: Duration? }>, bytes: Bytes, total: Bytes?, rate: Bytes, eta: Duration?, fraction: Fraction?,
 files: List<FileProgress{ name, bytes: Bytes, total: Bytes, chunks_done: Number, chunks_total: Number, state }>, error: ErrorView?, stoppable: Bool }`.
@@ -306,7 +306,7 @@ on any other element.
 | Action | Params | Kind / tier | Notes |
 |---|---|---|---|
 | `snapshot.create` | `id` | prompt → plan / confirm | Label prompt; the plan notes a subvolume conversion if needed |
-| `snapshot.delete` | `id, n: [n]` | plan / **destructive** | Always asks; `initial` is named |
+| `snapshot.delete` | `id, n: [n]` | plan / **destructive** | Always asks; `initial` is named. A single `n` is a list of one |
 | `snapshot.rollback` | `id, n, drop_saves` | plan / **destructive** | The plan shows the pre-rollback snapshot and the newer saves copied aside |
 | `snapshot.set_auto` | `id, on` | plan / confirm (on), immediate (off) | |
 

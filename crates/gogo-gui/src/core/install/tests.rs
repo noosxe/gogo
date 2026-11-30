@@ -266,6 +266,10 @@ impl Pipelines for Fake {
         self.setup(&build.product.to_string(), None, answers, emit)
     }
 
+    fn snapshots(&self) -> (gogo::linuxapp::snapshots::Backends, usize) {
+        unreachable!("no snapshot action here")
+    }
+
     fn data_root(&self) -> PathBuf {
         self.root.clone()
     }
