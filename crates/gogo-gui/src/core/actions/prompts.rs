@@ -36,7 +36,7 @@ fn overrides(gogid: &str) -> Result<CompatEntry, ErrorView> {
     compat::load_user_for(gogid, Os::Linux)
         .map(|user| user.entry)
         .map_err(|e| {
-            tracing::warn!("{}", errors::path(&e.to_string()));
+            tracing::warn!("{}", errors::logged(&e));
             ErrorView::failed(
                 "The game could not be read",
                 "A settings file for this game could not be read.",
@@ -83,20 +83,47 @@ fn mask(words: &[String]) -> (Vec<String>, Vec<(String, String)>) {
     (shown, kept)
 }
 
-/// `typed` with each stand-in put back. One that was changed is refused.
+/// `typed` with each stand-in put back. One that was changed is refused, and so is a
+/// value that would no longer be hidden where it now stands: moved away from the
+/// option that says it is secret, it would be shown in clear from then on.
 fn unmask(typed: Vec<String>, kept: &[(String, String)]) -> Result<Vec<String>, &'static str> {
+    let restored: Vec<bool> = typed
+        .iter()
+        .map(|word| kept.iter().any(|(stand_in, _)| stand_in == word))
+        .collect();
+    let words = put_back(typed, kept)?;
+    let (shown, _) = mask(&words);
+    let bare = restored
+        .iter()
+        .zip(shown.iter().zip(&words))
+        .any(|(&restored, (shown, word))| restored && shown == word);
+    if bare {
+        return Err("A hidden value lost its option: keep them together, or type the value anew.");
+    }
+    Ok(words)
+}
+
+fn put_back(typed: Vec<String>, kept: &[(String, String)]) -> Result<Vec<String>, &'static str> {
     typed
         .into_iter()
         .map(|word| {
             if let Some((_, original)) = kept.iter().find(|(stand_in, _)| *stand_in == word) {
                 Ok(original.clone())
-            } else if word.contains("@hidden-") {
+            } else if word.contains(STAND_IN) {
                 Err("A hidden word was changed: keep it whole, or type the value anew.")
             } else {
                 Ok(word)
             }
         })
         .collect()
+}
+
+/// The start of every stand-in.
+const STAND_IN: &str = "@hidden-";
+
+/// What the stored words were when the field was filled.
+pub(super) fn digest_of(words: &[String]) -> u64 {
+    digest(&words)
 }
 
 /// The stored words of the args or the wrapper.
@@ -161,11 +188,21 @@ fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// `Backend::prompt_for`: the first question. Reads the override file only.
-pub(super) fn prompt(gogid: &str, call: &Call) -> Result<PromptSpec, ErrorView> {
+/// `Backend::prompt_for`: the first question, and for the args and the wrapper a
+/// digest of the words it was filled from. Reads the override file only.
+pub(super) fn prompt(gogid: &str, call: &Call) -> Result<(PromptSpec, Option<u64>), ErrorView> {
     match call.name() {
         "runner.edit_args" | "runner.edit_wrapper" => {
             let words = stored(gogid, call.name())?;
+            // A stored word that looks like a stand-in would be taken for one, and
+            // could be given another word's secret.
+            if words.iter().any(|w| w.contains(STAND_IN)) {
+                return Err(ErrorView::usage(
+                    "Can't be edited here",
+                    "A stored word looks like a hidden value. Use `gogo linux-app args` or \
+                     `wrapper`.",
+                ));
+            }
             let line = envargs::shell_words(&mask(&words).0);
             if line.len() > FIELD_MAX {
                 return Err(ErrorView::usage(
@@ -178,14 +215,14 @@ pub(super) fn prompt(gogid: &str, call: &Call) -> Result<PromptSpec, ErrorView> 
             } else {
                 "A program to launch the game through, with its options. Leave empty to clear."
             };
-            Ok(text_prompt(label, line))
+            Ok((text_prompt(label, line), Some(digest_of(&words))))
         }
         _ => match call.text("name") {
             Some(name) => {
                 check_name(name).map_err(|why| ErrorView::usage("Can't be changed", why))?;
-                Ok(value_prompt(&overrides(gogid)?, name, None))
+                Ok((value_prompt(&overrides(gogid)?, name, None), None))
             }
-            None => Ok(text_prompt("Name of the new variable", "")),
+            None => Ok((text_prompt("Name of the new variable", ""), None)),
         },
     }
 }
@@ -230,9 +267,17 @@ fn words_edit(
     title: &str,
     action: &str,
     line: &str,
+    filled_from: Option<u64>,
 ) -> Result<Result<Computed, &'static str>, ErrorView> {
     let wrapper = action == "runner.edit_wrapper";
     let stored = stored(gogid, action)?;
+    // The stand-ins name words of the line as it was shown.
+    if filled_from != Some(digest_of(&stored)) {
+        return Err(ErrorView::usage(
+            "Changed meanwhile",
+            "The setting changed while it was being edited: edit it again.",
+        ));
+    }
     let (_, kept) = mask(&stored);
     let split = envargs::split_words(line).map_err(|why| match why {
         "a quote is not closed" => "A quote is not closed.",
@@ -285,7 +330,7 @@ fn is_row(gogid: &str, name: &str) -> Result<bool, ErrorView> {
     envargs::env_report(gogid, false)
         .map(|report| report.lines.iter().any(|l| l.key == name))
         .map_err(|e| {
-            tracing::warn!("{}", errors::path(&e.to_string()));
+            tracing::warn!("{}", errors::logged(&e));
             ErrorView::failed("The game could not be read", "Its environment is unknown.")
         })
 }
@@ -343,8 +388,11 @@ fn env_edit(
             why = Some("A value has no line breaks.");
             continue;
         }
-        // An empty field that started empty over a stored value keeps that value.
-        let keeps = value.expose().is_empty() && !new && env_default(&own, &name).is_empty();
+        // An empty field that started empty keeps what is there: a "new" name may
+        // be one that already has a value.
+        let keeps = value.expose().is_empty()
+            && env_default(&own, &name).is_empty()
+            && (!new || own.env.contains_key(&name));
         if keeps || own.env.get(&name).is_some_and(|v| v == value.expose()) {
             return Ok(Computed::Write(Edit::Nothing));
         }
@@ -367,7 +415,7 @@ fn unset(gogid: &str, title: &str, name: &str) -> Result<Computed, ErrorView> {
     envargs::check_key(name).map_err(|_| unknown_variable())?;
     let own = overrides(gogid)?;
     let report = envargs::env_report(gogid, false).map_err(|e| {
-        tracing::warn!("{}", errors::path(&e.to_string()));
+        tracing::warn!("{}", errors::logged(&e));
         ErrorView::failed("The game could not be read", "Its environment is unknown.")
     })?;
     let mut lines = report.lines.iter().filter(|l| l.key == name);
@@ -422,6 +470,7 @@ pub(super) fn plan(
     action: &str,
     name: Option<&str>,
     answers: &[PromptAnswer],
+    filled_from: Option<u64>,
 ) -> Result<Computed, ErrorView> {
     let title = errors::path(title);
     match action {
@@ -431,11 +480,13 @@ pub(super) fn plan(
             let Some(PromptAnswer::Text(line)) = answers.last() else {
                 return Err(refused("an answer fits no question"));
             };
-            Ok(match words_edit(gogid, &title, action, line)? {
-                Ok(computed) => computed,
-                // Asked again with what was typed, and why it can't be saved.
-                Err(why) => Computed::Ask(text_prompt(why, line.clone())),
-            })
+            Ok(
+                match words_edit(gogid, &title, action, line, filled_from)? {
+                    Ok(computed) => computed,
+                    // Asked again with what was typed, and why it can't be saved.
+                    Err(why) => Computed::Ask(text_prompt(why, line.clone())),
+                },
+            )
         }
     }
 }
@@ -472,5 +523,14 @@ mod tests {
         assert_eq!(moved, words(&["API_TOKEN=CANARY-b", "-x"]));
         assert!(unmask(words(&["OTHER=@hidden-2@"]), &kept).is_err());
         assert!(unmask(words(&["@hidden-9@"]), &kept).is_err());
+        // Without its option the value would be shown from then on.
+        for lost in [
+            &["@hidden-1@"][..],
+            &["--password", "-x", "@hidden-1@"],
+            &["--mode", "@hidden-1@"],
+        ] {
+            assert!(unmask(words(lost), &kept).is_err(), "{lost:?}");
+        }
+        assert!(unmask(words(&["--password", "@hidden-1@"]), &kept).is_ok());
     }
 }

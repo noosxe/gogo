@@ -745,7 +745,10 @@ As built: a game's runner settings (#801, `core/actions/`):
     (`envargs::split_words`: quotes and backslash, nothing expanded), prefilled from the
     game's own settings. A word that holds a secret (by `is_secret`, or one the
     scrubber knows) shows as `@hidden-1@` and is put back when saved; a changed
-    placeholder is refused. A line too long for the field is not edited in the app.
+    placeholder is refused. A line too long for the field is not edited in the app. So is a
+    hidden value moved away from the option that makes it secret (it would be shown
+    from then on), a save after the stored line changed under the open field, and
+    opening a line that already holds something like a placeholder.
   - A secret-named variable's value is pasted into the secret screen, never typed into
     a field, so the planning step may now ask for a secret. Other values start from the
     game's own setting, unless the scrubber knows something in it; an empty answer to
