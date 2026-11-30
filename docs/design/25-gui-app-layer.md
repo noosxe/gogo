@@ -428,11 +428,17 @@ cancels none of them: only the user does. Fixed colours (#640).
 
 - The binder builds the table under the widget's slot from `game.env(game)`, so the app,
   the testkit and `--render-png` draw the same one. It is the first inline app widget.
-- A row is the name, the value or a mask, and the source with what it beats. A secret
+- A row is two lines, for the narrow column the built-in skins put it in: the name and the
+  source with what it beats, then the value or a mask and the controls. A secret
   value never reaches the app, so there is nothing to show but the mask, which AccessKit
   reads as "hidden value". Names and values are never capitalised by a style, and each is
   one line, cut with `…`.
 - With no rows it says "No variables set"; with no list to read, "Nothing to show".
+- Its controls are the app's own: Edit on every row gogo doesn't set itself, Unset on a
+  row the per-game override sets (`own`), and Add in the header (`env.edit` without a
+  name; not shown off Linux or for a Mac build). With `row-actions="menu"` a row's two are
+  behind one button that opens the app's menu. The binder enters each call in the action
+  table beside the skin's own, so a press is checked and identified the same way.
 - A part starts from the app's layout and the page's text, then takes the style
   `env-table.<part>` and the skin's `part`. Unstyled parts therefore stay in the page's
   text colour, on its background. The built-in skins style the parts in both modes.

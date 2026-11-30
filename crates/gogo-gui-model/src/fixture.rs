@@ -164,12 +164,15 @@ fn check(name: &str, result: &str, message: &str) -> Value {
 /// Fictional variables: one of each kind of row, the secret already masked.
 fn env_rows() -> Value {
     let row = |name: &str, value: Value, source: &str, beats: &[&str], locked: bool| {
+        // The override's own rows are the user's, so they can be unset.
+        let own = source == "override";
         map(vec![
             ("name", text(name)),
             ("value", value),
             ("source", text(source)),
             ("beats", list(beats.iter().map(|b| text(b)).collect())),
             ("locked", Value::Bool(locked)),
+            ("own", Value::Bool(own)),
         ])
     };
     list(vec![

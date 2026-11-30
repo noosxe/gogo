@@ -513,6 +513,8 @@ pub static ENV_VAR: Shape = shape(
         f("source", T::OneOf(ENV_SOURCES)),
         f("beats", T::List(&T::OneOf(ENV_SOURCES))),
         f("locked", T::Bool),
+        // Set by the per-game override, so `env.unset` can take it away.
+        f("own", T::Bool),
     ],
 );
 

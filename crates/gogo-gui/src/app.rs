@@ -686,6 +686,29 @@ impl App {
                     self.popups.open(Over::Anchored(open));
                 }
             }
+            // A control the app drew on the page: a row's menu, or a button whose call
+            // the binder entered in the table beside the skin's own.
+            Intent::App {
+                target, provenance, ..
+            } => {
+                let Some(screen) = self.shown.screen.clone() else {
+                    return;
+                };
+                if screen.layer().id != target.layer {
+                    return;
+                }
+                if screen.popups.iter().any(|p| p.node == target.node) {
+                    self.popups.clear();
+                    let open = popup::Open::new(target.layer, target.key, self.shown.viewport());
+                    self.popups.open(Over::Anchored(open));
+                    return;
+                }
+                let action = screen.tree.get(target.node).and_then(|n| n.action);
+                if let Some(call) = action.and_then(|a| screen.actions.get(a)) {
+                    let input = gogo_skin::Input::default();
+                    self.invoke_call(call, &input, act::number(provenance.event()));
+                }
+            }
             Intent::Dismiss { provenance } => {
                 self.invoke_named("nav.back", act::number(provenance.event()));
             }

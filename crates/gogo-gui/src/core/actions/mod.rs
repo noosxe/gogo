@@ -411,6 +411,10 @@ async fn built(engine: &Engine, id: u64) -> Result<(), ErrorView> {
 
 async fn make(engine: &Engine, hears: &Hears, write: Write) {
     let Write { id, edit } = write;
+    // Nothing to write, so nothing to refuse and nothing to read again.
+    if matches!(edit, Edit::Nothing) {
+        return;
+    }
     // The environment is the one thing set before a game is.
     let allowed = if matches!(edit, Edit::SetEnv { .. } | Edit::UnsetEnv(_)) {
         for_linux(engine, id).await

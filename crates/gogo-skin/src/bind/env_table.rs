@@ -8,13 +8,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gogo_contract::Value;
+use gogo_contract::actions::action;
 use gogo_contract::widgets::AppWidget;
 use gogo_ui_ir::{
-    Align, AppPart, Dim, DrawnBy, Justify, Node, NodeId, PartId, Role, Sides, WidgetId,
+    ActionRef, Align, AppPart, Dim, DrawnBy, Justify, Node, NodeId, PartId, Role, Sides, Stroke,
+    WidgetId,
 };
 
 use super::style::Computed;
-use super::{Binder, Cx, R, WidgetSlot};
+use super::{
+    ActionCall, ArgValue, Binder, CallArg, Cx, MenuEntry, PopupContent, PopupSlot, R, WidgetSlot,
+};
 use crate::ast::Node as AstNode;
 use crate::source::Span;
 
@@ -23,6 +27,14 @@ const MAX_ROWS: usize = super::MAX_ITEMS;
 
 /// What stands in the place of a secret value.
 const MASK: &str = "••••••";
+
+/// A control of the table: what it says, what it is called and what it does.
+struct Control {
+    part: &'static str,
+    label: &'static str,
+    name: String,
+    action: Option<ActionRef>,
+}
 
 /// What one part is built from.
 struct Part {
@@ -36,6 +48,10 @@ struct Table<'a> {
     widget: &'static AppWidget,
     id: WidgetId,
     at: Span,
+    /// The game, as the actions take it.
+    game: Value,
+    /// `row-actions="menu"`: the row's actions are behind one button.
+    menu: bool,
 }
 
 /// One row of `game.env`, as text to draw.
@@ -44,6 +60,10 @@ struct Row<'v> {
     /// `None`: a secret.
     value: Option<String>,
     source: String,
+    /// gogo sets it itself: nothing may edit it.
+    locked: bool,
+    /// The per-game override sets it: it can be unset.
+    own: bool,
 }
 
 impl<'v> Row<'v> {
@@ -59,6 +79,8 @@ impl<'v> Row<'v> {
                 other => Some(other.map(Value::display).unwrap_or_default()),
             },
             source: source_of(m),
+            locked: matches!(m.get("locked"), Some(Value::Bool(true))),
+            own: matches!(m.get("own"), Some(Value::Bool(true))),
         })
     }
 }
@@ -92,10 +114,10 @@ fn defaults(part: &str, c: &mut Computed) {
             };
         }
         "title" => c.text.weight = 700.0,
+        // Two lines, so the value has room in a narrow column: the name and where it
+        // comes from, then the value and the controls.
         "row" => {
-            layout.direction = gogo_ui_ir::Direction::Row;
-            layout.align_items = Some(Align::Center);
-            layout.column_gap = 12.0;
+            layout.row_gap = 2.0;
             layout.padding = Sides {
                 top: 6.0,
                 right: 0.0,
@@ -103,22 +125,34 @@ fn defaults(part: &str, c: &mut Computed) {
                 left: 0.0,
             };
         }
-        // The three columns share the row by fixed shares, so rows line up.
-        "name" => {
-            layout.width = Dim::Pct(32.0);
-            layout.min_width = Dim::Px(0.0);
-            one_line(c);
-            mono(c);
-        }
-        "value" | "masked" => {
+        "name" | "value" | "masked" => {
             layout.width = Dim::Px(0.0);
             layout.min_width = Dim::Px(0.0);
             layout.grow = 1.0;
             one_line(c);
             mono(c);
         }
+        "reveal" | "edit" | "unset" | "add" | "menu" => {
+            layout.direction = gogo_ui_ir::Direction::Row;
+            layout.align_items = Some(Align::Center);
+            layout.justify = Some(Justify::Center);
+            layout.shrink = 0.0;
+            layout.padding = Sides {
+                top: 2.0,
+                right: 8.0,
+                bottom: 2.0,
+                left: 8.0,
+            };
+            let line = Stroke {
+                width: 1.0,
+                color: c.text.color,
+            };
+            c.paint.border = [Some(line); 4];
+            c.paint.radius = [4.0; 4];
+            c.text.size = (c.text.size - 2.0).max(10.0);
+        }
         "source" => {
-            layout.width = Dim::Pct(22.0);
+            layout.max_width = Dim::Pct(50.0);
             layout.min_width = Dim::Px(0.0);
             c.text.size = (c.text.size - 2.0).max(10.0);
             one_line(c);
@@ -139,6 +173,15 @@ fn mono(c: &mut Computed) {
     }
 }
 
+/// The skin's `part` element for `name`, when it has one.
+fn styled_part<'a>(table: &Table<'a>, name: &str) -> Option<&'a AstNode> {
+    table
+        .node
+        .children
+        .iter()
+        .find(|c| c.name == "part" && c.plain_arg(0) == Some(name))
+}
+
 impl<'a> Binder<'a> {
     /// Builds the table under the slot's node.
     pub(super) fn env_table(
@@ -148,14 +191,19 @@ impl<'a> Binder<'a> {
         key: &str,
         cx: &Cx,
     ) -> R<()> {
+        let props = &slot.props;
+        let prop = |name: &str| props.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let table = Table {
             node: n,
             widget: slot.widget,
             id: slot.id,
             at: n.span,
+            game: prop("game").cloned().unwrap_or(Value::Null),
+            menu: slot
+                .variants
+                .iter()
+                .any(|(v, chosen)| v.name == "row-actions" && *chosen == "menu"),
         };
-        let props = &slot.props;
-        let prop = |name: &str| props.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let rows = prop("game").and_then(|game| {
             let scope = self.scope();
             let answer = crate::expr::Scope::call(&scope, "game.env", &[game]);
@@ -184,6 +232,16 @@ impl<'a> Binder<'a> {
             &title,
             cx,
         )?;
+        if self.can_add(&table) {
+            let action = self.env_call(&table, "env.edit", None)?;
+            let add = Control {
+                part: "add",
+                label: "Add",
+                name: "Add a variable".to_owned(),
+                action,
+            };
+            self.control(&table, add, header, &format!("{header_key}/add"), cx)?;
+        }
 
         let Some(rows) = rows else {
             return self.note(&table, frame, &frame_key, "Nothing to show", cx);
@@ -224,28 +282,215 @@ impl<'a> Binder<'a> {
         if let Some(node) = self.tree.node_mut(id) {
             node.a11y.role = Role::Row;
         }
-        self.part_text(table, "name", id, &format!("{key}/name"), row.name, cx)?;
+        let top = self.line(table, id, &format!("{key}/top"))?;
+        self.part_text(table, "name", top, &format!("{key}/name"), row.name, cx)?;
+        self.part_text(
+            table,
+            "source",
+            top,
+            &format!("{key}/source"),
+            &row.source,
+            cx,
+        )?;
+        let bottom = self.line(table, id, &format!("{key}/bottom"))?;
         let value_key = format!("{key}/value");
         match &row.value {
             Some(value) => {
-                self.part_text(table, "value", id, &value_key, value, cx)?;
+                self.part_text(table, "value", bottom, &value_key, value, cx)?;
             }
             None => {
-                let mask = self.part_text(table, "masked", id, &value_key, MASK, cx)?;
+                let mask = self.part_text(table, "masked", bottom, &value_key, MASK, cx)?;
                 if let Some(node) = self.tree.node_mut(mask) {
                     node.a11y.name = Some("hidden value".to_owned());
                 }
             }
         }
-        self.part_text(
-            table,
-            "source",
-            id,
-            &format!("{key}/source"),
-            &row.source,
-            cx,
-        )?;
+        self.row_controls(table, row, bottom, &format!("{key}/controls"), cx)
+    }
+
+    /// One of a row's two lines.
+    fn line(&mut self, table: &Table<'a>, parent: NodeId, key: &str) -> R<NodeId> {
+        let mut node = Node::container();
+        node.layout.direction = gogo_ui_ir::Direction::Row;
+        node.layout.align_items = Some(Align::Center);
+        node.layout.column_gap = 12.0;
+        node.drawn_by = DrawnBy::App(AppPart {
+            widget: table.id,
+            part: None,
+        });
+        self.add(parent, key, node, table.at)
+    }
+
+    /// Edit and Unset for a row, as buttons or behind the row's menu.
+    fn row_controls(
+        &mut self,
+        table: &Table<'a>,
+        row: &Row<'_>,
+        parent: NodeId,
+        key: &str,
+        cx: &Cx,
+    ) -> R<()> {
+        let mut node = Node::container();
+        node.layout.direction = gogo_ui_ir::Direction::Row;
+        node.layout.align_items = Some(Align::Center);
+        node.layout.justify = Some(Justify::End);
+        node.layout.column_gap = 6.0;
+        node.layout.shrink = 0.0;
+        // A row with nothing to offer is as high as the others.
+        node.layout.min_height = Dim::Px(24.0);
+        node.drawn_by = DrawnBy::App(AppPart {
+            widget: table.id,
+            part: None,
+        });
+        let controls = self.add(parent, key, node, table.at)?;
+
+        let mut offered = Vec::new();
+        let name = row.name;
+        if !row.locked {
+            offered.push(Control {
+                part: "edit",
+                label: "Edit",
+                name: format!("Edit {name}"),
+                action: self.env_call(table, "env.edit", Some(name))?,
+            });
+        }
+        if row.own {
+            offered.push(Control {
+                part: "unset",
+                label: "Unset",
+                name: format!("Unset {name}"),
+                action: self.env_call(table, "env.unset", Some(name))?,
+            });
+        }
+        if offered.is_empty() {
+            return Ok(());
+        }
+        if !table.menu {
+            for control in offered {
+                let key = format!("{key}/{}", control.part);
+                self.control(table, control, controls, &key, cx)?;
+            }
+            return Ok(());
+        }
+        let button = Control {
+            part: "menu",
+            label: "…",
+            name: format!("Actions for {name}"),
+            action: None,
+        };
+        let node = self.control(table, button, controls, &format!("{key}/menu"), cx)?;
+        if let Some(n) = self.tree.node_mut(node) {
+            n.a11y.role = Role::MenuButton;
+        }
+        self.popups.push(PopupSlot {
+            node,
+            content: PopupContent::Menu(
+                offered
+                    .into_iter()
+                    .map(|c| MenuEntry {
+                        label: c.label.to_owned(),
+                        name: c.name,
+                        icon: None,
+                        key: None,
+                        action: c.action,
+                    })
+                    .collect(),
+            ),
+        });
         Ok(())
+    }
+
+    /// Whether this machine can have a Linux build of the game to set variables on.
+    fn can_add(&self, table: &Table<'a>) -> bool {
+        let scope = self.scope();
+        let field = |value: Option<&Value>, name: &str| match value {
+            Some(Value::Map(m)) => m.get(name).map(Value::display),
+            _ => None,
+        };
+        let os = field(crate::expr::Scope::var(&scope, "app"), "os");
+        let game = crate::expr::Scope::call(&scope, "game", &[&table.game]);
+        let lane = field(game.as_ref().and_then(|g| g.as_ref().ok()), "lane");
+        os.as_deref() == Some("linux") && lane.as_deref() != Some("mac_app")
+    }
+
+    /// The call of `env.edit` or `env.unset` for this table's game, entered in the
+    /// action table as a skin's own binding is, so it is checked the same way.
+    fn env_call(
+        &mut self,
+        table: &Table<'a>,
+        name: &str,
+        var: Option<&str>,
+    ) -> R<Option<ActionRef>> {
+        let Some(spec) = action(name) else {
+            return Ok(None);
+        };
+        let args = spec
+            .params
+            .iter()
+            .filter_map(|param| {
+                let value = match param.name {
+                    "id" => table.game.clone(),
+                    "name" => Value::str(var?),
+                    _ => return None,
+                };
+                Some(CallArg {
+                    param,
+                    route_param: None,
+                    value: ArgValue::Value(value),
+                })
+            })
+            .collect();
+        let location = self.code.sources().location(table.at);
+        self.register(
+            ActionCall {
+                spec,
+                args,
+                location,
+            },
+            table.at,
+        )
+        .map(Some)
+    }
+
+    /// A button of the table.
+    fn control(
+        &mut self,
+        table: &Table<'a>,
+        control: Control,
+        parent: NodeId,
+        key: &str,
+        cx: &Cx,
+    ) -> R<NodeId> {
+        let (id, look) = self.part_box(table, control.part, parent, key, cx)?;
+        let text_key = format!("{key}/text");
+        let mut text = Node::text(look.text.shown(control.label));
+        if let gogo_ui_ir::Kind::Text { style, .. } = &mut text.kind {
+            *style = look.text.run();
+        }
+        text.drawn_by = self.tree.get(id).map(|n| n.drawn_by).unwrap_or_default();
+        self.add(id, &text_key, text, table.at)?;
+
+        let name = control.part;
+        let styled = styled_part(table, name);
+        let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
+        let focus = self
+            .focus_paint(&layers, styled, &[], cx, |c| defaults(name, c))?
+            .unwrap_or_else(|| {
+                let mut paint = look.paint.clone();
+                paint.ring = Some(Stroke {
+                    width: 2.0,
+                    color: look.text.color,
+                });
+                paint
+            });
+        if let Some(node) = self.tree.node_mut(id) {
+            node.a11y.role = Role::Button;
+            node.a11y.name = Some(control.name);
+            node.a11y.focusable = true;
+            node.action = control.action;
+            node.focus_paint = Some(focus);
+        }
+        Ok(id)
     }
 
     /// A line in the place of the rows.
@@ -265,11 +510,7 @@ impl<'a> Binder<'a> {
 
     /// A part's look: the app's layout, then the skin's styles for it.
     fn part_look(&self, table: &Table<'a>, name: &'static str, cx: &Cx) -> R<Part> {
-        let styled = table
-            .node
-            .children
-            .iter()
-            .find(|c| c.name == "part" && c.plain_arg(0) == Some(name));
+        let styled = styled_part(table, name);
         let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
         let look =
             self.compute_with(&layers, styled, true, &[], &cx.text, |c| defaults(name, c))?;

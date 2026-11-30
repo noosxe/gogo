@@ -80,6 +80,13 @@
 #   A screenshot of each (1-start, 2-light, 3-restarted, 4-once, 5-system). Takes
 #   run's options.
 #
+# env [options] -- GOGO_GUI
+#   the env table check: starts GOGO_GUI on fictional data, opens a row's menu on
+#   the game page and edits from it, then adds a variable from the table's header.
+#   Each opens the app's prompt, closed with Esc. A screenshot of each (1-start,
+#   2-menu, 3-edit, 4-closed, 5-add). Takes run's options; the points assume an
+#   output of 1600x1000 (--size).
+#
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
@@ -447,6 +454,28 @@ scenario_input() {
     shot_changed 15-closed 14-again || return 1
     stop_app
     grep -F "gui: route" "$OUT/app.log" >&2
+}
+
+scenario_env() {
+    start_pointer || return 1
+    start_keyboard
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    wait_shown 1-start || return 1
+
+    click 1529 729 # the menu of the first row
+    shot_changed 2-menu 1-start || return 1
+    key Return # its first entry: Edit
+    wait_log "gui: dialog prompt" || return 1
+    shot_changed 3-edit 2-menu || return 1
+    key Escape
+    shot_changed 4-closed 3-edit || return 1
+
+    click 1522 665 # Add
+    wait_log "gui: dialog prompt" 2 || return 1
+    shot_changed 5-add 4-closed || return 1
+    key Escape
+    stop_app
 }
 
 presented() { grep -cF -- "gui: frame presented" "$OUT/app.log" || true; }
@@ -1066,7 +1095,7 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 # the shorter.
 ci_checks() { # shard
     case "$1" in
-    1) echo self-test reload input inspect ;;
+    1) echo self-test reload input inspect env ;;
     2) echo idle import scale mode fallback ;;
     esac
 }
@@ -1094,6 +1123,7 @@ ci_check() { # check gogo-gui
         done
         ;;
     input | import | scale | mode) "$SELF" "$check" -- "$gui" ;;
+    env) "$SELF" env --size 1600x1000 -- "$gui" ;;
     # Without a Vulkan driver the CPU renderer takes over.
     fallback) ci_drawn_with cpu run --no-vulkan --name fallback -- "$gui" --fixture ;;
     *) log "no such check: $check"; return 2 ;;
@@ -1155,7 +1185,7 @@ cmd_ci() {
 cmd="$1"
 shift
 case "$cmd" in
-run | reload | input | idle | inspect | import | scale | mode) cmd_run "$cmd" "$@" ;;
+run | reload | input | idle | inspect | import | scale | mode | env) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 ci) cmd_ci "$@" ;;
 __inside) inside "$@" ;;

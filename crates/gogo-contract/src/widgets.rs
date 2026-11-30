@@ -110,8 +110,7 @@ const fn stock(name: &'static str) -> AppWidget {
 /// Every app-owned widget and stock component in contract 1.0, in the doc's order.
 ///
 /// The prototype built `plan-card` (inline; the `labels`, `layout` and `markers` variants;
-/// all parts but `step.kind-icon`, `totals` and `warning`) and `env-table` (all parts but
-/// `source`). The rest is specified but not yet built, and each entry is reconciled when
+/// all parts but `step.kind-icon`, `totals` and `warning`). `env-table` is built. The rest is specified but not yet built, and each entry is reconciled when
 /// its widget is.
 pub const WIDGETS: &[AppWidget] = &[
     AppWidget {
@@ -192,6 +191,11 @@ pub const WIDGETS: &[AppWidget] = &[
             req("masked"),
             req("reveal"),
             req("edit"),
+            req("unset"),
+            // The control that adds a variable.
+            req("add"),
+            // The button of a row's menu, with `row-actions="menu"`.
+            req("menu"),
         ],
         &[variant("row-actions", &["inline", "menu"])],
     ),

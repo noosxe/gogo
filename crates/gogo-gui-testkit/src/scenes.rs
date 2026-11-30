@@ -150,8 +150,9 @@ pub fn built_in_page(
     route_of((skin, None), name, "shell", Some(route))
 }
 
-/// The size of the [`env_table`] scenes in logical px.
-pub const TABLE_SIZE: (f32, f32) = (720.0, 240.0);
+/// The size of the [`env_table`] scenes in logical px: the table as wide as the side
+/// column the built-in skins put it in.
+pub const TABLE_SIZE: (f32, f32) = (452.0, 300.0);
 
 /// A built-in skin's `env-table` on its own, with the part styles its `game` route gives
 /// it. The `game` route's picture may end above the table.
