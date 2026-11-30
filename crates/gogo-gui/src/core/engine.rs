@@ -435,6 +435,7 @@ impl Engine {
             ("game", Some(id)) => self.game(id).await,
             ("game.doctor", Some(id)) => (self.game_doctor(id).await, Vec::new()),
             ("game.runner", Some(id)) => self.runner(id).await,
+            ("game.saves", Some(id)) => self.saves(id).await,
             ("game.env", Some(id)) => self.env(id).await,
             ("game.snapshots", Some(id)) => self.snapshots(id).await,
             ("game.exes", Some(id)) => self.exes(id).await,

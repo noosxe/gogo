@@ -55,8 +55,10 @@ route "game" {
                     }
                     grid columns=3 gap=@space.3 id="tiles" {
                         let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
+                        use "summary-tile" mark="check" when="{saves.state == unchecked and built}" title="Saves not checked yet" \
+                            sub="{saves.last_sync != null ? 'Last sync ' : ''}{fmt.ago(saves.last_sync)}"
                         use "summary-tile" mark="check" tone="{saves.state == in_sync ? 'success' : 'warn'}" \
-                            when="{saves.state != disabled and saves.state != no_remote_config}" \
+                            when="{saves.state != disabled and saves.state != no_remote_config and saves.state != unchecked}" \
                             title="{saves.state == in_sync ? 'Saves in sync' : 'Saves need attention'}" \
                             sub="{saves.files | len} files{saves.last_sync != null ? ' · checked ' : ''}{fmt.ago(saves.last_sync)}"
                         use "summary-tile" mark="half" when="{dlc}" title="DLC {dlc | where installed | len} of {dlc | len}" \

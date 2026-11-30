@@ -2,6 +2,9 @@
 //! writes, takes a lock or asks the network. What a skin may not see (secrets, folders
 //! outside home) is taken out here (design 26 §3.7).
 
+use gogo::cloud::error::CloudError;
+use gogo::cloud::locations::{self, Game, Lane};
+use gogo::cloud::{record, remote_config};
 use gogo::linuxapp::envargs::{self, EnvSource, EnvState, Policy};
 use gogo::linuxapp::galaxy_switch::{self, Source};
 use gogo::linuxapp::game::ConfValues;
@@ -13,7 +16,7 @@ use gogo::macapp::launch::GameDirs;
 use gogo::macapp::renderer::Renderer;
 use gogo::snapshot::{Kind, Presence, State, Store};
 
-use super::local::{Compat, EnvVar, Exe, Runner, Snapshot, Snapshots, Unread, is_path};
+use super::local::{Compat, EnvVar, Exe, Runner, Saves, Snapshot, Snapshots, Unread, is_path};
 use super::{errors, text};
 
 /// What a runtime or renderer given by its folder is called: the folder is not shown.
@@ -227,6 +230,29 @@ pub(super) fn exes(id: u64) -> Result<Vec<Exe>, Unread> {
             })
         })
         .collect())
+}
+
+/// `None` when the game isn't built. Only a listing of the cloud can say whether the
+/// saves are in sync, so nothing here does.
+pub(super) fn saves(id: u64) -> Result<Option<Saves>, Unread> {
+    let game = match Game::find(&id.to_string(), Lane::host()) {
+        Ok(game) => game,
+        Err(CloudError::NotBuilt(_)) => return Ok(None),
+        Err(_) => return Err(Unread),
+    };
+    let record = record::load(&record::default_dir(), id).map_err(|_| Unread)?;
+    // A game with no client id, or no configuration cached yet, isn't known to be off.
+    let disabled = game.client_id().ok().is_some_and(|client| {
+        remote_config::load_cached(&client)
+            .is_some_and(|c| !locations::resolve(&c, &client, &game.layout).enabled)
+    });
+    Ok(Some(Saves {
+        disabled,
+        last_sync: record
+            .and_then(|r| r.last_sync)
+            .and_then(|at| at.to_string().parse::<jiff::Timestamp>().ok())
+            .map(|at| at.as_second() as f64),
+    }))
 }
 
 /// A `<id>[/<version>]` ref taken apart; a folder of the user's own has no name.

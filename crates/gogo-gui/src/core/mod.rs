@@ -399,7 +399,7 @@ impl Backend for CoreBackend {
         if matches!(route, "apps" | "saves" | "updates") {
             self.shared.engine.forget_installed();
             self.shared
-                .refresh_where(|key| matches!(key.name(), "apps" | "updates"));
+                .refresh_where(|key| matches!(key.name(), "apps" | "updates" | "game.saves"));
         }
         if route == "doctor" {
             self.shared.engine.forget_installed();

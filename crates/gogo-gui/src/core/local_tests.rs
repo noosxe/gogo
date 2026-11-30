@@ -393,6 +393,53 @@ fn snapshots_and_exes_are_listed_and_nothing_is_settled() {
 }
 
 #[test]
+fn saves_are_read_from_this_machine_alone() {
+    if !isolated("saves_are_read_from_this_machine_alone") {
+        return;
+    }
+    build_game();
+    std::fs::write(
+        root().join("games/10/game/goggame-10.info"),
+        r#"{"gameId":"10","rootGameId":"10","clientId":"123456","name":"Made Up"}"#,
+    )
+    .expect("an info file");
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+        std::fs::write(path, text).expect("a file");
+    };
+    write(
+        root().join("cloud-saves/10.toml"),
+        "schema = 1\nclient_id = \"123456\"\nlast_sync = 2001-02-03T04:05:06Z\n",
+    );
+    let cached = gogo::cloud::remote_config::cache_path("123456").expect("a path");
+    let before_config = tree(&root());
+
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let read = || {
+        rt.block_on(async {
+            let server = gog().await;
+            let saves = value(&mut model(&server), "game.saves", &[ID]).await;
+            let asked = server.received_requests().await.expect("recorded");
+            assert!(asked.is_empty(), "{asked:?}");
+            saves
+        })
+    };
+    // No configuration cached yet: not known either way.
+    let saves = read();
+    assert_shape("game.saves", &saves);
+    assert_eq!(field(&saves, "state"), &Value::str("unchecked"));
+    assert_eq!(field(&saves, "last_sync"), &Value::Num(981_173_106.0));
+    assert_eq!(field(&saves, "checked_at"), &Value::Null);
+    assert_eq!(tree(&root()), before_config, "a read writes nothing");
+
+    write(
+        cached,
+        r#"{"content":{"Windows":{"cloudStorage":{"enabled":false}}}}"#,
+    );
+    assert_eq!(field(&read(), "state"), &Value::str("disabled"));
+}
+
+#[test]
 fn a_game_that_is_not_built_has_the_neutral_runner_and_no_error() {
     if !isolated("a_game_that_is_not_built_has_the_neutral_runner_and_no_error") {
         return;
@@ -401,7 +448,7 @@ fn a_game_that_is_not_built_has_the_neutral_runner_and_no_error() {
     rt.block_on(async {
         let server = gog().await;
         let mut model = model(&server);
-        for source in ["game.runner", "game.snapshots", "game.exes"] {
+        for source in ["game.runner", "game.snapshots", "game.exes", "game.saves"] {
             let got = value(&mut model, source, &[ID]).await;
             assert_eq!(got, super::values::nothing(source), "{source}");
         }
