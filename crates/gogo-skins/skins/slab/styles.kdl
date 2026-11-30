@@ -165,3 +165,9 @@ style "plan-step" { color @ink }
 style "plan-confirm" { fill @solid; color @on-solid; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
 style "plan-cancel" { fill @paper; color @ink; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
 style "env-head" { padding 10 14 }
+style "env-table.frame" { fill @paper; border 3 @ink; shadow 6 6 0 @ink }
+style "env-table.row" { gap 12; padding 7 14; border-top 2 @ink }
+style "env-table.name" { family "JetBrains Mono"; font-size 12; weight 800; color @ink }
+style "env-table.value" { family "JetBrains Mono"; font-size 12; color @ink }
+style "env-table.masked" { family "JetBrains Mono"; font-size 12; color @text-lo }
+style "env-table.source" { font-size 11; weight 800; upper #true; color @text-lo }

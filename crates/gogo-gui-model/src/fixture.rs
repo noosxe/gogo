@@ -161,6 +161,25 @@ fn check(name: &str, result: &str, message: &str) -> Value {
     ])
 }
 
+/// Fictional variables: one of each kind of row, the secret already masked.
+fn env_rows() -> Value {
+    let row = |name: &str, value: Value, source: &str, beats: &[&str], locked: bool| {
+        map(vec![
+            ("name", text(name)),
+            ("value", value),
+            ("source", text(source)),
+            ("beats", list(beats.iter().map(|b| text(b)).collect())),
+            ("locked", Value::Bool(locked)),
+        ])
+    };
+    list(vec![
+        row("DXVK_HUD", text("fps"), "override", &["default"], false),
+        row("EXAMPLE_API_TOKEN", Value::Masked, "override", &[], false),
+        row("PROTON_ENABLE_WAYLAND", text("1"), "renderer", &[], false),
+        row("WINEDLLOVERRIDES", text("d3d11=n,b"), "launcher", &[], true),
+    ])
+}
+
 fn game_calls() -> Vec<(&'static str, Value)> {
     let counts = map(vec![
         ("pull", num(0.0)),
@@ -291,7 +310,7 @@ fn game_calls() -> Vec<(&'static str, Value)> {
                 ),
             ]),
         ),
-        ("game.env", list(vec![])),
+        ("game.env", env_rows()),
     ]
 }
 

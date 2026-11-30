@@ -4,7 +4,8 @@
 //! §4). A skin places one by name and styles it: the tree gets one node for it
 //! (`DrawnBy::App`, no part), in the place the skin gave it, and a [`WidgetSlot`] says
 //! which variants and which part styles the skin chose. The app builds the widget's own
-//! nodes from its content and these styles.
+//! nodes from its content and these styles; `env-table`'s are built here, so every
+//! drawer of a route sees the same table.
 
 use gogo_contract::Value;
 use gogo_contract::widgets::{AppWidget, Part, Placement, Variant};
@@ -179,7 +180,7 @@ impl<'a> Binder<'a> {
             });
         }
 
-        self.widgets.push(WidgetSlot {
+        let slot = WidgetSlot {
             id: wid,
             node: id,
             widget: w,
@@ -188,7 +189,11 @@ impl<'a> Binder<'a> {
             placement,
             props: data,
             parts,
-        });
+        };
+        if w.name == "env-table" {
+            self.env_table(n, &slot, key, cx)?;
+        }
+        self.widgets.push(slot);
         Ok(id)
     }
 

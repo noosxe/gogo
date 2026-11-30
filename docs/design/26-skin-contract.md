@@ -386,9 +386,9 @@ semantic tokens (§6.1). They come in three **depths**:
 - **What the prototype has proven.** `plan-card` with `placement=inline`, the `labels`,
   `layout` and `markers` variants, and the parts `frame, body, header, title, badge, steps,
   step, footnote, actions, confirm, cancel`. `env-table` with every part listed here except
-  `source`. Everything else in this table is **specified but not yet built**: the other
-  widgets, `placement=modal`, `density`, `step.kind-icon`, `totals`, `warning`, and
-  `env-table`'s `source`. PR B2 encodes the table, and each is reconciled when its widget
+  `source`. `env-table` is built, `source` included. Everything else in this table is
+  **specified but not yet built**: the other widgets, `placement=modal`, `density`,
+  `step.kind-icon`, `totals` and `warning`. PR B2 encodes the table, and each is reconciled when its widget
   is built.
 - **Optional parts** are the ones marked `*`. A skin may hide them with
   `part "badge" hidden=#true`. Every other part is always drawn. The plan card's `footnote`

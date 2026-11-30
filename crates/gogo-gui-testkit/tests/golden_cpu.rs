@@ -173,3 +173,29 @@ fn a_second_frame_of_one_renderer_is_the_same_as_the_first() {
     };
     assert_eq!(draw(), draw());
 }
+
+#[test]
+fn every_built_in_skins_env_table_matches_in_both_modes() {
+    use gogo_skin::Mode;
+    for (skin, mode, name) in [
+        (gogo_skins::default(), Mode::Dark, "default-env-table"),
+        (
+            gogo_skins::default(),
+            Mode::Light,
+            "default-light-env-table",
+        ),
+        (gogo_skins::INSTRUMENT, Mode::Light, "instrument-env-table"),
+        (
+            gogo_skins::INSTRUMENT,
+            Mode::Dark,
+            "instrument-dark-env-table",
+        ),
+        (gogo_skins::SLAB, Mode::Light, "slab-env-table"),
+        (gogo_skins::SLAB, Mode::Dark, "slab-dark-env-table"),
+    ] {
+        check_at(
+            scenes::env_table(skin, name, mode).unwrap_or_else(|e| panic!("{e}")),
+            &[1],
+        );
+    }
+}

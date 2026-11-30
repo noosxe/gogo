@@ -7,7 +7,7 @@ use gogo_ui_ir::TextStyle;
 use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, SourceCache};
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontWeight, FontWidth, LayoutContext, LineHeight,
-    StyleProperty,
+    OverflowWrap, StyleProperty,
 };
 
 use crate::TextLayout;
@@ -151,6 +151,11 @@ impl FontSet {
             StyleProperty::FontWidth(FontWidth::from_percentage(style.width)),
             StyleProperty::LetterSpacing(style.tracking * style.size),
         ];
+        // A word wider than its box would run past it where lines are capped: break it,
+        // so the cut and its `…` stay inside.
+        if style.wrap && style.max_lines > 0 {
+            out.push(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
+        }
         if let Some(lh) = style.line_height {
             out.push(StyleProperty::LineHeight(LineHeight::FontSizeRelative(lh)));
         }

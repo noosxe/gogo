@@ -17,8 +17,9 @@
 //! - **Actions** become an [`ActionRef`](gogo_ui_ir::ActionRef) on the node and a
 //!   [`ActionCall`] in the [`ActionTable`]: the action's spec and its arguments, evaluated.
 //! - **App widgets** become one node each, drawn by the app (`DrawnBy::App`), and a
-//!   [`WidgetSlot`] with the skin's variants and per-part styles. The app builds the
-//!   widget's content (design 25 §4).
+//!   [`WidgetSlot`] with the skin's variants and per-part styles. `env-table` is built
+//!   under its node here, from `game.env` (`env_table`); the app adds the behaviour
+//!   (design 25 §4).
 //!
 //! - **Menus and selects** are one node each, and a [`PopupSlot`] with the items or
 //!   options the app's popup lists.
@@ -41,6 +42,7 @@
 
 mod actions;
 mod elements;
+mod env_table;
 mod error;
 mod list;
 mod popups;
