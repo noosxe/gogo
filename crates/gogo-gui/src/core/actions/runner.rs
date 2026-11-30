@@ -5,7 +5,7 @@ use gogo::linuxapp::{display, galaxy_switch, manage, setup};
 use gogo::macapp::MacAppError;
 use gogo::macapp::catalog;
 use gogo::macapp::compat::{self, DisplayMode, GalaxyMode, Hdr, Os};
-use gogo::macapp::renderer::Renderer;
+use gogo::macapp::renderer::{PROTON_DEFAULT, Renderer};
 use gogo_contract::{PlanFacts, Value};
 use gogo_gui_model::{Call, ErrorView, Plan};
 
@@ -68,6 +68,11 @@ pub(super) fn edit(call: &Call) -> Result<Edit, ErrorView> {
     Ok(match call.name() {
         "runner.set_renderer" => {
             let id = call.text("renderer").unwrap_or_default();
+            // The select lists it only while it is what applies by itself: core's
+            // label for "nothing set", not a value to write.
+            if id == PROTON_DEFAULT {
+                return Ok(Edit::Nothing);
+            }
             if !renderers().any(|r| r == id) {
                 return Err(refused("the renderer is not one of this system's"));
             }
@@ -150,7 +155,7 @@ fn runtime_edit(gogid: &str, runtime: String) -> Result<Edit, ErrorView> {
 
 /// A core error in the app's words; the core's own go to the log.
 fn failed(error: &MacAppError) -> ErrorView {
-    tracing::warn!("{NOT_CHANGED}: {}", errors::path(&error.to_string()));
+    tracing::warn!("{NOT_CHANGED}: {}", errors::logged(error));
     ErrorView::failed(
         NOT_CHANGED,
         "The game's settings could not be read or written.",
@@ -167,11 +172,13 @@ impl Edit {
         };
         match self {
             Edit::Renderer(renderer) => {
-                let current = manage::compat(gogid)
+                // Only the game's own setting counts: picking what applies by
+                // itself still writes it down.
+                let own = compat::load_user_for(gogid, Os::Linux)
                     .map_err(|e| failed(&e))?
-                    .renderer
-                    .map(|r| r.effective);
-                if current.as_deref() == Some(renderer.as_str()) {
+                    .entry
+                    .renderer;
+                if own.as_deref() == Some(renderer.as_str()) {
                     return Ok(Vec::new());
                 }
                 key("renderer", &renderer)

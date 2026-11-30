@@ -717,7 +717,13 @@ As built: a game's runner settings (#801, `core/actions/`):
 - **One at a time.** The setters take no lock in core, so the app writes them from one
   queue, in the order asked, and refuses them while the game's set-up or build is in
   the job queue. A running game is no refusal: the change is for its next launch.
-  Closing the app waits for what was asked.
+  Closing the app waits for what was asked. A set-up or a build waits for the writes
+  asked before it, since it writes the same file.
+- **The game's own setting.** `set_renderer` writes unless the override file already
+  says so, whatever applies without it. `proton-default`, which the select lists only
+  while nothing is set, changes nothing.
+- **The log** never gets core's text about a settings file it can't read: it quotes
+  the broken line.
 - **After a write** the game's sources are read again and its doctor findings dropped.
 - **Warnings** the setters return are only logged (#817).
 

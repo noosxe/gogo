@@ -119,6 +119,24 @@ fn the_runner_setters_write_the_games_override() {
         let runner = value(&mut app.model, "game.runner", &[ID]).await;
         assert_eq!(field(&runner, "renderer"), &Value::str("proton-default"));
 
+        // Core's label for "nothing set" changes nothing.
+        app.invoke(
+            "runner.set_renderer",
+            &[("renderer", Value::str("proton-default"))],
+        );
+        app.written().await;
+        assert_eq!(settings(), "");
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+        // What the build already runs with is not yet the game's own setting.
+        let launch = root().join("games").join(ID).join("gogo-launch.toml");
+        let baked = std::fs::read_to_string(&launch).expect("the launch file");
+        std::fs::write(&launch, baked.replace("\"wined3d\"", "\"d7vk\""))
+            .expect("another baked renderer");
+        app.invoke("runner.set_renderer", &[("renderer", Value::str("d7vk"))]);
+        app.written().await;
+        assert!(settings().contains("renderer = \"d7vk\""), "{}", settings());
+        std::fs::write(&launch, baked).expect("the launch file back");
+
         app.invoke("runner.set_renderer", &[("renderer", Value::str("dxvk"))]);
         app.written().await;
         assert!(settings().contains("renderer = \"dxvk\""), "{}", settings());

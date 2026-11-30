@@ -997,6 +997,23 @@ async fn closing_never_starts_an_install_that_waited_for_a_download() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_set_up_waits_for_the_setting_writes_asked_before_it() {
+    let (mut rig, _server) = downloading_rig().await;
+    let actions = rig.model.backend().actions();
+    actions.writes().send_modify(|n| *n += 1);
+    rig.start(10).await;
+    for _ in 0..40 {
+        rig.model.pump();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(rig.scratch.fake.ran().is_empty(), "it ran beside a write");
+    actions.writes().send_modify(|n| *n -= 1);
+    rig.until("the set-up", |r| !r.scratch.fake.ran().is_empty())
+        .await;
+    rig.scratch.end.send(Ok(())).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_set_up_waits_for_a_download_of_its_game() {
     let (mut rig, _server) = downloading_rig().await;
     rig.start_download(10).await;

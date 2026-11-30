@@ -125,6 +125,8 @@ pub(crate) struct Installs {
     lane: Schedule,
     jobs: Mutex<Vec<Weak<Job>>>,
     going: watch::Sender<usize>,
+    /// Setting writes asked and not yet done ([`super::actions`]).
+    writing: watch::Sender<usize>,
     closing: AtomicBool,
     /// Hears that an install of a product has ended.
     ended: Box<dyn Fn(u64) + Send + Sync>,
@@ -222,6 +224,7 @@ impl Installs {
         engine: Arc<Engine>,
         runtime: Handle,
         downloads: Arc<Downloads>,
+        writing: watch::Sender<usize>,
         ended: impl Fn(u64) + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Installs {
@@ -231,6 +234,7 @@ impl Installs {
             lane: Schedule::with_slots(1),
             jobs: Mutex::default(),
             going: watch::Sender::new(0),
+            writing,
             closing: AtomicBool::new(false),
             ended: Box::new(ended),
         })
@@ -457,6 +461,13 @@ impl Installs {
         // Beside the downloads, not among them: it takes no slot of theirs.
         let mut game = self.downloads.lease(job.product);
         if cancel.run_until_cancelled(game.turn()).await.is_none() {
+            return;
+        }
+        // The settings asked for before it are written first: set-up writes the same
+        // file. No new write of this game is taken while the job is there.
+        let mut writing = self.writing.subscribe();
+        let idle = writing.wait_for(|&n| n == 0);
+        if cancel.run_until_cancelled(idle).await.is_none() {
             return;
         }
         self.execute(&job, &cancel).await;
