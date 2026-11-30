@@ -764,8 +764,11 @@ As built: a game's runner settings (#801, `core/actions/`):
   `plan_delete` and `plan_auto` and write nothing; a card says when the game's folder
   is converted to a subvolume first. A running game and core's other refusals refuse
   the plan, and core checks them again under its locks.
-- **Snapshot jobs** are listed in `queue` with the kind `snapshot` (turning
-  autosnapshot off is not listed). One holds the game's download lease and waits for
+- **Turning autosnapshot off** is a plain write on the settings queue, with no job
+  and no wait for the game.
+- **Snapshot jobs** are listed in `queue` with the kind `snapshot`. A job that removes
+  data is cancelled by a pause and never resumed or retried: the action is asked
+  again. A job's words and errors, which a skin reads, name no folder outside home. One holds the game's download lease and waits for
   the writes asked before it; while it is queued or running the game's settings are
   not written. It can be cancelled only while it waits: core takes no stop signal
   (#652), so a running one can't be stopped, the window refuses to close, and closing

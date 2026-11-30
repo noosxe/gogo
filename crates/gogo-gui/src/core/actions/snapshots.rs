@@ -9,7 +9,7 @@ use gogo::macapp::MacAppError;
 use gogo_contract::{PlanFacts, Value};
 use gogo_gui_model::{Call, ErrorView, Plan, PlanStep, PromptAnswer, PromptSpec, StepKind};
 
-use super::super::errors;
+use super::super::{errors, text};
 use super::refused;
 
 pub(super) const ACTIONS: &[&str] = &["snapshot.create", "snapshot.delete", "snapshot.set_auto"];
@@ -45,10 +45,20 @@ pub(super) fn prompt() -> PromptSpec {
     }
 }
 
-/// A refusal or failure of core's, whose sentences name folders but no secret.
+/// Core's words as a job or its error may show them, which a skin reads: as the
+/// sources have it, home is `~` and a folder outside it is not named.
+pub(super) fn said(text: &str) -> String {
+    text::prose(text, errors::home().as_deref())
+}
+
+/// A refusal or failure of core's. One about a settings file would quote it, and is
+/// said in the app's words.
 pub(super) fn failed(title: &str, error: &MacAppError) -> ErrorView {
-    let message = errors::clean(&error.to_string());
-    tracing::warn!("{title}: {message}");
+    tracing::warn!("{title}: {}", errors::logged(error));
+    let message = match error {
+        MacAppError::Compat { .. } => "A settings file for this game could not be used.".into(),
+        other => said(&other.to_string()),
+    };
     ErrorView::new("Error", title, message, "", "7")
 }
 
@@ -223,9 +233,9 @@ pub(super) fn plan(
 }
 
 impl Op {
-    /// Whether it is long enough, or heavy enough, to be seen in the queue.
-    pub(super) fn listed(&self) -> bool {
-        !matches!(self, Op::Auto { on: false, .. })
+    /// Whether it removes data: such a job is never taken up again.
+    pub(super) fn destructive(&self) -> bool {
+        matches!(self, Op::Delete(_))
     }
 
     /// What its failure is titled.
@@ -276,5 +286,18 @@ impl Op {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_jobs_words_name_no_folder_outside_home() {
+        let error = MacAppError::Apps("/mnt/disk/games/10 is unreachable".to_string());
+        let view = failed("Not done", &error);
+        assert!(!view.message.contains("/mnt"), "{view:?}");
+        assert!(view.message.contains("custom path"), "{view:?}");
     }
 }

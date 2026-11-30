@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gogo::linuxapp::{display, envargs, galaxy_switch, manage};
+use gogo::linuxapp::{display, envargs, galaxy_switch, manage, snapshots};
 use gogo::macapp::MacAppError;
 use gogo::macapp::catalog;
 use gogo::macapp::compat::{self, DisplayMode, GalaxyMode, Hdr, Os};
@@ -13,7 +13,7 @@ use zeroize::Zeroize as _;
 
 use super::super::engine::Engine;
 use super::super::errors;
-use super::super::install::{self, Installs, Planning};
+use super::super::install::{self, Installs, Pipelines, Planning};
 use super::{built, refused};
 
 pub(super) const ACTIONS: &[&str] = &[
@@ -51,6 +51,9 @@ pub(super) enum Edit {
         value: Secret,
     },
     UnsetEnv(String),
+    /// Autosnapshot off: a setting like the others, though core keeps it with the
+    /// snapshots.
+    AutoOff,
 }
 
 /// What an action that plans came to.
@@ -219,7 +222,11 @@ impl Edit {
     }
 
     /// Write it, as the CLI does. The warnings are core's.
-    pub(super) fn apply(self, gogid: &str) -> Result<Vec<String>, ErrorView> {
+    pub(super) fn apply(
+        self,
+        gogid: &str,
+        pipelines: &dyn Pipelines,
+    ) -> Result<Vec<String>, ErrorView> {
         let key = |key: &str, value: &str| {
             compat::set_user_keys_for(gogid, &[(key, Some(value))], Os::Linux)
                 .map(|_| Vec::new())
@@ -247,6 +254,12 @@ impl Edit {
                 Err(e) => Err(failed(&e)),
             },
             Edit::Nothing => Ok(Vec::new()),
+            Edit::AutoOff => {
+                let (backends, keep_auto) = pipelines.snapshots();
+                snapshots::set_auto(gogid, &backends, false, keep_auto)
+                    .map(|_| Vec::new())
+                    .map_err(|e| super::snapshots::failed(NOT_CHANGED, &e))
+            }
             Edit::Runtime(runtime) => key("runtime", &runtime),
             Edit::Display { mode, hdr, monitor } => {
                 display::set_display(gogid, mode.map(Some), hdr.map(Some), monitor.map(Some))

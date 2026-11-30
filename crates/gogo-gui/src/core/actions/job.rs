@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gogo_gui_model::{ErrorView, JobControl, JobKind, JobSink, JobState, JobStatus, Jobs};
 use tokio_util::sync::CancellationToken;
 
-use super::super::{errors, lock};
+use super::super::lock;
 use super::Actions;
 use super::snapshots::{Op, failed};
 
@@ -67,7 +67,6 @@ impl Actions {
         let mut status = JobStatus::queued(JobKind::Snapshot);
         status.game = Some(self.engine.setup_game(id, title));
         let cancel = CancellationToken::new();
-        let listed = op.listed();
         let job = Arc::new(Job {
             game: id,
             op,
@@ -81,11 +80,7 @@ impl Actions {
             actions: Arc::clone(self),
             job: Arc::clone(&job),
         });
-        let sink = if listed {
-            jobs.add_listed(status, control)
-        } else {
-            jobs.add(status, control)
-        };
+        let sink = jobs.add_listed(status, control);
         lock(&job.state).sink = Some(sink);
         lock(&self.jobs).push(Arc::downgrade(&job));
         self.start(job, cancel);
@@ -151,7 +146,7 @@ impl Actions {
             other => {
                 let error = match other {
                     Ok(Err(e)) => failed(job.op.failure(), &e),
-                    _ => ErrorView::failed(job.op.failure(), errors::clean("it stopped")),
+                    _ => ErrorView::failed(job.op.failure(), "it stopped"),
                 };
                 job.update(|s| {
                     s.state = JobState::Failed;
@@ -196,6 +191,10 @@ struct Control {
 
 impl Control {
     fn restart(&mut self, sink: JobSink) {
+        // The user asks again, and sees what it would do then.
+        if self.job.op.destructive() {
+            return;
+        }
         let cancel = CancellationToken::new();
         {
             let mut state = lock(&self.job.state);
@@ -217,7 +216,13 @@ impl JobControl for Control {
     }
 
     fn pause(&mut self) {
-        self.job.stop(JobState::Paused);
+        // A confirmation covers one run: a removal that is held would be taken up
+        // again later without one, so it is cancelled instead.
+        self.job.stop(if self.job.op.destructive() {
+            JobState::Cancelled
+        } else {
+            JobState::Paused
+        });
     }
 
     fn resume(&mut self, sink: JobSink) {
