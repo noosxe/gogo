@@ -121,6 +121,10 @@ update: UpdateHint? }`. `BuildRef` = `{ version, build_id }`.
 | `game.compat(id)` | `{ items: List<CompatValue{ key, value, source }>, protonfix: Text?, checked_at: Time? }` | on demand | `compat` |
 | `game.recipes(id)` | `List<Recipe{ slug, rank: Number, steps: [{verb, applied: Bool, reason}] }>` | on demand | `recipes list/show` |
 
+In `game.runner`, `galaxy.setting` is the game's own and `galaxy.on` is whether the next
+launch runs Comet: false when none is installed, as a launch downloads none.
+`galaxy.state` `signed_in` means a GOG session is stored, not that it was checked.
+
 ### 3.4 Jobs
 
 Live job sources update at most 10 times a second each, and keep only the newest value

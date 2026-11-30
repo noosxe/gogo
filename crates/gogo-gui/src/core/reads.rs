@@ -73,7 +73,8 @@ pub(super) fn runner(id: u64) -> Result<Option<Runner>, Unread> {
         ),
         monitor: effective.monitor.as_ref().map(|m| m.value.clone()),
         galaxy_own: (galaxy.source == Source::Own).then_some(galaxy.wanted),
-        galaxy_on: galaxy.wanted,
+        // A launch never downloads Comet: without one it starts the game alone.
+        galaxy_on: galaxy.wanted && galaxy.comet.is_some(),
         comet: galaxy.comet.is_some(),
         wrapper: effective
             .wrapper

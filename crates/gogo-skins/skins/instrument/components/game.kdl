@@ -83,7 +83,7 @@ component "game.overview" {
                 text "{doc.checks | where result == warn | first?.message}" style="mono-lo" text-wrap=#true
             }
         }
-        card title="Runs with" id="runs-with" when="{built}" {
+        card title="Runs with" id="runs-with" when="{built and run.renderer != ''}" {
             form {
                 field "Renderer" { select value="{run.renderer}" options="{run.renderer_options}" action="runner.set_renderer" args="{$id} {value}" }
                 field "Runtime" { select value="{run.runtime.id}" options="{run.runtime_options}" action="runner.set_runtime" args="{$id} {value}" mono=#true }

@@ -1,7 +1,7 @@
 //! Reading gogo-core and shaping what it says into sources (design 25 §2). Every method
 //! here runs on the runtime, never on the UI thread.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -84,6 +84,9 @@ pub(crate) struct Engine {
     installed: Mutex<InstalledCell>,
     /// What the last doctor run found, per game.
     pub(super) checks: Mutex<BTreeMap<u64, Checks>>,
+    /// The games' sources that failed and were said to: nothing more is said about a
+    /// game until all of them read again.
+    pub(super) unread: Mutex<BTreeSet<(u64, &'static str)>>,
     /// A doctor run is going.
     pub(super) checking: AtomicBool,
     overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
@@ -109,6 +112,7 @@ impl Engine {
             snapshot: Mutex::default(),
             installed: Mutex::default(),
             checks: Mutex::default(),
+            unread: Mutex::default(),
             checking: AtomicBool::new(false),
             overviews: Mutex::default(),
             refresh: tokio::sync::Mutex::new(()),
@@ -219,6 +223,7 @@ impl Engine {
         *lock(&self.snapshot) = Cell::default();
         self.forget_installed();
         lock(&self.overviews).clear();
+        lock(&self.unread).clear();
     }
 
     /// Drop the games read as set up here: the CLI changes them behind the app's back.
@@ -449,6 +454,9 @@ impl Engine {
         let owned = snapshot.library.products.iter().find(|p| p.id == id);
         if owned.is_none() {
             machine = self.machine(vec![id]).await;
+        } else if let Ok(installed) = self.installed().await {
+            // The CLI builds and removes games behind the app's back.
+            machine.built = (*installed).clone();
         }
         let page = overview.as_ref().as_ref();
         let title = owned
