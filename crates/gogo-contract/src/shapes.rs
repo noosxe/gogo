@@ -115,7 +115,8 @@ impl ParamType {
             ParamType::JobId => *field == F::JobId,
             ParamType::Bool => matches!(field, F::Bool | F::Scalar),
             ParamType::Index => *field == F::Number,
-            ParamType::Indices => matches!(field, F::List(F::Number)),
+            // One number is a list of one, as the app takes it.
+            ParamType::Indices => matches!(field, F::Number | F::List(F::Number)),
             ParamType::Bytes => matches!(field, F::Bytes | F::Number),
             ParamType::OneOf(words) => {
                 text || matches!(field, F::OneOf(w) if w.iter().all(|x| words.contains(x)))
@@ -641,6 +642,7 @@ pub static JOB: Shape = shape(
                 "move",
                 "rollback",
                 "verify",
+                "snapshot",
             ]),
         ),
         f("game", OPT_GAME),
@@ -895,6 +897,8 @@ mod tests {
         assert!(ParamType::Bool.accepts(&F::Bool));
         assert!(!ParamType::Bool.accepts(&F::Number));
         assert!(ParamType::Index.accepts(&F::Number));
+        assert!(ParamType::Indices.accepts(&F::Number));
+        assert!(!ParamType::Indices.accepts(&F::Text));
         assert!(ParamType::OneOf(&["a", "b"]).accepts(&F::OneOf(&["a"])));
         assert!(!ParamType::OneOf(&["a", "b"]).accepts(&F::OneOf(&["a", "c"])));
         assert!(!ParamType::BoundField.accepts(&F::Masked(&F::Text)));

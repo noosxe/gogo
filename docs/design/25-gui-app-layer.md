@@ -758,6 +758,19 @@ As built: a game's runner settings (#801, `core/actions/`):
 - **The environment** can be set for a game that isn't set up yet, as in the CLI; the
   runner settings need a set-up game. Core's errors and warnings about words and values
   may quote them, so the app neither shows nor logs them.
+- **Snapshots.** `snapshot.create` asks for a label, then shows a card;
+  `snapshot.delete` shows a card and asks for the game's title typed; `set_auto` shows a
+  card to turn on and runs at once to turn off. Plans are core's `plan_create`,
+  `plan_delete` and `plan_auto` and write nothing; a card says when the game's folder
+  is converted to a subvolume first. A running game and core's other refusals refuse
+  the plan, and core checks them again under its locks.
+- **Snapshot jobs** are listed in `queue` with the kind `snapshot` (turning
+  autosnapshot off is not listed). One holds the game's download lease and waits for
+  the writes asked before it; while it is queued or running the game's settings are
+  not written. It can be cancelled only while it waits: core takes no stop signal
+  (#652), so a running one can't be stopped, the window refuses to close, and closing
+  the app waits for it. A killed run is settled by core's journals, which every
+  snapshot change settles first.
 
 ## 8. Skin dev mode
 
