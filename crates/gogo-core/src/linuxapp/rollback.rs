@@ -197,13 +197,30 @@ fn keys(text: Option<&str>) -> BTreeMap<String, String> {
     out
 }
 
+/// Whether the TOML array `value` has a word with blanks. One that doesn't read
+/// as an array of words counts too.
+fn has_spaced_word(value: &str) -> bool {
+    let read = format!("x = {value}").parse::<toml::Table>().ok();
+    read.as_ref()
+        .and_then(|t| t.get("x"))
+        .and_then(toml::Value::as_array)
+        .is_none_or(|words| {
+            words
+                .iter()
+                .any(|w| w.as_str().is_none_or(|w| w.contains(char::is_whitespace)))
+        })
+}
+
 /// `value` of the override key `key` as it may be shown: a secret-named key's
 /// value, args or a wrapper that name a secret, and anything the scrubber knows
 /// are hidden.
 fn shown_value(key: &str, value: &str) -> String {
     use crate::macapp::compat::{HIDDEN, is_secret};
     let name = key.rsplit('.').next().unwrap_or(key);
-    let words = matches!(name, "extra_args" | "wrapper") && is_secret(value);
+    // A word with blanks may hold anything (`-c "login hunter2"`), and a word
+    // that names a secret may be the option before one.
+    let words =
+        matches!(name, "extra_args" | "wrapper") && (is_secret(value) || has_spaced_word(value));
     if is_secret(name) || words || crate::redact::scrub_text(value) != value {
         HIDDEN.to_string()
     } else {
@@ -1631,6 +1648,13 @@ mod tests {
         let said = format!("{changes:?}");
         assert_eq!(changes.len(), 3, "{said}");
         assert!(!said.contains("CANARY"), "{said}");
+        // A word with blanks, and the word after a secret's option.
+        let now = "wrapper = [\"sh\", \"-c\", \"login CANARY-e\"]\n\
+                   extra_args = [\"--password\", \"CANARY-f\"]\n";
+        let said = format!("{:?}", override_changes(Some(now), None));
+        assert!(!said.contains("CANARY"), "{said}");
+        let plain = override_changes(Some("wrapper = [\"gamemoderun\"]\n"), None);
+        assert!(plain[0].line().contains("gamemoderun"), "{plain:?}");
     }
 
     #[test]
