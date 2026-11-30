@@ -130,7 +130,7 @@ pub(super) fn home() -> Option<String> {
 
 /// `text` with `home` written `~` wherever it is the whole leading part of a path: not
 /// where another name only begins or ends with it.
-fn shorten(text: &str, home: &str) -> String {
+pub(super) fn shorten(text: &str, home: &str) -> String {
     let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;

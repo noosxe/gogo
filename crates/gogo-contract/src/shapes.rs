@@ -426,7 +426,7 @@ pub static SAVES: Shape = shape(
         f("counts", T::Record(&SAVE_COUNTS)),
         f("files", T::List(&T::Record(&SAVE_FILE))),
         f("quota", OPT_BYTES),
-        f("checked_at", T::Time),
+        f("checked_at", OPT_TIME),
     ],
 );
 
@@ -474,6 +474,7 @@ pub static RUNNER_GALAXY: Shape = shape(
             "state",
             T::OneOf(&["signed_in", "signed_out", "not_installed"]),
         ),
+        f("on", T::Bool),
     ],
 );
 
@@ -548,7 +549,7 @@ pub static CHECK: Shape = shape(
 pub static DOCTOR: Shape = shape(
     "game.doctor",
     &[
-        f("checked_at", T::Time),
+        f("checked_at", OPT_TIME),
         f("summary", T::Record(&CHECK_SUMMARY)),
         f("checks", T::List(&T::Record(&CHECK))),
     ],
@@ -564,7 +565,7 @@ pub static COMPAT: Shape = shape(
     &[
         f("items", T::List(&T::Record(&COMPAT_VALUE))),
         f("protonfix", OPT_TEXT),
-        f("checked_at", T::Time),
+        f("checked_at", OPT_TIME),
     ],
 );
 

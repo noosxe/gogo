@@ -110,7 +110,8 @@ pub(crate) fn empty(ty: &FieldType) -> Value {
 }
 
 /// What `source` says when there is nothing to say. Where a first word would claim
-/// something good ("in sync"), the careful one is given instead.
+/// something ("in sync", "signed in"), the careful one is given instead, and a time of
+/// a check that never ran is null.
 pub(crate) fn nothing(source: &str) -> Value {
     let mut value = shapes::source_shape(source).map_or(Value::Null, |t| empty(&t));
     if let Value::Map(fields) = &mut value {
@@ -126,6 +127,25 @@ pub(crate) fn nothing(source: &str) -> Value {
                     "linux"
                 };
                 fields.insert("platform".to_string(), str(platform));
+                fields.insert(
+                    "display".to_string(),
+                    map([
+                        ("mode", str("x11")),
+                        ("hdr", Value::Bool(false)),
+                        ("monitor", Value::Null),
+                    ]),
+                );
+                fields.insert(
+                    "galaxy".to_string(),
+                    map([
+                        ("setting", str("default")),
+                        ("state", str("not_installed")),
+                        ("on", Value::Bool(false)),
+                    ]),
+                );
+            }
+            "game.doctor" | "game.compat" => {
+                fields.insert("checked_at".to_string(), Value::Null);
             }
             _ => {}
         }

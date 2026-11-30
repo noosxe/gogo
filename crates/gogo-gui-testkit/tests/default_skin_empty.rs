@@ -221,11 +221,26 @@ fn every_screen_binds_with_every_saves_and_galaxy_state() {
                 map(&[
                     ("setting", Value::str("default")),
                     ("state", Value::str(galaxy)),
+                    ("on", Value::Bool(galaxy == "signed_in")),
                 ]),
             );
             every_screen(&scope);
         }
     }
+}
+
+#[test]
+fn a_game_that_is_not_set_up_has_no_cards_about_its_setup() {
+    for lane in ["none", "installer", "depot"] {
+        let mut scope = FixtureScope::new();
+        scope.set_in_call("game", GAME_ID, "lane", Value::str(lane));
+        every_screen(&scope);
+        let w = overview(&scope);
+        lacks(&w, "Runs with");
+        lacks(&w, "Autosnapshot");
+    }
+    let w = overview(&FixtureScope::new());
+    has(&w, "Runs with");
 }
 
 #[test]

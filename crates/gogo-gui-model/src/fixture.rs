@@ -108,7 +108,7 @@ fn game_detail() -> Value {
         "installed_build",
         map(vec![("version", text("1.0.2")), ("build_id", text("1001"))]),
     );
-    set("lane", text("depot"));
+    set("lane", text("linux_app"));
     set("running", Value::Bool(false));
     Value::Map(m)
 }
@@ -197,7 +197,11 @@ fn game_calls() -> Vec<(&'static str, Value)> {
                 ),
                 (
                     "galaxy",
-                    map(vec![("setting", text("on")), ("state", text("signed_in"))]),
+                    map(vec![
+                        ("setting", text("on")),
+                        ("state", text("signed_in")),
+                        ("on", Value::Bool(true)),
+                    ]),
                 ),
                 ("wrapper", list(vec![])),
                 ("args", list(vec![])),

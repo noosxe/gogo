@@ -16,6 +16,10 @@ mod errors;
 mod install;
 mod installed;
 mod local;
+#[cfg(all(test, target_os = "linux"))]
+mod local_tests;
+mod pages;
+mod reads;
 pub(crate) mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -388,13 +392,18 @@ impl Backend for CoreBackend {
         Box::new(feed)
     }
 
-    /// The routes that list installed games read them again: nothing tells the app when
-    /// the CLI changed them.
+    /// The routes that list installed games, and the game page, read this machine
+    /// again: nothing tells the app when the CLI changed it.
     fn opened(&mut self, route: &str) {
         if matches!(route, "apps" | "saves" | "updates") {
             self.shared.engine.forget_installed();
             self.shared
                 .refresh_where(|key| matches!(key.name(), "apps" | "updates"));
+        }
+        if route == "game" {
+            self.shared.engine.forget_installed();
+            self.shared
+                .refresh_where(|key| pages::LOCAL_SOURCES.contains(&key.name()));
         }
     }
 

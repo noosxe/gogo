@@ -178,7 +178,7 @@ pub(crate) fn rig(server: &MockServer, account: Arc<dyn Account>) -> Rig {
     rig_on(server, account, Arc::new(Canned))
 }
 
-fn rig_on(server: &MockServer, account: Arc<dyn Account>, local: Arc<dyn Local>) -> Rig {
+pub(crate) fn rig_on(server: &MockServer, account: Arc<dyn Account>, local: Arc<dyn Local>) -> Rig {
     let dir = scratch();
     let engine = Arc::new(Engine::new(Parts {
         account,
@@ -219,7 +219,7 @@ pub(crate) async fn value(model: &mut Model<CoreBackend>, name: &str, args: &[&s
     }
 }
 
-fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
+pub(crate) fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
     match value {
         Value::Map(m) => m
             .get(name)
@@ -236,7 +236,7 @@ fn items(value: &Value) -> &[Value] {
 }
 
 /// Every field the contract names, and no other.
-fn assert_shape(name: &str, value: &Value) {
+pub(crate) fn assert_shape(name: &str, value: &Value) {
     let ty = shapes::source_shape(name).expect("a shape");
     let (shape, records) = match (&ty, value) {
         (gogo_contract::FieldType::List(item), Value::List(l)) => (*item, l.iter().collect()),

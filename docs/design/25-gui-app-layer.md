@@ -632,6 +632,16 @@ As built (PR F1, `CoreBackend`, read-only):
   keeps the counts in memory until the app closes, and drops a game's when it is set up
   again. Notes are not counted. The keyring is not asked again for the Galaxy check.
   `game.doctor` is still empty.
+- **`game.runner`** (#622) is the built Linux game as `linux-app compat`, `galaxy`,
+  `display`, `wrapper` and `args` read it, from local files only. `renderer` and
+  `runtime.id` drop their version, and the current value is always among the options.
+  `galaxy.setting` is the game's own, `galaxy.on` what the next launch does. `wrapper`
+  and `args` (the extra args only) hide the value of anything named like a secret, and a
+  folder outside home reads "custom path". A game that isn't built, and a Mac build,
+  get the neutral value: the built-in skins hide their cards about the setup unless
+  `lane` is `linux_app` or `mac_app`. It is read again when the game page is opened.
+- **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
+  `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer
   is over the last screen; only Esc acts. A read that fails still writes an empty value.
 - **Failures** that no call waits for go through `Failures`, which the model hands the

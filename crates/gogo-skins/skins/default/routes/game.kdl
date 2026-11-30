@@ -1,6 +1,7 @@
 route "game" {
     let g="{game($id)}" run="{game.runner($id)}" snaps="{game.snapshots($id)}"
     // What the meta line has so far, so a part that is missing leaves no separator (design 27 §7).
+    let built="{g.lane == linux_app or g.lane == mac_app}"
     let named="{g.genre or g.year > 0}" played="{g.genre or g.year > 0 or g.playtime != null}" seen="{g.genre or g.year > 0 or g.playtime != null or g.last_played != null}"
 
     text "Library  ›  {g.title}" style="crumb" id="crumb"
@@ -65,14 +66,14 @@ route "game" {
                     }
                 }
                 column gap=@space.3 {
-                    card title="Runs with" id="runs-with" {
+                    card title="Runs with" id="runs-with" when="{built}" {
                         form {
                             field "Renderer" { select value="{run.renderer}" options="{run.renderer_options}" action="runner.set_renderer" args="{$id} {value}" }
                             field "Runtime" { select value="{run.runtime.id}" options="{run.runtime_options}" action="runner.set_runtime" args="{$id} {value}" mono=#true }
                             field "Display mode" { select value="{run.display.mode == wayland ? 'Wayland' : 'X11'}" options="wayland x11" action="runner.set_display" args="{$id} mode={value}" }
                             field "Galaxy (Comet)" {
-                                toggle on="{run.galaxy.setting == on}" action="runner.set_galaxy" args="{$id} {on ? 'off' : 'on'}"
-                                text "{run.galaxy.state == signed_in ? 'On · signed in' : (run.galaxy.state == signed_out ? 'Signed out' : status.word(run.galaxy.state))}" style="on-text"
+                                toggle on="{run.galaxy.on}" action="runner.set_galaxy" args="{$id} {on ? 'off' : 'on'}"
+                                text "{run.galaxy.state == not_installed ? status.word(run.galaxy.state) : (run.galaxy.on ? (run.galaxy.state == signed_in ? 'On · signed in' : 'On · signed out') : 'Off')}" style="on-text"
                             }
                             field "Autosnapshot" {
                                 toggle on="{snaps.auto}" action="snapshot.set_auto" args="{$id} {not on}"
@@ -85,7 +86,7 @@ route "game" {
                         part "title" style="card-title"
                         part "header" style="env-head"
                     }
-                    card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" {
+                    card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" when="{built}" {
                         column padding="0 0 12 0" {
                             each "s" in="{snaps.items | sort -date | take 2}" {
                                 row style="snap-row" {
