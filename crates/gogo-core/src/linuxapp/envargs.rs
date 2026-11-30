@@ -990,6 +990,17 @@ mod tests {
     fn secrets_are_hidden() {
         assert!(is_secret("STEAM_API_KEY"));
         assert!(is_secret("my_token"));
+        for name in [
+            "DB_PASS",
+            "PASSWORD",
+            "PASSWD",
+            "LICENSE_KEY",
+            "apikey",
+            "SESSION_ID",
+            "cookie_jar",
+        ] {
+            assert!(is_secret(name), "{name}");
+        }
         assert!(!is_secret("DXVK_HUD"));
         assert_eq!(shown("GH_TOKEN", "abc", false), HIDDEN);
         assert_eq!(shown("GH_TOKEN", "abc", true), "abc");

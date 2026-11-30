@@ -181,8 +181,8 @@ warnings: [Text], reversible }`.
    values are not fields of any source. They aren't masked; they are absent. `auth.*`
    settings are left out of `settings`.
 2. **Secret env values in clear.** A variable is secret by the CLI's `is_secret` rule: its
-   name contains TOKEN, SECRET, PASSWORD, PASSWD, API_KEY, APIKEY, CREDENTIAL, AUTH or
-   PRIVATE. Its value is `Masked`. The clear value exists only inside the app-owned
+   name contains TOKEN, SECRET, PASS, KEY, CREDENTIAL, AUTH, PRIVATE, SESSION or
+   COOKIE. Its value is `Masked`. The clear value exists only inside the app-owned
    `env-table` after an explicit reveal.
 3. **URLs.** CDN, store and API links stay inside the app. A skin opens a page with
    `app.open_url(kind)`.

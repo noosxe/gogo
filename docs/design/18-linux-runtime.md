@@ -1780,8 +1780,8 @@ an append, and a view of what applies and why.
   - a protonfix that sets the same key still wins at launch (O2): `env set` warns, and
     `env list` and `doctor` show it.
 - **Secrets.** Game env vars rarely are, but a user may put a token in one. Keys matching
-  `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `API_KEY`, `APIKEY`, `CREDENTIAL`, `AUTH` or
-  `PRIVATE` (case-insensitive) are written as given but shown as `<hidden>` by `env list`
+  `TOKEN`, `SECRET`, `PASS`, `KEY`, `CREDENTIAL`, `AUTH`, `PRIVATE`, `SESSION` or
+  `COOKIE` (case-insensitive) are written as given but shown as `<hidden>` by `env list`
   (unless `--reveal`), `env set`'s report (JSON too) and `doctor`. gogo never logs env
   values: the run log has `# args:` but no env line, and setup's notes don't list them.
   The L4 file and `launch.conf` hold them in plain text, like any config.

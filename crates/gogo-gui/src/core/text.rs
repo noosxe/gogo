@@ -192,6 +192,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn options_are_secret_by_the_same_names_as_env_variables() {
+        let words = |w: &[&str]| super::words(&w.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            words(&[
+                "--session-id=abc",
+                "--cookie",
+                "abc",
+                "--license-key=abc",
+                "--pass",
+                "abc"
+            ]),
+            [
+                "--session-id=<hidden>",
+                "--cookie",
+                "<hidden>",
+                "--license-key=<hidden>",
+                "--pass",
+                "<hidden>"
+            ]
+        );
+    }
+
+    #[test]
     fn command_words_hide_secrets_scripts_and_folders() {
         let words = |w: &[&str]| super::words(&w.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(
