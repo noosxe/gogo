@@ -317,6 +317,81 @@ fn env_and_compat_hide_secrets_and_say_where_values_come_from() {
     assert_eq!(tree(&root()), before, "a read writes nothing");
 }
 
+/// Two snapshots, one of them gone, and a rollback left unfinished.
+fn snapshot_records() {
+    let record = |n: u32, kind: &str| {
+        format!(
+            "id = {n}\ncreated = 2001-02-0{n}T03:04:05Z\nkind = \"{kind}\"\n\
+             label = \"before the boss\"\nstate = \"done\"\nbackend = \"btrfs\"\n\
+             game_dir = \"/somewhere/games/10\"\noverride = \"absent\"\n\
+             [content]\nversion = \"1.5\"\ndlcs = [12]\n\
+             [space]\nchecked = 2001-02-03T00:00:00Z\nexclusive_bytes = 7\nexact = false\n"
+        )
+    };
+    let dir = root().join("snapshots").join(ID);
+    std::fs::create_dir_all(&dir).expect("the records");
+    for (name, text) in [
+        ("settings.toml", "auto = true\nnext = 3\n".to_string()),
+        ("1.toml", record(1, "manual")),
+        (
+            "2.toml",
+            record(2, "auto").replace("state = \"done\"", "state = \"done\"\ntrigger = \"update\""),
+        ),
+        ("rollback.json", "{}".to_string()),
+    ] {
+        std::fs::write(dir.join(name), text).expect("a record");
+    }
+    std::fs::create_dir_all(root().join("games/.gogo-snapshots/10/1")).expect("snapshot 1");
+}
+
+#[test]
+fn snapshots_and_exes_are_listed_and_nothing_is_settled() {
+    if !isolated("snapshots_and_exes_are_listed_and_nothing_is_settled") {
+        return;
+    }
+    build_game();
+    snapshot_records();
+    std::fs::write(
+        root().join("games/10/game/goggame-10.info"),
+        r#"{"gameId":"10","rootGameId":"10","name":"Made Up","playTasks":[
+            {"name":"Made Up","path":"game.exe","type":"FileTask","category":"game","isPrimary":true},
+            {"path":"tools/editor.exe","type":"FileTask","category":"tool"}]}"#,
+    )
+    .expect("an info file");
+    let before = tree(&root());
+
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let (snapshots, exes) = rt.block_on(async {
+        let server = gog().await;
+        let mut model = model(&server);
+        let snapshots = value(&mut model, "game.snapshots", &[ID]).await;
+        (snapshots, value(&mut model, "game.exes", &[ID]).await)
+    });
+
+    assert_shape("game.snapshots", &snapshots);
+    assert_shape("game.exes", &exes);
+    clean("game.snapshots", &snapshots);
+    clean("game.exes", &exes);
+    assert_eq!(field(&snapshots, "auto"), &Value::Bool(true));
+    let Value::List(items) = field(&snapshots, "items") else {
+        panic!("{snapshots:?}")
+    };
+    // The second has a record and no snapshot, so it offers nothing.
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(field(&items[0], "kind"), &Value::str("manual"));
+    assert_eq!(field(&items[0], "build"), &Value::str("1.5"));
+    assert_eq!(field(&items[0], "dlc_count"), &Value::Num(1.0));
+    assert_eq!(field(&items[0], "exclusive"), &Value::Num(7.0));
+    assert_eq!(field(&items[0], "estimate"), &Value::Bool(true));
+    let Value::List(rows) = &exes else {
+        panic!("{exes:?}")
+    };
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(field(&rows[0], "primary"), &Value::Bool(true));
+    assert_eq!(field(&rows[1], "name"), &Value::str("editor.exe"));
+    assert_eq!(tree(&root()), before, "a read writes nothing");
+}
+
 #[test]
 fn a_game_that_is_not_built_has_the_neutral_runner_and_no_error() {
     if !isolated("a_game_that_is_not_built_has_the_neutral_runner_and_no_error") {
@@ -326,8 +401,10 @@ fn a_game_that_is_not_built_has_the_neutral_runner_and_no_error() {
     rt.block_on(async {
         let server = gog().await;
         let mut model = model(&server);
-        let runner = value(&mut model, "game.runner", &[ID]).await;
-        assert_eq!(runner, super::values::nothing("game.runner"));
+        for source in ["game.runner", "game.snapshots", "game.exes"] {
+            let got = value(&mut model, source, &[ID]).await;
+            assert_eq!(got, super::values::nothing(source), "{source}");
+        }
         model.pump();
         assert!(model.modal().is_none());
     });

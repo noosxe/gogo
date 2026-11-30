@@ -651,6 +651,11 @@ As built (PR F1, `CoreBackend`, read-only):
   `compat.items` are the effective values with their layers; secrets are hidden,
   addresses and folders outside home are not shown. Nothing draws `env-table` yet
   (#745).
+- **`game.snapshots` and `game.exes`** (#624, #627) are of built Linux games. Snapshots
+  come from the store's own listing, never `linuxapp::snapshots::list`, which settles a
+  pending rollback first: only finished snapshots that exist (or whose drive is away),
+  with the space as last measured. `exes` are the play tasks of `linux-app exes`, with a
+  file name where a task has no name.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

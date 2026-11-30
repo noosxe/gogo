@@ -5,13 +5,15 @@
 use gogo::linuxapp::envargs::{self, EnvSource, EnvState, Policy};
 use gogo::linuxapp::galaxy_switch::{self, Source};
 use gogo::linuxapp::game::ConfValues;
-use gogo::linuxapp::{game, manage, setup};
+use gogo::linuxapp::snapshots::Backends;
+use gogo::linuxapp::{exes as play, game, manage, setup};
 use gogo::macapp::catalog;
 use gogo::macapp::compat::{DisplayMode, Hdr, Layer, Os};
 use gogo::macapp::launch::GameDirs;
 use gogo::macapp::renderer::Renderer;
+use gogo::snapshot::{Kind, Presence, State, Store};
 
-use super::local::{Compat, EnvVar, Runner, Unread, is_path};
+use super::local::{Compat, EnvVar, Exe, Runner, Snapshot, Snapshots, Unread, is_path};
 use super::{errors, text};
 
 /// What a runtime or renderer given by its folder is called: the folder is not shown.
@@ -166,6 +168,65 @@ pub(super) fn compat(id: u64) -> Result<Option<Compat>, Unread> {
             .and_then(|s| s.module)
             .map(|m| text::prose(&m, home.as_deref())),
     }))
+}
+
+/// The store's own listing: `linuxapp::snapshots::list` would first settle a pending
+/// rollback, which writes.
+pub(super) fn snapshots(id: u64) -> Result<Snapshots, Unread> {
+    let gogid = id.to_string();
+    let dirs = GameDirs::for_game(&gogid).map_err(|_| Unread)?;
+    let backends = Backends::real();
+    let (_, backend) = backends.for_dir(&dirs.root);
+    let listing = Store::new(&gogo::state::data_root(), &gogid, &dirs.root, backend)
+        .list()
+        .map_err(|_| Unread)?;
+    let home = errors::home();
+    let items = listing
+        .entries
+        .into_iter()
+        // A snapshot that is gone, half made or has no record has nothing to offer.
+        .filter(|e| matches!(e.presence, Presence::Present | Presence::Unreachable))
+        .filter_map(|e| e.meta)
+        .filter(|m| m.state == State::Done)
+        .map(|m| Snapshot {
+            n: u64::from(m.id),
+            date: m.created.as_second() as f64,
+            kind: match m.kind {
+                Kind::Initial => "initial",
+                Kind::Manual => "manual",
+                Kind::Auto => "auto",
+            },
+            label: text::prose(&m.label, home.as_deref()),
+            build: m.content.version.or(m.content.build_id).unwrap_or_default(),
+            dlc_count: m.content.dlcs.len() as u64,
+            exclusive: m.space.map(|s| s.exclusive_bytes),
+            estimate: m.space.is_some_and(|s| !s.exact),
+        })
+        .collect();
+    Ok(Snapshots {
+        auto: listing.settings.auto,
+        items,
+    })
+}
+
+pub(super) fn exes(id: u64) -> Result<Vec<Exe>, Unread> {
+    let listing = play::list(&id.to_string(), false).map_err(|_| Unread)?;
+    Ok(listing
+        .exes
+        .into_iter()
+        .filter_map(|e| {
+            // The file's name alone: a task outside the game's files has a whole path.
+            let file = e.path.rsplit(['/', '\\']).next().unwrap_or_default();
+            Some(Exe {
+                n: e.index? as u64,
+                name: e.name.unwrap_or_else(|| file.to_string()),
+                category: e.category.unwrap_or_default(),
+                primary: e.primary,
+                launched: e.launcher,
+                bits: u64::from(e.bits.unwrap_or(0)),
+            })
+        })
+        .collect())
 }
 
 /// A `<id>[/<version>]` ref taken apart; a folder of the user's own has no name.

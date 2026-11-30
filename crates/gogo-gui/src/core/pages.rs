@@ -7,12 +7,18 @@ use gogo_contract::Value;
 use gogo_gui_model::ErrorView;
 
 use super::engine::{Engine, Read, lock};
-use super::local::{Compat, EnvVar, Local, Runner, Unread};
-use super::values::{self, line, list, map, opt, str};
+use super::local::{Compat, EnvVar, Exe, Local, Runner, Snapshots, Unread};
+use super::values::{self, line, list, map, num, opt, str};
 
 /// The sources read here, so that opening the game page reads them again: nothing tells
 /// the app when the CLI changed them.
-pub(super) const LOCAL_SOURCES: &[&str] = &["game.runner", "game.env", "game.compat"];
+pub(super) const LOCAL_SOURCES: &[&str] = &[
+    "game.runner",
+    "game.env",
+    "game.compat",
+    "game.snapshots",
+    "game.exes",
+];
 
 impl Engine {
     /// `read` of what Linux would run `id` with, built or not. A Mac, and a Mac
@@ -106,6 +112,27 @@ impl Engine {
         self.read_off(source, id, read).await
     }
 
+    pub(super) async fn snapshots(&self, id: u64) -> Read {
+        let name = "game.snapshots";
+        match self
+            .of_built(name, id, move |local| local.snapshots(id))
+            .await
+        {
+            Ok(Some(snapshots)) => (snapshots_value(&snapshots), Vec::new()),
+            Ok(None) => (values::nothing(name), Vec::new()),
+            Err(errors) => (values::nothing(name), errors),
+        }
+    }
+
+    pub(super) async fn exes(&self, id: u64) -> Read {
+        let name = "game.exes";
+        match self.of_built(name, id, move |local| local.exes(id)).await {
+            Ok(Some(exes)) => (list(exes.iter().map(exe_value)), Vec::new()),
+            Ok(None) => (values::nothing(name), Vec::new()),
+            Err(errors) => (values::nothing(name), errors),
+        }
+    }
+
     pub(super) async fn runner(&self, id: u64) -> Read {
         let name = "game.runner";
         match self.of_built(name, id, move |local| local.runner(id)).await {
@@ -122,6 +149,36 @@ impl Engine {
 
 fn texts(items: &[String]) -> Value {
     list(items.iter().map(|s| line(s)))
+}
+
+fn snapshots_value(snapshots: &Snapshots) -> Value {
+    let items = snapshots.items.iter().map(|s| {
+        map([
+            ("n", num(s.n)),
+            ("date", Value::Num(s.date)),
+            ("kind", str(s.kind)),
+            ("label", line(&s.label)),
+            ("build", line(&s.build)),
+            ("dlc_count", num(s.dlc_count)),
+            ("exclusive", opt(s.exclusive.map(num))),
+            ("estimate", Value::Bool(s.estimate)),
+        ])
+    });
+    map([
+        ("auto", Value::Bool(snapshots.auto)),
+        ("items", list(items)),
+    ])
+}
+
+fn exe_value(exe: &Exe) -> Value {
+    map([
+        ("n", num(exe.n)),
+        ("name", line(&exe.name)),
+        ("category", line(&exe.category)),
+        ("primary", Value::Bool(exe.primary)),
+        ("launched", Value::Bool(exe.launched)),
+        ("bits", num(exe.bits)),
+    ])
 }
 
 fn env_value(var: &EnvVar) -> Value {

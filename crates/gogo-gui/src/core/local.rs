@@ -146,6 +146,41 @@ pub(crate) struct Compat {
     pub protonfix: Option<String>,
 }
 
+/// A game's autosnapshot setting and its snapshots, newest first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Snapshots {
+    pub auto: bool,
+    pub items: Vec<Snapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Snapshot {
+    pub n: u64,
+    /// Unix seconds.
+    pub date: f64,
+    pub kind: &'static str,
+    pub label: String,
+    /// The version, else the build id; empty if neither was recorded.
+    pub build: String,
+    pub dlc_count: u64,
+    /// As last measured; nothing is measured here.
+    pub exclusive: Option<u64>,
+    pub estimate: bool,
+}
+
+/// An executable of a game's play tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Exe {
+    pub n: u64,
+    pub name: String,
+    pub category: String,
+    pub primary: bool,
+    /// What gogo's launcher runs.
+    pub launched: bool,
+    /// 32 or 64; 0 for a file that isn't a program or isn't there.
+    pub bits: u64,
+}
+
 pub(crate) trait Local: Send + Sync {
     /// The games set up here. Walks their folders for the sizes: call it off the
     /// runtime's workers.
@@ -176,6 +211,17 @@ pub(crate) trait Local: Send + Sync {
 
     /// `linux-app compat` of `id`, built or not.
     fn compat(&self, _id: u64) -> Result<Option<Compat>, Unread> {
+        Ok(None)
+    }
+
+    /// `snapshot list` of the built Linux game `id`, without settling anything: an
+    /// interrupted rollback is left as it is.
+    fn snapshots(&self, _id: u64) -> Result<Option<Snapshots>, Unread> {
+        Ok(None)
+    }
+
+    /// `linux-app exes` of the built Linux game `id`: its play tasks.
+    fn exes(&self, _id: u64) -> Result<Option<Vec<Exe>>, Unread> {
         Ok(None)
     }
 
@@ -251,6 +297,14 @@ impl Local for ThisMachine {
 
     fn compat(&self, id: u64) -> Result<Option<Compat>, Unread> {
         super::reads::compat(id)
+    }
+
+    fn snapshots(&self, id: u64) -> Result<Option<Snapshots>, Unread> {
+        super::reads::snapshots(id).map(Some)
+    }
+
+    fn exes(&self, id: u64) -> Result<Option<Vec<Exe>>, Unread> {
+        super::reads::exes(id).map(Some)
     }
 
     fn shelf(&self, renderers: bool) -> Vec<Shelved> {
