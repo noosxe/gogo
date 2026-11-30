@@ -220,6 +220,11 @@ impl Actions {
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
                 }
+                // Turning it off waits for nothing but the writes before it.
+                Some(Agreed::Snapshot {
+                    op: snapshots::Op::Auto { on: false, .. },
+                    ..
+                }) => Edit::AutoOff,
                 Some(Agreed::Snapshot { op, title }) => {
                     return self.queue_job(id, &title, op, jobs);
                 }
@@ -388,7 +393,8 @@ async fn make(engine: &Engine, hears: &Hears, write: Write) {
         return (hears.failed)(e);
     }
     let secretive = edit.secretive();
-    let done = tokio::task::spawn_blocking(move || edit.apply(&id.to_string()))
+    let pipelines = engine.pipelines();
+    let done = tokio::task::spawn_blocking(move || edit.apply(&id.to_string(), pipelines.as_ref()))
         .await
         .unwrap_or_else(|_| Err(ErrorView::failed("Not changed", "it stopped")));
     match done {

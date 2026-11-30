@@ -19,7 +19,7 @@ use gogo::linuxapp::source::{self, Source};
 use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
-use gogo::snapshot::fake::Fake;
+use gogo::snapshot::fake::{Fake, FakeStep};
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
     DWELL, InputEvent, Invocation, JobState, Modal, Model, Outcome, Press, PromptAnswer,
@@ -161,7 +161,11 @@ impl Pipelines for Stub {
     }
 
     fn snapshots(&self) -> (Backends, usize) {
-        (Backends::fixed(Arc::new(Fake::new())), 5)
+        let fake = Fake::new();
+        if marker("fail-snapshot").is_file() {
+            fake.fail_at(FakeStep::Snapshot);
+        }
+        (Backends::fixed(Arc::new(fake)), 5)
     }
 }
 
@@ -733,7 +737,7 @@ fn snapshots_are_created_and_deleted_after_asking() {
         })
         .await;
         app.written().await;
-        assert_eq!(app.model.jobs().ids().count(), 2, "off is not listed");
+        assert_eq!(app.model.jobs().ids().count(), 2, "off is a plain write");
 
         // No such snapshot: refused.
         app.invoke(
@@ -875,6 +879,104 @@ fn the_skins_buttons_open_the_args_and_wrapper_fields() {
             window.step();
         }
         assert_eq!(settings(), before);
+    });
+}
+
+#[test]
+fn a_snapshot_that_fails_says_so_and_the_game_is_read_again() {
+    if !isolated(
+        "a_snapshot_that_fails_says_so_and_the_game_is_read_again",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    std::fs::write(marker("fail-snapshot"), b"").expect("a marker");
+    run(async {
+        let mut app = Driven::new().await;
+        value(&mut app.model, "game.runner", &[ID]).await;
+        app.invoke("snapshot.create", &[]);
+        app.answer(text_answer("fails")).await;
+        app.confirm().await;
+        // Changed behind the app's back: the read after the job shows it.
+        compat::set_user_keys_for(ID, &[("renderer", Some("d7vk"))], Os::Linux)
+            .expect("a renderer");
+        app.until("a job", |d| d.model.jobs().ids().next().is_some())
+            .await;
+        let said = app.error().await;
+        assert!(said.contains("snapshot was not taken"), "{said}");
+        let id = app.model.jobs().ids().next().expect("the job").clone();
+        let status = app.model.jobs().status(&id).expect("its status");
+        assert_eq!(status.state, JobState::Failed);
+        assert!(status.error.is_some());
+        app.until("the game read again", |d| {
+            let key = gogo_gui_model::SourceKey::new("game.runner", &[ID]).unwrap();
+            d.model
+                .value(&key)
+                .is_some_and(|v| field(v, "renderer") == &Value::str("d7vk"))
+        })
+        .await;
+        assert!(listed().is_empty());
+    });
+}
+
+#[test]
+fn a_removal_is_never_taken_up_again_and_off_waits_for_no_download() {
+    if !isolated(
+        "a_removal_is_never_taken_up_again_and_off_waits_for_no_download",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    let (backends, keep) = Stub.snapshots();
+    snapshots::create(ID, &backends, Some("kept")).expect("a snapshot");
+    snapshots::set_auto(ID, &backends, true, keep).expect("auto");
+    run(async {
+        let mut app = Driven::new().await;
+        // A download holds the game.
+        let mut download = app.model.backend().downloads().lease(10);
+        download.turn().await;
+        app.invoke("snapshot.set_auto", &[("on", Value::Bool(false))]);
+        app.until("autosnapshot off", |_| {
+            !snapshots::auto(ID, &Stub.snapshots().0, 5)
+                .expect("auto")
+                .auto
+        })
+        .await;
+        app.written().await;
+
+        app.invoke(
+            "snapshot.delete",
+            &[("n", Value::List(vec![Value::Num(1.0)]))],
+        );
+        app.confirm().await;
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        let ticket = app.model.modal().expect("the screen").ticket();
+        let press = app.press(ticket);
+        app.model.type_name(ticket, "Made Up", press);
+        app.until("a job", |d| d.model.jobs().ids().next().is_some())
+            .await;
+        let id = app.model.jobs().ids().next().expect("the job").clone();
+        let job = |app: &mut Driven, action: &str| {
+            let invocation = Invocation::new(actions::action(action).expect("an action"))
+                .arg("job", Value::str(id.as_str()));
+            let event = app.event();
+            let outcome = app.model.invoke(&invocation, event);
+            app.model.pump();
+            outcome
+        };
+        job(&mut app, "job.pause");
+        let status = app.model.jobs().status(&id).expect("its status");
+        assert_eq!(status.state, JobState::Cancelled);
+        let resumed = job(&mut app, "job.resume");
+        assert!(matches!(resumed, Outcome::Refused(_)), "{resumed:?}");
+        drop(download);
+        app.written().await;
+        assert_eq!(listed().len(), 1, "nothing was deleted");
     });
 }
 
