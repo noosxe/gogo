@@ -367,38 +367,13 @@ fn rollback(
     Ok(cli::exit::OK)
 }
 
-/// The build's file list from its depot manifests (design 20 §6.1), for a
-/// game whose depot cache doesn't hold its build. `None` (the plan then says
-/// it checked without a list) when gogo isn't signed in, GOG can't be reached
-/// or no longer lists the build.
+/// [`rb::fetch_build_files`] with the CLI's sign-in; `None` without one.
 pub(crate) async fn fetch_build_files(
     want: rb::FetchWant,
 ) -> Option<gogo::snapshot::saves::BuildFiles> {
-    use gogo::gog::{depot, dlc_filter};
     let ctx = crate::session_ctx().await.ok()?;
     let core = ctx.session.as_ref().and_then(|p| p.gog_warp_core())?;
-    let depot::InstalledBuild {
-        listed: Some((_, _, manifest)),
-        ..
-    } = depot::installed_build(core, want.product_id, Some(&want.build_id))
-        .await
-        .ok()?
-    else {
-        return None;
-    };
-    let depots = dlc_filter::fetch_depots(
-        core.reqwest_client(),
-        &manifest,
-        Some((&want.products, std::slice::from_ref(&want.language))),
-    )
-    .await
-    .ok()?;
-    Some(rb::depots_list(
-        &depots,
-        &manifest.install_directory(),
-        &want.language,
-        &want.products,
-    ))
+    rb::fetch_build_files(core, &want).await
 }
 
 /// Show `lines` (a plan) and ask `question`, unless `yes`. `None`: go on;

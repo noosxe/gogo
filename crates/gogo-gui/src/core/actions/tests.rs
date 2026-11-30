@@ -981,6 +981,105 @@ fn a_removal_is_never_taken_up_again_and_off_waits_for_no_download() {
 }
 
 #[test]
+fn a_rollback_asks_for_the_title_and_hides_secrets() {
+    if !isolated("a_rollback_asks_for_the_title_and_hides_secrets", false) {
+        return;
+    }
+    build_game();
+    let game = root().join("games").join(ID);
+    let data = game.join("game").join("data");
+    std::fs::write(&data, b"old").expect("a file");
+    envargs::set_env(
+        ID,
+        &[("MADE_UP_TOKEN".to_string(), "CANARY-old".to_string())],
+    )
+    .expect("env");
+    let (backends, _) = Stub.snapshots();
+    snapshots::create(ID, &backends, Some("before")).expect("a snapshot");
+    std::fs::write(&data, b"new").expect("a change");
+    envargs::set_env(
+        ID,
+        &[("MADE_UP_TOKEN".to_string(), "CANARY-new".to_string())],
+    )
+    .expect("env");
+    run(async {
+        let mut app = Driven::new().await;
+        let args = [("n", Value::Num(1.0)), ("drop_saves", Value::Bool(false))];
+        let before = tree(&root());
+        app.invoke("snapshot.rollback", &args);
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let card = format!("{:?}", app.model.modal());
+        assert!(card.contains("MADE_UP_TOKEN"), "{card}");
+        assert!(!card.contains("CANARY"), "{card}");
+        let ticket = app.model.modal().expect("the card").ticket();
+        app.model.cancel(ticket);
+        app.model.pump();
+        assert_eq!(tree(&root()), before, "a plan writes nothing");
+
+        app.invoke("snapshot.rollback", &args);
+        app.confirm().await;
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        assert_eq!(std::fs::read(&data).expect("the file"), b"new");
+        let ticket = app.model.modal().expect("the screen").ticket();
+        let press = app.press(ticket);
+        app.model.type_name(ticket, "Made Up", press);
+        app.until("the rollback", |d| {
+            d.model.jobs().ids().next().is_some() && !d.model.backend().actions().busy()
+        })
+        .await;
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+        assert_eq!(std::fs::read(&data).expect("the file"), b"old");
+        assert!(settings().contains("CANARY-old"), "{}", settings());
+        // The one asked for, and the one taken before it.
+        assert_eq!(listed().len(), 2);
+
+        app.invoke(
+            "snapshot.rollback",
+            &[("n", Value::Num(9.0)), ("drop_saves", Value::Bool(false))],
+        );
+        app.error().await;
+    });
+}
+
+#[test]
+fn closing_cancels_a_snapshot_that_waits_and_takes_nothing() {
+    if !isolated(
+        "closing_cancels_a_snapshot_that_waits_and_takes_nothing",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    run(async {
+        let mut app = Driven::new().await;
+        // A download of the game holds it.
+        let mut download = app.model.backend().downloads().lease(10);
+        download.turn().await;
+        app.invoke("snapshot.create", &[]);
+        app.answer(text_answer("never")).await;
+        app.confirm().await;
+        app.until("a job", |d| d.model.jobs().ids().next().is_some())
+            .await;
+        // Its settings wait too.
+        app.invoke("runner.set_renderer", &[("renderer", Value::str("dxvk"))]);
+        let said = app.error().await;
+        assert!(said.contains("busy"), "{said}");
+        let actions = app.model.backend().actions();
+        tokio::time::timeout(Duration::from_secs(20), actions.shutdown())
+            .await
+            .expect("closed");
+        drop(download);
+        assert!(listed().is_empty(), "{:?}", listed());
+    });
+}
+
+#[test]
 fn a_setter_that_cant_run_says_so_and_writes_nothing() {
     if !isolated("a_setter_that_cant_run_says_so_and_writes_nothing", false) {
         return;

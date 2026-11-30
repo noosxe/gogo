@@ -307,7 +307,7 @@ on any other element.
 |---|---|---|---|
 | `snapshot.create` | `id` | prompt → plan / confirm | Label prompt; the plan notes a subvolume conversion if needed |
 | `snapshot.delete` | `id, n: [n]` | plan / **destructive** | Always asks; `initial` is named. A single `n` is a list of one |
-| `snapshot.rollback` | `id, n, drop_saves` | plan / **destructive** | The plan shows the pre-rollback snapshot and the newer saves copied aside |
+| `snapshot.rollback` | `id, n, drop_saves` | plan → job / **destructive** | The plan shows the pre-rollback snapshot and the newer saves copied aside |
 | `snapshot.set_auto` | `id, on` | plan / confirm (on), immediate (off) | |
 
 ### 4.8 Cloud saves
