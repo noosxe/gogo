@@ -719,6 +719,8 @@ As built: a game's runner settings (#801, `core/actions/`):
   can be stopped once it runs. The runtime job refuses a running game, which the CLI
   does not check. When Comet's size can't be read, nothing is offered and the setting
   is written alone, as the CLI does.
+- **A failed download changes no setting.** The runtime key is put back when set-up
+  fails, and Comet is installed before it is turned on. The CLI leaves both written.
 - **Where.** Linux, a game set up here. A Mac build is refused: core would write Linux
   keys it never reads.
 - **One at a time.** The setters take no lock in core, so the app writes them from one

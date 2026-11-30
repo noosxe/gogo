@@ -10,21 +10,22 @@ use gogo::auth::TokenProvider;
 use gogo::config::UmuMode;
 use gogo::engine::events::ProgressEvent;
 use gogo::gog::depot::{DepotError, DepotEvent};
-use gogo::linuxapp::galaxy_switch;
 use gogo::linuxapp::preview::{
     Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
 };
 use gogo::linuxapp::source::{self, Source};
 use gogo::macapp::MacAppError;
-use gogo::macapp::compat::{self, GalaxyMode, Os};
+use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
 use gogo_contract::{Value, actions};
-use gogo_gui_model::{DWELL, InputEvent, Invocation, Modal, Model, Outcome, Press, Ticket};
+use gogo_gui_model::{
+    DWELL, InputEvent, Invocation, JobState, Modal, Model, Outcome, Press, Ticket,
+};
 use tokio_util::sync::CancellationToken;
 use wiremock::MockServer;
 
 use super::super::CoreBackend;
-use super::super::install::{Build, Failed, Pipelines};
+use super::super::install::{Build, Failed, Pipelines, enable_comet, on_runtime};
 use super::super::local::ThisMachine;
 use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
 use super::super::tests::{SignedIn, field, gog, rig_with, value};
@@ -80,11 +81,18 @@ impl Pipelines for Stub {
         _: &Answers,
         _: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
-        if let Some(runtime) = runtime {
-            compat::set_user_keys_for(gogid, &[("runtime", Some(runtime))], Os::Linux)
-                .map_err(Failed::Pipeline)?;
+        // As core does: through the same guard around the set-up itself.
+        let work = || {
+            if marker("fail").is_file() {
+                return Err(MacAppError::Proton("made up".to_string()));
+            }
+            Ok(std::fs::write(marker("set-up"), b"")?)
+        };
+        match runtime {
+            Some(runtime) => on_runtime(gogid, runtime, work),
+            None => work(),
         }
-        std::fs::write(marker("set-up"), b"").map_err(|e| Failed::Pipeline(e.into()))
+        .map_err(Failed::Pipeline)
     }
 
     fn runtime_here(&self, id: &str) -> Result<bool, MacAppError> {
@@ -96,8 +104,12 @@ impl Pipelines for Stub {
     }
 
     fn comet(&self, gogid: &str, _: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Failed> {
-        galaxy_switch::set_galaxy(gogid, Some(GalaxyMode::Comet)).map_err(Failed::Pipeline)?;
-        std::fs::write(marker("comet"), b"").map_err(|e| Failed::Pipeline(e.into()))
+        enable_comet(gogid, || {
+            if marker("fail").is_file() {
+                return Err(MacAppError::Comet("made up".to_string()));
+            }
+            Ok(std::fs::write(marker("comet"), b"")?)
+        })
     }
 
     fn gogo_cli(&self) -> Option<PathBuf> {
@@ -426,6 +438,70 @@ fn a_download_asks_first_and_runs_as_a_job() {
         .await;
         assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
         assert!(!marker("set-up").is_file(), "nothing set up");
+    });
+}
+
+/// The state of the newest job, once it has ended.
+async fn ended(app: &mut Driven) -> JobState {
+    app.until("the job to end", |d| !d.model.backend().installs().live(10))
+        .await;
+    app.model.pump();
+    let jobs = app.model.jobs();
+    let id = jobs.ids().last().expect("a job").clone();
+    jobs.status(&id).expect("its status").state
+}
+
+#[test]
+fn a_download_that_fails_or_a_running_game_leaves_the_settings() {
+    if !isolated(
+        "a_download_that_fails_or_a_running_game_leaves_the_settings",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    compat::set_user_keys_for(ID, &[("runtime", Some("path:/made-up"))], Os::Linux)
+        .expect("a runtime");
+    let before = settings();
+    std::fs::write(marker("fail"), b"").expect("a marker");
+    run(async {
+        let mut app = Driven::new().await;
+        for (n, (action, arg, value)) in [
+            ("runner.set_runtime", "runtime", "ge-proton"),
+            ("runner.set_galaxy", "setting", "on"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.invoke(action, &[(arg, Value::str(value))]);
+            app.confirm().await;
+            app.until("a job", |d| d.model.jobs().ids().count() > n)
+                .await;
+            assert_eq!(ended(&mut app).await, JobState::Failed, "{action}");
+            app.error().await;
+            assert_eq!(settings(), before, "{action}");
+        }
+
+        // A running game: its prefix is not set up again.
+        std::fs::remove_file(marker("fail")).expect("the marker");
+        let stat = std::fs::read_to_string("/proc/self/stat").expect("this process");
+        let start = stat
+            .rsplit_once(") ")
+            .and_then(|(_, rest)| rest.split_whitespace().nth(19))
+            .expect("its start time");
+        let live = root().join("games").join(ID).join(".launchers");
+        std::fs::create_dir_all(&live).expect("a folder");
+        std::fs::write(live.join(std::process::id().to_string()), start).expect("a record");
+        app.invoke(
+            "runner.set_runtime",
+            &[("runtime", Value::str("ge-proton"))],
+        );
+        app.confirm().await;
+        app.until("a job", |d| d.model.jobs().ids().count() > 2)
+            .await;
+        assert_eq!(ended(&mut app).await, JobState::Failed);
+        assert_eq!(settings(), before);
+        assert!(!marker("set-up").is_file(), "nothing was set up");
     });
 }
 

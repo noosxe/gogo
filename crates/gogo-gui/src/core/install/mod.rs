@@ -33,6 +33,8 @@ pub(crate) use self::pipeline::Build;
 #[cfg(test)]
 pub(crate) use self::pipeline::NoPipelines;
 pub(crate) use self::pipeline::{Core, Failed, Pipelines};
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::core) use self::pipeline::{enable_comet, on_runtime};
 use self::plan::Asked;
 pub(in crate::core) use self::plan::{Change, Computed, Planning, comet as comet_plan};
 use self::steps::Steps;
@@ -784,10 +786,10 @@ impl Installs {
 /// lines, and goes to the log only.
 fn failure(title: &str, failed: &Failed) -> ErrorView {
     let text = match failed {
-        Failed::Pipeline(e) | Failed::Comet(e) => e.to_string(),
-        Failed::Files(e) => e.to_string(),
+        Failed::Pipeline(e) | Failed::Comet(e) => errors::logged(e),
+        Failed::Files(e) => errors::path(&e.to_string()),
     };
-    tracing::warn!("{title}: {}", errors::path(&text));
+    tracing::warn!("{title}: {text}");
     let full = |io: &std::io::Error| io.kind() == std::io::ErrorKind::StorageFull;
     let disk = ("Disk", "There is not enough free space.");
     let (class, message) = match failed {
