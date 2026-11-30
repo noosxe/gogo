@@ -10,6 +10,7 @@ mod runner;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gogo_contract::PlanFacts;
@@ -44,6 +45,8 @@ struct Hears {
 }
 
 pub(crate) struct Actions {
+    /// What each args or wrapper field was last filled from, by game and action.
+    filled: Mutex<HashMap<(u64, &'static str), u64>>,
     engine: Arc<Engine>,
     installs: Arc<Installs>,
     runtime: Handle,
@@ -75,6 +78,7 @@ impl Actions {
             }
         });
         Arc::new(Actions {
+            filled: Mutex::default(),
             engine,
             installs,
             runtime,
@@ -91,7 +95,11 @@ impl Actions {
     /// `Backend::prompt_for`: reads the game's override file, and nothing else.
     pub(super) fn prompt_for(&self, call: &Call) -> Result<PromptSpec, ErrorView> {
         let id = self.game(call)?;
-        prompts::prompt(&id.to_string(), call)
+        let (spec, filled_from) = prompts::prompt(&id.to_string(), call)?;
+        if let Some(filled_from) = filled_from {
+            lock(&self.filled).insert((id, call.name()), filled_from);
+        }
+        Ok(spec)
     }
 
     /// `Backend::plan`: returns at once.
@@ -117,11 +125,12 @@ impl Actions {
         let given = reply.answers().to_vec();
         let action = call.name();
         let name = call.text("name").map(str::to_string);
+        let filled_from = lock(&self.filled).get(&(id, action)).copied();
         let answers: Vec<PromptAnswer> = answer.cloned().into_iter().chain(given.clone()).collect();
         self.runtime.spawn(async move {
             let planned = match edit {
                 Some(edit) => runner::plan(&engine, &installs, id, edit, given).await,
-                None => prompted(&engine, &installs, id, action, name, answers).await,
+                None => prompted(&engine, &installs, id, action, name, answers, filled_from).await,
             };
             engine.persist().await;
             if reply.is_abandoned() {
@@ -237,6 +246,7 @@ async fn prompted(
     action: &'static str,
     name: Option<String>,
     answers: Vec<PromptAnswer>,
+    filled_from: Option<u64>,
 ) -> Result<Computed, ErrorView> {
     if action.starts_with("env.") {
         for_linux(engine, id).await?;
@@ -245,7 +255,8 @@ async fn prompted(
     }
     let title = installs.title(id).await;
     tokio::task::spawn_blocking(move || {
-        prompts::plan(&id.to_string(), &title, action, name.as_deref(), &answers)
+        let name = name.as_deref();
+        prompts::plan(&id.to_string(), &title, action, name, &answers, filled_from)
     })
     .await
     .unwrap_or_else(|_| Err(ErrorView::failed("Not changed", "it stopped")))

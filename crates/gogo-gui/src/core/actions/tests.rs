@@ -10,11 +10,11 @@ use gogo::auth::TokenProvider;
 use gogo::config::UmuMode;
 use gogo::engine::events::ProgressEvent;
 use gogo::gog::depot::{DepotError, DepotEvent};
+use gogo::linuxapp::envargs;
 use gogo::linuxapp::preview::{
     Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
 };
 use gogo::linuxapp::source::{self, Source};
-use gogo::linuxapp::{envargs, galaxy_switch};
 use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
@@ -31,6 +31,9 @@ use super::super::install::{Build, Failed, Pipelines, enable_comet, on_runtime};
 use super::super::local::ThisMachine;
 use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
 use super::super::tests::{SignedIn, field, gog, rig_with, value};
+use crate::app::App;
+use crate::data::Data;
+use crate::s1::Driven as Window;
 
 fn isolated(test: &str, comet: bool) -> bool {
     isolated_in("core::actions::tests", test, comet)
@@ -658,6 +661,115 @@ fn a_variable_is_set_and_unset_and_a_secret_is_only_pasted() {
         app.answer(text_answer("x")).await;
         let said = app.error().await;
         assert!(said.contains("no such variable"), "{said}");
+    });
+}
+
+#[test]
+fn a_line_changed_meanwhile_or_with_a_stand_in_is_not_edited() {
+    if !isolated(
+        "a_line_changed_meanwhile_or_with_a_stand_in_is_not_edited",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    let args = |words: &[&str]| {
+        let words = words.iter().map(|w| w.to_string()).collect();
+        envargs::set_args(ID, Some(words)).expect("args");
+    };
+    args(&["--password", "CANARY-a"]);
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("runner.edit_args", &[]);
+        app.until("a question", |d| {
+            matches!(d.model.modal(), Some(Modal::Prompt { .. }))
+        })
+        .await;
+        // The CLI changes the line while the field is open.
+        args(&["--token", "CANARY-b"]);
+        let before = settings();
+        app.answer(text_answer("--password @hidden-1@ -x")).await;
+        let said = app.error().await;
+        assert!(said.contains("Changed meanwhile"), "{said}");
+        assert_eq!(settings(), before);
+
+        // A stored word that looks like a stand-in.
+        args(&["--password", "CANARY-a", "@hidden-1@"]);
+        app.invoke("runner.edit_args", &[]);
+        let said = app.error().await;
+        assert!(said.contains("Can't be edited here"), "{said}");
+    });
+}
+
+#[test]
+fn an_empty_value_keeps_a_variable_that_is_there() {
+    if !isolated("an_empty_value_keeps_a_variable_that_is_there", false) {
+        return;
+    }
+    build_game();
+    envargs::set_env(
+        ID,
+        &[("MADE_UP_TOKEN".to_string(), "CANARY-env".to_string())],
+    )
+    .expect("env");
+    run(async {
+        let mut app = Driven::new().await;
+        let before = settings();
+        // "New", with the name of the one that is there.
+        app.invoke("env.edit", &[]);
+        app.answer(text_answer("MADE_UP_TOKEN")).await;
+        app.answer(|_| PromptAnswer::Secret(Secret::new(""))).await;
+        app.until("the plan", |d| d.model.modal().is_none()).await;
+        app.written().await;
+        assert_eq!(settings(), before);
+    });
+}
+
+/// The built-in skins' own buttons reach the core and open the app's fields.
+#[test]
+fn the_skins_buttons_open_the_args_and_wrapper_fields() {
+    if !isolated("the_skins_buttons_open_the_args_and_wrapper_fields", false) {
+        return;
+    }
+    build_game();
+    envargs::set_args(
+        ID,
+        Some(vec!["--password".to_string(), "CANARY-skin".to_string()]),
+    )
+    .expect("args");
+    run(async {
+        let server = gog().await;
+        let this = ThisMachine {
+            download_dir: root().join("downloads"),
+        };
+        let rig = rig_with(
+            &server,
+            Arc::new(SignedIn(true)),
+            Arc::new(this),
+            Arc::new(Stub),
+        );
+        let backend = CoreBackend::new(rig.engine, tokio::runtime::Handle::current(), None);
+        let data = Data::core(backend, None, || {});
+        let mut window = Window {
+            app: App::new(None, data).expect("the app"),
+            now: Duration::ZERO,
+            seen: String::new(),
+        };
+        window.until("Made Up").await;
+        window.press("Details of Made Up");
+        let before = settings();
+        for (button, field) in [
+            ("Edit arguments", "Extra arguments"),
+            ("Edit wrapper", "launch the game through"),
+        ] {
+            window.until(button).await;
+            window.press(button);
+            window.until(field).await;
+            assert!(!window.seen.contains("CANARY"), "{button}");
+            window.press("Cancel");
+            window.step();
+        }
+        assert_eq!(settings(), before);
     });
 }
 
