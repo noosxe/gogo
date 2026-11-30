@@ -48,8 +48,10 @@ component "game.saves" {
 }
 
 component "game.snapshots" {
+    let g="{game($id)}"
+    let built="{g.lane == linux_app or g.lane == mac_app}"
     let snaps="{game.snapshots($id)}"
-    card title="Snapshots · {snaps.items | len}" {
+    card title="Snapshots · {snaps.items | len}" when="{built}" {
         row gap=@space.3 {
             text "Autosnapshot {snaps.auto ? 'on' : 'off'}" style="hint"
             spacer
@@ -63,11 +65,14 @@ component "game.snapshots" {
             }
         }
     }
+    text "Not set up on this machine." style="hint" when="{not built}"
 }
 
 component "game.setup" {
+    let g="{game($id)}"
+    let built="{g.lane == linux_app or g.lane == mac_app}"
     let doc="{game.doctor($id)}"
-    card title="Setup" {
+    card title="Setup" when="{built}" {
         row gap=@space.3 {
             text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint"
             spacer
@@ -82,6 +87,7 @@ component "game.setup" {
             }
         }
     }
+    text "Not set up on this machine." style="hint" when="{not built}"
 }
 
 component "game.files" {

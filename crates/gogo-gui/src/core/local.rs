@@ -97,6 +97,33 @@ pub(crate) type Installed = HashMap<u64, Built>;
 #[error("The install records of this machine could not be read.")]
 pub(crate) struct Unreadable;
 
+/// A game's files or settings could not be read. It holds no cause: that one names paths.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("This game's files or settings could not be read.")]
+pub(crate) struct Unread;
+
+/// How a built Linux game runs, with nothing in it a skin may not see.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Runner {
+    pub renderer: String,
+    pub renderer_options: Vec<String>,
+    pub runtime_id: String,
+    pub runtime_version: String,
+    pub runtime_options: Vec<String>,
+    pub wayland: bool,
+    pub hdr: bool,
+    pub monitor: Option<String>,
+    /// The game's own Galaxy setting; `None` leaves it to the default.
+    pub galaxy_own: Option<bool>,
+    /// What the next launch does.
+    pub galaxy_on: bool,
+    /// Comet is here without a download.
+    pub comet: bool,
+    pub wrapper: Vec<String>,
+    /// The game's `extra_args`.
+    pub args: Vec<String>,
+}
+
 pub(crate) trait Local: Send + Sync {
     /// The games set up here. Walks their folders for the sizes: call it off the
     /// runtime's workers.
@@ -111,6 +138,13 @@ pub(crate) trait Local: Send + Sync {
     /// for, off the runtime's workers.
     fn doctor(&self, _id: u64, _signed_in: bool) -> Option<Checks> {
         None
+    }
+
+    /// `linux-app compat`, `galaxy`, `display`, `wrapper` and `args` of the built Linux
+    /// game `id`; `None` when it isn't one. It reads the game's folders and may walk
+    /// them: call it off the runtime's workers.
+    fn runner(&self, _id: u64) -> Result<Option<Runner>, Unread> {
+        Ok(None)
     }
 
     /// The renderers, else the runtimes, as `renderers list` and `runtimes list`
@@ -173,6 +207,10 @@ impl Local for ThisMachine {
         host.signed_in = Some(Box::new(move || signed_in));
         let report = doctor(&id.to_string(), &host).ok()?;
         Some(Checks::count(&report.findings))
+    }
+
+    fn runner(&self, id: u64) -> Result<Option<Runner>, Unread> {
+        super::reads::runner(id)
     }
 
     fn shelf(&self, renderers: bool) -> Vec<Shelved> {

@@ -18,6 +18,58 @@ pub(crate) fn line(text: &str) -> String {
     flat.trim().to_string()
 }
 
+/// The words of a command line or of settings as a skin may see them: the value of
+/// anything named like a secret is hidden, addresses are scrubbed, home is `~` and any
+/// other folder is not shown.
+pub(crate) fn words(words: &[String]) -> Vec<String> {
+    let home = super::errors::home();
+    let mut secret_next = false;
+    words
+        .iter()
+        .map(|word| {
+            let hide = std::mem::take(&mut secret_next);
+            match word.split_once('=') {
+                _ if hide => HIDDEN.to_string(),
+                Some((name, _)) if is_secret_name(name) => format!("{name}={HIDDEN}"),
+                Some((name, value)) => format!("{}={}", line(name), shown(value, home.as_deref())),
+                None => {
+                    secret_next = word.starts_with('-') && is_secret_name(word);
+                    shown(word, home.as_deref())
+                }
+            }
+        })
+        .collect()
+}
+
+/// What stands for a secret value.
+const HIDDEN: &str = "<hidden>";
+
+/// What stands for a folder that is not shown.
+const FOLDER: &str = "custom path";
+
+/// An environment variable's or an option's name that says its value is secret, by the
+/// CLI's rule.
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    gogo::linuxapp::envargs::is_secret(&name.trim_start_matches('-').replace('-', "_"))
+}
+
+/// One value: scrubbed, home as `~`, any other folder replaced.
+pub(crate) fn shown(value: &str, home: Option<&str>) -> String {
+    let mut out = gogo::redact::scrub_text(value);
+    if let Some(home) = home {
+        out = super::errors::shorten(&out, home);
+    }
+    let bare = out.strip_prefix("path:").unwrap_or(&out);
+    let mut chars = bare.chars();
+    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.next() == Some(':')
+        && matches!(chars.next(), Some('/' | '\\'));
+    if bare.starts_with('/') || drive {
+        return FOLDER.to_string();
+    }
+    line(&out)
+}
+
 /// The store's HTML description as paragraphs of plain text. Tags go, with their
 /// attributes (so no link survives as an address); `script` and `style` go with their
 /// content; the common entities are read; words that are web addresses are dropped.

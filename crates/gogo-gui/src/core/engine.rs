@@ -117,6 +117,10 @@ impl Engine {
         }
     }
 
+    pub(super) fn local(&self) -> Arc<dyn Local> {
+        Arc::clone(&self.parts.local)
+    }
+
     /// The configuration of the download context.
     pub(super) fn config(&self) -> &Config {
         &self.parts.config
@@ -424,6 +428,7 @@ impl Engine {
             ("settings", _) => (self.parts.settings.clone(), Vec::new()),
             ("doctor.all", _) => or_nothing(name, APPS_UNREAD, self.doctor_all().await),
             ("game", Some(id)) => self.game(id).await,
+            ("game.runner", Some(id)) => self.runner(id).await,
             ("game.builds", Some(id)) => {
                 or_nothing(name, "The builds could not be read", self.builds(id).await)
             }

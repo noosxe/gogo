@@ -40,6 +40,8 @@ component "game.builds" {
 }
 
 component "game.overview" {
+    let g="{game($id)}"
+    let built="{g.lane == linux_app or g.lane == mac_app}"
     let run="{game.runner($id)}" snaps="{game.snapshots($id)}"
     column gap=@space.5 id="overview" {
         use "update-module"
@@ -81,14 +83,14 @@ component "game.overview" {
                 text "{doc.checks | where result == warn | first?.message}" style="mono-lo" text-wrap=#true
             }
         }
-        card title="Runs with" id="runs-with" {
+        card title="Runs with" id="runs-with" when="{built}" {
             form {
                 field "Renderer" { select value="{run.renderer}" options="{run.renderer_options}" action="runner.set_renderer" args="{$id} {value}" }
                 field "Runtime" { select value="{run.runtime.id}" options="{run.runtime_options}" action="runner.set_runtime" args="{$id} {value}" mono=#true }
                 field "Display mode" { select value="{run.display.mode == wayland ? 'Wayland' : 'X11'}" options="wayland x11" action="runner.set_display" args="{$id} mode={value}" }
                 field "Galaxy (Comet)" {
-                    toggle on="{run.galaxy.setting == on}" action="runner.set_galaxy" args="{$id} {on ? 'off' : 'on'}"
-                    text "{run.galaxy.state == signed_in ? 'On · signed in' : (run.galaxy.state == signed_out ? 'Signed out' : status.word(run.galaxy.state))}" style="strong"
+                    toggle on="{run.galaxy.on}" action="runner.set_galaxy" args="{$id} {on ? 'off' : 'on'}"
+                    text "{run.galaxy.state == not_installed ? status.word(run.galaxy.state) : (run.galaxy.on ? (run.galaxy.state == signed_in ? 'On · signed in' : 'On · signed out') : 'Off')}" style="strong"
                 }
                 field "Autosnapshot" {
                     toggle on="{snaps.auto}" action="snapshot.set_auto" args="{$id} {not on}"
@@ -101,7 +103,7 @@ component "game.overview" {
             part "title" style="card-title"
             part "header" style="env-head"
         }
-        card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" {
+        card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" when="{built}" {
             each "s" in="{snaps.items | sort -date | take 2}" {
                 row style="snap-row" {
                     dot tone="{s.kind == auto ? 'accent' : 'outline'}"
@@ -147,8 +149,10 @@ component "game.saves" {
 }
 
 component "game.snapshots" {
+    let g="{game($id)}"
+    let built="{g.lane == linux_app or g.lane == mac_app}"
     let snaps="{game.snapshots($id)}"
-    card title="Snapshots · {snaps.items | len}" {
+    card title="Snapshots · {snaps.items | len}" when="{built}" {
         row style="card-body" {
             text "Autosnapshot {snaps.auto ? 'on' : 'off'}" style="hint"
             spacer
@@ -162,11 +166,14 @@ component "game.snapshots" {
             }
         }
     }
+    text "Not set up on this machine." style="hint" when="{not built}"
 }
 
 component "game.setup" {
+    let g="{game($id)}"
+    let built="{g.lane == linux_app or g.lane == mac_app}"
     let doc="{game.doctor($id)}"
-    card title="Setup" {
+    card title="Setup" when="{built}" {
         row style="card-body" {
             text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" grow=1
             button "Run setup" style="small key-blue" action="game.setup" args="{$id}"
@@ -181,6 +188,7 @@ component "game.setup" {
             }
         }
     }
+    text "Not set up on this machine." style="hint" when="{not built}"
 }
 
 component "game.files" {

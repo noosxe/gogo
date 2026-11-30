@@ -277,6 +277,25 @@ impl super::super::local::Local for Nothing {
     }
 }
 
+/// Game 10 is built, which `game.setup` is for.
+#[cfg(target_os = "linux")]
+struct BuiltGame;
+
+#[cfg(target_os = "linux")]
+impl super::super::local::Local for BuiltGame {
+    fn installed(&self) -> Result<super::super::local::Installed, super::super::local::Unreadable> {
+        let built = super::super::local::Built {
+            linux: true,
+            ..Default::default()
+        };
+        Ok([(10, built)].into())
+    }
+
+    fn read(&self, _: &[u64]) -> super::super::local::Machine {
+        super::super::local::Machine::default()
+    }
+}
+
 struct Scratch {
     root: tempfile::TempDir,
     fake: Arc<Fake>,
@@ -303,12 +322,21 @@ impl Scratch {
     }
 
     fn backend(&self, endpoints: Endpoints, free: u64) -> CoreBackend {
+        self.backend_on(Arc::new(Nothing), endpoints, free)
+    }
+
+    fn backend_on(
+        &self,
+        local: Arc<dyn super::super::local::Local>,
+        endpoints: Endpoints,
+        free: u64,
+    ) -> CoreBackend {
         let downloads = self.root.path().join("downloads");
         let mut config = Config::default();
         config.download.dir = Some(downloads.display().to_string());
         let engine = Arc::new(Engine::new(Parts {
             account: Arc::new(SignedIn(true)),
-            local: Arc::new(Nothing),
+            local,
             http: reqwest::Client::new(),
             endpoints,
             language: "en".to_string(),
@@ -1021,7 +1049,8 @@ mod drawn {
     async fn every_question_is_drawn_whole_and_the_run_starts_only_from_the_card() {
         let server = super::super::super::tests::gog().await;
         let scratch = Scratch::new();
-        let backend = scratch.backend(Endpoints::at(&server.uri()), u64::MAX);
+        let local = Arc::new(super::BuiltGame);
+        let backend = scratch.backend_on(local, Endpoints::at(&server.uri()), u64::MAX);
         let data = Data::core(backend, None, || {});
         let mut driven = Driven {
             app: App::new(None, data).expect("the app"),

@@ -1,0 +1,213 @@
+//! The sources of one game over the real reader, on a made-up home. Each test runs its
+//! body in a child process whose `HOME`, `GOGO_HOME` and XDG dirs are that home, so the
+//! user's config and games are never read.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gogo::linuxapp::{envargs, galaxy_switch};
+use gogo::macapp::compat::GalaxyMode;
+use gogo_contract::{Value, shapes};
+use gogo_gui_model::Model;
+
+use super::CoreBackend;
+use super::local::ThisMachine;
+use super::tests::{SignedIn, assert_shape, field, gog, rig_on, scratch, value};
+
+const MARKER: &str = "GOGO_GUI_ISOLATED";
+const ID: &str = "10";
+/// Secrets planted in settings: none may reach a value.
+const CANARIES: [&str; 3] = ["CANARY-wrapper", "CANARY-flag", "CANARY-env"];
+
+/// `true` in the child, which runs the test; the parent waits for it and returns.
+fn isolated(test: &str) -> bool {
+    if std::env::var_os(MARKER).is_some() {
+        return true;
+    }
+    let scratch = scratch();
+    let home = scratch.path().canonicalize().expect("a scratch home");
+    let status = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        .args([
+            &format!("core::local_tests::{test}"),
+            "--exact",
+            "--nocapture",
+        ])
+        .env(MARKER, "1")
+        .env("HOME", &home)
+        .env("GOGO_HOME", home.join("gogo"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env_remove("GOGO_CONFIG")
+        .env_remove("GOGO_COMPAT_DIR")
+        .env_remove("GOGO_COMET")
+        .output()
+        .expect("the child runs");
+    let out = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    false
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(std::env::var_os("GOGO_HOME").expect("set for the child"))
+}
+
+/// A built Linux game, as far as the readers look.
+fn build_game() {
+    let dir = root().join("games").join(ID);
+    std::fs::create_dir_all(dir.join("game")).expect("the game dir");
+    std::fs::write(
+        dir.join("gogo-launch.toml"),
+        format!(
+            "schema = {}\ngogid = \"{ID}\"\ntitle = \"Made Up\"\nruntime = \"ge-proton\"\n\
+             renderer = \"wined3d\"\nexe = 'C:\\GOG\\Game\\game.exe'\n\
+             workdir = 'C:\\GOG\\Game'\n[gogo]\npath = \"/usr/bin/gogo\"\nstate = \"/nowhere\"\n",
+            gogo::macapp::launch::SCHEMA
+        ),
+    )
+    .expect("gogo-launch.toml");
+}
+
+/// Every file and folder under the home, with the files' bytes.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                out.insert(path.clone(), None);
+                todo.push(path);
+            } else {
+                out.insert(path.clone(), Some(std::fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    out
+}
+
+/// No planted secret and no folder of this machine.
+#[track_caller]
+fn clean(source: &str, value: &Value) {
+    let text = format!("{value:?}");
+    let home = std::env::var("HOME").expect("set for the child");
+    for bad in CANARIES.into_iter().chain([home.as_str(), "/somewhere"]) {
+        assert!(!text.contains(bad), "{source} shows {bad}: {text}");
+    }
+}
+
+fn model(server: &wiremock::MockServer) -> Model<CoreBackend> {
+    let this = ThisMachine {
+        download_dir: root().join("downloads"),
+    };
+    rig_on(server, Arc::new(SignedIn(true)), Arc::new(this)).model
+}
+
+fn strings(value: &Value) -> Vec<&str> {
+    match value {
+        Value::List(items) => items
+            .iter()
+            .map(|v| match v {
+                Value::Str(s) => s.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_runner_is_read_from_the_games_settings_and_nothing_is_written() {
+    if !isolated("the_runner_is_read_from_the_games_settings_and_nothing_is_written") {
+        return;
+    }
+    build_game();
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    galaxy_switch::set_galaxy(ID, Some(GalaxyMode::Comet)).expect("galaxy");
+    envargs::set_wrapper(
+        ID,
+        Some(words(&[
+            "env",
+            "API_TOKEN=CANARY-wrapper",
+            "/somewhere/hud",
+        ])),
+    )
+    .expect("a wrapper");
+    envargs::set_args(
+        ID,
+        Some(words(&[
+            "-windowed",
+            "--password",
+            "CANARY-flag",
+            "--mods=/somewhere/mods",
+        ])),
+    )
+    .expect("args");
+    let before = tree(&root());
+
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let runner = rt.block_on(async {
+        let server = gog().await;
+        value(&mut model(&server), "game.runner", &[ID]).await
+    });
+
+    assert_shape("game.runner", &runner);
+    clean("game.runner", &runner);
+    // Nothing picked one, so it is what Proton does by itself.
+    assert_eq!(field(&runner, "renderer"), &Value::str("proton-default"));
+    assert!(strings(field(&runner, "renderer_options")).contains(&"proton-default"));
+    assert!(strings(field(&runner, "renderer_options")).contains(&"dxvk"));
+    let runtime = field(&runner, "runtime");
+    assert_eq!(field(runtime, "id"), &Value::str("ge-proton"));
+    assert!(strings(field(&runner, "runtime_options")).contains(&"ge-proton"));
+    assert_eq!(field(field(&runner, "display"), "mode"), &Value::str("x11"));
+    let galaxy = field(&runner, "galaxy");
+    assert_eq!(field(galaxy, "setting"), &Value::str("on"));
+    assert_eq!(field(galaxy, "on"), &Value::Bool(true));
+    assert_eq!(
+        strings(field(&runner, "wrapper")),
+        ["env", "API_TOKEN=<hidden>", "custom path"]
+    );
+    assert_eq!(
+        strings(field(&runner, "args")),
+        ["-windowed", "--password", "<hidden>", "--mods=custom path"]
+    );
+    assert_eq!(tree(&root()), before, "a read writes nothing");
+}
+
+#[test]
+fn a_game_that_is_not_built_has_the_neutral_runner_and_no_error() {
+    if !isolated("a_game_that_is_not_built_has_the_neutral_runner_and_no_error") {
+        return;
+    }
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    rt.block_on(async {
+        let server = gog().await;
+        let mut model = model(&server);
+        let runner = value(&mut model, "game.runner", &[ID]).await;
+        assert_eq!(runner, super::values::nothing("game.runner"));
+        model.pump();
+        assert!(model.modal().is_none());
+    });
+}
+
+#[test]
+fn placeholders_claim_nothing() {
+    let runner = super::values::nothing("game.runner");
+    let galaxy = field(&runner, "galaxy");
+    assert_eq!(field(galaxy, "setting"), &Value::str("default"));
+    assert_eq!(field(galaxy, "state"), &Value::str("not_installed"));
+    assert_eq!(field(galaxy, "on"), &Value::Bool(false));
+    assert_eq!(field(field(&runner, "display"), "mode"), &Value::str("x11"));
+    for source in ["game.saves", "game.doctor", "game.compat"] {
+        let value = super::values::nothing(source);
+        assert_eq!(field(&value, "checked_at"), &Value::Null, "{source}");
+        assert!(shapes::source_shape(source).is_some());
+    }
+}
