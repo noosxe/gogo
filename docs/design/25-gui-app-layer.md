@@ -441,9 +441,8 @@ cancels none of them: only the user does. Fixed colours (#640).
 - Popups don't scroll yet: a long list shows a window of rows that follows focus, with a
   button at an end that has more. It stays in the window: where there is no room beside
   the control it covers it.
-- On real data the Default skin's "Open game folder" answers "unavailable", and its
-  renderer, runtime and display-mode selects are empty, until the backend runs those
-  actions (#703).
+- On real data the Default skin's "Open game folder" answers "unavailable" until the
+  backend runs that action (#703).
 
 **The command palette.** Ctrl K (Cmd K on macOS) or a `palette.open` control opens it
 over any route; Ctrl K or Esc closes it. Under a safety screen or a panel it does not
@@ -702,6 +701,25 @@ As built (PR F2, sign-in):
   came with #614 (§4).
 - **Secrets in memory.** The model's `Secret` and the copies the app makes are wiped on
   drop; gogo-core and gog-warp take the code as an ordinary string.
+
+As built: a game's runner settings (#801, `core/actions/`):
+
+- **The CLI's calls.** `runner.set_renderer` and `set_runtime` write the key into the
+  game's override file, `next_renderer` is `manage::next_renderer`, `set_display` is
+  `display::set_display` and `set_galaxy` is `galaxy_switch::set_galaxy`. The next
+  launch applies them; unlike `--retarget`, nothing is set up at once.
+- **Only what a select offers.** A renderer or a runtime must be one of the catalogue's,
+  so a skin can't name a folder (S3). Picking the runtime the game already has changes
+  nothing, which keeps its pinned version. A runtime that would have to be downloaded
+  is refused for now.
+- **Where.** Linux, a game set up here. A Mac build is refused: core would write Linux
+  keys it never reads.
+- **One at a time.** The setters take no lock in core, so the app writes them from one
+  queue, in the order asked, and refuses them while the game's set-up or build is in
+  the job queue. A running game is no refusal: the change is for its next launch.
+  Closing the app waits for what was asked.
+- **After a write** the game's sources are read again and its doctor findings dropped.
+- **Warnings** the setters return are only logged (#817).
 
 ## 8. Skin dev mode
 

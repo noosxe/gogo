@@ -16,17 +16,22 @@ use super::local::ThisMachine;
 use super::tests::{SignedIn, assert_shape, field, gog, rig_on, scratch, value};
 
 const MARKER: &str = "GOGO_GUI_ISOLATED";
-const ID: &str = "10";
+pub(super) const ID: &str = "10";
 /// Secrets planted in settings: none may reach a value.
 const CANARIES: [&str; 3] = ["CANARY-wrapper", "CANARY-flag", "CANARY-env"];
 
 /// `true` in the child, which runs the test; the parent waits for it and returns.
-fn isolated(test: &str) -> bool {
+pub(super) fn isolated(test: &str) -> bool {
     isolated_with(test, false)
 }
 
 /// [`isolated`]; `comet` gives the child a made-up Comet of its own.
 fn isolated_with(test: &str, comet: bool) -> bool {
+    isolated_in("core::local_tests", test, comet)
+}
+
+/// [`isolated_with`] for a test of another module.
+pub(super) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
     if std::env::var_os(MARKER).is_some() {
         return true;
     }
@@ -34,11 +39,7 @@ fn isolated_with(test: &str, comet: bool) -> bool {
     let home = scratch.path().canonicalize().expect("a scratch home");
     let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
     child
-        .args([
-            &format!("core::local_tests::{test}"),
-            "--exact",
-            "--nocapture",
-        ])
+        .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
         .env(MARKER, "1")
         .env("HOME", &home)
         .env("GOGO_HOME", home.join("gogo"))
@@ -66,12 +67,12 @@ fn isolated_with(test: &str, comet: bool) -> bool {
     false
 }
 
-fn root() -> PathBuf {
+pub(super) fn root() -> PathBuf {
     PathBuf::from(std::env::var_os("GOGO_HOME").expect("set for the child"))
 }
 
 /// A built Linux game, as far as the readers look.
-fn build_game() {
+pub(super) fn build_game() {
     let dir = root().join("games").join(ID);
     std::fs::create_dir_all(dir.join("game")).expect("the game dir");
     std::fs::write(
@@ -87,7 +88,7 @@ fn build_game() {
 }
 
 /// Every file and folder under the home, with the files' bytes.
-fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+pub(super) fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut out = BTreeMap::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(dir) = todo.pop() {
@@ -114,7 +115,7 @@ fn clean(source: &str, value: &Value) {
     }
 }
 
-fn model(server: &wiremock::MockServer) -> Model<CoreBackend> {
+pub(super) fn model(server: &wiremock::MockServer) -> Model<CoreBackend> {
     let this = ThisMachine {
         download_dir: root().join("downloads"),
     };

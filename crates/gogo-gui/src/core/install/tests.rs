@@ -985,9 +985,13 @@ async fn closing_never_starts_an_install_that_waited_for_a_download() {
     rig.scratch.end.send(Ok(())).unwrap();
 
     let downloads = rig.model.backend().downloads();
-    tokio::time::timeout(SOON, crate::core::shutdown(&downloads, &rig.installs))
-        .await
-        .expect("closed");
+    let actions = rig.model.backend().actions();
+    tokio::time::timeout(
+        SOON,
+        crate::core::shutdown(&actions, &downloads, &rig.installs),
+    )
+    .await
+    .expect("closed");
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(rig.scratch.fake.ran().is_empty(), "it ran with no window");
 }
