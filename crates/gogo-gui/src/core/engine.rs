@@ -435,6 +435,8 @@ impl Engine {
             ("game", Some(id)) => self.game(id).await,
             ("game.runner", Some(id)) => self.runner(id).await,
             ("game.env", Some(id)) => self.env(id).await,
+            ("game.snapshots", Some(id)) => self.snapshots(id).await,
+            ("game.exes", Some(id)) => self.exes(id).await,
             ("game.compat", Some(id)) => self.compat(id).await,
             ("game.builds", Some(id)) => {
                 or_nothing(name, "The builds could not be read", self.builds(id).await)
