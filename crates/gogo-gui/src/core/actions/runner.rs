@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use gogo::linuxapp::{display, galaxy_switch, manage};
+use gogo::linuxapp::{display, envargs, galaxy_switch, manage};
 use gogo::macapp::MacAppError;
 use gogo::macapp::catalog;
 use gogo::macapp::compat::{self, DisplayMode, GalaxyMode, Hdr, Os};
 use gogo::macapp::renderer::{PROTON_DEFAULT, Renderer};
 use gogo_contract::Value;
-use gogo_gui_model::{Call, ErrorView, PromptAnswer, PromptSpec};
+use gogo_gui_model::{Call, ErrorView, Plan, PromptAnswer, PromptSpec, Secret};
+use zeroize::Zeroize as _;
 
 use super::super::engine::Engine;
 use super::super::errors;
@@ -27,7 +28,7 @@ pub(super) const ACTIONS: &[&str] = &[
 const NOT_CHANGED: &str = "Not changed";
 
 /// One change to a game's override file.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Edit {
     Renderer(String),
     NextRenderer,
@@ -41,12 +42,27 @@ pub(super) enum Edit {
     },
     /// `None` leaves it to the default.
     Galaxy(Option<GalaxyMode>),
+    /// `None` clears them.
+    Args(Option<Vec<String>>),
+    /// `None` clears it.
+    Wrapper(Option<Vec<String>>),
+    SetEnv {
+        name: String,
+        value: Secret,
+    },
+    UnsetEnv(String),
 }
 
 /// What an action that plans came to.
 pub(super) enum Computed {
     /// Nothing to show: write it at once.
     Write(Edit),
+    /// Shown on a card first.
+    Card {
+        edit: Edit,
+        plan: Box<Plan>,
+        inputs: u64,
+    },
     /// A download first, as a job of the installs' queue.
     Download(Box<install::Computed>),
     /// Planning needs an answer.
@@ -176,6 +192,13 @@ async fn off<T: Send + 'static>(
         .unwrap_or_else(|_| Err(ErrorView::failed(NOT_CHANGED, "it stopped")))
 }
 
+/// A write of words or values that failed: core's text may quote them, so it goes
+/// nowhere.
+fn unwritten() -> ErrorView {
+    tracing::warn!("{NOT_CHANGED}: the override could not be written");
+    ErrorView::failed(NOT_CHANGED, "The game's settings could not be written.")
+}
+
 /// A core error in the app's words; the core's own go to the log.
 fn failed(error: &MacAppError) -> ErrorView {
     tracing::warn!("{NOT_CHANGED}: {}", errors::logged(error));
@@ -186,6 +209,15 @@ fn failed(error: &MacAppError) -> ErrorView {
 }
 
 impl Edit {
+    /// Whether the words or values written may be secret: neither core's errors
+    /// nor its warnings, which echo them, may then be logged.
+    pub(super) fn secretive(&self) -> bool {
+        matches!(
+            self,
+            Edit::Args(_) | Edit::Wrapper(_) | Edit::SetEnv { .. } | Edit::UnsetEnv(_)
+        )
+    }
+
     /// Write it, as the CLI does. The warnings are core's.
     pub(super) fn apply(self, gogid: &str) -> Result<Vec<String>, ErrorView> {
         let key = |key: &str, value: &str| {
@@ -224,6 +256,22 @@ impl Edit {
             Edit::Galaxy(mode) => galaxy_switch::set_galaxy(gogid, mode)
                 .map(|done| done.warnings)
                 .map_err(|e| failed(&e)),
+            Edit::Args(args) => envargs::set_args(gogid, args)
+                .map(|done| done.warnings)
+                .map_err(|_| unwritten()),
+            Edit::Wrapper(words) => envargs::set_wrapper(gogid, words)
+                .map(|done| done.warnings)
+                .map_err(|_| unwritten()),
+            Edit::SetEnv { name, value } => {
+                // Core takes a plain `String`; it is wiped as soon as it is written.
+                let mut pair = [(name, value.expose().to_string())];
+                let done = envargs::set_env(gogid, &pair);
+                pair[0].1.zeroize();
+                done.map(|done| done.warnings).map_err(|_| unwritten())
+            }
+            Edit::UnsetEnv(name) => envargs::unset_env(gogid, &[name])
+                .map(|done| done.warnings)
+                .map_err(|_| unwritten()),
         }
     }
 }

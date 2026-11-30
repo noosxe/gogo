@@ -149,7 +149,8 @@ impl PlanReply {
     /// Cancelling it drops the request, so **plan nothing and store nothing** before
     /// every question is answered and the plan is confirmed.
     ///
-    /// Only a choice, a yes or no, or a line of text can be asked this way.
+    /// Only a choice, a yes or no, a line of text or a secret can be asked this
+    /// way.
     pub fn ask(mut self, spec: PromptSpec) {
         self.put(Planning::Ask(spec));
     }

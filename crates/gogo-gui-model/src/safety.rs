@@ -1379,7 +1379,10 @@ impl SafetyFlow {
     fn ask_for_plan(&mut self, request: Request, spec: PromptSpec) {
         if !matches!(
             spec,
-            PromptSpec::Choice { .. } | PromptSpec::Confirm { .. } | PromptSpec::Text { .. }
+            PromptSpec::Choice { .. }
+                | PromptSpec::Confirm { .. }
+                | PromptSpec::Text { .. }
+                | PromptSpec::Secret { .. }
         ) {
             return self.fail(ErrorView::failed(
                 "This action can't run",
