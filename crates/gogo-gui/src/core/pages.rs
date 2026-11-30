@@ -18,6 +18,7 @@ pub(super) const LOCAL_SOURCES: &[&str] = &[
     "game.compat",
     "game.snapshots",
     "game.exes",
+    "game.doctor",
 ];
 
 impl Engine {
@@ -195,7 +196,7 @@ fn compat_value(compat: &Compat) -> Value {
     let items = compat.items.iter().map(|(key, value, source)| {
         map([
             ("key", line(key)),
-            ("value", line(value)),
+            ("value", str(value.clone())),
             ("source", str(*source)),
         ])
     });

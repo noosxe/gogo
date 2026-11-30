@@ -21,7 +21,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
-use super::local::{Built, Checks, Installed, Local, Machine, Shelved, Unreadable};
+use super::local::{Built, Check, Checks, Installed, Local, Machine, Shelved, Unreadable};
 use super::{CoreBackend, Engine, Parts};
 use crate::data::Data;
 use crate::page::{DrawError, Page};
@@ -844,9 +844,14 @@ impl Local for Checked {
     fn doctor(&self, id: u64, signed_in: bool) -> Option<Checks> {
         self.0.lock().expect("runs").push((id, signed_in));
         Some(Checks {
-            ok: 3,
             warn: 1,
-            fail: 0,
+            rows: vec![Check {
+                name: "links",
+                result: "warn",
+                message: "a made-up warning".to_string(),
+                hint: String::new(),
+            }],
+            ..Checks::default()
         })
     }
 }
@@ -881,4 +886,58 @@ async fn the_doctor_runs_only_when_asked() {
     assert_eq!(field(field(row, "game"), "id"), &Value::str("10"));
     assert_eq!(field(field(row, "summary"), "warn"), &Value::Num(1.0));
     assert_eq!(*local.0.lock().expect("runs"), [(10, false)]);
+
+    // The game's own report is the same run's, and reading it runs nothing more.
+    let doctor = value(&mut rig.model, "game.doctor", &["10"]).await;
+    assert_shape("game.doctor", &doctor);
+    assert_ne!(field(&doctor, "checked_at"), &Value::Null);
+    let [check] = items(field(&doctor, "checks")) else {
+        panic!("{doctor:?}");
+    };
+    assert_eq!(field(check, "result"), &Value::str("warn"));
+    assert_eq!(local.0.lock().expect("runs").len(), 1);
+    let other = value(&mut rig.model, "game.doctor", &["11"]).await;
+    assert_eq!(other, super::values::nothing("game.doctor"));
+}
+
+/// Game 10 is built until it is removed behind the app's back.
+#[derive(Default)]
+struct Removed(AtomicBool);
+
+impl Local for Removed {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        let built = Built {
+            linux: true,
+            ..Built::default()
+        };
+        let gone = self.0.load(Ordering::Acquire);
+        Ok((!gone).then_some((10, built)).into_iter().collect())
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine::default()
+    }
+
+    fn doctor(&self, _: u64, _: bool) -> Option<Checks> {
+        Some(Checks {
+            warn: 1,
+            ..Checks::default()
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_doctor_found_goes_with_the_game() {
+    let server = MockServer::start().await;
+    let local = Arc::new(Removed::default());
+    let rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::clone(&local) as _);
+    assert!(rig.engine.start_checking());
+    rig.engine.run_doctor(None, || {}).await.expect("a run");
+    let found = rig.engine.game_doctor(10).await;
+    assert_ne!(field(&found, "checked_at"), &Value::Null);
+
+    local.0.store(true, Ordering::Release);
+    rig.engine.forget_installed();
+    let gone = rig.engine.game_doctor(10).await;
+    assert_eq!(gone, super::values::nothing("game.doctor"));
 }

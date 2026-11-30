@@ -175,7 +175,8 @@ component "game.setup" {
     let doc="{game.doctor($id)}"
     card title="Setup" when="{built}" {
         row style="card-body" {
-            text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" grow=1
+            text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" grow=1 when="{doc.checked_at != null}"
+            text "Doctor: not checked yet" style="hint" grow=1 when="{doc.checked_at == null}"
             button "Run setup" style="small key-blue" action="game.setup" args="{$id}"
             button "Run doctor" style="small" action="doctor.run" args="{$id}"
         }

@@ -433,6 +433,7 @@ impl Engine {
             ("settings", _) => (self.parts.settings.clone(), Vec::new()),
             ("doctor.all", _) => or_nothing(name, APPS_UNREAD, self.doctor_all().await),
             ("game", Some(id)) => self.game(id).await,
+            ("game.doctor", Some(id)) => (self.game_doctor(id).await, Vec::new()),
             ("game.runner", Some(id)) => self.runner(id).await,
             ("game.env", Some(id)) => self.env(id).await,
             ("game.snapshots", Some(id)) => self.snapshots(id).await,
