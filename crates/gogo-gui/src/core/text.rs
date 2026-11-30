@@ -52,7 +52,7 @@ pub(crate) fn words(words: &[String]) -> Vec<String> {
 }
 
 /// What stands for a secret value.
-const HIDDEN: &str = "<hidden>";
+pub(crate) const HIDDEN: &str = "<hidden>";
 
 /// What stands for a folder that is not shown.
 const FOLDER: &str = "custom path";
@@ -63,21 +63,55 @@ pub(crate) fn is_secret_name(name: &str) -> bool {
     gogo::linuxapp::envargs::is_secret(&name.trim_start_matches('-').replace('-', "_"))
 }
 
-/// One value: scrubbed, home as `~`, any other folder replaced.
+/// One value as a skin may see it: an address or a folder outside home is not shown,
+/// home is `~` and anything else the scrubber knows is gone.
 pub(crate) fn shown(value: &str, home: Option<&str>) -> String {
+    if value.contains("://") {
+        return HIDDEN.to_string();
+    }
     let mut out = gogo::redact::scrub_text(value);
     if let Some(home) = home {
         out = super::errors::shorten(&out, home);
     }
-    let bare = out.strip_prefix("path:").unwrap_or(&out);
-    let mut chars = bare.chars();
-    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.next() == Some(':')
-        && matches!(chars.next(), Some('/' | '\\'));
-    if bare.starts_with('/') || drive {
+    if outside(&out) {
         return FOLDER.to_string();
     }
     line(&out)
+}
+
+/// Prose (a note, a title): each word as [`shown`] has it.
+pub(crate) fn prose(text: &str, home: Option<&str>) -> String {
+    let words: Vec<String> = text.split_whitespace().map(|w| shown(w, home)).collect();
+    line(&words.join(" "))
+}
+
+/// Whether `value` names a folder or file of this machine outside home. A Windows
+/// path on `C:` is inside the game's own prefix, except a user's folder that may carry
+/// this machine's user name; any other drive may be the host's.
+fn outside(value: &str) -> bool {
+    value.split([';', ',', '"', '\'', '=', ' ']).any(|part| {
+        let part = part.strip_prefix("path:").unwrap_or(part);
+        match part.as_bytes() {
+            [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => {
+                !drive.eq_ignore_ascii_case(&b'c') || a_users_folder(&part[3..])
+            }
+            // A second slash tells a path from a `/switch`.
+            _ => part.split(':').any(|p| {
+                p.starts_with("\\\\") || p.strip_prefix('/').is_some_and(|p| p.contains('/'))
+            }),
+        }
+    })
+}
+
+/// Whether `path`, below `C:\`, is a user's folder of another name than Proton's own.
+fn a_users_folder(path: &str) -> bool {
+    let mut parts = path.split(['/', '\\']).filter(|p| !p.is_empty());
+    parts
+        .next()
+        .is_some_and(|p| p.eq_ignore_ascii_case("users"))
+        && parts.next().is_some_and(|user| {
+            !user.eq_ignore_ascii_case("steamuser") && !user.eq_ignore_ascii_case("public")
+        })
 }
 
 /// The store's HTML description as paragraphs of plain text. Tags go, with their
@@ -212,6 +246,26 @@ mod tests {
                 "<hidden>"
             ]
         );
+    }
+
+    #[test]
+    fn a_users_folder_in_a_prefix_is_hidden() {
+        let shown = |v: &str| super::shown(v, None);
+        for hidden in [
+            r"C:\users\someone\Saves",
+            "c:/Users/someone",
+            r"Z:\anything",
+        ] {
+            assert_eq!(shown(hidden), "custom path", "{hidden}");
+        }
+        for kept in [
+            r"C:\users\steamuser\Saves",
+            r"C:\users\Public",
+            r"C:\GOG\Game",
+            r"C:\users",
+        ] {
+            assert_eq!(shown(kept), kept);
+        }
     }
 
     #[test]

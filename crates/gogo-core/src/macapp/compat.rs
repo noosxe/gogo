@@ -1573,7 +1573,130 @@ fn apply_verbs(list: &mut Vec<Sourced<String>>, edits: &[String], layer: Layer) 
     }
 }
 
+/// One value of an [`Effective`] entry, for a frontend that lays them out itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveItem {
+    /// As in [`Effective::display_lines`]: `renderer`, `env.<NAME>`, …
+    pub key: String,
+    /// One word, or the words of a command line. [`HIDDEN`] for a secret env value.
+    pub words: Vec<String>,
+    pub layer: Layer,
+}
+
 impl Effective {
+    /// Every value set, in schema order. Registry values, file contents and test runs
+    /// are given as a count or a name only.
+    pub fn items(&self) -> Vec<EffectiveItem> {
+        fn push(out: &mut Vec<EffectiveItem>, key: &str, words: Vec<String>, layer: Layer) {
+            out.push(EffectiveItem {
+                key: key.to_string(),
+                words,
+                layer,
+            });
+        }
+        fn one<T>(
+            out: &mut Vec<EffectiveItem>,
+            key: &str,
+            s: &Option<Sourced<T>>,
+            show: impl Fn(&T) -> String,
+        ) {
+            if let Some(s) = s {
+                push(out, key, vec![show(&s.value)], s.layer);
+            }
+        }
+        fn words(out: &mut Vec<EffectiveItem>, key: &str, s: &Option<Sourced<Vec<String>>>) {
+            if let Some(s) = s {
+                push(out, key, s.value.clone(), s.layer);
+            }
+        }
+        let text = |s: &String| s.clone();
+        let mut out = Vec::new();
+        one(&mut out, "title", &self.title, text);
+        one(&mut out, "exe", &self.exe, text);
+        one(&mut out, "renderer", &self.renderer, text);
+        one(&mut out, "runtime", &self.runtime, text);
+        for s in &self.verbs {
+            push(&mut out, "verbs", vec![s.value.clone()], s.layer);
+        }
+        for (k, s) in &self.dll_overrides {
+            push(
+                &mut out,
+                &format!("dll_overrides.{k}"),
+                vec![s.value.clone()],
+                s.layer,
+            );
+        }
+        for (k, s) in &self.env {
+            let value = if is_secret(k) {
+                HIDDEN.to_string()
+            } else {
+                s.value.clone()
+            };
+            push(&mut out, &format!("env.{k}"), vec![value], s.layer);
+        }
+        one(&mut out, "registry", &self.registry, |v| {
+            format!("{} value(s)", v.len())
+        });
+        if let Some(s) = &self.files {
+            for f in &s.value {
+                push(&mut out, "files", vec![f.path.clone()], s.layer);
+            }
+        }
+        words(&mut out, "args", &self.args);
+        words(&mut out, "extra_args", &self.extra_args);
+        words(&mut out, "wrapper", &self.wrapper);
+        one(&mut out, "display", &self.display, |v| v.key().to_string());
+        one(&mut out, "hdr", &self.hdr, |v| v.key().to_string());
+        one(&mut out, "monitor", &self.monitor, text);
+        one(&mut out, "galaxy", &self.galaxy, |v| v.key().to_string());
+        one(&mut out, "variant", &self.variant, text);
+        one(&mut out, "replace_command", &self.replace_command, |v| {
+            format!("{v:?}")
+        });
+        one(&mut out, "status", &self.status, |v| {
+            format!("{v:?}").to_lowercase()
+        });
+        one(&mut out, "tested", &self.tested, |v| {
+            format!("{} run(s)", v.len())
+        });
+        one(&mut out, "notes", &self.notes, text);
+        one(&mut out, "lane", &self.lane, |v| v.key().to_string());
+        for (lane, s) in &self.lanes {
+            let lane = lane.key();
+            if let Some(v) = &s.value.status {
+                let status = format!("{v:?}").to_lowercase();
+                push(
+                    &mut out,
+                    &format!("lanes.{lane}.status"),
+                    vec![status],
+                    s.layer,
+                );
+            }
+            if let Some(t) = &s.value.tested {
+                let runs = format!("{} run(s)", t.len());
+                push(
+                    &mut out,
+                    &format!("lanes.{lane}.tested"),
+                    vec![runs],
+                    s.layer,
+                );
+            }
+            if let Some(n) = &s.value.notes {
+                push(
+                    &mut out,
+                    &format!("lanes.{lane}.notes"),
+                    vec![n.clone()],
+                    s.layer,
+                );
+            }
+        }
+        one(&mut out, "protonfixes", &self.protonfixes, |v| {
+            v.to_string()
+        });
+        one(&mut out, "source", &self.source, text);
+        out
+    }
+
     /// `key = value  (layer)` lines for human output, in schema order.
     pub fn display_lines(&self) -> Vec<String> {
         fn line<T: std::fmt::Debug>(out: &mut Vec<String>, key: &str, s: &Option<Sourced<T>>) {

@@ -124,6 +124,28 @@ pub(crate) struct Runner {
     pub args: Vec<String>,
 }
 
+/// One variable of a game's next launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EnvVar {
+    pub name: String,
+    /// `None` for a secret: its value is not read.
+    pub value: Option<String>,
+    pub source: &'static str,
+    /// The sources it wins over.
+    pub beats: Vec<&'static str>,
+    /// gogo sets it itself.
+    pub locked: bool,
+}
+
+/// A game's compat values and where each comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Compat {
+    /// Key, value and the layer it comes from.
+    pub items: Vec<(String, String, &'static str)>,
+    /// The protonfix module the game would get, when the build is here to say.
+    pub protonfix: Option<String>,
+}
+
 pub(crate) trait Local: Send + Sync {
     /// The games set up here. Walks their folders for the sizes: call it off the
     /// runtime's workers.
@@ -144,6 +166,16 @@ pub(crate) trait Local: Send + Sync {
     /// game `id`; `None` when it isn't one. It reads the game's folders and may walk
     /// them: call it off the runtime's workers.
     fn runner(&self, _id: u64) -> Result<Option<Runner>, Unread> {
+        Ok(None)
+    }
+
+    /// `linux-app env list` of `id`, built or not, with no secret value read.
+    fn env(&self, _id: u64) -> Result<Vec<EnvVar>, Unread> {
+        Ok(Vec::new())
+    }
+
+    /// `linux-app compat` of `id`, built or not.
+    fn compat(&self, _id: u64) -> Result<Option<Compat>, Unread> {
         Ok(None)
     }
 
@@ -211,6 +243,14 @@ impl Local for ThisMachine {
 
     fn runner(&self, id: u64) -> Result<Option<Runner>, Unread> {
         super::reads::runner(id)
+    }
+
+    fn env(&self, id: u64) -> Result<Vec<EnvVar>, Unread> {
+        super::reads::env(id)
+    }
+
+    fn compat(&self, id: u64) -> Result<Option<Compat>, Unread> {
+        super::reads::compat(id)
     }
 
     fn shelf(&self, renderers: bool) -> Vec<Shelved> {

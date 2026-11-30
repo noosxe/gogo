@@ -248,6 +248,76 @@ fn a_bad_settings_file_is_one_error_however_often_the_page_is_read() {
 }
 
 #[test]
+fn env_and_compat_hide_secrets_and_say_where_values_come_from() {
+    if !isolated("env_and_compat_hide_secrets_and_say_where_values_come_from") {
+        return;
+    }
+    build_game();
+    let pairs = |p: &[(&str, &str)]| {
+        p.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<Vec<_>>()
+    };
+    envargs::set_env(
+        ID,
+        &pairs(&[
+            ("MADE_UP_TOKEN", "CANARY-env"),
+            ("MADE_UP_DIR", "/somewhere/else"),
+            ("DXVK_HUD", "fps"),
+        ]),
+    )
+    .expect("env");
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    envargs::set_wrapper(ID, Some(words(&["env", "API_KEY=CANARY-wrapper"]))).expect("a wrapper");
+    envargs::set_args(
+        ID,
+        Some(words(&[
+            "game --password CANARY-flag",
+            "/somewhere/else/run=1",
+            "WINEDEBUG=-all cd /somewhere/g",
+        ])),
+    )
+    .expect("args");
+    let before = tree(&root());
+
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let (env, compat) = rt.block_on(async {
+        let server = gog().await;
+        let mut model = model(&server);
+        let env = value(&mut model, "game.env", &[ID]).await;
+        (env, value(&mut model, "game.compat", &[ID]).await)
+    });
+
+    assert_shape("game.env", &env);
+    assert_shape("game.compat", &compat);
+    clean("game.env", &env);
+    clean("game.compat", &compat);
+    let Value::List(rows) = &env else {
+        panic!("{env:?}")
+    };
+    let row = |name: &str| {
+        rows.iter()
+            .find(|r| field(r, "name") == &Value::str(name))
+            .unwrap_or_else(|| panic!("{name}: {rows:?}"))
+    };
+    assert_eq!(field(row("MADE_UP_TOKEN"), "value"), &Value::Masked);
+    assert_eq!(
+        field(row("MADE_UP_DIR"), "value"),
+        &Value::str("custom path")
+    );
+    assert_eq!(field(row("DXVK_HUD"), "value"), &Value::str("fps"));
+    assert_eq!(field(row("DXVK_HUD"), "source"), &Value::str("override"));
+    assert_eq!(field(row("DXVK_HUD"), "locked"), &Value::Bool(false));
+    let items = format!("{:?}", field(&compat, "items"));
+    assert!(items.contains("env.MADE_UP_TOKEN"), "{items}");
+    assert!(items.contains("L4 user override"), "{items}");
+    assert!(items.contains("env API_KEY=<hidden>"), "{items}");
+    assert!(items.contains("<hidden> custom path=1 <hidden>"), "{items}");
+    assert_ne!(field(&compat, "checked_at"), &Value::Null);
+    assert_eq!(tree(&root()), before, "a read writes nothing");
+}
+
+#[test]
 fn a_game_that_is_not_built_has_the_neutral_runner_and_no_error() {
     if !isolated("a_game_that_is_not_built_has_the_neutral_runner_and_no_error") {
         return;

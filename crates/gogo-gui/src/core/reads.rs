@@ -2,16 +2,17 @@
 //! writes, takes a lock or asks the network. What a skin may not see (secrets, folders
 //! outside home) is taken out here (design 26 §3.7).
 
+use gogo::linuxapp::envargs::{self, EnvSource, EnvState, Policy};
 use gogo::linuxapp::galaxy_switch::{self, Source};
 use gogo::linuxapp::game::ConfValues;
-use gogo::linuxapp::{envargs, game, manage, setup};
+use gogo::linuxapp::{game, manage, setup};
 use gogo::macapp::catalog;
-use gogo::macapp::compat::{DisplayMode, Hdr, Os};
+use gogo::macapp::compat::{DisplayMode, Hdr, Layer, Os};
 use gogo::macapp::launch::GameDirs;
 use gogo::macapp::renderer::Renderer;
 
-use super::local::{Runner, Unread, is_path};
-use super::text;
+use super::local::{Compat, EnvVar, Runner, Unread, is_path};
+use super::{errors, text};
 
 /// What a runtime or renderer given by its folder is called: the folder is not shown.
 pub(super) const CUSTOM: &str = "custom path";
@@ -87,6 +88,83 @@ pub(super) fn runner(id: u64) -> Result<Option<Runner>, Unread> {
             .as_ref()
             .map(|a| text::words(&a.value))
             .unwrap_or_default(),
+    }))
+}
+
+pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
+    // Never revealed: a secret's value is not even read into the app.
+    let report = envargs::env_report(&id.to_string(), false).map_err(|_| Unread)?;
+    let home = errors::home();
+    let mut vars: Vec<EnvVar> = Vec::new();
+    // By key, the one that applies first, then the ones it beats.
+    for entry in report.lines {
+        let source = env_source(&entry.source);
+        if let EnvState::Overridden { .. } = entry.state {
+            if let Some(winner) = vars.last_mut().filter(|v| v.name == entry.key)
+                && !winner.beats.contains(&source)
+                && winner.source != source
+            {
+                winner.beats.push(source);
+            }
+            continue;
+        }
+        let value =
+            (!envargs::is_secret(&entry.key)).then(|| text::shown(&entry.value, home.as_deref()));
+        vars.push(EnvVar {
+            locked: matches!(envargs::policy(&entry.key), Policy::Refuse(_)),
+            name: entry.key,
+            value,
+            source,
+            beats: Vec::new(),
+        });
+    }
+    Ok(vars)
+}
+
+/// The contract's word for where an env value comes from.
+fn env_source(source: &EnvSource) -> &'static str {
+    match source {
+        EnvSource::GogoDefault => "default",
+        EnvSource::Display => "override",
+        EnvSource::Renderer { .. } | EnvSource::LastSetup => "renderer",
+        EnvSource::Baked => "compat",
+        EnvSource::Layer { layer } => match layer {
+            Layer::Default => "default",
+            Layer::Auto | Layer::Gog | Layer::Db => "compat",
+            Layer::User | Layer::Flags => "override",
+        },
+        EnvSource::DllOverrides | EnvSource::Launcher => "launcher",
+        EnvSource::Protonfix { .. } => "protonfix",
+    }
+}
+
+pub(super) fn compat(id: u64) -> Result<Option<Compat>, Unread> {
+    let report = manage::compat(&id.to_string()).map_err(|_| Unread)?;
+    let home = errors::home();
+    let items = report
+        .effective
+        .items()
+        .into_iter()
+        .map(|item| {
+            let value = match item.key.as_str() {
+                "args" | "extra_args" | "wrapper" => text::words(&item.words).join(" "),
+                key if key
+                    .split_once('.')
+                    .is_some_and(|(_, name)| text::is_secret_name(name)) =>
+                {
+                    text::HIDDEN.to_string()
+                }
+                _ => text::prose(&item.words.join(" "), home.as_deref()),
+            };
+            (text::line(&item.key), value, item.layer.describe())
+        })
+        .collect();
+    Ok(Some(Compat {
+        items,
+        protonfix: report
+            .summary
+            .and_then(|s| s.module)
+            .map(|m| text::prose(&m, home.as_deref())),
     }))
 }
 
