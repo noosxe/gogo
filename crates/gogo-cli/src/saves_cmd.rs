@@ -1,10 +1,12 @@
-//! `gogo saves …` (design 22 §5): GOG cloud saves of a built game. The
-//! read-only `locations` and `status` subcommands, and `pull`, which writes
-//! local save files only; push and sync come later.
+//! `gogo saves …` (design 22 §5): a game's GOG cloud saves. `locations`,
+//! `status` and `backup` only read (`backup` writes a copy under gogo's data
+//! dir); `pull` writes local save files; `push` and `sync` write the cloud
+//! too.
 
 use gogo::cloud::build_files::{self, Lookup, build_list};
 use gogo::cloud::classify::{Action, ConflictReason};
 use gogo::cloud::error::CloudError;
+use gogo::cloud::full;
 use gogo::cloud::locations::{Game, Lane, Resolved, resolve};
 use gogo::cloud::remote_config::{self, Source};
 use gogo::cloud::status::{self as cloud_status, Located, Plan, UnmappedReason};
@@ -63,6 +65,36 @@ pub enum SavesCmd {
     /// or asked). The backups and the `cloud-pull` snapshot of both commands
     /// apply. Same cloud-write gate as `push`.
     Sync(SyncArgs),
+    /// Download a full copy of a game's cloud saves into a new dated folder
+    /// under `cloud-saves/full/<gogid>/`, kept until you delete it. Only
+    /// reads: nothing is written to the cloud, the game, its save dirs or the
+    /// sync record. Works for any owned game, set up here or not. `--all`
+    /// takes every game set up on this machine.
+    ///
+    /// Exits 1 when a backup is incomplete: some files were skipped, and the
+    /// folder stays `.partial`. 5 when one of them is damaged in the cloud,
+    /// 6 when the disk is full or would get too full.
+    Backup(BackupArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct BackupArgs {
+    /// GOG product id.
+    #[arg(
+        value_name = "GOGID",
+        required_unless_present = "all",
+        conflicts_with = "all"
+    )]
+    pub gogid: Option<String>,
+    /// Every game set up on this machine.
+    #[arg(long)]
+    pub all: bool,
+    /// List what would be downloaded; write no backup.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Machine-readable output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -207,6 +239,7 @@ pub async fn run(cmd: SavesCmd) -> Result<i32, AppError> {
             })
             .await
         }
+        SavesCmd::Backup(a) => backup(a).await,
     }
 }
 
@@ -319,6 +352,250 @@ async fn status(gogid: &str, json: bool) -> Result<i32, AppError> {
     .await;
     act.finish();
     Ok(emit(status_outcome(plan, json)))
+}
+
+/// The games a backup takes: the one named, else (`--all`) those set up on
+/// this machine.
+fn backup_ids(
+    gogid: Option<&str>,
+) -> Result<Vec<String>, impl std::fmt::Debug + std::fmt::Display> {
+    match gogid {
+        Some(id) => Ok(vec![id.to_string()]),
+        None => gogo::macapp::apps::game_ids(),
+    }
+}
+
+async fn backup(a: BackupArgs) -> Result<i32, AppError> {
+    let ids = backup_ids(a.gogid.as_deref())
+        .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
+    if ids.is_empty() {
+        return Ok(emit(Outcome {
+            code: cli::exit::OK,
+            stdout: if a.json {
+                "{\"games\":[]}\n".into()
+            } else {
+                "no games are set up on this machine\n".into()
+            },
+            stderr: String::new(),
+        }));
+    }
+    let http = gogo::gog::http().map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
+    let cache = gogo::state::cache::cache_dir();
+    let cfg = crate::load_config_from_env()?;
+    let store = gogo::auth::store::open(cfg.auth.token_store);
+    let session = match gogo::auth::Session::restore(store.clone()).await {
+        Ok(s) => s,
+        Err(e) => return Ok(emit(Outcome::failed(&gogo::cloud::auth::auth_error(e)))),
+    };
+    let auth = gogo::cloud::auth::CloudAuth::new(&session, &*store);
+    let storage = match gogo::cloud::http::StorageClient::new() {
+        Ok(s) => s,
+        Err(e) => return Ok(emit(Outcome::failed(&e))),
+    };
+    let record_dir = gogo::cloud::record::default_dir();
+    let one = async |gogid: String| {
+        let game = full::game(&gogid, Lane::host())?;
+        let act = crate::depot_progress::Activity::new(crate::depot_mode(false, a.json));
+        let result = full::run(
+            &full::Inputs {
+                game: &game,
+                auth: &auth,
+                storage: &storage,
+                http: &http,
+                config_base: remote_config::BASE,
+                cache_dir: &cache,
+                record_dir: &record_dir,
+                space: &gogo::engine::Fs4FreeSpace,
+            },
+            &full::Options {
+                dry_run: a.dry_run,
+                now: jiff::Timestamp::now(),
+                // Ctrl-C ends the process: the folder stays `.partial`.
+                cancel: Default::default(),
+                max_bytes: None,
+            },
+            &mut |ev| show(&act, a.json, ev),
+        )
+        .await;
+        act.finish();
+        result
+    };
+    if !a.all {
+        let id = ids.into_iter().next().expect("one gogid");
+        return Ok(emit(backup_outcome(one(id).await, a.json)));
+    }
+    // Each game's lines as it ends; `--json` prints once, at the end.
+    let done = backup_each(ids, one, |gogid, result| {
+        if !a.json {
+            emit(backup_text(gogid, result));
+        }
+    })
+    .await;
+    Ok(emit(backup_all_outcome(&done, a.json)))
+}
+
+/// `--all`: `one` for each game in turn, each heard of as it ends. A failed
+/// game doesn't stop the next; a lost sign-in does, as no other game could be
+/// listed either.
+async fn backup_each(
+    ids: Vec<String>,
+    mut one: impl AsyncFnMut(String) -> BackupResult,
+    mut heard: impl FnMut(&str, &BackupResult),
+) -> Vec<(String, BackupResult)> {
+    let mut done = vec![];
+    for gogid in ids {
+        let result = one(gogid.clone()).await;
+        heard(&gogid, &result);
+        let signed_out = matches!(
+            result.as_ref().map_or_else(Some, |r| r.error.as_ref()),
+            Some(CloudError::NotLoggedIn | CloudError::InvalidSession)
+        );
+        done.push((gogid, result));
+        if signed_out {
+            break;
+        }
+    }
+    done
+}
+
+type BackupResult = Result<full::Report, CloudError>;
+
+/// One game's exit code.
+fn backup_code(result: &BackupResult) -> i32 {
+    match result {
+        Ok(r) => r.exit_code(),
+        Err(e) => e.exit_code(),
+    }
+}
+
+/// One game's `--json` object: the report, with `result` and `error`.
+fn backup_json(gogid: &str, result: &BackupResult) -> serde_json::Value {
+    match result {
+        Ok(r) => {
+            let mut v = serde_json::to_value(r).expect("a backup report serializes");
+            v["result"] = backup_word(r).into();
+            v["error"] = r.error.as_ref().map(ToString::to_string).into();
+            v
+        }
+        Err(e) => serde_json::json!({
+            "gogid": gogid,
+            "result": "failed",
+            "error": e.to_string(),
+        }),
+    }
+}
+
+fn backup_word(r: &full::Report) -> &'static str {
+    if r.error.is_some() || !r.failed.is_empty() {
+        "incomplete"
+    } else if r.no_cloud_saves {
+        "no_cloud_saves"
+    } else if r.files == 0 {
+        "nothing"
+    } else if r.dry_run {
+        "would_back_up"
+    } else {
+        "backed_up"
+    }
+}
+
+/// One game's lines.
+fn backup_text(gogid: &str, result: &BackupResult) -> Outcome {
+    let code = backup_code(result);
+    let r = match result {
+        Ok(r) => r,
+        Err(e) => {
+            return Outcome {
+                code,
+                stdout: String::new(),
+                stderr: format!("gogo: {}: {e}\n", clean(gogid)),
+            };
+        }
+    };
+    let id = clean(&r.gogid);
+    let size = gogo::fmt::human_size(r.bytes);
+    let dir = r
+        .dir
+        .as_ref()
+        .map(|d| clean(&d.display().to_string()))
+        .unwrap_or_default();
+    let mut out = String::new();
+    for w in &r.warnings {
+        out.push_str(&format!("note: {}\n", clean(w)));
+    }
+    for f in &r.failed {
+        out.push_str(&format!(
+            "  failed  {}: {}\n",
+            clean(&f.name),
+            clean(&f.reason)
+        ));
+    }
+    out.push_str(&match backup_word(r) {
+        "no_cloud_saves" => format!("{id}: no cloud saves\n"),
+        "nothing" if r.is_empty() => format!("{id}: nothing is stored in the cloud\n"),
+        "nothing" if r.dir.is_some() => format!(
+            "{id}: no files in the cloud; {} deletion marker(s) recorded in {dir}\n",
+            r.deleted
+        ),
+        "nothing" => format!(
+            "{id}: no files in the cloud, {} deletion marker(s) only\n",
+            r.deleted
+        ),
+        "would_back_up" => format!(
+            "{id}: dry run: would download {} file(s), {size} compressed\n",
+            r.files
+        ),
+        "backed_up" => format!("{id}: {} file(s) saved to {dir}\n", r.saved),
+        _ if r.dir.is_some() => format!(
+            "{id}: incomplete: {} of {} file(s) saved to {dir}\n",
+            r.saved, r.files
+        ),
+        _ => format!("{id}: incomplete: nothing was saved\n"),
+    });
+    let stderr = r
+        .error
+        .as_ref()
+        .map(|e| format!("gogo: {id}: {e}\n"))
+        .unwrap_or_default();
+    Outcome {
+        code,
+        stdout: out,
+        stderr,
+    }
+}
+
+/// A backup of one game: an error before the download goes to stderr only,
+/// as every `saves` command's does.
+pub fn backup_outcome(result: BackupResult, json: bool) -> Outcome {
+    let r = match result {
+        Ok(r) => r,
+        Err(e) => return Outcome::failed(&e),
+    };
+    let result = Ok(r);
+    let mut o = backup_text("", &result);
+    if json {
+        o.stdout = format!("{}\n", backup_json("", &result));
+    }
+    o
+}
+
+/// The end of `--all`: the worst exit class of the games (as `download`
+/// does), and under `--json` their objects. The text lines were printed as
+/// each game ended.
+fn backup_all_outcome(done: &[(String, BackupResult)], json: bool) -> Outcome {
+    let code = done.iter().map(|(_, r)| backup_code(r)).max().unwrap_or(0);
+    let failed = done.iter().filter(|(_, r)| backup_code(r) != 0).count();
+    let stdout = if json {
+        let games: Vec<_> = done.iter().map(|(id, r)| backup_json(id, r)).collect();
+        format!("{}\n", serde_json::json!({ "games": games }))
+    } else {
+        format!("{} game(s): {failed} with errors\n", done.len())
+    };
+    Outcome {
+        code,
+        stdout,
+        stderr: String::new(),
+    }
 }
 
 /// What `pull`, `push` and `sync` share.
@@ -1523,6 +1800,239 @@ mod tests {
     fn control_characters_are_escaped() {
         assert_eq!(clean("a\u{1b}[2Jb\n"), "a\\u{1b}[2Jb\\n");
         assert_eq!(clean("Slot 1/sav.dat"), "Slot 1/sav.dat");
+    }
+
+    #[test]
+    fn backup_parses() {
+        let parse = |args: &[&str]| cli::Cli::try_parse_from(args).map(|c| c.command);
+        let Ok(cli::Command::Saves {
+            cmd: SavesCmd::Backup(a),
+        }) = parse(&["gogo", "saves", "backup", "123", "--dry-run", "--json"])
+        else {
+            panic!("expected saves backup")
+        };
+        assert_eq!(a.gogid.as_deref(), Some("123"));
+        assert!(a.dry_run && a.json && !a.all);
+        assert!(parse(&["gogo", "saves", "backup", "--all"]).is_ok());
+        assert!(parse(&["gogo", "saves", "backup"]).is_err());
+        assert!(parse(&["gogo", "saves", "backup", "1", "--all"]).is_err());
+    }
+
+    /// `saves backup` against a mock remote config and storage, with a fake
+    /// exchange: exit codes and both outputs.
+    #[tokio::test]
+    async fn backup_against_mock_storage() {
+        use gogo::cloud::auth::CloudAuth;
+        use gogo::cloud::http::StorageClient;
+        use gogo::cloud::locations::Game;
+        use gogo::cloud::storage::{gzip, md5_hex};
+        use gogo::cloud::testing::{FixedExchange, MainSession, NoManifests, keep_manifest};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const CLIENT: &str = "11111111111111111";
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("games/5");
+        std::fs::create_dir_all(root.join("game")).unwrap();
+        keep_manifest(&root, CLIENT);
+        let game = Game {
+            gogid: "5".into(),
+            layout: Layout {
+                lane: Lane::Linux,
+                prefix: root.join("prefix"),
+                game_files: root.join("game"),
+            },
+            root: root.clone(),
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/components/galaxy_client/clients/{CLIENT}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(CONFIG))
+            .mount(&server)
+            .await;
+        let body = gzip(b"cloud");
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/7/{CLIENT}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"name": "saves/a.sav", "bytes": body.len(), "hash": md5_hex(&body)}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/7/{CLIENT}/saves/a.sav")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()))
+            .mount(&server)
+            .await;
+
+        struct Space(u64);
+        impl gogo::engine::FreeSpace for Space {
+            fn available_bytes(&self, _: &std::path::Path) -> std::io::Result<u64> {
+                Ok(self.0)
+            }
+        }
+        let free = std::cell::Cell::new(1u64 << 40);
+        let session = MainSession::new();
+        let exchange = FixedExchange::default();
+        let auth = CloudAuth::with_parts(&session, || Ok(()), NoManifests, &exchange);
+        let storage =
+            StorageClient::with_base(format!("{}/v1/", server.uri()).parse().unwrap()).unwrap();
+        let run = async |dry_run: bool| {
+            full::run(
+                &full::Inputs {
+                    game: &game,
+                    auth: &auth,
+                    storage: &storage,
+                    http: &reqwest::Client::new(),
+                    config_base: &server.uri(),
+                    cache_dir: &base.join("cache"),
+                    record_dir: &base.join("records"),
+                    space: &Space(free.get()),
+                },
+                &full::Options {
+                    dry_run,
+                    now: "2026-12-01T10:15:00Z".parse().unwrap(),
+                    cancel: Default::default(),
+                    max_bytes: None,
+                },
+                &mut |_| {},
+            )
+            .await
+        };
+
+        let dry = backup_outcome(run(true).await, false);
+        assert_eq!(dry.code, cli::exit::OK, "{}", dry.stderr);
+        assert!(
+            dry.stdout
+                .starts_with("5: dry run: would download 1 file(s), "),
+            "{}",
+            dry.stdout
+        );
+        let done = backup_outcome(run(false).await, false);
+        assert_eq!(done.code, cli::exit::OK, "{}", done.stderr);
+        assert!(
+            done.stdout.contains("5: 1 file(s) saved to ")
+                && done.stdout.trim_end().ends_with("20261201T101500Z"),
+            "{}",
+            done.stdout
+        );
+        let json = backup_outcome(run(false).await, true);
+        let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+        assert_eq!(v["result"], "backed_up");
+        assert_eq!(
+            (v["saved"].as_u64(), v["complete"].as_bool()),
+            (Some(1), Some(true))
+        );
+        assert!(!json.stdout.contains(CLIENT) && !json.stdout.contains("made-up"));
+
+        // 6: the disk would get too full. 5: a damaged object.
+        free.set(0);
+        let full_disk = backup_outcome(run(false).await, false);
+        assert_eq!(full_disk.code, cli::exit::DISK, "{}", full_disk.stderr);
+        free.set(1 << 40);
+        let mut other = body.clone();
+        *other.last_mut().unwrap() ^= 1;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/7/{CLIENT}/saves/a.sav")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(other))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let corrupt = backup_outcome(run(false).await, false);
+        assert_eq!(corrupt.code, cli::exit::CORRUPT, "{}", corrupt.stdout);
+        assert!(
+            corrupt.stdout.contains("failed  saves/a.sav: ")
+                && corrupt
+                    .stdout
+                    .contains("5: incomplete: 0 of 1 file(s) saved to "),
+            "{}",
+            corrupt.stdout
+        );
+
+        // `--all`: the worst class of its games, each with its own object.
+        let all = [
+            ("5".to_string(), run(true).await),
+            ("6".to_string(), Err(CloudError::Network("down".into()))),
+            ("7".to_string(), Err(CloudError::Refused("busy".into()))),
+        ];
+        let o = backup_all_outcome(&all, true);
+        assert_eq!(o.code, 7);
+        let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+        assert_eq!(v["games"][0]["result"], "would_back_up");
+        assert_eq!(v["games"][1]["result"], "failed");
+        assert_eq!(v["games"][1]["error"], "network: down");
+        assert_eq!(
+            backup_all_outcome(&all, false).stdout,
+            "3 game(s): 2 with errors\n"
+        );
+        let e = backup_outcome(Err(CloudError::NotLoggedIn), true);
+        assert_eq!((e.code, e.stdout.as_str()), (cli::exit::AUTH, ""));
+    }
+
+    #[tokio::test]
+    async fn all_stops_at_a_lost_sign_in_and_still_reports_the_games_done() {
+        let asked = std::cell::RefCell::new(vec![]);
+        let heard = std::cell::RefCell::new(vec![]);
+        let ids = ["1", "2", "3", "4"].map(String::from).to_vec();
+        let done = backup_each(
+            ids,
+            async |id: String| {
+                asked.borrow_mut().push(id.clone());
+                match id.as_str() {
+                    "1" => {
+                        let mut r = full::Report::default();
+                        r.gogid = id;
+                        Ok(r)
+                    }
+                    "2" => Err(CloudError::Network("down".into())),
+                    _ => Err(CloudError::NotLoggedIn),
+                }
+            },
+            |id, _| heard.borrow_mut().push(id.to_string()),
+        )
+        .await;
+        assert_eq!(*asked.borrow(), ["1", "2", "3"]);
+        assert_eq!(*heard.borrow(), ["1", "2", "3"]);
+        let o = backup_all_outcome(&done, true);
+        let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+        assert_eq!(v["games"].as_array().unwrap().len(), 3);
+        assert_eq!(v["games"][0]["result"], "nothing");
+        assert_eq!(o.code, cli::exit::NETWORK);
+    }
+
+    /// `--all` takes what is set up here, from a data dir of its own: the test
+    /// runs again in a child process with `GOGO_HOME` there.
+    #[test]
+    fn all_takes_only_the_games_set_up_on_this_machine() {
+        const NAME: &str = "saves_cmd::tests::all_takes_only_the_games_set_up_on_this_machine";
+        let Some(home) = std::env::var_os("GOGO_TEST_BACKUP_HOME") else {
+            let home = tempfile::tempdir().unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact"])
+                .env("GOGO_HOME", home.path())
+                .env("GOGO_TEST_BACKUP_HOME", home.path())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            // A name that matched nothing would pass too.
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        };
+        let home = std::path::PathBuf::from(home);
+        assert_eq!(gogo::state::data_root(), home);
+        assert!(backup_ids(None).unwrap().is_empty());
+        for dir in [
+            "games/12",
+            "games/11",
+            "games/.build-13",
+            "cloud-saves/full/14",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        // A record of a sync is not a game here either.
+        std::fs::write(home.join("cloud-saves/15.toml"), "").unwrap();
+        assert_eq!(backup_ids(None).unwrap(), ["11", "12"]);
+        assert_eq!(backup_ids(Some("99")).unwrap(), ["99"]);
     }
 
     #[test]
