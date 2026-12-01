@@ -119,6 +119,68 @@ impl Decide for Script {
     }
 }
 
+/// A [`Decide`] that reviews: what it was shown, and its answer.
+struct Review {
+    go: bool,
+    seen: Vec<(String, Option<Op>, Option<u64>, bool)>,
+}
+
+impl Decide for Review {
+    fn conflict(&mut self, _: &FilePlan, _: &[Choice]) -> Choice {
+        Choice::Skip
+    }
+    fn confirm(&mut self, _: &Consent) -> Confirm {
+        assert!(self.go, "no question after a refused review");
+        Confirm::Yes
+    }
+    fn review(&mut self, _: &Plan, files: &[FileResult]) -> bool {
+        self.seen = files
+            .iter()
+            .map(|f| {
+                let local = f.seen.local.as_ref().map(|l| l.size);
+                (f.name.clone(), f.op, local, f.seen.cloud_hash.is_some())
+            })
+            .collect();
+        self.go
+    }
+}
+
+#[tokio::test]
+async fn a_refused_review_changes_nothing() {
+    let f = fixture().await;
+    f.write("a.sav", b"old");
+    let mut rec = Record::new(CLIENT);
+    f.recorded(&mut rec, "a.sav", b"old");
+    f.save_record(&rec);
+    f.serve(&[("saves/a.sav", gzip(b"newer"))]).await;
+    let mut host = FakeHost::default();
+    let mut d = Review {
+        go: false,
+        seen: vec![],
+    };
+    let e = f.pull(&opts(), &mut host, &mut d).await.unwrap_err();
+    assert!(matches!(e, CloudError::Refused(_)), "{e}");
+    assert_eq!(
+        d.seen,
+        [(
+            "saves/a.sav".to_string(),
+            Some(Op::Overwrite),
+            Some(3),
+            true
+        )]
+    );
+    assert_eq!(*host.log.borrow(), ["lock"], "no snapshot");
+    assert_eq!(f.read("a.sav").unwrap(), b"old");
+    assert!(!f.backups().exists());
+    assert_eq!(f.record(), Some(rec));
+
+    // The same run, agreed to.
+    d.go = true;
+    let r = f.pull(&opts(), &mut host, &mut d).await.unwrap();
+    assert!(r.error.is_none(), "{:?}", r.stopped);
+    assert_eq!(f.read("a.sav").unwrap(), b"newer");
+}
+
 /// A [`Host`] that logs its calls, with what a save file held at the
 /// snapshot (it must still be the old one).
 #[derive(Default)]

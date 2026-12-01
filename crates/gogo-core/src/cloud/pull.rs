@@ -38,6 +38,7 @@ use super::http::StorageClient;
 use super::locations::{Game, Location, Resolved};
 use super::record::{self, FileRecord, Record, SyncLock};
 use super::remote_config::Source;
+use super::scan::LocalFile;
 use super::status::{self, Detail, FilePlan, Plan};
 use super::storage::{self, Entry};
 use super::write::{self, Expect, WriteError};
@@ -229,6 +230,34 @@ pub struct FileResult {
     /// A `both` answer: the local file's new name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_as: Option<String>,
+    /// What the plan saw of both sides.
+    #[serde(skip)]
+    pub seen: Seen,
+}
+
+/// Both sides of a file as one plan saw them: two plans with the same
+/// [`Seen`] and the same operation would replace the same content.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The local file: size, mtime and inode.
+    pub local: Option<LocalFile>,
+    /// Its MD5, when the plan hashed it.
+    pub local_md5: Option<String>,
+    /// The cloud object's listed hash.
+    pub cloud_hash: Option<String>,
+    /// The local path the name maps to.
+    pub path: Option<PathBuf>,
+}
+
+impl Seen {
+    fn of(d: &Detail) -> Seen {
+        Seen {
+            local: d.local.clone(),
+            local_md5: d.local_md5.clone(),
+            cloud_hash: d.entry.as_ref().map(|e| e.hash.clone()),
+            path: d.path.clone(),
+        }
+    }
 }
 
 /// What the one question of a run says.
@@ -259,6 +288,13 @@ pub trait Decide {
     fn conflict(&mut self, file: &FilePlan, choices: &[Choice]) -> Choice;
     /// The plan's one question (overwrites or deletes).
     fn confirm(&mut self, consent: &Consent) -> Confirm;
+    /// The last look of a real run, under its locks and before anything is
+    /// written: what it is about to do. `false` stops it with nothing
+    /// changed, so a frontend that showed a preview can refuse a run that
+    /// differs from it.
+    fn review(&mut self, _plan: &Plan, _files: &[FileResult]) -> bool {
+        true
+    }
 }
 
 /// The game-side guards: the change lock and running refusals, and the
@@ -505,6 +541,7 @@ pub async fn pull(
                     state,
                     backup: None,
                     kept_as: None,
+                    seen: Seen::of(d),
                 },
             });
         }
@@ -570,6 +607,13 @@ pub async fn pull(
         report.files.extend(work.into_iter().map(|w| w.result));
         return Ok(report);
     };
+
+    let results: Vec<FileResult> = work.iter().map(|w| w.result.clone()).collect();
+    if !decide.review(&report.plan, &results) {
+        return Err(CloudError::Refused(
+            "nothing was changed: what this run would do is not what was agreed".into(),
+        ));
+    }
 
     // 4. The one question.
     if overwrites + deletes + cloud_overwrites + cloud_deletes > 0 {
@@ -824,6 +868,7 @@ pub async fn pull(
                 state: State::Planned,
                 backup: None,
                 kept_as: None,
+                seen: Seen::default(),
             };
             let leaf = std::ffi::OsString::from(&kept);
             let uploaded = upload(
