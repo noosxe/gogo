@@ -7,8 +7,9 @@
 //! alone: it is what a repair fetches and what `game.files` says is verified.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use gogo::state::records::InstallRecord;
 use gogo_gui_model::{
@@ -26,19 +27,49 @@ use super::{Downloads, Going, PACE};
 pub(crate) struct Verdict {
     /// The files that differ from their checksums.
     failed: Vec<InstallRecord>,
-    /// Whether each file that could be checked matched, by DLC and file id.
-    files: HashMap<(Option<u64>, String), bool>,
+    /// Each file that could be checked, by DLC and file id.
+    files: HashMap<(Option<u64>, String), Checked>,
+}
+
+#[derive(Debug, Clone)]
+struct Checked {
+    matched: bool,
+    path: PathBuf,
+    /// What the file was when it was read.
+    stamp: Stamp,
+}
+
+/// When a file was last written and how long it is; `None` if it isn't there.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl Verdict {
     /// Whether the file matched; `None` if it was not checked.
     pub(crate) fn of(&self, dlc: Option<u64>, file_id: &str) -> Option<bool> {
-        self.files.get(&(dlc, file_id.to_string())).copied()
+        self.files
+            .get(&(dlc, file_id.to_string()))
+            .map(|f| f.matched)
     }
 
-    fn add(&mut self, record: &InstallRecord, matched: bool) {
-        self.files
-            .insert((record.dlc_id, record.file_id.clone()), matched);
+    /// Whether every file checked is still what was read: another gogo, or anything
+    /// else, may have changed one since.
+    pub(crate) fn current(&self) -> bool {
+        self.files.values().all(|f| stamp(&f.path) == f.stamp)
+    }
+
+    fn add(&mut self, record: &InstallRecord, path: PathBuf, stamp: Stamp, matched: bool) {
+        self.files.insert(
+            (record.dlc_id, record.file_id.clone()),
+            Checked {
+                matched,
+                path,
+                stamp,
+            },
+        );
         if !matched {
             self.failed.push(record.clone());
         }
@@ -53,7 +84,6 @@ struct State {
 
 pub(super) struct Check {
     product: u64,
-    records: Vec<InstallRecord>,
     state: Mutex<State>,
 }
 
@@ -93,6 +123,28 @@ fn game_of(call: &Call) -> Result<u64, ErrorView> {
         .ok_or_else(|| ErrorView::usage("This action can't run", "the game is unknown"))
 }
 
+/// The recorded downloads of `product`, by path.
+fn records(product: u64) -> Result<Vec<InstallRecord>, ErrorView> {
+    let mut records = gogo::state::State::load()
+        .map_err(|_| {
+            ErrorView::failed(
+                "The files can't be checked",
+                "the record of downloads could not be read",
+            )
+        })?
+        .installs;
+    records.retain(|r| r.product_id == product);
+    records.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(records)
+}
+
+fn nothing_downloaded() -> ErrorView {
+    ErrorView::usage(
+        "Nothing downloaded to check",
+        "Only downloaded installer files are checked, and this game has none.",
+    )
+}
+
 fn file_name(record: &InstallRecord) -> String {
     let name = record.path.file_name().unwrap_or_default();
     text::line(&name.to_string_lossy())
@@ -124,21 +176,9 @@ impl Downloads {
                 "This game is being checked; see the queue.",
             ));
         }
-        let mut records = gogo::state::State::load()
-            .map_err(|_| {
-                ErrorView::failed(
-                    "The files can't be checked",
-                    "the record of downloads could not be read",
-                )
-            })?
-            .installs;
-        records.retain(|r| r.product_id == product);
-        records.sort_by(|a, b| a.path.cmp(&b.path));
+        let records = records(product)?;
         let Some(first) = records.first() else {
-            return Err(ErrorView::usage(
-                "Nothing downloaded to check",
-                "Only downloaded installer files are checked, and this game has none.",
-            ));
+            return Err(nothing_downloaded());
         };
         let title = first.product_title.clone().unwrap_or_default();
         let mut status = JobStatus::queued(JobKind::Verify);
@@ -147,7 +187,6 @@ impl Downloads {
         let cancel = CancellationToken::new();
         let check = Arc::new(Check {
             product,
-            records,
             state: Mutex::new(State {
                 sink: None,
                 status: status.clone(),
@@ -170,6 +209,7 @@ impl Downloads {
     /// `game.verify_fix`: plan to download what the last check found damaged.
     pub(crate) fn plan_repair(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         let request = game_of(call).and_then(|product| {
+            self.engine.refuse_starting(product)?;
             if self.checking(product) {
                 return Err(ErrorView::usage(
                     "The game is being checked",
@@ -218,7 +258,24 @@ impl Downloads {
         if cancel.run_until_cancelled(game.turn()).await.is_none() {
             return;
         }
-        check.update(&cancel, |s| s.state = JobState::Running);
+        // Read now: what ran before this turn may have downloaded or removed files.
+        let records = match records(check.product) {
+            Ok(records) if !records.is_empty() => records,
+            read => {
+                let error = read.err().unwrap_or_else(nothing_downloaded);
+                drop(game);
+                check.update(&cancel, |s| {
+                    s.state = JobState::Failed;
+                    s.error = Some(error);
+                });
+                return;
+            }
+        };
+        let total = records.iter().map(|r| r.size).sum();
+        check.update(&cancel, |s| {
+            s.state = JobState::Running;
+            s.total = Some(total);
+        });
         let root = self.engine.download_dir().to_path_buf();
         let http = self.engine.http();
         // Asked for only if a checksum is missing, and then once.
@@ -226,7 +283,22 @@ impl Downloads {
         let mut verdict = Verdict::default();
         let mut steps = Vec::new();
         let mut before = 0;
-        for record in &check.records {
+        let mut gone = 0;
+        for record in &records {
+            let path = root.join(&record.path);
+            // Before it is read, so that a change made meanwhile shows.
+            let read = stamp(&path);
+            let name = file_name(record);
+            // A file that was removed is not a damaged one.
+            if read.is_none() {
+                gone += 1;
+                steps.push(Step {
+                    name: format!("{name}: the file is gone, not checked"),
+                    state: StepState::Pending,
+                    took: None,
+                });
+                continue;
+            }
             let wanted = record.clone();
             let cached =
                 tokio::task::spawn_blocking(move || gogo::engine::verify::cached_checksum(&wanted))
@@ -255,7 +327,6 @@ impl Downloads {
             if cancel.is_cancelled() {
                 return;
             }
-            let name = file_name(record);
             let Some(doc) = doc else {
                 steps.push(Step {
                     name: format!("{name}: no checksum, not checked"),
@@ -264,12 +335,11 @@ impl Downloads {
                 });
                 continue;
             };
-            let (path, running, stop) =
-                (root.join(&record.path), Arc::clone(&check), cancel.clone());
+            let (hashed, running, stop) = (path.clone(), Arc::clone(&check), cancel.clone());
             let matched = tokio::task::spawn_blocking(move || {
                 let mut reported = Instant::now();
                 gogo::engine::verify_stoppable(
-                    &path,
+                    &hashed,
                     &doc,
                     &|| stop.is_cancelled(),
                     &mut |hashed| {
@@ -287,7 +357,7 @@ impl Downloads {
                 Ok(None) => return,
                 Err(_) => false,
             };
-            verdict.add(record, matched);
+            verdict.add(record, path, read, matched);
             steps.push(Step {
                 name,
                 state: if matched {
@@ -305,7 +375,11 @@ impl Downloads {
         } else if verdict.files.is_empty() {
             Some(ErrorView::failed(
                 "Nothing could be checked",
-                "no checksum is at hand; sign in, then verify again",
+                if gone > 0 {
+                    "the downloaded files are gone; download them again"
+                } else {
+                    "no checksum is at hand; sign in, then verify again"
+                },
             ))
         } else {
             None
@@ -313,7 +387,11 @@ impl Downloads {
         if cancel.is_cancelled() {
             return;
         }
-        self.engine.set_verdict(check.product, verdict);
+        if verdict.files.is_empty() {
+            self.engine.forget_verdict(check.product);
+        } else {
+            self.engine.set_verdict(check.product, verdict);
+        }
         // The job holds the game no longer once it shows as ended.
         drop(game);
         check.update(&cancel, |s| {

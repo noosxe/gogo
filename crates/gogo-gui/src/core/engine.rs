@@ -243,7 +243,11 @@ impl Engine {
     }
 
     pub(super) fn verdict(&self, id: u64) -> Option<Verdict> {
-        lock(&self.verified).get(&id).cloned()
+        let mut verified = lock(&self.verified);
+        if verified.get(&id).is_some_and(|v| !v.current()) {
+            verified.remove(&id);
+        }
+        verified.get(&id).cloned()
     }
 
     pub(super) fn set_verdict(&self, id: u64, verdict: Verdict) {

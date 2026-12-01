@@ -243,6 +243,24 @@ async fn compute_repair(
         Ok(state) => *ctx.state.lock().expect("state lock") = state,
         Err(_) => tracing::warn!("the record of downloads could not be read again"),
     }
+    // A file downloaded again since the check has a new record: it is not fetched
+    // twice, so a resumed repair takes up what is left of it.
+    let failed: Vec<InstallRecord> = {
+        let state = ctx.state.lock().expect("state lock");
+        let still = failed.iter().filter(|r| state.installs.contains(r));
+        still.cloned().collect()
+    };
+    let failed = failed.as_slice();
+    if failed.is_empty() {
+        let title = text::line(product.title.as_deref().unwrap_or("this game"));
+        return Ok(Computed {
+            request,
+            title,
+            files: Vec::new(),
+            plan: Plan::default(),
+            inputs: 0,
+        });
+    }
     let tasks =
         gogo::engine::verify::repair_tasks(ctx, std::slice::from_ref(product), failed).await;
     if tasks.is_empty() {

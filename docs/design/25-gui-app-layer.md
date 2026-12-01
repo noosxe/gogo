@@ -887,11 +887,14 @@ As built: play and file actions (#802):
     game against downloads, hashes with no network while the checksums are cached (a
     missing one is fetched only when signed in, else the file is listed as not checked)
     and can be cancelled between two reads; resume and retry start over. A damaged file
-    ends it `failed`, class CORRUPT.
+    ends it `failed`, class CORRUPT. A file that is gone is listed as not checked, not
+    as damaged, and the records are read when the job gets its turn.
   - What it found is kept in memory: it fills `game.files.verified` and is what
-    `game.verify_fix` fetches. A download of the game, and so a repair, drops it.
+    `game.verify_fix` fetches. A download of the game, and so a repair, drops it, and
+    so does any change of a checked file's size or modification time.
   - `game.verify_fix` is a download job with its own card. It downloads each damaged
-    file whole, whatever is on disk, and a resume plans the same files again.
+    file whole, whatever is on disk. A resume plans those it has not downloaded since
+    the check. Refused while the game is starting.
 
 ## 8. Skin dev mode
 
