@@ -267,6 +267,12 @@ The list can grow in a minor version.
   `first`, component parameters and forwarded `args`. What can't be traced is refused.
 - Text borrowed with `use default` can't copy: the action is refused when the route is
   bound, however it and its argument got there.
+- The binder marks the argument when the skin wrote it as a plain field path, and the model
+  refuses `clipboard.copy` without that mark: a call built anywhere else (a palette entry,
+  the app's own code) can't copy. Only the binder makes the mark, and a test keeps every
+  other source file from making one.
+- The app writes it as one line, without control or direction characters, cut at a bound,
+  and never logs it (design 25 §4).
 
 ### 4.2 Account
 

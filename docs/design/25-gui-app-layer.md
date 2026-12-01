@@ -1201,7 +1201,13 @@ As built (input and AccessKit wiring):
   it can be pressed, and assistive technology reads its lines. A route that no skin draws
   leaves the last screen in sight under it.
 - Touch is not wired in; the clipboard is read only by a paste (in a dialog or the
-  palette's field) and written only by copy or cut in a text field.
+  palette's field) and written only by copy or cut in a text field, or by
+  `clipboard.copy`.
+- `clipboard.copy` writes the field's value (design 26 §4.1) as one line: a line break or a
+  tab is a space, other control characters and the direction embeddings, overrides and
+  isolates are removed, and it is cut at the length the app itself takes from the
+  clipboard (4096 bytes). An empty result writes nothing. The text is never logged, and
+  there is no toast.
 
 As built: the inspector and the problems list (G5, #548):
 
