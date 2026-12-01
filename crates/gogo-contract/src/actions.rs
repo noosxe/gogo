@@ -514,7 +514,14 @@ pub const ACTIONS: &[ActionSpec] = &[
         Confirm,
         Escalation::DestructiveIfRemovesDlcOrDowngrades,
     ),
-    act("game.update_finish", ID, Plan, Confirm),
+    // Finishing takes out the DLC the stopped update was taking out.
+    esc(
+        "game.update_finish",
+        ID,
+        Plan,
+        Confirm,
+        Escalation::DestructiveIfRemovesDlcOrDowngrades,
+    ),
     act("game.update_undo", ID, Plan, Confirm),
     // §4.5 Set up for this machine
     act(

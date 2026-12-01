@@ -80,11 +80,13 @@ impl Actions {
             Op::Rollback(_) | Op::Settle => JobKind::Rollback,
             Op::Remove { .. } => JobKind::Remove,
             Op::Move(_) => JobKind::Move,
-            Op::Update(_) => JobKind::Update,
+            Op::Update(_) | Op::SettleUpdate(_) => JobKind::Update,
             _ => JobKind::Snapshot,
         });
         status.game = Some(match op {
-            Op::Remove { .. } | Op::Move(_) | Op::Update(_) => self.engine.plain_game(id, title),
+            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_) => {
+                self.engine.plain_game(id, title)
+            }
             _ => self.engine.setup_game(id, title),
         });
         let cancel = CancellationToken::new();
@@ -167,6 +169,22 @@ impl Actions {
         }
         if update {
             self.run_update(job.game, job, cancel).await;
+            drop(game);
+            return (self.reshaped)(job.game);
+        }
+        if matches!(job.op, Op::SettleUpdate(_)) {
+            let running = Arc::clone(job);
+            let ended = tokio::task::spawn_blocking(move || {
+                let Op::SettleUpdate(agreed) = &running.op else {
+                    return update::Ended::Cancelled;
+                };
+                update::run_settle(running.game, agreed)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                update::Ended::Failed(ErrorView::failed(job.op.failure(), "it stopped"))
+            });
+            job.update(|s| update::end(s, ended));
             drop(game);
             return (self.reshaped)(job.game);
         }

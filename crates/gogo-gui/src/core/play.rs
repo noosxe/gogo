@@ -260,6 +260,16 @@ fn ready(id: u64, exe: Option<u64>) -> Result<(PathBuf, Vec<OsString>, PathBuf),
         return Err(no_setup());
     }
     if dlc::journal_exists(&dirs.root) {
+        if gogo::gog::lay::read_journal(&dirs.root)
+            .ok()
+            .flatten()
+            .is_some_and(|j| j.is_update())
+        {
+            return Err(ErrorView::usage(
+                "An update stopped part way",
+                "Finish or undo it from the game's page.",
+            ));
+        }
         return Err(ErrorView::usage(
             "A DLC change stopped part way",
             "Finish or undo it with `gogo linux-app dlc` first.",

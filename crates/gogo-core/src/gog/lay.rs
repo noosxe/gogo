@@ -548,6 +548,23 @@ pub fn roll_back(root: &Path, mode: Reflink) -> Result<Option<(Journal, Directio
     recover_as(root, mode, true)
 }
 
+/// Whether [`recover`] would go forward from journal `j` in the game dir `root`:
+/// every file is laid, pending or still in its source.
+pub(crate) fn can_finish(root: &Path, j: &Journal) -> bool {
+    let game = root.join("game");
+    let backup = root.join(BACKUP);
+    let in_place = |rel: &str| {
+        if j.replaced.iter().any(|r| r == rel) {
+            exists(&backup.join(rel)) && exists(&game.join(rel))
+        } else {
+            exists(&game.join(rel))
+        }
+    };
+    j.files
+        .iter()
+        .all(|f| exists(&new_of(&game, &f.to)) || in_place(&f.to) || exists(&f.from))
+}
+
 fn recover_as(
     root: &Path,
     mode: Reflink,
@@ -567,10 +584,7 @@ fn recover_as(
             exists(&game.join(rel))
         }
     };
-    let whole = !back
-        && j.files
-            .iter()
-            .all(|f| exists(&new_of(&game, &f.to)) || in_place(&f.to) || exists(&f.from));
+    let whole = !back && can_finish(root, &j);
     if whole {
         for d in &j.dirs {
             fs::create_dir_all(game.join(d))?;

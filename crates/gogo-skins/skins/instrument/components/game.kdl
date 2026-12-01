@@ -229,3 +229,21 @@ component "game.files" {
         }
     }
 }
+
+// An update that stopped: finish or undo what it was laying, or carry on downloading.
+component "update-stopped" {
+    let g="{game($id)}"
+    card title="Update stopped part way" when="{g.update_state == half_laid}" id="update-half" {
+        row style="card-body" gap=@space.4 {
+            text "It stopped while it laid its files. The game does not start until this is settled." grow=1
+            button "Finish update" style="big key-blue" action="game.update_finish" args="{$id}"
+            button "Undo update" style="small" action="game.update_undo" args="{$id}"
+        }
+    }
+    card title="Update stopped part way" when="{g.update_state == download_stopped}" id="update-download" {
+        row style="card-body" gap=@space.4 {
+            text "Its download stopped. The game is as it was." grow=1
+            button "Continue update" style="big key-blue" action="game.update" args="{$id}"
+        }
+    }
+}

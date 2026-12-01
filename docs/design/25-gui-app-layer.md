@@ -950,6 +950,15 @@ As built: updates (#803, #782):
   not once files are laid, and the window follows the same rule. It is never paused,
   resumed or retried: pressing Update again shows a new card, which continues a stopped
   download. Core checks that the game is still as planned.
+- **Finish and undo** (`game.update_finish`, `game.update_undo`). For a lay that
+  stopped: `game(id).update_state` says `half_laid`, and the built-in skins' game page
+  offers both. Unlike core's automatic recovery, the way is the user's:
+  `update::settle_half_laid` refuses to finish when the files it needs are gone, to undo
+  once the new build is recorded, and either way when the stopped update is no longer as
+  the card showed it. Both are unstoppable `update` jobs. A DLC change that stopped is
+  not theirs. Finishing a lay that takes DLC out asks for the title. `download_stopped`
+  offers "Continue update", which is `game.update`; it isn't said once the cached builds
+  list has no longer the build it was getting.
 - `GameSummary.update` is set for a game whose cached builds list has a newer build.
 - The built-in skins' Builds tab offers "Switch" on the other builds of an installed
   game (`game.update(id, build)`).
