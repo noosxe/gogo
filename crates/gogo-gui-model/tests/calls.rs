@@ -5,7 +5,7 @@ mod common;
 
 use common::{App, call};
 use gogo_contract::actions::{self, ActionSpec};
-use gogo_contract::{Kind, Tier, Value};
+use gogo_contract::{Kind, PlainField, Tier, Value};
 use gogo_gui_model::{Call, Effect, Invocation, Outcome, SourceKey};
 
 fn invocation(name: &str) -> Invocation {
@@ -14,6 +14,33 @@ fn invocation(name: &str) -> Invocation {
 
 fn refused(i: &Invocation) -> bool {
     Call::check(i).is_err()
+}
+
+/// A copy as the skin binder makes it: the field was a plain listed path.
+fn copy(value: Value) -> Invocation {
+    invocation("clipboard.copy").field_arg("field", value, PlainField::from_binder())
+}
+
+/// S3: the clipboard takes nothing that did not come from the binder's own check, however
+/// it was built.
+#[test]
+fn a_copy_needs_the_binders_mark() {
+    let text = || Value::str("a title");
+    assert!(refused(&invocation("clipboard.copy").arg("field", text())));
+    assert!(!refused(&copy(text())));
+    let mut app = App::new();
+    app.invoke(&invocation("clipboard.copy").arg("field", text()));
+    assert!(app.model.take_effects().is_empty());
+    // The refusal is a screen of its own: marked copies go through on a fresh app.
+    let mut app = App::new();
+    app.invoke(&copy(text()));
+    assert_eq!(app.model.take_effects(), [Effect::Copy("a title".into())]);
+    // The mark doesn't make another parameter's value pass.
+    assert!(refused(&invocation("game.play").field_arg(
+        "id",
+        Value::Bool(true),
+        PlainField::from_binder()
+    )));
 }
 
 #[test]
@@ -127,7 +154,7 @@ fn navigation_checks_the_route_and_keeps_history() {
 #[test]
 fn shell_actions_become_effects_and_never_reach_the_backend() {
     let mut app = App::new();
-    app.invoke(&invocation("clipboard.copy").arg("field", Value::Num(7.0)));
+    app.invoke(&copy(Value::Num(7.0)));
     app.invoke(&invocation("account.menu"));
     app.invoke(&invocation("palette.open"));
     app.invoke(

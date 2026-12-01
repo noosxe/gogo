@@ -30,9 +30,10 @@ pub(crate) fn invocation(
         if value == gogo_contract::Value::Null && arg.param.optional {
             continue;
         }
-        invocation = match arg.route_param {
-            Some(param) => invocation.route_arg(param.name, value),
-            None => invocation.arg(arg.param.name, value),
+        invocation = match (arg.route_param, arg.plain_field) {
+            (Some(param), _) => invocation.route_arg(param.name, value),
+            (None, Some(mark)) => invocation.field_arg(arg.param.name, value, mark),
+            (None, None) => invocation.arg(arg.param.name, value),
         };
     }
     Ok(invocation)

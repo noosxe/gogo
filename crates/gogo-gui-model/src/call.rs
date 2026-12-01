@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use gogo_contract::actions::{self, Param, ParamType};
+use gogo_contract::actions::{self, Param, ParamType, PlainField};
 use gogo_contract::{ActionSpec, Value, routes, settings};
 
 use crate::error::ErrorView;
@@ -29,6 +29,9 @@ pub struct Arg {
     pub route_param: Option<String>,
     /// What was given.
     pub value: Value,
+    /// Set by the skin binder alone, on a plain field path (design 26 §4.1). A parameter
+    /// that takes a bound field is refused without it.
+    pub plain_field: Option<PlainField>,
 }
 
 impl Invocation {
@@ -47,6 +50,19 @@ impl Invocation {
             name: name.to_owned(),
             route_param: None,
             value,
+            plain_field: None,
+        });
+        self
+    }
+
+    /// Add an argument the skin binder took as a plain field path.
+    #[must_use]
+    pub fn field_arg(mut self, name: &str, value: Value, mark: PlainField) -> Self {
+        self.args.push(Arg {
+            name: name.to_owned(),
+            route_param: None,
+            value,
+            plain_field: Some(mark),
         });
         self
     }
@@ -58,6 +74,7 @@ impl Invocation {
             name: "params".to_owned(),
             route_param: Some(param.to_owned()),
             value,
+            plain_field: None,
         });
         self
     }
@@ -111,6 +128,14 @@ impl Call {
             }
             if arg.value == Value::Null {
                 continue;
+            }
+            // What a skin may copy was checked where it was written; the model takes
+            // nothing for the clipboard that didn't come from there (design 26 §4.1).
+            if param.ty == ParamType::BoundField && arg.plain_field.is_none() {
+                return Err(refuse(format!(
+                    "`{}` of `{name}` takes a field of the app's data, as a skin binds it",
+                    param.name
+                )));
             }
             if param.ty == ParamType::SettingKey
                 && !arg.value.as_str().is_some_and(settings::skin_may_set)

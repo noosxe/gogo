@@ -26,6 +26,8 @@ mod answer;
 #[cfg(test)]
 mod choosing;
 #[cfg(test)]
+mod clipboard;
+#[cfg(test)]
 mod commands;
 #[cfg(test)]
 mod dev;
@@ -80,6 +82,7 @@ use crate::inspector::{self, Inspector};
 use crate::page::{DrawError, Page, Screen};
 use crate::palette;
 use crate::panel::Panel;
+use crate::plain;
 use crate::popup;
 use crate::prefs::{self, Prefs};
 use crate::skins::{self, DEFAULT, Skins};
@@ -212,7 +215,7 @@ pub(crate) struct App {
     since: Option<Shown>,
     /// A press asked to paste into the dialog of this ticket.
     paste: Option<Ticket>,
-    /// What a press copied from a field, for the clipboard.
+    /// What a press copied, from a field or by `clipboard.copy`, for the clipboard.
     copied: Option<Zeroizing<String>>,
     /// A press asked to paste into the palette's field.
     paste_search: bool,
@@ -987,7 +990,12 @@ impl App {
                     say(format_args!("gui: palette opened"));
                 }
                 Effect::AccountMenu => self.open_account_menu(),
-                Effect::Copy(_) => say(format_args!("gui: the clipboard is not wired in yet")),
+                // Never logged: the shell writes it to the clipboard after this input.
+                Effect::Copy(text) => {
+                    if let Some(text) = plain::clipboard(&text) {
+                        self.copied = Some(text);
+                    }
+                }
                 // The new card is on top.
                 Effect::PlanChanged { .. } => self.changed = self.data.modal_ticket(),
                 _ => {}
