@@ -418,7 +418,9 @@ fn disk(e: WriteError) -> CloudError {
             path,
             reason: "changed since the plan was made".into(),
         },
-        WriteError::Io { path, reason } => CloudError::Disk { path, reason },
+        WriteError::Io { path, reason } | WriteError::Name { path, reason } => {
+            CloudError::Disk { path, reason }
+        }
     }
 }
 
@@ -1417,7 +1419,9 @@ pub const FETCH_BUDGET: u64 = 256 * 1024 * 1024;
 
 /// The next fetches: up to [`status::CONCURRENCY`] objects within
 /// [`FETCH_BUDGET`] listed bytes, at least one.
-fn next_batch(wanted: &mut std::collections::VecDeque<(usize, Entry)>) -> Vec<(usize, Entry)> {
+pub(super) fn next_batch(
+    wanted: &mut std::collections::VecDeque<(usize, Entry)>,
+) -> Vec<(usize, Entry)> {
     let mut batch = vec![];
     let mut bytes = 0u64;
     while let Some((_, e)) = wanted.front() {
@@ -1721,7 +1725,7 @@ fn apply(
 
 /// Why a download's content couldn't be written.
 #[derive(Debug)]
-enum Fill {
+pub(super) enum Fill {
     /// Not a gzip stream, or a bomb: the object's fault (exit 5, the run
     /// goes on).
     Corrupt(String),
@@ -1731,7 +1735,7 @@ enum Fill {
 
 /// Gunzip `gzip` into `out`, hashing what is written. A failure of `out`
 /// itself is [`Fill::Disk`], never taken for a corrupt object.
-fn gunzip_to(
+pub(super) fn gunzip_to(
     name: &str,
     gzip: &[u8],
     out: &mut dyn std::io::Write,

@@ -106,6 +106,18 @@ impl RemoteConfig {
             .and_then(|p| p.cloud_storage.as_ref())
     }
 
+    /// Whether any platform has cloud storage switched on.
+    pub fn any_cloud_storage(&self) -> bool {
+        [
+            self.windows_storage(),
+            self.macos_storage(),
+            self.linux_storage(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|s| s.enabled)
+    }
+
     /// `content.MacOS.cloudStorage`, for the native-build work of §11.
     pub fn macos_storage(&self) -> Option<&CloudStorage> {
         self.content

@@ -35,6 +35,10 @@ pub enum WriteError {
     /// The filesystem failed (space, permissions, I/O).
     #[error("{path}: {reason}")]
     Io { path: String, reason: String },
+    /// The filesystem won't take the name (too long, characters it can't
+    /// store): this file's fault, not the disk's.
+    #[error("{path}: {reason}")]
+    Name { path: String, reason: String },
 }
 
 fn io(path: &Path, e: impl std::fmt::Display) -> WriteError {
@@ -44,10 +48,25 @@ fn io(path: &Path, e: impl std::fmt::Display) -> WriteError {
     }
 }
 
+/// [`io`] for a call that takes a file name: a name the filesystem rejects is
+/// [`WriteError::Name`].
+fn named(path: &Path, e: rustix::io::Errno) -> WriteError {
+    use rustix::io::Errno;
+    match e {
+        Errno::NAMETOOLONG | Errno::INVAL | Errno::ILSEQ => WriteError::Name {
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        },
+        e => io(path, e),
+    }
+}
+
 /// A dir opened without following a link anywhere on its path.
 pub struct Dir {
     fd: OwnedFd,
     pub path: PathBuf,
+    /// The mode of a file [`Dir::replace`] creates here (umask applies).
+    new_file: Mode,
 }
 
 /// A completed [`Dir::replace`].
@@ -128,6 +147,31 @@ fn stat_mtime_ns(st: &Stat) -> i128 {
 /// `base` (the prefix or the game's files, which must exist): gogo never
 /// makes a prefix, or a dir above it.
 pub fn open_dir(dir: &Path, base: &Path) -> Result<Dir, WriteError> {
+    open_dir_with(
+        dir,
+        base,
+        Mode::from_raw_mode(0o777),
+        Mode::from_raw_mode(0o666),
+    )
+}
+
+/// [`open_dir`] for gogo's own copies of saves: the dirs it makes are 0700,
+/// and the files written there 0600.
+pub fn open_private_dir(dir: &Path, base: &Path) -> Result<Dir, WriteError> {
+    open_dir_with(
+        dir,
+        base,
+        Mode::from_raw_mode(0o700),
+        Mode::from_raw_mode(0o600),
+    )
+}
+
+fn open_dir_with(
+    dir: &Path,
+    base: &Path,
+    new_dir: Mode,
+    new_file: Mode,
+) -> Result<Dir, WriteError> {
     let refuse = |reason: &str| WriteError::Path {
         path: dir.display().to_string(),
         reason: reason.to_string(),
@@ -147,9 +191,9 @@ pub fn open_dir(dir: &Path, base: &Path) -> Result<Dir, WriteError> {
         let next = at.join(part);
         let opened = match rustix::fs::openat(&fd, part, flags, Mode::empty()) {
             Err(rustix::io::Errno::NOENT) if at.starts_with(base) => {
-                match rustix::fs::mkdirat(&fd, part, Mode::from_raw_mode(0o777)) {
+                match rustix::fs::mkdirat(&fd, part, new_dir) {
                     Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-                    Err(e) => return Err(io(&next, e)),
+                    Err(e) => return Err(named(&next, e)),
                 }
                 rustix::fs::fsync(&fd).map_err(|e| io(&at, e))?;
                 rustix::fs::openat(&fd, part, flags, Mode::empty())
@@ -171,13 +215,14 @@ pub fn open_dir(dir: &Path, base: &Path) -> Result<Dir, WriteError> {
                         .into(),
                 });
             }
-            Err(e) => return Err(io(&next, e)),
+            Err(e) => return Err(named(&next, e)),
         };
         at = next;
     }
     Ok(Dir {
         fd,
         path: dir.to_path_buf(),
+        new_file,
     })
 }
 
@@ -191,7 +236,7 @@ impl Dir {
         match rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(s) => Ok(Some(s)),
             Err(rustix::io::Errno::NOENT) => Ok(None),
-            Err(e) => Err(io(&self.at(name), e)),
+            Err(e) => Err(named(&self.at(name), e)),
         }
     }
 
@@ -285,7 +330,7 @@ impl Dir {
         self.check(name, expect)?;
         let mode = match self.stat(name)? {
             Some(st) => Mode::from_raw_mode(st.st_mode & 0o7777),
-            None => Mode::from_raw_mode(0o666),
+            None => self.new_file,
         };
         let tmp = temp_name();
         let fd = rustix::fs::openat(
@@ -380,7 +425,7 @@ impl Dir {
                 None => {}
             }
             drop_tmp();
-            return Err(io(&self.at(name), e));
+            return Err(named(&self.at(name), e));
         }
         self.sync()?;
         written.kept_as = kept.map(|(n, _)| n);
@@ -703,5 +748,17 @@ mod tests {
             b"an older one"
         );
         assert_eq!(std::fs::read_dir(&b).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_rejected_name_is_told_apart_from_a_failing_disk() {
+        use rustix::io::Errno;
+        let p = Path::new("p");
+        for e in [Errno::NAMETOOLONG, Errno::INVAL, Errno::ILSEQ] {
+            assert!(matches!(named(p, e), WriteError::Name { .. }), "{e}");
+        }
+        for e in [Errno::NOSPC, Errno::IO, Errno::ACCESS] {
+            assert!(matches!(named(p, e), WriteError::Io { .. }), "{e}");
+        }
     }
 }
