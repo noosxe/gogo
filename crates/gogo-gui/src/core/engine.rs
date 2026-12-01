@@ -86,7 +86,7 @@ pub(crate) struct Engine {
     pub(super) parts: Parts,
     /// The runtime store, which takes no lock of its own (#653): installs and prunes
     /// hold it alone, jobs that may provision a runtime share it.
-    pub(super) store: tokio::sync::RwLock<()>,
+    pub(super) store: Arc<tokio::sync::RwLock<()>>,
     /// The `settings` source as it stands.
     pub(super) settings: Mutex<Value>,
     /// Replaced by [`Engine::forget`].
@@ -130,7 +130,7 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Engine {
     pub(crate) fn new(parts: Parts) -> Self {
         Engine {
-            store: tokio::sync::RwLock::new(()),
+            store: Arc::default(),
             settings: Mutex::new(parts.settings.clone()),
             parts,
             snapshot: Mutex::default(),
@@ -167,6 +167,11 @@ impl Engine {
         self.parts.account.session().await
     }
 
+    /// The settings file.
+    pub(super) fn config_path(&self) -> &std::path::Path {
+        &self.parts.config_path
+    }
+
     pub(super) fn download_dir(&self) -> &std::path::Path {
         &self.parts.download_dir
     }
@@ -174,6 +179,11 @@ impl Engine {
     /// Mark `id` as starting; `false` if it is already.
     pub(super) fn begin_start(&self, id: u64) -> bool {
         lock(&self.starting).insert(id)
+    }
+
+    /// Whether any game is on its way to starting.
+    pub(super) fn any_starting(&self) -> bool {
+        !lock(&self.starting).is_empty()
     }
 
     pub(super) fn end_start(&self, id: u64) {

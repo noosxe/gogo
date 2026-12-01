@@ -26,6 +26,7 @@ use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
 use gogo::macapp::relocate::Faults;
+use gogo::macapp::store::ManifestEntry;
 use gogo::snapshot::fake::{Fake, FakeStep};
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
@@ -3008,6 +3009,154 @@ fn a_runtime_install_stops_only_while_it_downloads() {
         app.until("the install", |_| marker("installed-ge-proton").is_file())
             .await;
     });
+}
+
+/// A made-up store: GE-Proton builds as files and the manifest, nothing downloaded.
+fn cached(versions: &[&str]) {
+    let store = gogo::macapp::store::runtimes_dir();
+    let rows: Vec<ManifestEntry> = versions
+        .iter()
+        .enumerate()
+        .map(|(n, v)| {
+            let dir = store.join("ge-proton").join(v);
+            std::fs::create_dir_all(&dir).expect("a version");
+            std::fs::write(dir.join("proton"), b"not a build").expect("a file");
+            ManifestEntry {
+                id: "ge-proton".to_string(),
+                version: v.to_string(),
+                sha256: "0".to_string(),
+                fetched_at: format!("2026-0{}-01T00:00:00+00:00", n + 1),
+                upstream_url: String::new(),
+                entry_rel: "proton".to_string(),
+                bytes: 11,
+                path: None,
+            }
+        })
+        .collect();
+    gogo::macapp::store::save_manifest(&rows).expect("a manifest");
+    let listed = gogo::macapp::store::load_manifest();
+    assert_eq!(listed.len(), versions.len(), "the manifest is read");
+}
+
+fn version_there(v: &str) -> bool {
+    gogo::macapp::store::runtimes_dir()
+        .join("ge-proton")
+        .join(v)
+        .is_dir()
+}
+
+/// A game that runs on `version`.
+fn runs_on(version: &str) {
+    std::fs::write(
+        root().join("games").join(ID).join("state.toml"),
+        format!(
+            "schema = 1\ngogid = \"{ID}\"\nruntime = \"ge-proton/{version}\"\nrenderer = \"wined3d\"\n\
+             umu_id = \"umu-0\"\nprotonfix = \"none\"\nstamp = \"x\"\ngogo_version = \"0\"\n"
+        ),
+    )
+    .expect("state.toml");
+}
+
+#[test]
+fn a_prune_shows_what_goes_and_keeps_what_games_use() {
+    if !isolated("a_prune_shows_what_goes_and_keeps_what_games_use", false) {
+        return;
+    }
+    build_game();
+    cached(&["V1", "V2", "V3"]);
+    runs_on("V2");
+    run(async {
+        let mut app = Driven::new().await;
+        // As `gogo runtimes prune <id>`: one used version keeps the whole id.
+        press_prune(&mut app, "ge-proton");
+        let said = app.error().await;
+        assert!(said.contains("Nothing to prune"), "{said}");
+        assert!(said.contains("ge-proton is used by"), "{said}");
+        press_prune(&mut app, "../..");
+        assert!(app.error().await.contains("not in the list"));
+
+        // `unused` keeps the newest two of an id a game uses: V1 alone goes, and
+        // it is no version a set-up would miss.
+        press_prune(&mut app, "unused");
+        let said = app.confirm().await;
+        assert!(said.contains("Remove ge-proton/V1"), "{said}");
+        assert!(said.contains("Keeps ge-proton/V3: "), "{said}");
+        assert!(!said.contains("downloads it again"), "{said}");
+        app.until("the prune", |d| job_is(d, JobState::Done)).await;
+        assert!(!version_there("V1") && version_there("V2") && version_there("V3"));
+        assert_eq!(first_job(&app).expect("a job").kind, JobKind::Remove);
+    });
+}
+
+#[test]
+fn a_prune_by_id_says_when_the_default_runtime_goes() {
+    if !isolated("a_prune_by_id_says_when_the_default_runtime_goes", false) {
+        return;
+    }
+    std::fs::create_dir_all(root()).expect("a home");
+    cached(&["V1", "V2"]);
+    run(async {
+        let mut app = Driven::new().await;
+        press_prune(&mut app, "ge-proton");
+        let said = app.confirm().await;
+        assert!(said.contains("Remove ge-proton (V1, V2)"), "{said}");
+        assert!(
+            said.contains("ge-proton V2, the newest of the default runtime"),
+            "{said}"
+        );
+        app.until("the prune", |_| !version_there("V2")).await;
+        assert!(!version_there("V1"));
+    });
+}
+
+#[test]
+fn a_prune_is_refused_while_the_store_is_used_and_shown_again_when_it_changed() {
+    if !isolated(
+        "a_prune_is_refused_while_the_store_is_used_and_shown_again_when_it_changed",
+        false,
+    ) {
+        return;
+    }
+    std::fs::create_dir_all(root()).expect("a home");
+    cached(&["V1", "V2"]);
+    run(async {
+        let mut app = Driven::new().await;
+        std::fs::write(marker("slow"), b"").expect("slow");
+        press_install(&mut app, "renderers.install", "cnc-ddraw");
+        app.confirm().await;
+        app.until("the download", |_| marker("downloading").is_file())
+            .await;
+        press_prune(&mut app, "unused");
+        assert!(app.error().await.contains("in use"));
+        std::fs::remove_file(marker("slow")).expect("fast");
+        app.until("the install", |d| job_is(d, JobState::Done))
+            .await;
+
+        press_prune(&mut app, "ge-proton");
+        app.until("a card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let Some(Modal::PlanCard { ticket, .. }) = app.model.modal() else {
+            unreachable!("just seen");
+        };
+        // Another version turns up before the card is confirmed.
+        cached(&["V1", "V2", "V3"]);
+        let press = app.press(ticket);
+        app.model.confirm(ticket, press);
+        let said = app.confirm().await;
+        assert!(said.contains("Remove ge-proton (V1, V2, V3)"), "{said}");
+        app.until("the prune", |_| !version_there("V3")).await;
+        assert!(!version_there("V1"));
+    });
+}
+
+fn press_prune(app: &mut Driven, which: &str) {
+    let invocation = Invocation::new(actions::action("runtimes.prune").expect("an action"))
+        .arg("which", Value::str(which));
+    let event = app.event();
+    app.model.invoke(&invocation, event);
+    app.model.pump();
 }
 
 fn cancel_job(app: &mut Driven, id: &gogo_gui_model::JobId, action: &str) {

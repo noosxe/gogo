@@ -293,6 +293,15 @@ impl Actions {
             .any(|j| j.game == id && !lock(&j.state).status.state.is_terminal())
     }
 
+    /// Whether an update, or the settling of one, is queued, running or paused.
+    pub(super) fn updating_any(&self) -> bool {
+        let jobs = lock(&self.jobs);
+        jobs.iter().filter_map(std::sync::Weak::upgrade).any(|j| {
+            matches!(j.op, Op::Update(_) | Op::SettleUpdate(_))
+                && !lock(&j.state).status.state.is_terminal()
+        })
+    }
+
     /// Start nothing more, and stop what can be stopped.
     pub(super) fn close_jobs(&self) {
         self.closing.store(true, Ordering::Release);
