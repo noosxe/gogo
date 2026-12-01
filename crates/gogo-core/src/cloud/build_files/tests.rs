@@ -407,3 +407,39 @@ fn a_location_that_holds_the_game_files_is_filtered_too() {
     apply(&mut r, &g, Err("none".into()));
     assert!(r.locations.is_empty() && r.skipped.len() == 1);
 }
+
+#[tokio::test]
+async fn the_build_list_is_found_fetched_or_refused() {
+    use crate::snapshot::saves::Expect;
+    let want = FetchWant {
+        product_id: 5,
+        build_id: "b1".into(),
+        language: "en-US".into(),
+        products: vec!["5".into()],
+    };
+    let mut one = BuildFiles::new("the build's depot manifests");
+    one.insert("Game.exe", Expect::Size(1));
+    let never = async |_: FetchWant| -> Option<BuildFiles> { panic!("no fetch") };
+
+    let known = build_list(Lookup::Known(one.clone()), never).await;
+    assert_eq!(known.unwrap(), one);
+    let unknown = build_list(Lookup::Unknown("why".into()), never).await;
+    assert_eq!(unknown.unwrap_err(), "why");
+
+    let asked = std::cell::Cell::new(None);
+    let fetched = build_list(Lookup::Fetch(want.clone()), async |w: FetchWant| {
+        asked.set(Some(w.build_id));
+        Some(one.clone())
+    })
+    .await;
+    assert_eq!(fetched.unwrap(), one);
+    assert_eq!(asked.take().as_deref(), Some("b1"));
+
+    let failed = build_list(Lookup::Fetch(want.clone()), async |_| None).await;
+    assert_eq!(failed.unwrap_err(), NOT_FETCHED);
+    let empty = build_list(Lookup::Fetch(want), async |_| {
+        Some(BuildFiles::new("the build's depot manifests"))
+    })
+    .await;
+    assert_eq!(empty.unwrap_err(), NOT_FETCHED);
+}
