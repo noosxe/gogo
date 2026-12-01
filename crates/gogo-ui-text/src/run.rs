@@ -33,3 +33,17 @@ pub struct GlyphRun {
     /// The glyphs, in visual order.
     pub glyphs: Vec<Glyph>,
 }
+
+impl GlyphRun {
+    /// Overwrites every glyph, for a run whose glyphs say something that must not stay
+    /// in memory: call it before dropping the run. Copies made of it are not reached.
+    pub fn wipe(&mut self) {
+        self.glyphs.fill(Glyph {
+            id: 0,
+            x: 0.0,
+            y: 0.0,
+        });
+        // Or the writes before a drop may be left out.
+        std::hint::black_box(&mut self.glyphs);
+    }
+}

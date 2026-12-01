@@ -950,6 +950,48 @@ fn a_revealed_row_leaves_an_empty_box_and_never_the_value() {
 }
 
 #[test]
+fn a_skin_only_paints_the_reveal_control_and_the_value() {
+    let hostile = "inset 0; margin 40; w 2000; h 2000; padding 900; \
+                   opacity 0; offset 500 500; font-size 400; tracking 5";
+    let mut f = base();
+    let mut extra = String::new();
+    for part in ["reveal", "value", "masked"] {
+        // The part element's own properties, the strongest a skin has.
+        extra.push_str(&format!(
+            "style \"evil-{part}\" {{ {hostile}; fill \"#102030\" }}\n"
+        ));
+    }
+    append(&mut f, "styles.kdl", &format!("\n{extra}"));
+    rep(
+        &mut f,
+        "routes/game.kdl",
+        r#"part "header" style="env-head""#,
+        r#"part "header" style="env-head"
+                        part "reveal" style="evil-reveal" inset=0 opacity=0
+                        part "value" style="evil-value"
+                        part "masked" style="evil-masked""#,
+    );
+    let pkg = skin("default", f);
+    let plain = bind(&default_skin(), "game", &FixtureScope::new());
+    let evil = bind(&pkg, "game", &FixtureScope::new());
+    let (a, b) = (&plain.reveals[0], &evil.reveals[0]);
+    for (own, skinned) in [(a.button, b.button), (a.cell, b.cell)] {
+        let own = plain.tree.get(own).expect("a node");
+        let skinned = evil.tree.get(skinned).expect("a node");
+        assert_eq!(skinned.layout, own.layout);
+        assert_eq!(skinned.paint.opacity, 1.0);
+        assert_eq!(skinned.paint.offset, (0.0, 0.0));
+        assert_ne!(
+            skinned.paint.fill, own.paint.fill,
+            "its colour is the skin's"
+        );
+        let focus = skinned.focus_paint.as_ref();
+        assert!(focus.is_none_or(|p| p.opacity == 1.0 && p.offset == (0.0, 0.0)));
+    }
+    assert!(b.size <= 24.0, "{}", b.size);
+}
+
+#[test]
 fn an_inline_env_table_shows_every_control_and_a_mac_build_has_no_add() {
     let mut f = base();
     rep(

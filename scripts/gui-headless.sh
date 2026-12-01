@@ -1139,7 +1139,8 @@ ci_check() { # check gogo-gui
         done
         ;;
     input | import | scale | mode) "$SELF" "$check" -- "$gui" ;;
-    env) "$SELF" env --size 1600x1000 -- "$gui" ;;
+    # It waits out a 30 s reveal: leave it room on a slow runner.
+    env) "$SELF" env --size 1600x1000 --timeout 180 -- "$gui" ;;
     # Without a Vulkan driver the CPU renderer takes over.
     fallback) ci_drawn_with cpu run --no-vulkan --name fallback -- "$gui" --fixture ;;
     *) log "no such check: $check"; return 2 ;;

@@ -205,6 +205,8 @@ pub(crate) struct App {
     holding: Option<Holding>,
     /// When the last frame reached the display.
     now: Option<Duration>,
+    /// The latest time on the shell's clock the app was told of, by any event.
+    latest: Duration,
     /// The secret value the env table is reading or showing.
     reveal: Option<reveal::Reveal>,
     /// Where in `list` the value's glyphs start.
@@ -270,6 +272,7 @@ impl App {
             paste_search: false,
             holding: None,
             now: None,
+            latest: Duration::ZERO,
             reveal: None,
             secret_from: None,
             reveal_changed: false,
@@ -906,6 +909,7 @@ impl App {
         if matches!(input, Input::FocusLost) {
             self.mask();
         }
+        self.latest = self.latest.max(at);
         self.expire(at);
         let shown = self.shown.clone();
         let layers = shown.layers();
@@ -927,7 +931,8 @@ impl App {
     /// Binds, lays out and builds the next frame for a window of `size` logical px.
     fn draw(&mut self, size: (f32, f32)) {
         self.take_revealed();
-        self.secret_from = None;
+        // The list is built anew: wipe what the old one holds of a value first.
+        self.wipe_drawn();
         let mut loading = false;
         let scrolled = Some(&self.interaction);
         // The inspector takes its width from the page rather than covering it.
@@ -1179,6 +1184,7 @@ impl App {
     /// The pending frame is on the screen, since `at`. Returns whether to draw again.
     fn show(&mut self, at: Duration) -> bool {
         self.unpresented = false;
+        self.latest = self.latest.max(at);
         self.revealed_presented(at);
         let redraw = self.take_over();
         let again = self.shown_screen(at);
@@ -1256,6 +1262,7 @@ impl ShellApp for App {
 
     fn wake(&mut self) -> bool {
         self.data.pump();
+        self.mask_if_read_again();
         self.take_revealed();
         // A question or an error covers a value even before a frame shows it.
         if self.data.modal_ticket().is_some() {

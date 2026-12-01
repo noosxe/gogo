@@ -455,22 +455,39 @@ cancels none of them: only the user does. Fixed colours (#640).
   appends it to the display list. It never goes through the tree, a text layout or the
   shaper: `MonoAlphabet` shapes a fixed alphabet one character at a time and places a
   value's glyphs from that table. A character outside it, a control or a direction mark
-  reads as `\u{…}`. The value wraps anywhere, up to 8 lines, then says how many characters
-  are left out. It cannot be selected or copied, and `--render-png` never reveals.
+  reads as `\u{…}`. The value wraps anywhere, in at most 8 lines; one too long ends in how
+  many characters are left out, within those lines. It cannot be selected or copied, and `--render-png` never reveals.
 - It masks again 30 s after the frame that first shows it, on Hide and on another Reveal,
   and at once when: any other control is used (so: another route or tab, a dialog, a menu
   or select, the palette), a safety screen or panel appears, the inspector opens, the
   window loses focus, is occluded or is asked to close, the skin reloads or changes, the
   mode, size or scale changes, the cell is no longer wholly in sight, or its row is gone
-  or says another source. The value is wiped and its glyphs leave the display list where
+  or says another source, or `game.env` is read again (a secret written again reads as
+  the same mask). The value is wiped and its glyphs leave the display list where
   that happens, not at the next frame. The shell looks at the clock every second while a
   value shows, against both the monotonic and the wall clock, so a suspend does not
-  extend it; nothing is drawn for that.
-- **What "wiped" covers.** The value's own buffers, in the app and in core's report, are
-  zeroed when dropped. It does not cover: the glyph ids in the last frame given to the
-  renderer (dropped and replaced), the renderer's cache of glyph outlines (which glyphs
-  were used, not their order), pixels in surfaces and the compositor, a screenshot, or
-  what core's parser held while it read the settings files.
+  extend it; nothing is drawn for that. A value no frame has shown yet is timed from the
+  press. `game.env` is read after the app's own writes and when the game page is opened:
+  a write by the CLI while the page stays open is not seen, and the value shown stays the
+  old one until it masks.
+- **What "wiped" covers.** Zeroed when dropped, or before: the `Secret` the app holds,
+  the value of each line of core's env report, the glyph ids the app builds from the
+  value (the cells and runs of `MonoAlphabet`, and the runs in the app's display list
+  that nothing else holds). Glyph ids map one to one back to the characters, so this
+  matters as much as the string.
+  Not covered, only freed or left where it is: the other copies core makes while it
+  builds the report (the parsed settings files, the merged compat entry, the candidates
+  for each key, what `launch.conf` applied), which can hold any variable's value; buffers
+  a vector left behind when it grew; glyph ids a renderer copied (its encoded scene and
+  GPU buffers) or still holds; the renderer's cache of glyph outlines; pixels in surfaces
+  and the compositor; and a screenshot.
+- **What a skin may do to it.** Of a skin's style, the `reveal`, `value` and `masked`
+  parts take only colours, border, radius, box shadows and the font, with its size from
+  8 to 24 px and its tracking bounded. Position, inset, margin, size, padding, opacity,
+  offset, shape and the other effects are the app's, so no skin can make an unseen Reveal
+  control, a page-wide one, or move the value. A press also does nothing unless the
+  button is inside its row, wholly in sight and nothing above it is faded or offset, and
+  a value stays only while its cell is so.
 - Wayland tells a window nothing of being minimised or covered; losing focus masks there.
 - A part starts from the app's layout and the page's text, then takes the style
   `env-table.<part>` and the skin's `part`. Unstyled parts therefore stay in the page's

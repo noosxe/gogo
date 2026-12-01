@@ -7,11 +7,15 @@
 //! that could take the user's attention off it, or put something over it, masks it
 //! again: [`App::mask`], called where it happens and not only when a frame is drawn.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gogo_gui_model::{InputEvent, RevealWait, Secret};
 use gogo_skin::{Mode, RevealSlot, RevealView};
 use gogo_ui_interact::{LayerId, Target};
+use gogo_ui_ir::NodeId;
+use gogo_ui_layout::Rect;
+use gogo_ui_scene::Op;
 use gogo_ui_text::{MonoAlphabet, MonoText};
 
 use super::{App, SHELL_ROUTE};
@@ -35,6 +39,10 @@ pub(super) struct Reveal {
     game: String,
     name: String,
     source: String,
+    /// The reads of `game.env` when it was asked for: another one masks it.
+    reads: u64,
+    /// The shell's clock at the press, which times a value no frame has shown yet.
+    asked: Duration,
     state: State,
     /// What the frames it shows in must keep: the window's size and scale, and the mode.
     view: Option<((f32, f32), f64, Mode)>,
@@ -62,11 +70,56 @@ pub(super) struct Drawn {
 
 impl Drawn {
     /// Draws it over everything in the app's list so far.
-    pub(super) fn push(self, list: &mut gogo_ui_scene::DisplayList) {
-        for run in self.text.runs {
+    pub(super) fn push(mut self, list: &mut gogo_ui_scene::DisplayList) {
+        // Moved, not copied.
+        for run in std::mem::take(&mut self.text.runs) {
             list.push_glyphs(run, self.origin, self.color);
         }
     }
+}
+
+/// Whether all of `node` is in sight in a window of `size`, where it was laid out and
+/// opaque: nothing above it is faded, moved off its box or cut off.
+fn plainly_shown(screen: &Screen, node: NodeId, size: (f32, f32)) -> bool {
+    let mut at = Some(node);
+    while let Some(id) = at {
+        let Some(n) = screen.tree.get(id) else {
+            return false;
+        };
+        if n.paint.opacity < 1.0 || n.paint.offset != (0.0, 0.0) {
+            return false;
+        }
+        at = screen.tree.parent(id);
+    }
+    screen.laid.get(node).is_some_and(|placed| {
+        let window = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+        within(placed.rect, placed.visible) && within(placed.rect, window)
+    })
+}
+
+/// Whether `inner` is inside `outer`, with half a pixel for rounding.
+fn within(inner: Rect, outer: Rect) -> bool {
+    inner.x0 >= outer.x0 - 0.5
+        && inner.y0 >= outer.y0 - 0.5
+        && inner.x1 <= outer.x1 + 0.5
+        && inner.y1 <= outer.y1 + 0.5
+}
+
+/// Whether the Reveal control of `slot` is plainly shown, inside the row of its value.
+fn shown_in_its_row(screen: &Screen, slot: &RevealSlot, size: (f32, f32)) -> bool {
+    // The cell is on the row's second line, the line in the row.
+    let row = screen
+        .tree
+        .parent(slot.cell)
+        .and_then(|line| screen.tree.parent(line));
+    let (Some(row), Some(button)) = (row, screen.laid.get(slot.button)) else {
+        return false;
+    };
+    plainly_shown(screen, slot.button, size)
+        && screen
+            .laid
+            .get(row)
+            .is_some_and(|row| within(button.rect, row.rect))
 }
 
 /// The Reveal control of `screen` that `target` is.
@@ -83,11 +136,36 @@ impl App {
         if self.reveal.take().is_none() {
             return;
         }
-        if let Some(from) = self.secret_from.take() {
-            self.list.ops.truncate(from);
-        }
+        self.wipe_drawn();
         self.page.reveal = None;
         self.reveal_changed = true;
+    }
+
+    /// Takes the value's glyphs out of the list, wiping those nothing else holds.
+    pub(super) fn wipe_drawn(&mut self) {
+        let Some(from) = self.secret_from.take() else {
+            return;
+        };
+        let from = from.min(self.list.ops.len());
+        for op in self.list.ops.drain(from..) {
+            if let Op::Glyphs { mut run, .. } = op
+                && let Some(run) = Arc::get_mut(&mut run)
+            {
+                run.wipe();
+            }
+        }
+    }
+
+    /// Masks a value whose `game.env` has been read again: the variable may say
+    /// something else now, even where the mask reads the same.
+    pub(super) fn mask_if_read_again(&mut self) {
+        let again = self
+            .reveal
+            .as_ref()
+            .is_some_and(|r| self.data.env_reads(&r.game) != r.reads);
+        if again {
+            self.mask();
+        }
     }
 
     /// Whether `target` is a Reveal control of the page on the display, with nothing
@@ -119,10 +197,13 @@ impl App {
         };
         let again = self.reveal.as_ref().is_some_and(|r| r.cell == cell);
         self.mask();
-        if again {
+        // A control the user could not plainly see shows nothing.
+        let size = self.shown.size;
+        if again || !shown_in_its_row(&screen, slot, size) {
             return;
         }
         let game = slot.game.display();
+        let reads = self.data.env_reads(&game);
         let Some(wait) = self.data.reveal(&game, &slot.name, event) else {
             return;
         };
@@ -132,6 +213,8 @@ impl App {
             game,
             name: slot.name.clone(),
             source: slot.source.clone(),
+            reads,
+            asked: self.latest,
             state: State::Reading(wait),
             view: None,
         });
@@ -145,6 +228,7 @@ impl App {
     /// Takes the value when it has arrived. One for a row that came to say something
     /// else is dropped.
     pub(super) fn take_revealed(&mut self) {
+        self.mask_if_read_again();
         let Some(reveal) = &mut self.reveal else {
             return;
         };
@@ -160,7 +244,7 @@ impl App {
                     value: found.value,
                     lines: 1,
                     until: None,
-                    seen: self.now.unwrap_or_default(),
+                    seen: self.latest,
                     since: SystemTime::now(),
                 };
                 if let Some(view) = &mut self.page.reveal {
@@ -191,19 +275,7 @@ impl App {
         if matches!(reveal.state, State::Reading(_)) {
             return true;
         }
-        let Some(placed) = screen.laid.get(slot.cell) else {
-            return false;
-        };
-        let (rect, seen) = (placed.rect, placed.visible);
-        // Half a pixel for rounding, as for the app's controls.
-        rect.x0 >= seen.x0 - 0.5
-            && rect.y0 >= seen.y0 - 0.5
-            && rect.x1 <= seen.x1 + 0.5
-            && rect.y1 <= seen.y1 + 0.5
-            && rect.x0 >= -0.5
-            && rect.y0 >= -0.5
-            && rect.x1 <= f64::from(size.0) + 0.5
-            && rect.y1 <= f64::from(size.1) + 0.5
+        plainly_shown(screen, slot.cell, size)
     }
 
     /// Whether anything is, or is coming, over the page, or the window changed under
@@ -237,7 +309,9 @@ impl App {
             else {
                 break;
             };
-            let reveal = self.reveal.as_mut()?;
+            let Some(reveal) = self.reveal.as_mut() else {
+                break;
+            };
             reveal.view = Some((size, self.pending.scale, self.page.mode()));
             let State::Shown { value, lines, .. } = &mut reveal.state else {
                 return None;
@@ -245,12 +319,20 @@ impl App {
             let slot = screen
                 .reveals
                 .iter()
-                .find(|r| screen.tree.key(r.cell) == Some(reveal.cell.as_str()))?;
-            let content = screen.laid.get(slot.cell)?.content;
+                .find(|r| screen.tree.key(r.cell) == Some(reveal.cell.as_str()));
+            let Some((slot, placed)) = slot.and_then(|s| Some((s, screen.laid.get(s.cell)?)))
+            else {
+                break;
+            };
+            let content = placed.content;
             if self.alphabet.is_none() {
                 self.alphabet = MonoAlphabet::new(&mut self.page.fonts);
             }
-            let text = self.alphabet.as_ref()?.set(
+            // Without the face there is nothing to show it with.
+            let Some(alphabet) = &self.alphabet else {
+                break;
+            };
+            let text = alphabet.set(
                 value.expose(),
                 slot.size,
                 slot.line,
@@ -309,23 +391,22 @@ impl App {
         self.expire(at);
     }
 
-    /// Masks a value whose time is up at `at`, by either clock. Whether it did.
+    /// Masks a value whose time is up at `at`, by either clock. Whether it did. One no
+    /// frame has shown is timed from the press.
     pub(super) fn expire(&mut self, at: Duration) -> bool {
         let Some(Reveal {
-            state:
-                State::Shown {
-                    until: Some(until),
-                    seen,
-                    since,
-                    ..
-                },
+            asked,
+            state: State::Shown {
+                until, seen, since, ..
+            },
             ..
         }) = &mut self.reveal
         else {
             return false;
         };
         *seen = at;
-        let up = at >= *until || since.elapsed().map_or(true, |gone| gone >= SHOWN_FOR);
+        let end = until.unwrap_or_else(|| asked.saturating_add(SHOWN_FOR));
+        let up = at >= end || since.elapsed().map_or(true, |gone| gone >= SHOWN_FOR);
         if up {
             self.mask();
         }
@@ -336,14 +417,13 @@ impl App {
     pub(super) fn reveal_deadline(&self) -> Option<Duration> {
         match &self.reveal {
             Some(Reveal {
-                state:
-                    State::Shown {
-                        until: Some(until),
-                        seen,
-                        ..
-                    },
+                asked,
+                state: State::Shown { until, seen, .. },
                 ..
-            }) => Some((*until).min(seen.saturating_add(LOOK_AT_CLOCK))),
+            }) => {
+                let end = until.unwrap_or_else(|| asked.saturating_add(SHOWN_FOR));
+                Some(end.min(seen.saturating_add(LOOK_AT_CLOCK)))
+            }
             _ => None,
         }
     }
@@ -352,29 +432,36 @@ impl App {
 // What the sentinel scan over the real core reads; it runs on Linux alone.
 #[cfg(all(test, target_os = "linux"))]
 impl App {
-    /// The ids of the glyphs of the value in the list, empty when none shows.
-    pub(crate) fn shown_glyphs(&self) -> Vec<u32> {
-        let ops = self
-            .secret_from
-            .map_or(&[][..], |from| &self.list.ops[from..]);
-        ops.iter()
-            .filter_map(|op| match op {
-                gogo_ui_scene::Op::Glyphs { run, .. } => Some(run),
-                _ => None,
-            })
-            .flat_map(|run| run.glyphs.iter().map(|g| g.id))
-            .collect()
+    /// The glyph ids of the whole display list, in the order drawn.
+    pub(crate) fn list_glyphs(&self) -> Vec<u32> {
+        glyph_ids(&self.list.ops)
     }
 
-    /// The display list the renderer was given, and the page's layout, printed.
-    pub(crate) fn drawn_debug(&self) -> String {
-        let laid = self.shown.screen.as_ref().map(|s| format!("{:?}", s.laid));
-        format!("{:?}{laid:?}", self.list)
+    /// Where in [`list_glyphs`](Self::list_glyphs) the value shown starts.
+    pub(crate) fn secret_start(&self) -> Option<usize> {
+        self.secret_from
+            .map(|from| glyph_ids(&self.list.ops[..from]).len())
+    }
+
+    /// The page's layout, printed: it holds every text laid out.
+    pub(crate) fn laid_debug(&self) -> String {
+        format!("{:?}", self.shown.screen.as_ref().map(|s| &s.laid))
     }
 
     pub(crate) fn data_for_test(&mut self) -> &mut crate::data::Data {
         &mut self.data
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn glyph_ids(ops: &[Op]) -> Vec<u32> {
+    ops.iter()
+        .filter_map(|op| match op {
+            Op::Glyphs { run, .. } => Some(run),
+            _ => None,
+        })
+        .flat_map(|run| run.glyphs.iter().map(|g| g.id))
+        .collect()
 }
 
 #[cfg(test)]
@@ -526,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_value_wraps_and_its_row_grows_up_to_eight_lines() {
+    fn a_long_value_wraps_and_its_row_grows_to_eight_lines_at_most() {
         let mut app = fixture_app(None);
         app.data.backend_mut().hold_reveals = true;
         press(&mut app, REVEAL, 1_000);
@@ -538,14 +625,142 @@ mod tests {
         app.wake();
         frame(&mut app, 2_000);
         assert!(shows(&app));
-        // Eight lines of it, then how much is left out.
+        // Eight lines at most, how much is left out among them.
         let from = app.secret_from.expect("drawn");
         let lines = app.list.ops.len() - from;
-        assert!(lines > 8, "{lines}");
+        assert!(lines <= 8 && lines > 6, "{lines}");
         let screen = app.shown.screen.clone().expect("a screen");
         let slot = &screen.reveals[0];
         let cell = screen.laid.rect(slot.cell).expect("laid out");
         assert!(cell.height() >= f64::from(slot.line) * lines as f64);
+    }
+
+    #[test]
+    fn another_read_of_the_env_masks_it_even_when_it_reads_the_same() {
+        let mut app = revealed();
+        let (_, slot) = app
+            .data
+            .backend()
+            .subscriptions
+            .iter()
+            .find(|(key, _)| key.name() == "game.env")
+            .cloned()
+            .expect("subscribed");
+        // The same rows: a secret written again reads as the same mask.
+        let rows = gogo_skin::expr::Scope::call(
+            &app.data.scope(),
+            "game.env",
+            &[&gogo_contract::Value::str("1")],
+        )
+        .expect("known")
+        .expect("read");
+        slot.set(rows);
+        app.wake();
+        masked(&app);
+    }
+
+    #[test]
+    fn a_value_no_frame_shows_still_has_a_deadline() {
+        let mut app = fixture_app(None);
+        app.data.backend_mut().hold_reveals = true;
+        press(&mut app, REVEAL, 1_000);
+        let (_, reply) = app.data.backend_mut().held_reveals.remove(0);
+        reply.send(Some(Revealed {
+            value: Secret::new(VALUE),
+            source: "override",
+        }));
+        // It arrives, and no frame follows.
+        app.wake();
+        assert!(app.reveal.is_some());
+        let next = app.next_deadline().expect("a deadline");
+        assert!(next <= at(31_000), "{next:?}");
+        assert!(!app.timer(at(30_999)));
+        assert!(app.timer(at(31_000)));
+        masked(&app);
+    }
+
+    #[test]
+    fn another_skin_a_menu_a_select_and_a_panel_mask_it() {
+        use gogo_gui_model::{InputEvent, Invocation};
+
+        // `settings.set gui.skin`, as the settings page asks it.
+        let mut app = revealed();
+        let spec = gogo_contract::actions::action("settings.set").expect("settings.set");
+        let go = Invocation::new(spec)
+            .arg("key", gogo_contract::Value::str("gui.skin"))
+            .arg("value", gogo_contract::Value::str("slab"));
+        app.data.invoke(&go, InputEvent(1_000_000));
+        app.effects();
+        masked(&app);
+
+        for control in ["More", "Renderer"] {
+            let mut app = revealed();
+            let tree = app.accessibility_tree();
+            let (id, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(control))
+                .unwrap_or_else(|| panic!("no {control}"));
+            let request = ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            };
+            app.accessibility_action(request, at(2_000));
+            assert!(app.popups.top().is_some(), "{control}: no popup");
+            masked(&app);
+        }
+
+        // The error panel; the loading one is the same layer.
+        let mut app = revealed();
+        app.problems.push("made up".to_owned());
+        frame(&mut app, 2_000);
+        assert!(app.shown.panel.is_some());
+        masked(&app);
+    }
+
+    #[test]
+    fn a_reveal_still_being_read_dies_with_the_page() {
+        let mut app = fixture_app(None);
+        app.data.backend_mut().hold_reveals = true;
+        press(&mut app, REVEAL, 1_000);
+        press(&mut app, "Library", 2_000);
+        masked(&app);
+        let (_, reply) = app.data.backend_mut().held_reveals.remove(0);
+        assert!(reply.is_abandoned());
+        reply.send(Some(Revealed {
+            value: Secret::new(VALUE),
+            source: "override",
+        }));
+        app.wake();
+        frame(&mut app, 3_000);
+        masked(&app);
+    }
+
+    #[test]
+    fn a_control_not_plainly_shown_reveals_nothing() {
+        for faded in [
+            "style \"env-table.row\" { opacity 0.5 }",
+            "style \"env-table.frame\" { opacity 0 }",
+            "style \"env-table.row\" { offset 600 0 }",
+        ] {
+            let (_dir, skin) = copy_of_default();
+            let path = skin.join("styles.kdl");
+            let styles = fs::read_to_string(&path).expect("the styles");
+            // The built-in skin styles these parts: take its own away first.
+            let part = faded.split('"').nth(1).expect("a name");
+            let kept: Vec<&str> = styles
+                .lines()
+                .filter(|l| !l.starts_with(&format!("style \"{part}\"")))
+                .collect();
+            fs::write(&path, format!("{}\n{faded}\n", kept.join("\n"))).expect("a write");
+            let mut app = fixture_app(Some(&skin));
+            assert!(app.problems.is_empty(), "{:?}", app.problems);
+            press(&mut app, REVEAL, 1_000);
+            assert!(app.reveal.is_none(), "{faded}");
+            assert!(app.secret_from.is_none(), "{faded}");
+        }
     }
 
     #[test]
