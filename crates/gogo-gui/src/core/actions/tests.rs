@@ -3204,8 +3204,14 @@ fn a_prune_is_refused_while_the_store_is_used_and_shown_again_when_it_changed() 
         app.model.confirm(ticket, press);
         let said = app.confirm().await;
         assert!(said.contains("Remove ge-proton (V1, V2, V3)"), "{said}");
-        app.until("the prune", |_| !version_there("V3")).await;
-        assert!(!version_there("V1"));
+        // The install's job and the prune's: the versions go one at a time.
+        app.until("the prune", |d| {
+            let jobs = d.model.jobs();
+            let done = |id| jobs.status(id).is_some_and(|s| s.state == JobState::Done);
+            jobs.ids().count() == 2 && jobs.ids().all(done)
+        })
+        .await;
+        assert!(["V1", "V2", "V3"].iter().all(|v| !version_there(v)));
     });
 }
 
