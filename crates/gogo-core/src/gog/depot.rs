@@ -889,6 +889,17 @@ pub async fn fetch_into(
     // nothing creates it before this point (live finding 2026-10-20: the
     // free-space probe on a missing path is ENOENT, not 0 free).
     std::fs::create_dir_all(spec.install_root).map_err(DepotError::Io)?;
+    // Held while gog-warp writes, so its scratch isn't removed under it. A
+    // filesystem that can't lock doesn't stop a download.
+    let _writing = match hold_root(spec.install_root, false) {
+        Ok(Some(held)) => Some(held),
+        Ok(None) => {
+            return Err(DepotError::Library(
+                "another gogo is clearing the download's folder; try again".into(),
+            ));
+        }
+        Err(_) => None,
+    };
     let deps_manifest = core
         .get_dependencies_manifest()
         .await
@@ -959,6 +970,24 @@ pub async fn fetch_into(
     Ok(Snapshot::take(spec.install_root).fetched_since(&before))
 }
 
+/// A hold on download root `root`: shared while gog-warp writes into it
+/// ([`fetch_into`]), exclusive to remove its scratch. It is a lock on the
+/// directory itself, so nothing is written. `None`: someone else's hold is in
+/// the way.
+pub fn hold_root(root: &Path, exclusive: bool) -> std::io::Result<Option<std::fs::File>> {
+    let dir = std::fs::File::open(root)?;
+    let locked = if exclusive {
+        dir.try_lock()
+    } else {
+        dir.try_lock_shared()
+    };
+    match locked {
+        Ok(()) => Ok(Some(dir)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// The record of a finished download, in the cache root next to the game
 /// tree and `gog-support/` (design 14 D2): every file and link the download
 /// left there. A reused cache is checked against it, so a tree that lost
@@ -969,7 +998,7 @@ pub const RECORD: &str = ".gogo-depot.json";
 const WARP_MARKER: &str = ".gog-warp-build";
 /// gog-warp's temp dir for diffs from an old manifest: in the game tree's dir
 /// (`<root>/<installDirectory>/!Temp`), where its move loop renames from.
-const WARP_TEMP: &str = "!Temp";
+pub(crate) const WARP_TEMP: &str = "!Temp";
 
 /// A path a manifest names, to join onto a root: not empty, not absolute, and
 /// only plain components (no `..`, no `.`, no empty one). Backslashes count as

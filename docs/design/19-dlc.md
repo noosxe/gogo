@@ -1321,6 +1321,114 @@ In `gogo-core`, `dlc.rs` (lane-neutral):
 - The picker is in the CLI (`macapp::prompt`'s menu helpers); the TUI later uses
   `available` + `resolve` the same way.
 
+### 8.1 As built (#806): planning for a front end
+
+Core `linuxapp::dlc_change`: what the desktop app needs to run both lanes. The CLI
+keeps its own planning for now (`dlc_cmd.rs`, `installer_dlc.rs`); the two do the same
+steps.
+
+- **Plan, then run.** `plan_add` (`All` or ids), `plan_remove` and `plan_finish` answer
+  a `Planned`: a depot add or removal (the same `AddPlan` and `RemovePlan` as the CLI),
+  an offline-installer add or removal, `Nothing`, or `NeedsLanguage` with the languages
+  of the game's installers. `All` is every DLC owned, in the installed build (or with a
+  Windows installer) and not installed. `Planned::digest` says whether a plan made again
+  at confirmation is the one shown. A plan writes nothing in the game or the depot
+  cache.
+- **Refusals are typed** (`Refusal`), so a front end words them: a stopped DLC change or
+  update, an unknown, unowned or not-in-build DLC, no Windows installer, another
+  language or installer version, a build GOG no longer serves or an unknown one,
+  generation 1, no manifest, an uninstaller that can't be used, no `[linux] umu`
+  choice.
+- **GOG is behind a `Source` trait** (catalog and owned set, build list and manifest,
+  cache upgrade check, depot lists, the ownership probe, the download). `run_depot_add`
+  asks the ownership probe before any file is fetched, then runs `dlc::add`;
+  `run_depot_remove` runs `dlc_remove::remove`.
+- **The game under the lock.** A plan and a download are made without the game's lock,
+  so `dlc::add`, `dlc_remove::remove` and both installer runs read the game again under
+  it and refuse (`AddError::Changed`) one whose lane, build, version, language or folder
+  isn't the one the caller read; `dlc::add` also compares build, language and folder
+  with its plan. Nothing is laid or run. The CLI goes through the same functions.
+- **Installer lane.** An add is `download_installers` (the engine, under the job's
+  token and events) then `run_installers`; a removal is `run_uninstallers`. The plan says
+  whether Proton or umu would be downloaded first.
+- **Stopping between installers.** `stop` is asked before each installer or
+  uninstaller; one that runs is never stopped. A stop ends as `AddError::Interrupted`,
+  not a failure, with the journal kept. A change that isn't a rerun also asks after the
+  runtime is ready and again before the journal is written: a stop asked meanwhile (a
+  Proton or umu download) ends it with no journal and the game untouched. `starting` is told, as each one starts, how many
+  are still to start: at 0 a stop no longer takes effect.
+- **Reading a stopped change** (`pending`, local files only): add or removal, lane,
+  stage (downloading, laying, installers), the DLC, and whether it can be given up. An
+  update's journal or download is never one.
+- **Finishing** (`plan_finish`) does exactly what stopped: a depot journal is recovered
+  (`finish_recover`; a finished add then runs setup for the install scripts), a depot
+  download record without a journal runs the same add or removal again, an installer
+  journal runs its DLC again. A record left after its change was committed is only
+  dropped (`finish_clear`).
+
+**The discard rule** (`abandon`). An offline-installer change is given up as
+`--abandon` does (§5.1, §5.2). A depot change is given up only while it has changed no
+game file: a `dlc-download.json` and no journal. Under the game's lock, refused while
+it runs, the staging dir and the record go (a link there is removed, not followed),
+and, for a download into the depot cache, that download's `!Temp`. Nothing else in the
+cache is written or deleted. It is given up when one of these holds:
+
+- the game already records the change (the record is a leftover);
+- the download fetched into the game's own staging dir (every removal, and an add with
+  no usable cache);
+- the depot cache it fetched into is gone;
+- the depot cache is as it was before the download, but for its own `!Temp`: the record
+  doesn't say it finished, the cache record has no unfinished build switch, and no file
+  outside `!Temp` differs from the snapshot taken before the first try.
+
+A cache record the add brought up to date before downloading (§3.2, #374) stays so: it
+claims only files that are there.
+
+**Where a cancelled download's files are** (read in gog-warp at the pinned rev). An
+add's download is targeted (`upgrade_from` the installed build), and gog-warp then
+roots every write that isn't the final move in `<cache>/<install dir>/!Temp`: dirs,
+pre-allocated `.download` files, `.state` chunk files, zero-size files, the small-files
+container, patches, support files, global dependencies and its `.gog-warp-build`
+marker. A cancel is only honoured while files download, before the move into place, so
+it leaves nothing outside `!Temp`; the support and dependency roots aren't created.
+(A kill in the instant of the first move can also leave an empty parent dir in the
+tree; once one file has moved, the snapshot differs.) Left in place, `!Temp` would be
+cloned into `game/` by a later build, a `goggame-<id>.info` in it would pass for a DLC
+the cache holds, and a later download would take a complete file there as fetched.
+
+**Its own `!Temp` only.** The record names the install dir (`tree`) and whether a
+`!Temp` was there before the first try (`scratchBefore`). It is removed only at that
+path under the recorded source, with every dir on the way real (a link is refused),
+and with no other `!Temp` anywhere in the cache.
+
+**Other writers.** The game's lock keeps other DLC changes and updates out, but not
+`gogo depot` or a build's download into the same cache, which took no lock. Every depot
+download (`depot::fetch_into`) now holds a shared lock on its root dir (an flock on the
+directory; no file is written), and the removal takes it exclusively, without waiting,
+then judges the cache under it. A gogo from before this takes no lock.
+
+**A stop while giving up.** The `.state` files go first and are synced, so a partly
+removed `!Temp` never holds a chunk state without its partial file (gog-warp would
+resume that into a file with holes). The record goes last: until then the change can be
+given up again or finished.
+
+**Not given up** (finish instead):
+
+- `CacheChanged`: the download finished, moved files into the tree, or another run
+  changed the cache or left a build switch unfinished since;
+- `CacheScratch`: a `!Temp` from before the first try or elsewhere in the cache, a
+  linked one, or a record from before it named the install dir;
+- `CacheBusy`: another download is writing into the cache now;
+- `UnknownSource`: neither the staging dir nor the game's depot cache;
+- `FilesChanging`: a depot journal.
+
+The desktop app's tests plan on `dlc_change::MadeUp` (a `test-util` double).
+
+**Tests:** `linuxapp_pipeline`: `dlc_add::change` on a made-up `Source` (plans and
+runs, refusals, each stage of a stopped change, the discard rule, the cache as it was
+after a discard, then add, rebuild from the cache and remove) and
+`a_front_end_*` for the installer lane on wiremock and the fake umu.
+
 ## 9. macOS (on hold; not ruled out) (D12)
 
 What the Mac lane would need, none of it designed further now:

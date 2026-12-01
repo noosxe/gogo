@@ -1667,6 +1667,473 @@ fn uninstaller_runs(log: &str) -> Vec<String> {
         .collect()
 }
 
+// — planning for a front end (#806): the offline-installer lane —
+
+/// A signed-in session with a made-up token and no gog-warp core.
+struct MadeUpToken;
+
+#[async_trait::async_trait]
+impl gogo::auth::TokenProvider for MadeUpToken {
+    async fn bearer(&self) -> Result<String, gogo::gog::error::AuthError> {
+        Ok("test-token".into())
+    }
+    fn user_id(&self) -> Option<u64> {
+        Some(1)
+    }
+}
+
+/// An app context that downloads into `<world>/downloads-engine`.
+fn app_ctx(w: &World) -> std::sync::Arc<gogo::app::AppContext> {
+    let mut cfg = gogo::config::Config::default();
+    cfg.download.dir = Some(w.root.join("downloads-engine").display().to_string());
+    cfg.network.retries = 1;
+    let mut ctx = gogo::app::AppContext::assemble(
+        cfg,
+        gogo::gog::http().unwrap(),
+        Some(std::sync::Arc::new(MadeUpToken)),
+    )
+    .unwrap();
+    ctx.disk_check = false;
+    std::sync::Arc::new(ctx)
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// GOG's catalog, owned set and CDN for the game and its two installer-lane DLC,
+/// each installer the two bytes `MZ`.
+async fn mock_installers(owned: &[u64], version: &str) -> wiremock::MockServer {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let entry = |id: &str, downlink: String| {
+        serde_json::json!({
+            "id": id, "os": "windows", "language": "en", "version": version, "total_size": 2,
+            "files": [{"id": id, "size": 2, "downlink": downlink}]
+        })
+    };
+    let dlc = |id: u64| {
+        serde_json::json!({
+            "id": id, "title": format!("DLC {id}"),
+            "downloads": {"installers": [entry("en1installer0", format!("{uri}/downlink/{id}"))]}
+        })
+    };
+    let product = serde_json::json!({
+        "id": ID.parse::<u64>().unwrap(), "title": "Test Game",
+        "downloads": {"installers": [entry("en1installer0", format!("{uri}/downlink/0"))]},
+        "expanded_dlcs": [dlc(INST_DLC_A), dlc(INST_DLC_B)]
+    });
+    Mock::given(method("GET"))
+        .and(path(format!("/products/{ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(product))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/user/data/games"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "owned": owned })),
+        )
+        .mount(&server)
+        .await;
+    let md5 = gogo::fmt::md5_hex(<md5::Md5 as md5::Digest>::new_with_prefix(b"MZ"));
+    for id in [INST_DLC_A, INST_DLC_B] {
+        Mock::given(method("GET"))
+            .and(path(format!("/downlink/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "downlink": format!("{uri}/cdn/{id}"),
+                "checksum": format!("{uri}/checksum/{id}.xml"),
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/checksum/{id}.xml")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"<file name="setup_dlc_{id}_1.0_(1).exe" available="1" chunks="1" total_size="2">
+                   <chunk id="0" from="0" to="1" method="md5">{md5}</chunk></file>"#
+            )))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/cdn/{id}")))
+            .respond_with(ResponseTemplate::new(206).set_body_bytes(b"MZ".to_vec()))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+fn gog<'a>(server: &wiremock::MockServer) -> gogo::linuxapp::dlc_change::Gog<'a> {
+    static SESSION: MadeUpToken = MadeUpToken;
+    gogo::linuxapp::dlc_change::Gog {
+        session: &SESSION,
+        http: gogo::gog::http().unwrap(),
+        endpoints: gogo::gog::endpoints::Endpoints::at(&server.uri()),
+    }
+}
+
+fn installer_plan_options(language: Option<&str>) -> gogo::linuxapp::dlc_change::PlanOptions {
+    gogo::linuxapp::dlc_change::PlanOptions {
+        snapshots: gogo::linuxapp::snapshots::AutoOptions::skipped(),
+        cache_base: None,
+        language: language.map(str::to_string),
+    }
+}
+
+#[test]
+fn a_front_end_plans_downloads_and_runs_an_installer_add_and_stops_between_installers() {
+    use gogo::linuxapp::dlc_change::{self as dc, Change, Planned, Refusal, Stage, Wanted};
+    let w = World::new("fe-instadd", &["d3d9.dll"]);
+    let (_, install) = built_with_dlc(&w, &[]);
+    let rt = rt();
+    let server = rt.block_on(mock_installers(&[INST_DLC_A, INST_DLC_B], "1.0"));
+    let ctx = app_ctx(&w);
+    let source = gog(&server);
+    let load = || gogo::linuxapp::dlc::load_game(ID, None).unwrap();
+    // No language recorded: asked first, never assumed.
+    let mut c = load().content;
+    c.language = None;
+    c.version = None;
+    gogo::gog::content::write(&w.game(), &c).unwrap();
+    let plan = |opts: &dc::PlanOptions| {
+        rt.block_on(dc::plan_add(&source, &ctx, &load(), &Wanted::All, opts))
+    };
+    match plan(&installer_plan_options(None)).unwrap() {
+        Planned::NeedsLanguage { choices, suggested } => {
+            assert_eq!(choices, ["en"]);
+            assert_eq!(suggested.as_deref(), Some("en"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let planned = plan(&installer_plan_options(Some("en"))).unwrap();
+    let again = plan(&installer_plan_options(Some("en"))).unwrap();
+    assert_eq!(planned.digest(), again.digest());
+    let Planned::InstallerAdd(add) = planned else {
+        panic!("{planned:?}")
+    };
+    assert_eq!(
+        add.dlcs.iter().map(|d| (d.id, d.size)).collect::<Vec<_>>(),
+        [(INST_DLC_A, Some(2)), (INST_DLC_B, Some(2))]
+    );
+    assert_eq!((add.download_size, add.resume), (4, false));
+    assert!(add.version_unchecked, "no version recorded");
+    assert_eq!(add.runtime, dc::RuntimeNeeds::default(), "all here");
+
+    let scope = ctx.job();
+    let installers = rt
+        .block_on(dc::download_installers(&ctx, &scope, &add))
+        .unwrap();
+    assert_eq!(installers.len(), 2);
+    assert!(installers.iter().all(|i| i.setup.is_file()));
+    // Downloaded: a plan made now has nothing to fetch.
+    let Planned::InstallerAdd(now) = plan(&installer_plan_options(Some("en"))).unwrap() else {
+        panic!()
+    };
+    assert_eq!(now.download_size, 0);
+
+    // A stop asked while the runtime is got ready: no journal, nothing run.
+    let stop = std::cell::Cell::new(false);
+    let mut game = load();
+    let mut runner = test_runner(&w);
+    let err = dc::run_installers(
+        &mut game,
+        &add,
+        installers.clone(),
+        dc::InstallerRun {
+            snapshots: gogo::linuxapp::snapshots::AutoOptions::skipped(),
+            runner: &mut |emit| {
+                stop.set(true);
+                runner(emit)
+            },
+            stop: &|| stop.get(),
+            starting: &mut |_| panic!("nothing starts"),
+        },
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, gogo::linuxapp::dlc::AddError::Interrupted(..)),
+        "{err:?}"
+    );
+    assert_eq!(installer_runs(&w.log()), ["base"]);
+    assert_eq!(dc::pending(&load()).unwrap(), None, "no journal");
+
+    // A stop asked while the first installer runs takes effect after it.
+    let stop = std::cell::Cell::new(false);
+    let mut left = Vec::new();
+    let mut game = load();
+    let err = dc::run_installers(
+        &mut game,
+        &add,
+        installers.clone(),
+        dc::InstallerRun {
+            snapshots: gogo::linuxapp::snapshots::AutoOptions::skipped(),
+            runner: &mut *test_runner(&w),
+            stop: &|| stop.get(),
+            starting: &mut |n| {
+                left.push(n);
+                stop.set(true);
+            },
+        },
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, gogo::linuxapp::dlc::AddError::Interrupted(..)),
+        "a stop, not a failure: {err:?}"
+    );
+    assert_eq!(left, [1], "one more was still to start");
+    assert_eq!(
+        installer_runs(&w.log()),
+        ["base".into(), INST_DLC_A.to_string()]
+    );
+    let p = dc::pending(&load()).unwrap().expect("the journal stays");
+    assert_eq!((p.change, p.stage), (Change::Add, Stage::Installers));
+    assert_eq!(p.ids(), [INST_DLC_A, INST_DLC_B]);
+    assert!(p.abandonable() && !p.complete);
+    match plan(&installer_plan_options(Some("en"))) {
+        Err(dc::PlanError::Refused(Refusal::Pending(q))) => assert_eq!(*q, p),
+        other => panic!("{other:?}"),
+    }
+
+    // Finishing runs both again.
+    let finish = rt
+        .block_on(dc::plan_finish(
+            &source,
+            &ctx,
+            &load(),
+            &installer_plan_options(Some("en")),
+        ))
+        .unwrap();
+    let Planned::InstallerAdd(finish) = finish else {
+        panic!("{finish:?}")
+    };
+    assert!(finish.resume && !finish.autosnapshot);
+    assert!(finish.dlcs.iter().all(|d| d.resumed));
+    let installers = rt
+        .block_on(dc::download_installers(&ctx, &ctx.job(), &finish))
+        .unwrap();
+    let mut left = Vec::new();
+    let mut game = load();
+    let out = dc::run_installers(
+        &mut game,
+        &finish,
+        installers,
+        dc::InstallerRun {
+            snapshots: gogo::linuxapp::snapshots::AutoOptions::skipped(),
+            runner: &mut *test_runner(&w),
+            stop: &|| false,
+            starting: &mut |n| left.push(n),
+        },
+        &mut quiet(),
+    )
+    .unwrap();
+    assert_eq!((out.added.len(), left), (2, vec![1, 0]));
+    assert_eq!(dc::pending(&load()).unwrap(), None);
+    assert!(matches!(
+        plan(&installer_plan_options(None)).unwrap(),
+        Planned::Nothing(Change::Add)
+    ));
+
+    // The fake installer takes a new uninstaller slot on each run (Inno reuses
+    // its own), so the first DLC's earlier one goes.
+    for ext in ["exe", "dat", "ini"] {
+        std::fs::remove_file(install.join(format!("unins001.{ext}"))).unwrap();
+    }
+
+    // The removal: planned with no network, newest uninstaller first, stopped
+    // between uninstallers, then given up.
+    let removal = rt
+        .block_on(dc::plan_remove(
+            &source,
+            &load(),
+            &[INST_DLC_A, INST_DLC_B],
+            &installer_plan_options(None),
+        ))
+        .unwrap();
+    let Planned::InstallerRemove(removal) = removal else {
+        panic!("{removal:?}")
+    };
+    assert_eq!(removal.plan.removing.len(), 2);
+    // A stop asked while the runtime is got ready, as above.
+    let stop = std::cell::Cell::new(false);
+    let before = installer_runs(&w.log());
+    let mut game = load();
+    let mut runner = test_runner(&w);
+    let err = dc::run_uninstallers(
+        &mut game,
+        &removal,
+        dc::InstallerRun {
+            snapshots: gogo::linuxapp::snapshots::AutoOptions::skipped(),
+            runner: &mut |emit| {
+                stop.set(true);
+                runner(emit)
+            },
+            stop: &|| stop.get(),
+            starting: &mut |_| panic!("nothing starts"),
+        },
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, gogo::linuxapp::dlc::AddError::Interrupted(..)),
+        "{err:?}"
+    );
+    assert_eq!(installer_runs(&w.log()), before);
+    assert_eq!(dc::pending(&load()).unwrap(), None, "no journal");
+    let stop = std::cell::Cell::new(false);
+    let mut left = Vec::new();
+    let mut game = load();
+    let err = dc::run_uninstallers(
+        &mut game,
+        &removal,
+        dc::InstallerRun {
+            snapshots: gogo::linuxapp::snapshots::AutoOptions::skipped(),
+            runner: &mut *test_runner(&w),
+            stop: &|| stop.get(),
+            starting: &mut |n| {
+                left.push(n);
+                stop.set(true);
+            },
+        },
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        gogo::linuxapp::dlc::AddError::Interrupted(..)
+    ));
+    assert_eq!(left, [1]);
+    let p = dc::pending(&load()).unwrap().expect("the journal stays");
+    assert_eq!((p.change, p.stage), (Change::Remove, Stage::Installers));
+    let mut game = load();
+    let gone = dc::abandon(&mut game).unwrap().unwrap();
+    assert_eq!(gone.change, Change::Remove);
+    assert_eq!(gone.unrecorded.len(), 1, "{gone:?}");
+    assert_eq!(gone.recorded.len(), 1, "{gone:?}");
+    assert_eq!(dc::pending(&load()).unwrap(), None);
+}
+
+#[test]
+fn installers_are_not_run_over_a_game_that_was_rebuilt_meanwhile() {
+    use gogo::linuxapp::dlc_change::{self as dc, Planned, Wanted};
+    let w = World::new("fe-instchg", &["d3d9.dll"]);
+    built_with_dlc(&w, &[]);
+    let rt = rt();
+    let server = rt.block_on(mock_installers(&[INST_DLC_A], "1.0"));
+    let ctx = app_ctx(&w);
+    let source = gog(&server);
+    let load = || gogo::linuxapp::dlc::load_game(ID, None).unwrap();
+    let planned = rt
+        .block_on(dc::plan_add(
+            &source,
+            &ctx,
+            &load(),
+            &Wanted::All,
+            &installer_plan_options(Some("en")),
+        ))
+        .unwrap();
+    let Planned::InstallerAdd(add) = planned else {
+        panic!("{planned:?}")
+    };
+    let installers = rt
+        .block_on(dc::download_installers(&ctx, &ctx.job(), &add))
+        .unwrap();
+    // The game as it was read before the installers were downloaded.
+    let mut game = load();
+    let mut other = load().content;
+    other.version = Some("2.0".into());
+    gogo::gog::content::write(&w.game(), &other).unwrap();
+    let err = dc::run_installers(
+        &mut game,
+        &add,
+        installers,
+        dc::InstallerRun {
+            snapshots: gogo::linuxapp::snapshots::AutoOptions::skipped(),
+            runner: &mut *test_runner(&w),
+            stop: &|| false,
+            starting: &mut |_| {},
+        },
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, gogo::linuxapp::dlc::AddError::Changed(_)),
+        "{err:?}"
+    );
+    assert_eq!(installer_runs(&w.log()), ["base"]);
+    assert_eq!(dc::pending(&load()).unwrap(), None, "no journal");
+}
+
+#[test]
+fn a_front_end_gets_typed_refusals_and_a_cancelled_installer_download() {
+    use gogo::linuxapp::dlc_change::{self as dc, Planned, Refusal, Wanted};
+    let w = World::new("fe-instref", &["d3d9.dll"]);
+    built_with_dlc(&w, &[]);
+    let rt = rt();
+    let ctx = app_ctx(&w);
+    let load = || gogo::linuxapp::dlc::load_game(ID, None).unwrap();
+    let mut c = load().content;
+    c.language = Some("en".into());
+    c.version = Some("1.0".into());
+    gogo::gog::content::write(&w.game(), &c).unwrap();
+    // Only the first DLC is owned.
+    let server = rt.block_on(mock_installers(&[INST_DLC_A], "1.0"));
+    let source = gog(&server);
+    let plan = |wanted: &Wanted, language: Option<&str>| {
+        rt.block_on(dc::plan_add(
+            &source,
+            &ctx,
+            &load(),
+            wanted,
+            &installer_plan_options(language),
+        ))
+    };
+    assert!(matches!(
+        plan(&Wanted::Ids(vec![INST_DLC_B]), None),
+        Err(dc::PlanError::Refused(Refusal::Selection(e)))
+            if matches!(*e, gogo::gog::dlc::DlcSelectError::Unowned { .. })
+    ));
+    assert!(matches!(
+        plan(&Wanted::All, Some("de")),
+        Err(dc::PlanError::Refused(Refusal::LanguageMismatch { .. }))
+    ));
+    let Planned::InstallerAdd(add) = plan(&Wanted::All, None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(add.dlcs.len(), 1);
+    assert!(!add.version_unchecked);
+
+    let scope = ctx.job();
+    scope.cancel_token().cancel();
+    assert!(matches!(
+        rt.block_on(dc::download_installers(&ctx, &scope, &add)),
+        Err(dc::InstallersError::Cancelled)
+    ));
+    assert_eq!(
+        dc::pending(&load()).unwrap(),
+        None,
+        "nothing in the game dir"
+    );
+
+    // GOG moved on to another installer.
+    let newer = rt.block_on(mock_installers(&[INST_DLC_A], "2.0"));
+    assert!(matches!(
+        rt.block_on(dc::plan_add(
+            &gog(&newer),
+            &ctx,
+            &load(),
+            &Wanted::All,
+            &installer_plan_options(None),
+        )),
+        Err(dc::PlanError::Refused(Refusal::VersionDiffers { .. }))
+    ));
+}
+
 fn recorded(root: &Path) -> Vec<u64> {
     gogo::gog::content::load(root)
         .unwrap()
@@ -9495,6 +9962,853 @@ mod dlc_add {
         assert!(content::load(&w.game()).unwrap().unwrap().dlc.is_empty());
     }
 
+    // — planning for a front end (#806): the depot lane —
+
+    mod change {
+        use super::*;
+        use gog_warp::content_system::types::Manifest;
+        use gogo::gog::cache_upgrade::Upgrade;
+        use gogo::gog::catalog::Product;
+        use gogo::gog::depot::{BuildMatch, DepotEvent, FetchSpec, InstalledBuild};
+        use gogo::gog::dlc_filter::DepotList;
+        use gogo::linuxapp::dlc_change::{
+            self as dc, Change, Keep, PlanError, PlanOptions, Planned, Refusal, Stage, Wanted,
+        };
+        use gogo::linuxapp::snapshots::AutoOptions;
+        use std::cell::{Cell, RefCell};
+        use tokio_util::sync::CancellationToken;
+
+        /// What the made-up downloader does.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Gets {
+            All,
+            /// Stopped before anything was written.
+            Nothing,
+            /// Stopped with partial files in gog-warp's `!Temp`.
+            Partial,
+            /// Stopped with a file already moved into the tree.
+            Moved,
+        }
+
+        struct MadeUp {
+            owned: Vec<u64>,
+            unowned_at_download: Option<u64>,
+            gets: Cell<Gets>,
+            fetches: RefCell<Vec<DownloadInputs>>,
+            cancel: CancellationToken,
+        }
+
+        impl MadeUp {
+            fn new() -> Self {
+                Self {
+                    owned: vec![DLC],
+                    unowned_at_download: None,
+                    gets: Cell::new(Gets::All),
+                    fetches: RefCell::default(),
+                    cancel: CancellationToken::new(),
+                }
+            }
+        }
+
+        fn manifest() -> Manifest {
+            let depot = |product: &str, size: u64| {
+                serde_json::json!({
+                    "compressedSize": size / 2, "size": size, "languages": ["en-US"],
+                    "manifest": "0123456789abcdef", "productId": product
+                })
+            };
+            let product = |id: &str| {
+                serde_json::json!({
+                    "name": TREE, "productId": id, "temp_executable": "", "temp_arguments": ""
+                })
+            };
+            serde_json::from_value(serde_json::json!({
+                "baseProductId": ID, "installDirectory": TREE, "platform": "windows",
+                "products": [product(ID), product(&DLC.to_string())],
+                "depots": [depot(ID, 1000), depot(&DLC.to_string(), 200)]
+            }))
+            .unwrap()
+        }
+
+        impl dc::Source for MadeUp {
+            async fn catalog(&self, _: u64) -> Result<(Product, Vec<u64>), PlanError> {
+                let product = serde_json::from_value(serde_json::json!({
+                    "id": ID.parse::<u64>().unwrap(), "title": "Test Game",
+                    "expanded_dlcs": [{"id": DLC, "title": "Extra Pack"}]
+                }))
+                .unwrap();
+                Ok((product, self.owned.clone()))
+            }
+
+            async fn installed_build(
+                &self,
+                _: u64,
+                _: Option<&str>,
+            ) -> Result<InstalledBuild, DepotError> {
+                Ok(InstalledBuild {
+                    matched: BuildMatch::Newest,
+                    listed: Some(("1.0".into(), 2, manifest())),
+                    newest: None,
+                })
+            }
+
+            async fn cache_upgrade(
+                &self,
+                _: &Path,
+                _: &Manifest,
+                _: &str,
+                _: &str,
+            ) -> Option<Result<Upgrade, String>> {
+                None
+            }
+
+            async fn depot_lists(
+                &self,
+                _: &Manifest,
+                _: &[String],
+                _: &str,
+            ) -> Result<Vec<DepotList>, DepotError> {
+                Ok(super::remove::depots())
+            }
+
+            async fn first_unowned(
+                &self,
+                ids: &[u64],
+                _: u32,
+                _: &Manifest,
+            ) -> Result<Option<u64>, DepotError> {
+                Ok(self.unowned_at_download.filter(|id| ids.contains(id)))
+            }
+
+            async fn fetch(
+                &self,
+                spec: &FetchSpec<'_>,
+                events: &tokio::sync::mpsc::UnboundedSender<DepotEvent>,
+                _: &CancellationToken,
+                _: &(dyn gogo::engine::FreeSpace + Send + Sync),
+            ) -> Result<(u64, u64), DepotError> {
+                self.fetches.borrow_mut().push(spec.inputs.clone());
+                let root = spec.install_root;
+                let _ = events.send(DepotEvent::Note {
+                    message: "downloading".into(),
+                });
+                let temp = root.join(TREE).join("!Temp");
+                match self.gets.get() {
+                    Gets::All => {
+                        // gog-warp takes its `!Temp` with it once it moved all.
+                        let _ = std::fs::remove_dir_all(&temp);
+                        if spec.inputs.dlcs.is_empty() {
+                            // A removal's: the base's version of the shared file.
+                            std::fs::create_dir_all(root.join(TREE)).unwrap();
+                            std::fs::write(root.join(TREE).join("shared.pak"), b"base shared")
+                                .unwrap();
+                        } else {
+                            dlc_files(root);
+                        }
+                        return Ok((4, 100));
+                    }
+                    Gets::Nothing => {}
+                    Gets::Partial => {
+                        // What gog-warp's targeted run leaves at a cancel.
+                        std::fs::create_dir_all(temp.join("dlc/ep1")).unwrap();
+                        std::fs::write(temp.join(".gog-warp-build"), b"B1").unwrap();
+                        std::fs::write(temp.join("dlc/ep1/a.archive"), b"dlc archive").unwrap();
+                        std::fs::write(temp.join("dlc/ep1/b.download"), [0; 8]).unwrap();
+                        std::fs::write(temp.join("dlc/ep1/b.state"), b"state").unwrap();
+                        std::fs::write(temp.join("shared.pak.download"), b"dlc sh").unwrap();
+                        std::fs::write(
+                            temp.join(format!("goggame-{DLC}.info")),
+                            format!(r#"{{"gameId":"{DLC}","name":"Extra Pack"}}"#),
+                        )
+                        .unwrap();
+                    }
+                    Gets::Moved => {
+                        std::fs::write(root.join(TREE).join("shared.pak"), b"dlc shared").unwrap();
+                    }
+                }
+                self.cancel.cancel();
+                Err(DepotError::Library("cancelled".into()))
+            }
+        }
+
+        fn options(w: &World) -> PlanOptions {
+            PlanOptions {
+                snapshots: AutoOptions::skipped(),
+                cache_base: Some(cache_base(w)),
+                language: None,
+            }
+        }
+
+        fn rt() -> tokio::runtime::Runtime {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        }
+
+        fn plan_add(w: &World, s: &MadeUp, wanted: &Wanted) -> Result<Planned, PlanError> {
+            let ctx = super::super::app_ctx(w);
+            rt().block_on(dc::plan_add(s, &ctx, &game(w), wanted, &options(w)))
+        }
+
+        fn plan_finish(w: &World, s: &MadeUp) -> Result<Planned, PlanError> {
+            let ctx = super::super::app_ctx(w);
+            rt().block_on(dc::plan_finish(s, &ctx, &game(w), &options(w)))
+        }
+
+        fn plan_remove(w: &World, s: &MadeUp, ids: &[u64]) -> Result<Planned, PlanError> {
+            rt().block_on(dc::plan_remove(s, &game(w), ids, &options(w)))
+        }
+
+        struct Ran {
+            result: Result<(), dc::RunError>,
+            fetched: bool,
+            progress: usize,
+        }
+
+        /// Run a planned depot add or removal.
+        fn go(w: &World, s: &MadeUp, planned: &Planned) -> Ran {
+            let mut g = game(w);
+            let (fetched, mut progress) = (Cell::new(false), 0);
+            let cancel = s.cancel.clone();
+            let stop = {
+                let c = cancel.clone();
+                move || c.is_cancelled()
+            };
+            let on_fetched = || fetched.set(true);
+            let mut on_progress = |_: &DepotEvent| progress += 1;
+            let run = dc::DepotRun {
+                snapshots: AutoOptions::skipped(),
+                limit: None,
+                disk_check: false,
+                free_space: &gogo::engine::Fs4FreeSpace,
+                cancel: &cancel,
+                stop: &stop,
+                fetched: &on_fetched,
+                progress: &mut on_progress,
+            };
+            let result = rt().block_on(async {
+                match planned {
+                    Planned::DepotAdd(a) => dc::run_depot_add(s, &mut g, a, run, &mut |_| {})
+                        .await
+                        .map(drop),
+                    Planned::DepotRemove(r) => dc::run_depot_remove(s, &mut g, r, run, &mut |_| {})
+                        .await
+                        .map(drop),
+                    other => panic!("{other:?}"),
+                }
+            });
+            Ran {
+                result,
+                fetched: fetched.get(),
+                progress,
+            }
+        }
+
+        fn interrupted(r: &Ran) -> bool {
+            matches!(
+                r.result,
+                Err(dc::RunError::Change(AddError::Interrupted(..)))
+            )
+        }
+
+        fn pending(w: &World) -> Option<dc::Pending> {
+            dc::pending(&game(w)).unwrap()
+        }
+
+        fn abandon(w: &World) -> Result<Option<dc::Abandoned>, dc::AbandonError> {
+            dc::abandon(&mut game(w))
+        }
+
+        /// The DLC added, then removed, then added: what every discard must leave
+        /// possible.
+        fn adds_and_removes(w: &World) {
+            let s = MadeUp::new();
+            let p = plan_add(w, &s, &Wanted::All).unwrap();
+            go(w, &s, &p).result.unwrap();
+            assert_eq!(game(w).installed(), [DLC]);
+            assert_eq!(
+                std::fs::read(w.game().join("game/shared.pak")).unwrap(),
+                b"dlc shared"
+            );
+            no_leftovers(w);
+        }
+
+        #[test]
+        fn an_add_is_planned_with_its_figures_and_run() {
+            let w = built("fe-add");
+            let s = MadeUp::new();
+            let p = plan_add(&w, &s, &Wanted::All).unwrap();
+            assert_eq!(p.digest(), plan_add(&w, &s, &Wanted::All).unwrap().digest());
+            let Planned::DepotAdd(a) = &p else {
+                panic!("{p:?}")
+            };
+            assert_eq!(a.plan.ids(), [DLC]);
+            assert_eq!((a.plan.download_size, a.plan.disk_size), (100, 200));
+            assert_eq!((a.autosnapshot, a.resume), (false, false));
+            assert_eq!(a.plan.source, Source::Staging);
+            let ran = go(&w, &s, &p);
+            ran.result.unwrap();
+            assert!(ran.fetched && ran.progress == 1);
+            assert_eq!(game(&w).installed(), [DLC]);
+            assert!(w.log().contains("TestDlc"), "{}", w.log());
+            for wanted in [Wanted::All, Wanted::Ids(vec![DLC])] {
+                assert!(matches!(
+                    plan_add(&w, &s, &wanted).unwrap(),
+                    Planned::Nothing(Change::Add)
+                ));
+            }
+            assert!(matches!(
+                plan_remove(&w, &s, &[ZERO]).unwrap(),
+                Planned::Nothing(Change::Remove)
+            ));
+            assert!(matches!(
+                plan_finish(&w, &s),
+                Err(PlanError::Refused(Refusal::NothingPending))
+            ));
+
+            // The removal: what goes and comes back, then run.
+            s.gets.set(Gets::All);
+            let removal = plan_remove(&w, &s, &[DLC]).unwrap();
+            let Planned::DepotRemove(r) = &removal else {
+                panic!("{removal:?}")
+            };
+            assert_eq!(r.plan.ids(), [DLC]);
+            assert!(!r.plan.removed.is_empty() && !r.plan.restored.is_empty());
+            assert_ne!(removal.digest(), p.digest());
+            go(&w, &s, &removal).result.unwrap();
+            assert_eq!(game(&w).installed(), Vec::<u64>::new());
+            assert_eq!(
+                std::fs::read(w.game().join("game/shared.pak")).unwrap(),
+                b"base shared"
+            );
+            no_leftovers(&w);
+        }
+
+        #[test]
+        fn a_plan_of_another_build_or_language_lays_nothing() {
+            let w = built("fe-add-moved");
+            let s = MadeUp::new();
+            let p = plan_add(&w, &s, &Wanted::All).unwrap();
+            let was = game(&w).content;
+            for change in [
+                |c: &mut gogo::gog::content::Content| c.build_id = Some("another".into()),
+                |c: &mut gogo::gog::content::Content| c.language = Some("de-DE".into()),
+            ] {
+                // Updated or rebuilt by another process after the plan.
+                let mut now = was.clone();
+                change(&mut now);
+                gogo::gog::content::write(&w.game(), &now).unwrap();
+                let ran = go(&w, &s, &p);
+                assert!(
+                    matches!(ran.result, Err(dc::RunError::Change(AddError::Changed(_)))),
+                    "{:?}",
+                    ran.result
+                );
+                assert!(s.fetches.borrow().is_empty());
+            }
+            gogo::gog::content::write(&w.game(), &was).unwrap();
+            no_leftovers(&w);
+        }
+
+        #[test]
+        fn an_unknown_or_unowned_dlc_is_refused_and_a_refused_licence_writes_nothing() {
+            let w = built("fe-add-ref");
+            let mut s = MadeUp::new();
+            assert!(matches!(
+                plan_add(&w, &s, &Wanted::Ids(vec![5])),
+                Err(PlanError::Refused(Refusal::Selection(_)))
+            ));
+            s.unowned_at_download = Some(DLC);
+            let p = plan_add(&w, &s, &Wanted::All).unwrap();
+            assert!(matches!(
+                go(&w, &s, &p).result,
+                Err(dc::RunError::Refused(Refusal::Selection(_)))
+            ));
+            assert!(s.fetches.borrow().is_empty());
+            no_leftovers(&w);
+        }
+
+        #[test]
+        fn a_stopped_staged_download_is_finished_with_the_same_dlc() {
+            let w = built("fe-stop-finish");
+            let s = MadeUp::new();
+            s.gets.set(Gets::Partial);
+            let p = plan_add(&w, &s, &Wanted::All).unwrap();
+            let ran = go(&w, &s, &p);
+            assert!(interrupted(&ran) && !ran.fetched, "{:?}", ran.result);
+            let q = pending(&w).unwrap();
+            assert_eq!(
+                (q.change, q.stage, q.lane, q.complete),
+                (Change::Add, Stage::Downloading, content::Lane::Depot, false)
+            );
+            assert_eq!(q.ids(), [DLC]);
+            assert!(q.abandonable(), "{q:?}");
+            assert!(matches!(
+                plan_add(&w, &s, &Wanted::All),
+                Err(PlanError::Refused(Refusal::Pending(_)))
+            ));
+            assert!(matches!(
+                plan_remove(&w, &s, &[DLC]),
+                Err(PlanError::Refused(Refusal::Pending(_)))
+            ));
+
+            let s = MadeUp::new();
+            let finish = plan_finish(&w, &s).unwrap();
+            let Planned::DepotAdd(a) = &finish else {
+                panic!("{finish:?}")
+            };
+            assert!(a.resume && !a.autosnapshot);
+            go(&w, &s, &finish).result.unwrap();
+            assert_eq!(game(&w).installed(), [DLC]);
+            assert_eq!(pending(&w), None);
+            no_leftovers(&w);
+        }
+
+        #[test]
+        fn giving_up_a_staged_download_drops_it_and_follows_no_link() {
+            let w = built("fe-abandon-staged");
+            let before = tree(&w.game().join("game"));
+            let s = MadeUp::new();
+            s.gets.set(Gets::Partial);
+            go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap());
+            // A link where the staging dir was, and one inside it.
+            let outside = w.root.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("keep"), b"keep").unwrap();
+            let staging = w.game().join(lay::STAGING);
+            std::os::unix::fs::symlink(&outside, staging.join("link")).unwrap();
+            let gone = abandon(&w).unwrap().unwrap();
+            assert_eq!(
+                (gone.change, gone.unrecorded, gone.recorded),
+                (Change::Add, vec![DLC], vec![])
+            );
+            no_leftovers(&w);
+            assert_eq!(tree(&w.game().join("game")), before);
+            assert!(outside.join("keep").is_file());
+            assert_eq!(abandon(&w).unwrap(), None);
+
+            go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap());
+            std::fs::remove_dir_all(&staging).unwrap();
+            std::os::unix::fs::symlink(&outside, &staging).unwrap();
+            abandon(&w).unwrap().unwrap();
+            assert!(staging.symlink_metadata().is_err());
+            assert!(outside.join("keep").is_file());
+            adds_and_removes(&w);
+        }
+
+        #[test]
+        fn giving_up_is_refused_while_the_game_runs() {
+            let w = built("fe-abandon-running");
+            let s = MadeUp::new();
+            s.gets.set(Gets::Nothing);
+            go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap());
+            let pid = std::process::id();
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            let start = stat[stat.rfind(')').unwrap() + 2..]
+                .split(' ')
+                .nth(19)
+                .unwrap();
+            std::fs::create_dir_all(w.game().join(".launchers")).unwrap();
+            std::fs::write(w.game().join(".launchers").join(pid.to_string()), start).unwrap();
+            assert!(matches!(abandon(&w), Err(dc::AbandonError::Game(_))));
+            assert!(pending(&w).is_some());
+        }
+
+        #[test]
+        fn giving_up_a_cache_download_that_wrote_nothing_leaves_the_cache_sound() {
+            let w = built("fe-abandon-cache");
+            cache(&w);
+            let root = cache_root(&w);
+            let before = tree(&root);
+            let s = MadeUp::new();
+            s.gets.set(Gets::Nothing);
+            let p = plan_add(&w, &s, &Wanted::All).unwrap();
+            assert!(matches!(&p, Planned::DepotAdd(a) if a.plan.source == Source::Cache));
+            go(&w, &s, &p);
+            assert!(pending(&w).unwrap().abandonable());
+            abandon(&w).unwrap().unwrap();
+            no_leftovers(&w);
+            assert_eq!(tree(&root), before, "the cache is as it was");
+            let rec = depot::read_record(&root).unwrap();
+            assert_eq!(rec.dlcs, Some(Vec::new()));
+            let want = depot::CacheWant {
+                build_id: Some("B1"),
+                language: Some("en-US"),
+                dlcs: &[],
+            };
+            assert_eq!(
+                depot::check_cache(&root, &want),
+                depot::CacheCheck::Complete
+            );
+            // Add, rebuild from the cache, remove.
+            adds_and_removes(&w);
+            assert_eq!(
+                depot::read_record(&root).unwrap().dlcs,
+                Some(vec![DLC.to_string()])
+            );
+            rebuild_from_cache(&w, &root, &[DLC]);
+            let mut c = content::load(&w.game()).unwrap().unwrap();
+            c.build_id = Some("B1".into());
+            c.language = Some("en-US".into());
+            content::write(&w.game(), &c).unwrap();
+            let s = MadeUp::new();
+            let removal = plan_remove(&w, &s, &[DLC]).unwrap();
+            go(&w, &s, &removal).result.unwrap();
+            assert_eq!(game(&w).installed(), Vec::<u64>::new());
+            assert!(!w.game().join("game/dlc/ep1/a.archive").exists());
+        }
+
+        /// Every path under `dir`, dirs and links too, with a file's content.
+        fn all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+            fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+                for e in std::fs::read_dir(dir).unwrap() {
+                    let p = e.unwrap().path();
+                    let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                    if p.is_dir() && !p.is_symlink() {
+                        out.insert(format!("{rel}/"), Vec::new());
+                        walk(root, &p, out);
+                    } else {
+                        out.insert(rel, std::fs::read(&p).unwrap_or_default());
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(dir, dir, &mut out);
+            out
+        }
+
+        /// A cancelled add into the depot cache: the cache, as it was before.
+        fn cancelled_into_cache(name: &str) -> (World, BTreeMap<String, Vec<u8>>) {
+            let w = built(name);
+            cache(&w);
+            let before = all(&cache_root(&w));
+            let s = MadeUp::new();
+            s.gets.set(Gets::Partial);
+            let ran = go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap());
+            assert!(interrupted(&ran), "{:?}", ran.result);
+            (w, before)
+        }
+
+        fn temp_dir(w: &World) -> PathBuf {
+            cache_root(w).join(TREE).join("!Temp")
+        }
+
+        /// Giving up a cancelled download takes the downloader's `!Temp` with
+        /// it, and the cache is as if the download never started.
+        #[test]
+        fn giving_up_a_cancelled_cache_download_leaves_the_cache_as_it_was() {
+            let (w, before) = cancelled_into_cache("fe-abandon-partial");
+            let root = cache_root(&w);
+            // What leaving it behind would do: a build clones it into the game,
+            // and its info passes for a DLC the cache holds.
+            let copy = w.root.join("copy");
+            gogo::gog::materialize::materialize_tree(
+                &root.join(TREE),
+                &copy,
+                gogo::gog::materialize::Reflink::Never,
+            )
+            .unwrap();
+            assert!(copy.join("!Temp/shared.pak.download").is_file());
+            let held = |id: u64| {
+                gogo::macapp::info::read_infos(&root.join(TREE))
+                    .iter()
+                    .any(|(i, _)| *i == id.to_string())
+            };
+            assert!(held(DLC));
+
+            assert!(pending(&w).unwrap().abandonable());
+            abandon(&w).unwrap().unwrap();
+            no_leftovers(&w);
+            assert_eq!(all(&root), before);
+            assert!(!held(DLC));
+            let want = depot::CacheWant {
+                build_id: Some("B1"),
+                language: Some("en-US"),
+                dlcs: &[],
+            };
+            assert_eq!(
+                depot::check_cache(&root, &want),
+                depot::CacheCheck::Complete
+            );
+            // A later add fetches again, a build from the cache takes it, and it
+            // comes out again.
+            let s = MadeUp::new();
+            let p = plan_add(&w, &s, &Wanted::All).unwrap();
+            assert!(
+                matches!(&p, Planned::DepotAdd(a) if a.plan.source == Source::Cache
+                    && a.plan.from_cache.is_empty() && !a.resume)
+            );
+            go(&w, &s, &p).result.unwrap();
+            assert_eq!(s.fetches.borrow().len(), 1);
+            assert_eq!(game(&w).installed(), [DLC]);
+            rebuild_from_cache(&w, &root, &[DLC]);
+            assert!(!w.game().join("game/!Temp").exists());
+            let mut c = content::load(&w.game()).unwrap().unwrap();
+            c.build_id = Some("B1".into());
+            c.language = Some("en-US".into());
+            content::write(&w.game(), &c).unwrap();
+            let s = MadeUp::new();
+            go(&w, &s, &plan_remove(&w, &s, &[DLC]).unwrap())
+                .result
+                .unwrap();
+            assert_eq!(game(&w).installed(), Vec::<u64>::new());
+            assert!(!w.game().join("game/dlc/ep1/a.archive").exists());
+        }
+
+        /// A stop during the giving up: the chunk states are gone, some files
+        /// too; it is given up again.
+        #[test]
+        fn a_stop_while_giving_up_is_given_up_again() {
+            let (w, before) = cancelled_into_cache("fe-abandon-twice");
+            let temp = temp_dir(&w);
+            std::fs::remove_file(temp.join("dlc/ep1/b.state")).unwrap();
+            std::fs::remove_file(temp.join("shared.pak.download")).unwrap();
+            assert!(pending(&w).unwrap().abandonable());
+            abandon(&w).unwrap().unwrap();
+            assert_eq!(all(&cache_root(&w)), before);
+            no_leftovers(&w);
+        }
+
+        #[test]
+        fn a_cancelled_cache_download_with_partial_files_can_be_finished() {
+            let (w, _) = cancelled_into_cache("fe-finish-partial");
+            let s = MadeUp::new();
+            go(&w, &s, &plan_finish(&w, &s).unwrap()).result.unwrap();
+            assert_eq!(game(&w).installed(), [DLC]);
+            no_leftovers(&w);
+        }
+
+        fn kept(w: &World, why: Keep) {
+            let root = cache_root(w);
+            let before = all(&root);
+            assert_eq!(pending(w).unwrap().keep, Some(why));
+            assert!(matches!(abandon(w), Err(dc::AbandonError::Kept(k)) if k == why));
+            assert!(pending(w).is_some());
+            assert_eq!(all(&root), before, "nothing was touched");
+        }
+
+        fn edit_json(path: &Path, f: impl FnOnce(&mut serde_json::Value)) {
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            f(&mut v);
+            std::fs::write(path, v.to_string()).unwrap();
+        }
+
+        #[test]
+        fn a_linked_temp_dir_is_refused_and_not_followed() {
+            let (w, _) = cancelled_into_cache("fe-keep-link");
+            let outside = w.root.join("outside");
+            std::fs::rename(temp_dir(&w), &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, temp_dir(&w)).unwrap();
+            kept(&w, Keep::CacheScratch);
+            assert!(outside.join("shared.pak.download").is_file());
+        }
+
+        #[test]
+        fn a_temp_dir_that_isnt_only_this_downloads_is_refused() {
+            // One there before the first try.
+            let w = built("fe-keep-before");
+            cache(&w);
+            std::fs::create_dir_all(temp_dir(&w)).unwrap();
+            std::fs::write(temp_dir(&w).join("other.download"), b"x").unwrap();
+            let s = MadeUp::new();
+            s.gets.set(Gets::Partial);
+            go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap());
+            kept(&w, Keep::CacheScratch);
+            // A record that doesn't name the install dir (an older gogo's).
+            let record = w.game().join(dlc::DOWNLOAD);
+            edit_json(&record, |v| {
+                v["scratchBefore"] = false.into();
+                v.as_object_mut().unwrap().remove("tree");
+            });
+            kept(&w, Keep::CacheScratch);
+        }
+
+        #[test]
+        fn a_cache_another_download_writes_or_wrote_is_refused() {
+            let (w, before) = cancelled_into_cache("fe-keep-busy");
+            let root = cache_root(&w);
+            let writing = depot::hold_root(&root, false).unwrap().unwrap();
+            assert!(matches!(
+                abandon(&w),
+                Err(dc::AbandonError::Kept(Keep::CacheBusy))
+            ));
+            assert!(temp_dir(&w).is_dir() && pending(&w).is_some());
+            drop(writing);
+
+            // A switch of builds that didn't finish.
+            let record = root.join(depot::RECORD);
+            let sound = std::fs::read(&record).unwrap();
+            edit_json(&record, |v| {
+                v["upgrading"] = serde_json::json!({"from": "B1", "to": "B2"});
+            });
+            kept(&w, Keep::CacheChanged);
+            std::fs::write(&record, sound).unwrap();
+
+            // Files moved into the tree, `!Temp` or not.
+            std::fs::write(root.join(TREE).join("shared.pak"), b"dlc shared").unwrap();
+            kept(&w, Keep::CacheChanged);
+            assert_ne!(all(&root), before);
+        }
+
+        /// An install dir of two levels puts `!Temp` deeper: still found.
+        #[test]
+        fn partial_files_deeper_in_the_cache_are_found() {
+            let w = built("fe-keep-deep");
+            cache(&w);
+            let s = MadeUp::new();
+            s.gets.set(Gets::Nothing);
+            go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap());
+            assert!(pending(&w).unwrap().abandonable());
+            let deep = cache_root(&w).join("A/B/!Temp");
+            std::fs::create_dir_all(&deep).unwrap();
+            std::fs::write(deep.join("x.download"), b"x").unwrap();
+            assert_eq!(pending(&w).unwrap().keep, Some(Keep::CacheScratch));
+        }
+
+        #[test]
+        fn a_cache_download_that_moved_files_or_finished_is_kept() {
+            let w = built("fe-keep-moved");
+            cache(&w);
+            let root = cache_root(&w);
+            let s = MadeUp::new();
+            s.gets.set(Gets::Moved);
+            go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap());
+            assert_eq!(pending(&w).unwrap().keep, Some(Keep::CacheChanged));
+
+            // The tree as before, but the record says the download finished.
+            std::fs::write(root.join(TREE).join("shared.pak"), b"base shared").unwrap();
+            let path = w.game().join(dlc::DOWNLOAD);
+            let mut rec: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            rec["fetched"] = true.into();
+            std::fs::write(&path, rec.to_string()).unwrap();
+            assert_eq!(pending(&w).unwrap().keep, Some(Keep::CacheChanged));
+
+            rec["source"] = w.root.join("elsewhere").display().to_string().into();
+            std::fs::write(&path, rec.to_string()).unwrap();
+            assert_eq!(pending(&w).unwrap().keep, Some(Keep::UnknownSource));
+
+            // A cache that is gone claims nothing.
+            rec["source"] = root.display().to_string().into();
+            std::fs::write(&path, rec.to_string()).unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(pending(&w).unwrap().abandonable());
+            abandon(&w).unwrap().unwrap();
+            no_leftovers(&w);
+        }
+
+        #[test]
+        fn a_depot_journal_is_finished_by_recovery_and_never_given_up() {
+            let w = built("fe-recover");
+            let mut g = game(&w);
+            let p = plan_for(&g, &[DLC]);
+            let r = run(
+                &mut g,
+                &p,
+                AddOptions {
+                    fail_at: Some(lay::Step::Backup),
+                    ..Default::default()
+                },
+                false,
+            );
+            assert!(r.result.is_err());
+            let q = pending(&w).unwrap();
+            assert_eq!(
+                (q.change, q.stage, q.keep),
+                (Change::Add, Stage::Laying, Some(Keep::FilesChanging))
+            );
+            assert!(matches!(
+                abandon(&w),
+                Err(dc::AbandonError::Kept(Keep::FilesChanging))
+            ));
+            let s = MadeUp::new();
+            let finish = plan_finish(&w, &s).unwrap();
+            assert!(
+                matches!(&finish, Planned::Recover { change: Change::Add, dlcs } if dlcs.len() == 1),
+                "{finish:?}"
+            );
+            assert!(!w.log().contains("TestDlc"));
+            let done = dc::finish_recover(&mut game(&w), &mut |_| {}).unwrap();
+            assert_eq!(done, Some(lay::Direction::Forward));
+            assert_eq!(game(&w).installed(), [DLC]);
+            assert!(w.log().contains("TestDlc"), "the install script ran");
+            assert_eq!(pending(&w), None);
+            no_leftovers(&w);
+        }
+
+        #[test]
+        fn a_leftover_removal_is_finished_and_a_recorded_change_is_cleared() {
+            let w = built("fe-leftovers");
+            let s = MadeUp::new();
+            go(&w, &s, &plan_add(&w, &s, &Wanted::All).unwrap())
+                .result
+                .unwrap();
+            // A removal a crash stopped during its download.
+            let record = format!(
+                r#"{{"buildId":"B1","source":"{}","removing":[{DLC}]}}"#,
+                w.game().join(lay::STAGING).display()
+            );
+            std::fs::write(w.game().join(dlc::DOWNLOAD), &record).unwrap();
+            let q = pending(&w).unwrap();
+            assert_eq!(
+                (q.change, q.stage, q.abandonable()),
+                (Change::Remove, Stage::Downloading, true)
+            );
+            assert_eq!(q.dlcs[0].title.as_deref(), Some("Extra Pack"));
+            let finish = plan_finish(&w, &s).unwrap();
+            assert!(matches!(&finish, Planned::DepotRemove(r) if r.resume));
+            let gone = abandon(&w).unwrap().unwrap();
+            assert_eq!((gone.unrecorded, gone.recorded), (vec![], vec![DLC]));
+
+            // An add's record left after its commit.
+            let record = format!(
+                r#"{{"buildId":"B1","source":"{}","adding":[{DLC}],"fetched":true}}"#,
+                cache_root(&w).display()
+            );
+            std::fs::write(w.game().join(dlc::DOWNLOAD), record).unwrap();
+            let q = pending(&w).unwrap();
+            assert!(q.complete && q.abandonable(), "{q:?}");
+            assert!(matches!(
+                plan_finish(&w, &s).unwrap(),
+                Planned::Clear {
+                    change: Change::Add
+                }
+            ));
+            dc::finish_clear(&mut game(&w)).unwrap();
+            assert_eq!(pending(&w), None);
+            assert_eq!(game(&w).installed(), [DLC]);
+        }
+
+        #[test]
+        fn an_updates_records_are_not_a_dlc_change() {
+            let w = built("fe-update");
+            let s = MadeUp::new();
+            std::fs::write(w.game().join(gogo::linuxapp::update::DOWNLOAD), b"{}").unwrap();
+            assert_eq!(pending(&w), None);
+            assert_eq!(abandon(&w).unwrap(), None);
+            assert!(matches!(
+                plan_add(&w, &s, &Wanted::All),
+                Err(PlanError::Refused(Refusal::UpdatePending))
+            ));
+            std::fs::remove_file(w.game().join(gogo::linuxapp::update::DOWNLOAD)).unwrap();
+
+            let journal = format!(
+                r#"{{"gogid":"{ID}","lane":"depot","buildId":"B2","language":"en-US","adding":[],
+                "source":"/x","sourceIsCache":true,"moves":false,"files":[],"replaced":[],
+                "dirs":[],"kind":"update"}}"#
+            );
+            std::fs::write(w.game().join(lay::JOURNAL), journal).unwrap();
+            assert!(lay::read_journal(&w.game()).unwrap().unwrap().is_update());
+            assert_eq!(pending(&w), None);
+            assert!(matches!(
+                plan_remove(&w, &s, &[DLC]),
+                Err(PlanError::Refused(Refusal::UpdatePending))
+            ));
+        }
+    }
+
     /// `dlc remove` (design 19 §3.7): the DLC [`dlc_files`] lays, taken out again.
     mod remove {
         use super::*;
@@ -9527,7 +10841,7 @@ mod dlc_add {
         /// (so its `shared.pak` is the one laid), then the base's, which lists its
         /// own `shared.pak`. The DLC's `goggame-*` files are left out of its depot:
         /// they go by name.
-        fn depots() -> Vec<DepotList> {
+        pub(super) fn depots() -> Vec<DepotList> {
             vec![
                 depot(
                     &DLC.to_string(),

@@ -670,7 +670,22 @@ pub fn remove(
     emit: &mut dyn FnMut(&ProgressEvent),
     stop: &dyn Fn() -> bool,
 ) -> Result<RemoveOutcome, AddError> {
+    remove_reporting(game, wanted, runner, opts, emit, stop, &mut |_| {})
+}
+
+/// [`remove`] that tells `starting`, as each uninstaller starts, how many are
+/// still to start after it: while that isn't 0, `stop` is asked again.
+pub fn remove_reporting(
+    game: &mut Game,
+    wanted: &[DlcRef],
+    runner: &mut Runner,
+    opts: &RemoveOptions,
+    emit: &mut dyn FnMut(&ProgressEvent),
+    stop: &dyn Fn() -> bool,
+    starting: &mut dyn FnMut(usize),
+) -> Result<RemoveOutcome, AddError> {
     let root = game.dirs.root.clone();
+    let over = super::dlc::Identity::of(game);
     for message in
         super::rollback::settle_pending(&game.gogid, &super::snapshots::Backends::real())?
     {
@@ -679,6 +694,7 @@ pub fn remove(
     let lock = crate::macapp::relocate::lock_game(&game.gogid)?;
     super::game::refuse_running(&game.gogid, &root, &game.dirs.prefix)?;
     *game = game.reload()?;
+    over.still(game)?;
     let prior = lay::read_journal(&root)?;
     match &prior {
         Some(j) if j.lane != LANE => {
@@ -747,6 +763,16 @@ pub fn remove(
     if let Some(u) = &umu {
         u.check()?;
     }
+    // A stop asked while the runtime was got ready: nothing has run, so nothing is
+    // left to settle. A rerun already has its journal.
+    let stopped_early = || {
+        (!resumed && stop()).then(|| {
+            AddError::Interrupted("DLC uninstallers' preparation", "nothing was run".into())
+        })
+    };
+    if let Some(stopped) = stopped_early() {
+        return Err(stopped);
+    }
     // The `auto` snapshot (design 20 §7.1): after the refusals, before the
     // journal. A rerun after a stop took it on its first try.
     let mut taken = None;
@@ -761,6 +787,10 @@ pub fn remove(
             &opts.snapshots,
             emit,
         )?;
+    }
+    // Again: the snapshot takes its time too.
+    if let Some(stopped) = stopped_early() {
+        return Err(stopped);
     }
     lay::write_json_durably(
         &lay::journal_path(&root),
@@ -779,6 +809,11 @@ pub fn remove(
         });
     }
     std::fs::create_dir_all(&logs)?;
+    let mut to_start = plan
+        .removing
+        .iter()
+        .filter(|d| d.uninstaller.is_some())
+        .count();
     for d in &plan.removing {
         if stop() {
             return Err(interrupted(&game.gogid));
@@ -786,6 +821,8 @@ pub fn remove(
         let (Some(u), Some(umu)) = (&d.uninstaller, &umu) else {
             continue;
         };
+        to_start = to_start.saturating_sub(1);
+        starting(to_start);
         match run_uninstaller(umu, d, u, &install_dir, &logs, emit) {
             Ok(()) => {}
             Err(_) if stop() => return Err(interrupted(&game.gogid)),
