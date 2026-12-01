@@ -12,6 +12,7 @@ pub mod sidecar;
 pub mod task;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod verify;
 pub mod worker;
 
 use std::path::{Path, PathBuf};
@@ -674,6 +675,31 @@ pub fn verify_against_with(
     doc: &crate::gog::checksum::ChecksumDoc,
     on_bytes: &mut dyn FnMut(u64),
 ) -> bool {
+    verify_stoppable(dest, doc, &|| false, on_bytes) == Some(true)
+}
+
+/// [`verify_against_with`] that asks `stop` between reads; `None` once it says yes.
+pub fn verify_stoppable(
+    dest: &Path,
+    doc: &crate::gog::checksum::ChecksumDoc,
+    stop: &dyn Fn() -> bool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Option<bool> {
+    let mut hashed = 0u64;
+    let matches = matches_doc(dest, doc, &mut |n| {
+        hashed += n;
+        on_bytes(hashed);
+        !stop()
+    });
+    (!stop()).then_some(matches)
+}
+
+/// `on_read` hears of the bytes of each read, and says whether to go on.
+fn matches_doc(
+    dest: &Path,
+    doc: &crate::gog::checksum::ChecksumDoc,
+    on_read: &mut dyn FnMut(u64) -> bool,
+) -> bool {
     let Ok(file) = std::fs::File::open(dest) else {
         return false;
     };
@@ -684,21 +710,16 @@ pub fn verify_against_with(
         return false;
     }
     let mut buf = vec![0u8; 1024 * 1024];
-    let mut hashed = 0u64;
-    let mut read = |n: u64| {
-        hashed += n;
-        on_bytes(hashed);
-    };
     if doc.chunks.is_empty() {
         return match &doc.md5 {
-            Some(expected) => md5_file(&file, 0, doc.total_size, &mut buf, &mut read)
+            Some(expected) => md5_file(&file, 0, doc.total_size, &mut buf, on_read)
                 .is_some_and(|d| d.eq_ignore_ascii_case(expected)),
             None => true, // size-only
         };
     }
     doc.chunks.iter().all(|chunk| {
         let len = chunk.to + 1 - chunk.from; // inclusive end -> span length
-        md5_file(&file, chunk.from, len, &mut buf, &mut read)
+        md5_file(&file, chunk.from, len, &mut buf, on_read)
             .is_some_and(|d| d.eq_ignore_ascii_case(&chunk.md5))
     })
 }
@@ -708,7 +729,7 @@ fn md5_file(
     from: u64,
     len: u64,
     buf: &mut [u8],
-    on_read: &mut dyn FnMut(u64),
+    on_read: &mut dyn FnMut(u64) -> bool,
 ) -> Option<String> {
     use std::os::unix::fs::FileExt;
 
@@ -722,7 +743,9 @@ fn md5_file(
         file.read_exact_at(&mut buf[..take], pos).ok()?;
         md5.update(&buf[..take]);
         pos += take as u64;
-        on_read(take as u64);
+        if !on_read(take as u64) {
+            return None;
+        }
     }
     Some(crate::fmt::md5_hex(md5))
 }
@@ -812,6 +835,16 @@ mod verify_tests {
         assert!(super::verify_against_with(&dest, &doc, &mut |b| seen.push(b)));
         assert_eq!(seen.last(), Some(&doc.total_size), "every byte is counted");
         assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+
+        // A stop is heeded between reads, and is no verdict either way.
+        assert_eq!(
+            super::verify_stoppable(&dest, &doc, &|| true, &mut |_| {}),
+            None
+        );
+        assert_eq!(
+            super::verify_stoppable(&dest, &doc, &|| false, &mut |_| {}),
+            Some(true)
+        );
 
         let mut corrupted = std::fs::read(&dest).unwrap();
         corrupted[45] = b'c'; // inside chunk 1 only

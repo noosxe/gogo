@@ -506,6 +506,7 @@ impl Backend for CoreBackend {
     fn plan(&mut self, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply) {
         match call.name() {
             "game.download" => return self.downloads.plan(call, reply),
+            "game.verify_fix" => return self.downloads.plan_repair(call, reply),
             "game.setup" | "game.build" => return self.installs.plan(call, reply),
             name if Actions::handles(name) => return self.actions.plan(call, answer, reply),
             "account.sign_in" => {}
@@ -553,7 +554,8 @@ impl Backend for CoreBackend {
 
     fn run(&mut self, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
         match run.call().name() {
-            "game.download" => self.downloads.run(run, jobs),
+            "game.download" | "game.verify_fix" => self.downloads.run(run, jobs),
+            "game.verify" => self.downloads.verify(run.call(), jobs),
             "game.setup" | "game.build" => self.installs.run(run, jobs),
             name if Actions::handles(name) => self.actions.run(run, jobs),
             "queue.set_rate_limit" => {

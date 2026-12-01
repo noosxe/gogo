@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// One downloaded `files[]` entry (`docs/design/06` §3). Record identity:
 /// `(product_id, dlc_id, file_id)` — the same keying as the verify-cache (A5).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallRecord {
     pub product_id: u64,
     /// `None` = base game; DLC downloads key on the DLC's own id.

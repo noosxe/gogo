@@ -611,7 +611,7 @@ As built (PR F3, downloads, `core/download/`):
   gogo fails the job.
 - **Closing the app** cancels every job's token and waits up to 5 s for the files to be
   closed.
-- **Not done:** the queue's Repair button (`game.verify_fix`), a "downloads are running"
+- **Not done:** a "downloads are running"
   question on close, stopping cleanly on a signal, game status badges while downloading,
   and keeping the queue across restarts (the sidecars stay, so a new download resumes).
 
@@ -881,6 +881,17 @@ As built: play and file actions (#802):
     ended (someone closed it) is not said.
   - The built-in skins list the programs beside the primary one on the game page's Setup
     tab, one Run button each.
+- **Verify and repair** (`core/download/verify.rs`, both platforms). The logic moved
+  from the CLI into `gogo::engine::verify`, so both check and repair the same way.
+  - `game.verify` is a `verify` job over the recorded downloads of the game. It holds the
+    game against downloads, hashes with no network while the checksums are cached (a
+    missing one is fetched only when signed in, else the file is listed as not checked)
+    and can be cancelled between two reads; resume and retry start over. A damaged file
+    ends it `failed`, class CORRUPT.
+  - What it found is kept in memory: it fills `game.files.verified` and is what
+    `game.verify_fix` fetches. A download of the game, and so a repair, drops it.
+  - `game.verify_fix` is a download job with its own card. It downloads each damaged
+    file whole, whatever is on disk, and a resume plans the same files again.
 
 ## 8. Skin dev mode
 
