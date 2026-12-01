@@ -15,7 +15,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gogo_gui_model::{
-    DWELL, HOLD, Modal, Outcome, Press, PromptAnswer, PromptSpec, Secret, Side, Strength, Ticket,
+    ConflictFile, DWELL, HOLD, Modal, Outcome, Press, PromptAnswer, PromptSpec, Secret, Side,
+    Strength, Ticket,
 };
 use gogo_ui_interact::{InputProvenance, Intent, TextEdit};
 use gogo_ui_layout::Viewport;
@@ -594,6 +595,8 @@ impl App {
                 let text = self.entry.text();
                 answer(self, PromptAnswer::Text(text));
             }
+            dialog::ALL_LOCAL => self.pick_all(Side::Local),
+            dialog::ALL_CLOUD => self.pick_all(Side::Cloud),
             dialog::YES => {
                 answer(self, PromptAnswer::Yes);
             }
@@ -601,8 +604,7 @@ impl App {
                 answer(self, PromptAnswer::No);
             }
             dialog::APPLY => {
-                let sides = self.entry.picks.iter().copied().collect::<Option<Vec<_>>>();
-                if let Some(sides) = sides {
+                if let Some(sides) = self.picked() {
                     answer(self, PromptAnswer::Sides(sides));
                 }
             }
@@ -613,6 +615,10 @@ impl App {
                     self.pick(file, Side::Local);
                 } else if let Some(file) = index(dialog::CLOUD) {
                     self.pick(file, Side::Cloud);
+                } else if let Some(file) = index(dialog::BOTH) {
+                    self.pick(file, Side::Both);
+                } else if let Some(file) = index(dialog::SKIP) {
+                    self.pick(file, Side::Skip);
                 }
             }
         }
@@ -622,6 +628,44 @@ impl App {
         if let Some(pick) = self.entry.picks.get_mut(file) {
             *pick = Some(side);
         }
+    }
+
+    /// The conflicting files on screen.
+    fn conflicts(&self) -> &[ConflictFile] {
+        match self.data.modal() {
+            Some(Modal::Prompt {
+                spec: PromptSpec::Conflicts { files },
+                ..
+            }) => files,
+            _ => &[],
+        }
+    }
+
+    /// `side` for every file that offers it; the others keep what they have.
+    fn pick_all(&mut self, side: Side) {
+        let offered: Vec<bool> = self
+            .conflicts()
+            .iter()
+            .map(|f| f.choices.contains(&side))
+            .collect();
+        for (pick, offered) in self.entry.picks.iter_mut().zip(offered) {
+            if offered {
+                *pick = Some(side);
+            }
+        }
+    }
+
+    /// Every file with its pick, once each has one.
+    fn picked(&self) -> Option<Vec<(String, Side)>> {
+        let files = self.conflicts();
+        if files.len() != self.entry.picks.len() {
+            return None;
+        }
+        files
+            .iter()
+            .zip(&self.entry.picks)
+            .map(|(f, pick)| Some((f.id.clone(), (*pick)?)))
+            .collect()
     }
 
     /// Esc, Cancel or Close on the dialog `drawn`. Cancelling is instant, but an error

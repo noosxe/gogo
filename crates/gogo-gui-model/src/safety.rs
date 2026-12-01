@@ -1033,8 +1033,14 @@ impl SafetyFlow {
         if shown.tier != Tier::Destructive {
             return self.recheck(engine, request, shown);
         }
-        let subject = shown.plan.subject.trim();
-        let strength = if TYPED.contains(&request.call.name()) && !subject.is_empty() {
+        // A plan with no title is named by the game's id, never confirmed more weakly.
+        let subject = match shown.plan.subject.trim() {
+            "" => request.call.text("id").unwrap_or_default(),
+            title => title,
+        };
+        // Cloud saves have no undo, so they ask like the actions that name a game.
+        let typed = TYPED.contains(&request.call.name()) || shown.facts.replaces_cloud_saves;
+        let strength = if typed && !subject.is_empty() {
             Strength::Typed(subject.to_owned())
         } else {
             Strength::Hold
@@ -1421,6 +1427,7 @@ impl SafetyFlow {
         if !matches!(
             spec,
             PromptSpec::Choice { .. }
+                | PromptSpec::Conflicts { .. }
                 | PromptSpec::Confirm { .. }
                 | PromptSpec::Text { .. }
                 | PromptSpec::Folder { .. }

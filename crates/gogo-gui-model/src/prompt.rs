@@ -62,12 +62,16 @@ pub enum PromptSpec {
 /// A file that changed on both sides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConflictFile {
-    /// The file.
+    /// What the answer names the file by. Never shown.
+    pub id: String,
+    /// The file, as shown.
     pub name: String,
     /// What the local copy is.
     pub local: String,
     /// What the cloud copy is.
     pub cloud: String,
+    /// What can be done with it. Nothing is chosen in advance.
+    pub choices: Vec<Side>,
 }
 
 /// Which copy of a conflicting file to keep.
@@ -77,6 +81,11 @@ pub enum Side {
     Local,
     /// The cloud's copy.
     Cloud,
+    /// Both: the copy on this machine kept under another name, the cloud's in its
+    /// place.
+    Both,
+    /// Neither yet: the file is left as it is.
+    Skip,
 }
 
 /// A typed secret. It never prints, and its memory is wiped when it is dropped.
@@ -114,8 +123,9 @@ pub enum PromptAnswer {
     Yes,
     /// No.
     No,
-    /// One side per conflicting file, in order.
-    Sides(Vec<Side>),
+    /// One choice per conflicting file, in order, each with the file's
+    /// [`ConflictFile::id`], so a plan made again can't hand it to another file.
+    Sides(Vec<(String, Side)>),
 }
 
 impl PromptSpec {
@@ -128,7 +138,13 @@ impl PromptSpec {
             (Self::Choice { options, .. }, A::Choice(i)) => *i < options.len(),
             (Self::Confirm { .. }, A::Yes | A::No) => true,
             (Self::Plan(_) | Self::Offer { .. }, A::Yes) => true,
-            (Self::Conflicts { files }, A::Sides(sides)) => sides.len() == files.len(),
+            (Self::Conflicts { files }, A::Sides(sides)) => {
+                sides.len() == files.len()
+                    && files
+                        .iter()
+                        .zip(sides)
+                        .all(|(f, (id, side))| *id == f.id && f.choices.contains(side))
+            }
             _ => false,
         }
     }

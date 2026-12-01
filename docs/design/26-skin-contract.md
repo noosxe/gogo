@@ -317,8 +317,21 @@ on any other element.
 | Action | Params | Kind / tier | Notes |
 |---|---|---|---|
 | `saves.check` | `id` | immediate / safe | Refreshes `game.saves` |
-| `saves.pull` | `id, prefer?` | plan → job / confirm | Conflicts open the app-owned resolver; refused while the game runs |
-| `saves.push`, `saves.sync` | `id, prefer?, no_delete?` | plan → job / **gated** + confirm | Gated by the cloud-writes setting (the GUI's `GOGO_CLOUD_WRITES=1`) |
+| `saves.pull` | `id, prefer?` | plan → job / confirm; destructive if it replaces or deletes saves (a 1 s hold) | Conflicts open the app-owned resolver; refused while the game runs |
+| `saves.push`, `saves.sync` | `id, prefer?, no_delete?` | plan → job / **gated** + confirm; destructive if it replaces or deletes saves | Gated by the cloud-writes setting (the GUI's `GOGO_CLOUD_WRITES=1`). The game's title is typed when a cloud save is replaced or deleted, else a 1 s hold |
+
+**How strongly a saves run is confirmed** follows what it loses and whether it can be
+had back:
+
+- Only adding files: the plain plan card.
+- Overwriting or deleting saves on this machine only (a pull, or a sync that uploads
+  nothing over anything): destructive, with a **1 s hold**. It can be undone: a
+  `cloud-pull` snapshot where the game has snapshots, and a backup of every file, are
+  taken before the first write.
+- Overwriting or deleting saves in the cloud (a push, or a sync that does): destructive,
+  with the **game's title typed**. Other machines read the cloud and nothing in the app
+  restores it, though a copy of each replaced object is kept on this machine.
+- A run that does both takes the typed title.
 
 ### 4.9 Queue and machine
 
@@ -377,7 +390,7 @@ semantic tokens (§6.1). They come in three **depths**:
 | Widget | Depth | Parts / variants | Notes |
 |---|---|---|---|
 | `plan-card` | B | parts `frame, body, header, title, badge*, steps, step, step.kind-icon, totals, warning, footnote, actions, confirm, cancel`; variants `labels: verb\|generic`, `layout: stacked\|side`, `markers: number\|arrow\|none`, `density: full\|compact`; placement `inline(slot)` or `modal` | Content and wording come from the `Plan`. "Nothing changes until you confirm" is always shown. Enter confirms, Esc cancels |
-| `confirm-destructive` | A | — | Always modal. Typed confirmation (the game's title) or a 1 s hold, chosen by the app per action |
+| `confirm-destructive` | A | — | Always modal. Typed confirmation (the game's title, or its id when a plan has no title) or a 1 s hold, chosen by the app per action |
 | `prompt` | B | parts `frame, label, field, hint, error, ok, cancel` | Validation is the CLI's |
 | `secret-input` | A | — | Sign-in code, env value edit. The input never enters the binding scope |
 | `picker` | B | variant `layout: list\|grid\|keys` | Choices inside a plan flow (runtime, renderer, build, DLC). Skins build their own selectors for immediate actions from `game.runner` |
