@@ -384,10 +384,16 @@ impl Op {
 }
 
 /// What tells a confirmed rollback from another: the snapshot, whether the saves
-/// are dropped, and what the card says.
-fn rollback_inputs(asked: (u32, bool), plan: &Plan) -> u64 {
-    let steps: Vec<&str> = plan.steps.iter().map(|s| s.text.as_str()).collect();
-    digest(&(asked, &plan.title, &steps, &plan.warnings))
+/// are dropped, and what the card says. `stamp` names the folder the saves would
+/// be copied to: it is the time of planning, so it differs on every plan.
+fn rollback_inputs(asked: (u32, bool), plan: &Plan, stamp: Option<&str>) -> u64 {
+    let still = |text: &String| match stamp {
+        Some(stamp) => text.replace(stamp, "<now>"),
+        None => text.clone(),
+    };
+    let steps: Vec<String> = plan.steps.iter().map(|s| still(&s.text)).collect();
+    let warnings: Vec<String> = plan.warnings.iter().map(still).collect();
+    digest(&(asked, &plan.title, &steps, &warnings))
 }
 
 /// The card of a rollback, or of finishing one that stopped. Blocks, and writes
@@ -412,7 +418,11 @@ pub(super) fn plan_rollback(
         ..Plan::default()
     };
     let planned = |op, plan: Plan, asked: (u32, bool)| {
-        let inputs = rollback_inputs(asked, &plan);
+        let stamp = match &op {
+            Op::Rollback(r) => r.plan.saves_aside.file_name().and_then(|n| n.to_str()),
+            _ => None,
+        };
+        let inputs = rollback_inputs(asked, &plan, stamp);
         Planned {
             op,
             plan,
@@ -495,10 +505,24 @@ mod tests {
     #[test]
     fn another_snapshot_or_saves_choice_is_another_rollback() {
         let plan = Plan::default();
-        let of = |asked| rollback_inputs(asked, &plan);
+        let of = |asked| rollback_inputs(asked, &plan, None);
         assert_ne!(of((1, false)), of((2, false)));
         assert_ne!(of((1, false)), of((1, true)));
         assert_eq!(of((1, true)), of((1, true)));
+    }
+
+    #[test]
+    fn a_later_plan_of_the_same_rollback_is_the_same() {
+        let of = |stamp: &str, files: u32| {
+            let line = format!("copied to ~/gogo/saves-aside/10/{stamp} ({files} files)");
+            let plan = Plan {
+                steps: vec![step(StepKind::Info, line)],
+                ..Plan::default()
+            };
+            rollback_inputs((1, false), &plan, Some(stamp))
+        };
+        assert_eq!(of("20261201T093735Z", 2), of("20261201T093736Z", 2));
+        assert_ne!(of("20261201T093735Z", 2), of("20261201T093735Z", 3));
     }
 
     #[test]
