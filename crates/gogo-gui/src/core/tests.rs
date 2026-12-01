@@ -22,7 +22,7 @@ use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
 use super::local::{Built, Check, Checks, Installed, Local, Machine, Shelved, Unreadable};
-use super::play::{Launcher, Started};
+use super::play::{Ended, Launcher, Started};
 use super::{CoreBackend, Engine, Parts};
 use crate::data::Data;
 use crate::page::{DrawError, Page};
@@ -67,12 +67,10 @@ pub(crate) static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new
 /// while they run. A test that uses them runs in a process of its own.
 pub(crate) static LAUNCHED: std::sync::Mutex<Vec<(PathBuf, Vec<std::ffi::OsString>)>> =
     std::sync::Mutex::new(Vec::new());
-pub(crate) static EXITS: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+pub(crate) static EXITS: std::sync::Mutex<Option<Ended>> = std::sync::Mutex::new(None);
 
-/// The pid of every launcher [`NoLauncher`] makes up.
-pub(crate) const PID: u32 = 4_194_999;
-
-/// Starts nothing.
+/// Starts nothing. Its launchers have the test's own pid, so that a test can write
+/// the record a live one would.
 pub(crate) struct NoLauncher;
 
 impl Launcher for NoLauncher {
@@ -91,10 +89,10 @@ struct Pretend;
 
 impl Started for Pretend {
     fn pid(&self) -> u32 {
-        PID
+        std::process::id()
     }
 
-    fn ended(&mut self) -> Option<bool> {
+    fn ended(&mut self) -> Option<Ended> {
         *EXITS.lock().expect("exits")
     }
 }

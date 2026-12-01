@@ -311,6 +311,7 @@ impl Actions {
             .text("id")
             .and_then(|id| id.parse::<u64>().ok())
             .ok_or_else(|| refused("the game is unknown"))?;
+        self.engine.refuse_starting(id)?;
         if self.installs.live(id) {
             return Err(ErrorView::usage(
                 "The game is being set up",

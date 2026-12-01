@@ -378,6 +378,9 @@ impl Installs {
         if self.live(id) {
             return reply.send(Err(already("This game")));
         }
+        if let Err(e) = self.engine.refuse_starting(id) {
+            return reply.send(Err(e));
+        }
         let build = match call.name() {
             "game.build" => match BuildCall::of(call) {
                 Ok(build) => Some(build),
@@ -456,6 +459,7 @@ impl Installs {
         if self.live(id) {
             return Err(already(&planned.title));
         }
+        self.engine.refuse_starting(id)?;
         let comet = planned.change == Some(Change::Comet);
         let mut status = JobStatus::queued(if comet {
             JobKind::RuntimeInstall
@@ -526,6 +530,11 @@ impl Installs {
         let mut writing = self.writing.subscribe();
         let idle = writing.wait_for(|&n| n == 0);
         if cancel.run_until_cancelled(idle).await.is_none() {
+            return;
+        }
+        // A job taken up again may have been overtaken by a start.
+        if let Err(error) = self.engine.refuse_starting(job.product) {
+            job.fail(error);
             return;
         }
         self.execute(&job, &cancel).await;
