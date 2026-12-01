@@ -589,6 +589,14 @@ fn run<F: Future<Output = ()>>(body: F) {
         .block_on(body);
 }
 
+/// Replace the file at `path` in one step: the app may be reading it, and a read of a
+/// half-written one raises an error screen.
+fn rewrite(path: &std::path::Path, text: &str) {
+    let new = path.with_extension("new");
+    std::fs::write(&new, text).expect("the new file");
+    std::fs::rename(&new, path).expect("put in place");
+}
+
 #[test]
 fn the_runner_setters_write_the_games_override() {
     if !isolated("the_runner_setters_write_the_games_override", true) {
@@ -612,12 +620,11 @@ fn the_runner_setters_write_the_games_override() {
         // What the build already runs with is not yet the game's own setting.
         let launch = root().join("games").join(ID).join("gogo-launch.toml");
         let baked = std::fs::read_to_string(&launch).expect("the launch file");
-        std::fs::write(&launch, baked.replace("\"wined3d\"", "\"d7vk\""))
-            .expect("another baked renderer");
+        rewrite(&launch, &baked.replace("\"wined3d\"", "\"d7vk\""));
         app.invoke("runner.set_renderer", &[("renderer", Value::str("d7vk"))]);
         app.written().await;
         assert!(settings().contains("renderer = \"d7vk\""), "{}", settings());
-        std::fs::write(&launch, baked).expect("the launch file back");
+        rewrite(&launch, &baked);
 
         app.invoke("runner.set_renderer", &[("renderer", Value::str("dxvk"))]);
         app.written().await;
@@ -637,8 +644,7 @@ fn the_runner_setters_write_the_games_override() {
         assert!(said.contains("No other renderer"), "{said}");
         let launch = root().join("games").join(ID).join("gogo-launch.toml");
         let baked = std::fs::read_to_string(&launch).expect("the launch file");
-        std::fs::write(&launch, baked.replace("\"wined3d\"", "\"dxvk\""))
-            .expect("another baked renderer");
+        rewrite(&launch, &baked.replace("\"wined3d\"", "\"dxvk\""));
         let next = gogo::linuxapp::manage::next_renderer(ID, true)
             .expect("a pick")
             .expect("one left");
@@ -647,6 +653,8 @@ fn the_runner_setters_write_the_games_override() {
         let line = format!("renderer = \"{next}\"");
         assert!(settings().contains(&line), "{line}: {}", settings());
 
+        // A screen left up would swallow the calls below.
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
         app.invoke("runner.set_display", &[("mode", Value::str("wayland"))]);
         app.invoke("runner.set_display", &[("hdr", Value::Bool(true))]);
         app.invoke("runner.set_display", &[("monitor", Value::str("DP-1"))]);
