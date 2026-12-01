@@ -23,6 +23,34 @@ pub trait TokenStore: Send + Sync {
     fn load(&self) -> Result<Option<String>, AuthError>;
     fn save(&self, blob: &str) -> Result<(), AuthError>;
     fn clear(&self) -> Result<(), AuthError>;
+
+    /// Replace what the store holds with `blob`, but only while it holds tokens of the
+    /// account `user_id`: after a sign-out, or a sign-in as another account, a process
+    /// that still has the old account's tokens must not bring them back. `Ok(false)`:
+    /// nothing was written, because the store is empty, its tokens can't be read as
+    /// an account's, or they are another account's.
+    ///
+    /// This default reads, compares and writes in three steps, which is what a keyring
+    /// allows: another process can still get in between them. [`FileStore`] holds a lock
+    /// across all three.
+    fn replace_for_user(&self, blob: &str, user_id: &str) -> Result<bool, AuthError> {
+        match self.load()?.as_deref().and_then(blob_user_id) {
+            Some(held) if held == user_id => self.save(blob).map(|()| true),
+            _ => Ok(false),
+        }
+    }
+}
+
+/// The account a blob of tokens belongs to: the user id of its Galaxy token. `None` when
+/// the blob is not tokens or has no such id. The id is an account identifier: it is
+/// compared, never logged or shown.
+pub fn blob_user_id(blob: &str) -> Option<String> {
+    let all: serde_json::Value = serde_json::from_str(blob).ok()?;
+    let id = all
+        .get(gog_warp::constants::GALAXY_CLIENT_ID)?
+        .get("user_id")?
+        .as_str()?;
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 const SERVICE: &str = "gogo";
@@ -105,24 +133,31 @@ impl FileStore {
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
-}
 
-impl Default for FileStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+    /// Hold the lock that orders every change of the tokens file between processes (a
+    /// sibling `tokens.json.lock`, since the file itself is replaced by renaming). It is
+    /// released when the returned file is dropped.
+    fn lock(&self) -> Result<std::fs::File, AuthError> {
+        use std::os::unix::fs::PermissionsExt;
 
-impl TokenStore for FileStore {
-    fn load(&self) -> Result<Option<String>, AuthError> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(blob) => Ok(Some(blob)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(AuthError::Store(format!("tokens file read: {e}"))),
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AuthError::Store(format!("tokens dir create: {e}")))?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.path.with_extension("json.lock"))
+            .map_err(|e| AuthError::Store(format!("tokens lock open: {e}")))?;
+        lock.lock()
+            .map_err(|e| AuthError::Store(format!("tokens lock: {e}")))?;
+        Ok(lock)
     }
 
-    fn save(&self, blob: &str) -> Result<(), AuthError> {
+    /// [`TokenStore::save`] by whoever holds the lock.
+    fn write(&self, blob: &str) -> Result<(), AuthError> {
         use std::os::unix::fs::PermissionsExt;
 
         if let Some(parent) = self.path.parent() {
@@ -151,8 +186,38 @@ impl TokenStore for FileStore {
             .map_err(|e| AuthError::Store(format!("tokens rename: {e}")))?;
         Ok(())
     }
+}
+
+impl Default for FileStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TokenStore for FileStore {
+    fn load(&self) -> Result<Option<String>, AuthError> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(blob) => Ok(Some(blob)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(AuthError::Store(format!("tokens file read: {e}"))),
+        }
+    }
+
+    fn save(&self, blob: &str) -> Result<(), AuthError> {
+        let _lock = self.lock()?;
+        self.write(blob)
+    }
+
+    fn replace_for_user(&self, blob: &str, user_id: &str) -> Result<bool, AuthError> {
+        let _lock = self.lock()?;
+        match self.load()?.as_deref().and_then(blob_user_id) {
+            Some(held) if held == user_id => self.write(blob).map(|()| true),
+            _ => Ok(false),
+        }
+    }
 
     fn clear(&self) -> Result<(), AuthError> {
+        let _lock = self.lock()?;
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -175,13 +240,59 @@ pub async fn load_guarded(
         Ok(Err(join)) => Err(AuthError::Store(format!(
             "token store read panicked: {join}"
         ))),
-        Err(_) => Err(AuthError::Store(
-            "token store read still pending — the OS credential store is likely waiting \
-             for user authorization (unlock the keychain / answer the prompt), or switch \
-             backends: gogo config set auth.token_store file"
-                .into(),
-        )),
+        Err(_) => Err(still_pending()),
     }
+}
+
+/// [`load_guarded`] for a caller that is not async. A read that never answers is left
+/// on its thread.
+pub fn load_guarded_blocking(
+    store: std::sync::Arc<dyn TokenStore>,
+    timeout: std::time::Duration,
+) -> Result<Option<String>, AuthError> {
+    blocking_guarded(timeout, move || store.load())
+}
+
+/// [`TokenStore::replace_for_user`] for a caller that is not async, with the guard of
+/// [`load_guarded_blocking`].
+pub fn replace_guarded_blocking(
+    store: std::sync::Arc<dyn TokenStore>,
+    blob: String,
+    user_id: String,
+    timeout: std::time::Duration,
+) -> Result<bool, AuthError> {
+    blocking_guarded(timeout, move || store.replace_for_user(&blob, &user_id))
+}
+
+/// Run `op` on its own thread and wait `timeout` for it.
+fn blocking_guarded<T: Send + 'static>(
+    timeout: std::time::Duration,
+    op: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
+) -> Result<T, AuthError> {
+    let (done, answer) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("token-store-read".into())
+        .spawn(move || {
+            // Nobody waits any more after the timeout.
+            let _ = done.send(op());
+        })
+        .map_err(|e| AuthError::Store(format!("token store read: {e}")))?;
+    match answer.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(still_pending()),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(AuthError::Store("token store read panicked".into()))
+        }
+    }
+}
+
+fn still_pending() -> AuthError {
+    AuthError::Store(
+        "token store read still pending — the OS credential store is likely waiting \
+         for user authorization (unlock the keychain / answer the prompt), or switch \
+         backends: gogo config set auth.token_store file"
+            .into(),
+    )
 }
 
 /// Selected by `auth.token_store` — and ONLY by that (A6: no probing, no fallback).
@@ -236,6 +347,90 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
+    fn tokens(user: &str) -> String {
+        format!(
+            r#"{{"{}":{{"user_id":"{user}"}}}}"#,
+            gog_warp::constants::GALAXY_CLIENT_ID
+        )
+    }
+
+    #[test]
+    fn a_blob_names_its_account_by_the_galaxy_token() {
+        assert_eq!(blob_user_id(&tokens("5")).as_deref(), Some("5"));
+        for blob in [
+            "",
+            "{}",
+            "[]",
+            "nope",
+            r#"{"other":{"user_id":"5"}}"#,
+            &tokens(""),
+        ] {
+            assert_eq!(blob_user_id(blob), None, "{blob}");
+        }
+    }
+
+    #[test]
+    fn the_file_store_replaces_only_the_same_accounts_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::at(dir.path().join("tokens.json"));
+        // Nothing held: nothing written, and no file made.
+        assert!(!store.replace_for_user(&tokens("5"), "5").unwrap());
+        assert_eq!(store.load().unwrap(), None);
+        store.save(&tokens("5")).unwrap();
+        // Another account's, or no account's, is left alone.
+        assert!(!store.replace_for_user(&tokens("5"), "6").unwrap());
+        assert_eq!(store.load().unwrap(), Some(tokens("5")));
+        std::fs::write(dir.path().join("tokens.json"), "garbage").unwrap();
+        assert!(!store.replace_for_user(&tokens("5"), "5").unwrap());
+        assert_eq!(store.load().unwrap().as_deref(), Some("garbage"));
+        store.save(&tokens("5")).unwrap();
+        let newer = format!("{} ", tokens("5"));
+        assert!(store.replace_for_user(&newer, "5").unwrap());
+        assert_eq!(store.load().unwrap(), Some(newer));
+    }
+
+    /// The change of the tokens file waits for whoever holds its lock, and takes it
+    /// whole: replacing, saving and clearing all go through it.
+    #[test]
+    fn the_file_store_holds_its_lock_across_a_change() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let store = std::sync::Arc::new(FileStore::at(&path));
+        store.save(&tokens("5")).unwrap();
+        type Op = fn(&FileStore);
+        let ops: [(&str, Op); 3] = [
+            ("replace", |s| {
+                s.replace_for_user(&tokens("5"), "5").unwrap();
+            }),
+            ("save", |s| s.save(&tokens("5")).unwrap()),
+            ("clear", |s| s.clear().unwrap()),
+        ];
+        for (name, op) in ops {
+            store.save(&tokens("5")).unwrap();
+            let holder = store.lock().unwrap();
+            let (done, finished) = mpsc::channel();
+            let thread = {
+                let store = std::sync::Arc::clone(&store);
+                std::thread::spawn(move || {
+                    op(&store);
+                    done.send(()).unwrap();
+                })
+            };
+            assert!(
+                finished.recv_timeout(Duration::from_millis(300)).is_err(),
+                "{name} did not wait for the lock"
+            );
+            drop(holder);
+            finished
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("{name} never got the lock"));
+            thread.join().unwrap();
+        }
+    }
+
     #[test]
     fn open_maps_configured_kind_no_fallback() {
         // Structural: both kinds construct; keyring availability is only probed
@@ -273,6 +468,13 @@ mod guarded_tests {
             AuthError::Store(msg) => assert!(msg.contains("user authorization"), "{msg}"),
             other => panic!("expected Store error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_blocking_read_gives_up_too() {
+        let wait = std::time::Duration::from_millis(50);
+        let err = load_guarded_blocking(Arc::new(HangingStore), wait).unwrap_err();
+        assert!(matches!(err, AuthError::Store(m) if m.contains("user authorization")));
     }
 
     #[tokio::test]

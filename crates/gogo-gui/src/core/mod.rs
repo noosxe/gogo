@@ -127,10 +127,8 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
 
 /// Where decoded covers are kept (design 25 §9).
 pub(crate) fn cover_cache() -> Option<PathBuf> {
-    match std::env::var_os("GOGO_HOME") {
-        Some(home) if !home.is_empty() => Some(PathBuf::from(home).join("gui-cache")),
-        _ => Some(gogo::state::cache::cache_dir().join("gui")),
-    }
+    // Core's path, so that a purge deletes from where covers are written.
+    Some(gogo::auth::sign_out::cover_cache_dir())
 }
 
 /// A source being fed.

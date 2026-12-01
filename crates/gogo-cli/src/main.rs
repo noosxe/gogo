@@ -688,17 +688,26 @@ fn logout(all_stores: bool, purge_state: bool) -> Result<i32, AppError> {
     } else {
         vec![cfg.auth.token_store]
     };
-    for kind in stores {
-        gogo::auth::store::open(kind).clear()?;
-    }
-    if purge_state {
-        // D3: --purge-state also removes the verify-cache (06 §3).
-        let _ = std::fs::remove_file(gogo::state::State::path());
-        let cache = gogo::state::cache::cache_dir();
-        let _ = std::fs::remove_dir_all(cache.join("products"));
-        let _ = std::fs::remove_dir_all(cache.join("verify-cache"));
-    }
+    gogo::auth::sign_out::clear_tokens(&stores)?;
+    let failed = if purge_state {
+        gogo::auth::sign_out::purge()
+    } else {
+        Vec::new()
+    };
     println!("logged out");
+    // The sign-in is gone whatever stays behind, but a purge that left something is a
+    // failure of local I/O (exit 1): each thing it could not delete is named, without
+    // its path.
+    if !failed.is_empty() {
+        for (what, e) in &failed {
+            eprintln!("gogo: could not delete the {}: {e}", what.name());
+        }
+        return Err(AppError::Io(std::io::Error::other(format!(
+            "--purge-state left {} of {} things behind",
+            failed.len(),
+            gogo::auth::sign_out::Purged::ALL.len()
+        ))));
+    }
     Ok(cli::exit::OK)
 }
 

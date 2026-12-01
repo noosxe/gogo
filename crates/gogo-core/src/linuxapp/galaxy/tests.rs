@@ -605,14 +605,15 @@ fn deadline() -> Instant {
 async fn credentials_come_from_the_refreshed_main_session_and_are_persisted() {
     let tmp = tempfile::tempdir().unwrap();
     let main = Main::new(Ok(()));
-    let saves = AtomicUsize::new(0);
-    let persist = || {
-        saves.fetch_add(1, Ordering::SeqCst);
+    let saves = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&saves);
+    let persist = move || {
+        counted.fetch_add(1, Ordering::SeqCst);
         Ok(())
     };
     let c = credentials_from(
         &main,
-        &persist,
+        persist,
         async { Some("Player One".into()) },
         tmp.path(),
         deadline(),
@@ -647,7 +648,7 @@ async fn a_failed_refresh_starts_with_the_stored_tokens_and_the_cached_name() {
     let persist = || Ok(());
     let c = credentials_from(
         &main,
-        &persist,
+        persist,
         async { panic!("not asked offline") },
         tmp.path(),
         deadline(),
@@ -660,10 +661,30 @@ async fn a_failed_refresh_starts_with_the_stored_tokens_and_the_cached_name() {
 
     // No cache either: the placeholder.
     let tmp = tempfile::tempdir().unwrap();
-    let c = credentials_from(&main, &persist, async { None }, tmp.path(), deadline())
+    let c = credentials_from(&main, persist, async { None }, tmp.path(), deadline())
         .await
         .unwrap();
     assert_eq!(c.username, PLACEHOLDER_USER);
+}
+
+/// A store that doesn't answer is not waited for past the deadline.
+#[tokio::test]
+async fn a_write_that_hangs_is_waited_for_until_the_deadline_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = Main::new(Ok(()));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let persist = move || {
+        let _ = held.recv_timeout(Duration::from_secs(30));
+        Ok(())
+    };
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(500);
+    let c = credentials_from(&main, persist, async { None }, tmp.path(), deadline)
+        .await
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(c.note, Some("(the refreshed session couldn't be saved)"));
+    drop(release);
 }
 
 #[tokio::test]
@@ -671,7 +692,7 @@ async fn not_signed_in_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let main = Main::new(Err(|| AuthError::Unauthorized));
     let persist = || Ok(());
-    let e = credentials_from(&main, &persist, async { None }, tmp.path(), deadline())
+    let e = credentials_from(&main, persist, async { None }, tmp.path(), deadline())
         .await
         .unwrap_err();
     assert_eq!(e, NOT_SIGNED_IN);
@@ -685,7 +706,7 @@ async fn a_name_unfit_for_argv_is_not_used() {
     let persist = || Ok(());
     let c = credentials_from(
         &main,
-        &persist,
+        persist,
         async { Some("--evil".into()) },
         tmp.path(),
         deadline(),

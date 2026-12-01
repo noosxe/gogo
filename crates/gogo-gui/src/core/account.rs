@@ -95,7 +95,7 @@ impl Account for StoredAccount {
         };
         let store = Arc::clone(&self.store);
         // A keychain write can wait for the user: never on a runtime worker.
-        tokio::task::spawn_blocking(move || session.persist_if_changed(store.as_ref()))
+        tokio::task::spawn_blocking(move || session.persist_if_changed(&store))
             .await
             .map_err(|_| AuthError::Store("the token store write did not finish".into()))?
     }
