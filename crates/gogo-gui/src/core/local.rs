@@ -42,6 +42,22 @@ pub(crate) struct Built {
     /// `download_stopped` or `half_laid`, for an update of a Linux build that
     /// stopped.
     pub stopped_update: Option<&'static str>,
+    /// The installed and the newest build's ids, for the update of a depot build.
+    pub update_ids: Option<(String, String)>,
+    /// What a check of this session found about `update`.
+    pub found: Option<Found>,
+}
+
+/// What `updates.check` found of a newer build.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    /// The build id it was checked from.
+    pub from: String,
+    /// The newer build's id.
+    pub to: String,
+    /// Bytes to download, at most.
+    pub size: u64,
+    pub removes_dlc: bool,
 }
 
 /// What was read about the products asked for.
@@ -412,7 +428,29 @@ fn built(app: &App) -> Built {
         Some(b) => Some(b.version.clone()),
         None => Some(content.and_then(|c| c.version.clone()).unwrap_or_default()),
     };
+    let mut update = hint.map(|b| {
+        let newest = b.newest.as_ref();
+        // A build with no version name goes by its id.
+        let label = newest.map(|n| match (&n.id, n.version.trim()) {
+            (Some(id), "") => id.clone(),
+            _ => n.version.clone(),
+        });
+        (b.version.clone(), label.unwrap_or_default())
+    });
+    let mut update_ids = hint.and_then(|b| Some((b.id.clone()?, b.newest.as_ref()?.id.clone()?)));
+    // A stopped download is what Update continues, so it is what the update is.
+    let pending = content.and_then(|c| c.build_id.as_deref()).and_then(|id| {
+        let cache = gogo::gog::depot::default_cache_dir();
+        gogo::linuxapp::update::stopped_download(&app.root, cache.as_deref(), &app.gogid, id)
+            .map(|to| (id.to_string(), to))
+    });
+    if let (Some(update), Some((from, to))) = (&mut update, pending) {
+        update.1 = to.label();
+        update_ids = Some((from, to.build_id));
+    }
     Built {
+        update,
+        update_ids,
         unchecked,
         title: app.title.clone(),
         linux: app.linux,
@@ -426,15 +464,12 @@ fn built(app: &App) -> Built {
             .unwrap_or_default(),
         dlc_count: app.dlcs.len(),
         last_played: app.last_launch.as_deref().and_then(local_seconds),
-        update: hint.map(|b| {
-            let newest = b.newest.as_ref().map(|n| n.version.clone());
-            (b.version.clone(), newest.unwrap_or_default())
-        }),
         running: app.linux && running(&app.root),
         stopped_update: app
             .linux
             .then(|| stopped_update(&app.root, &app.gogid, content))
             .flatten(),
+        found: None,
     }
 }
 

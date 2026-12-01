@@ -14,9 +14,6 @@ use gogo_gui_model::ErrorView;
 /// What a runtime given by its folder is called: the folder is not shown.
 const CUSTOM_RUNTIME: &str = "custom path";
 
-/// The new version of a game whose builds list was never read.
-const UNCHECKED: &str = "not checked";
-
 /// The newest release of a catalog entry: only asking its publisher would tell.
 const NOT_CHECKED: &str = "not checked";
 
@@ -52,27 +49,39 @@ impl Engine {
     }
 
     /// The games whose cached builds list has a newer build, then those nothing was
-    /// ever read about, so that an empty list means every game was checked. Neither the
-    /// size of an update nor what it removes is cached: 0 and no.
+    /// ever read about, so that an empty list means every game was checked. What an
+    /// update downloads and removes is known only after a check of this session.
     pub(super) async fn updates(&self) -> Result<Value, ErrorView> {
         let (installed, machine) = self.here().await?;
         let games = self.by_title(&installed);
-        let row = |g: &Game<'_>, from: &str, to: &str| {
+        let row = |g: &Game<'_>, from: &str, to: Option<&str>| {
+            let found = g.built.found.as_ref();
             map([
                 ("game", record(summary(g.id, &g.title, &machine))),
                 ("from", line(from)),
-                ("to", line(to)),
-                ("size", num(0)),
-                ("removes_dlc", Value::Bool(false)),
+                ("to", line(to.unwrap_or_default())),
+                (
+                    "state",
+                    str(if to.is_some() {
+                        "available"
+                    } else {
+                        "not_checked"
+                    }),
+                ),
+                ("size", opt(found.map(|f| num(f.size)))),
+                (
+                    "removes_dlc",
+                    Value::Bool(found.is_some_and(|f| f.removes_dlc)),
+                ),
             ])
         };
         let newer = games.iter().filter_map(|g| {
             let (from, to) = g.built.update.as_ref()?;
-            Some(row(g, from, to))
+            Some(row(g, from, Some(to)))
         });
         let unchecked = games.iter().filter_map(|g| {
             let from = g.built.unchecked.as_ref()?;
-            Some(row(g, from, UNCHECKED))
+            Some(row(g, from, None))
         });
         Ok(list(newer.chain(unchecked)))
     }

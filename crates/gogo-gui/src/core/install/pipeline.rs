@@ -21,7 +21,7 @@ use gogo::linuxapp::setup::{self, SetupOptions};
 use gogo::linuxapp::snapshots::{AutoOptions, Backends, SnapshotOptions};
 use gogo::linuxapp::source::{self, Files, Source};
 use gogo::linuxapp::update::{self as linux_update, UpdateOptions, UpdateOutcome, UpdatePlan};
-use gogo::linuxapp::update_fetch::{self, Gog, PrepareError, Prepared, Wanted};
+use gogo::linuxapp::update_fetch::{self, Gog, Newer, PrepareError, Prepared, Wanted};
 use gogo::linuxapp::{comet, galaxy_switch};
 use gogo::macapp::compat::{self, GalaxyMode, Os};
 use gogo::macapp::launch::Library;
@@ -91,6 +91,15 @@ pub(crate) trait Pipelines: Send + Sync {
         _build: Option<&str>,
     ) -> Result<Prepared, PrepareError> {
         Err(PrepareError::Net(no_updates()))
+    }
+
+    /// Whether `game`'s branch has a newer build, and what getting it costs.
+    fn update_check(
+        &self,
+        _session: Arc<dyn TokenProvider>,
+        _game: &Game,
+    ) -> Result<Option<Newer>, DepotError> {
+        Err(no_updates())
     }
 
     /// `[snapshots] auto` and `keep_auto`, for an update.
@@ -287,6 +296,15 @@ impl Pipelines for Core {
             &wanted,
             &mut |note| tracing::info!("update: {}", errors::clean(&note)),
         ))
+    }
+
+    fn update_check(
+        &self,
+        session: Arc<dyn TokenProvider>,
+        game: &Game,
+    ) -> Result<Option<Newer>, DepotError> {
+        let core = session.gog_warp_core().ok_or_else(signed_out)?;
+        Handle::current().block_on(update_fetch::check(&Gog(core), game))
     }
 
     fn auto_snapshots(&self) -> AutoOptions {

@@ -336,6 +336,73 @@ pub async fn prepare<S: Source>(
     })
 }
 
+/// A newer build a [`check`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newer {
+    /// The installed build's id.
+    pub from_id: String,
+    pub to: BuildSide,
+    /// The whole build's, less the DLC it lacks: an upper bound.
+    pub download_size: u64,
+    /// The build lacks an installed DLC, which an update would take out.
+    pub removes_dlc: bool,
+}
+
+/// Whether there is a newer public build on the game's branch (or a stopped
+/// download to continue), and what an update to it would download and remove. Reads the builds list (which the listing cache
+/// keeps) and, for a newer build, its manifest; writes nothing in the game.
+pub async fn check<S: Source>(source: &S, game: &Game) -> Result<Option<Newer>, DepotError> {
+    let id: u64 = game.gogid.parse().unwrap_or(0);
+    let listing = source.builds(id).await?;
+    let Some(installed_id) = game.content.build_id.clone() else {
+        return Ok(None);
+    };
+    let installed = listing
+        .builds
+        .iter()
+        .find(|b| *b.build_id() == installed_id);
+    let branch = game
+        .content
+        .branch
+        .clone()
+        .or_else(|| installed.and_then(|b| b.branch().clone()));
+    // A stopped download's target is what an update would get, while GOG lists it.
+    let pending = update::read_download(&game.dirs.root)
+        .filter(|p| p.from == installed_id)
+        .and_then(|p| {
+            listing
+                .builds
+                .iter()
+                .find(|b| *b.build_id() == p.to.build_id)
+        });
+    let Some(newest) =
+        pending.or_else(|| builds::newest_on_branch(&listing.builds, branch.as_deref()))
+    else {
+        return Ok(None);
+    };
+    if *newest.build_id() == installed_id {
+        return Ok(None);
+    }
+    let manifest = source.target_manifest(newest).await?;
+    let language = update::language_of(game);
+    let has: Vec<u64> = dlc::manifest_dlcs(&manifest, &language)
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    let kept: Vec<String> = game
+        .installed()
+        .iter()
+        .filter(|d| has.contains(d))
+        .map(u64::to_string)
+        .collect();
+    Ok(Some(Newer {
+        from_id: installed_id,
+        to: side(newest),
+        download_size: manifest.install_size(&language, &kept, None).0,
+        removes_dlc: kept.len() < game.installed().len(),
+    }))
+}
+
 /// What `depot::run`'s DLC check needs when DLC stay: the owned set and the
 /// catalog's titles, read with the access token `token`.
 pub async fn dlc_context(
@@ -398,6 +465,21 @@ pub struct MadeUp {
 
 #[cfg(any(test, feature = "test-util"))]
 impl MadeUp {
+    /// Write the made-up builds list into the listing cache under `base`, as
+    /// fetching one does.
+    pub async fn keep_listing(&self, base: &std::path::Path) -> Result<(), DepotError> {
+        let id = self.product.parse().unwrap_or(0);
+        let listing = Source::builds(self, id).await?;
+        builds::write_cache(
+            base,
+            Platform::Windows,
+            id,
+            &listing,
+            jiff::Timestamp::now(),
+        )?;
+        Ok(())
+    }
+
     fn manifest(&self) -> Result<Manifest, DepotError> {
         serde_json::from_value(serde_json::json!({
             "baseProductId": self.product, "installDirectory": self.tree,

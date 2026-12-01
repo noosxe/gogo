@@ -148,6 +148,7 @@ fn s5_every_action_is_classified() {
         named(Route::Direct),
         [
             "library.refresh",
+            "updates.check",
             "game.play",
             "game.verify",
             "game.open_folder",

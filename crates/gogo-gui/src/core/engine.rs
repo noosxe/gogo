@@ -27,7 +27,7 @@ use super::download::Verdict;
 use super::errors;
 use super::folders;
 use super::install::Pipelines;
-use super::local::{Checks, Installed, Local, Machine, Shelved, Unreadable};
+use super::local::{Checks, Found, Installed, Local, Machine, Shelved, Unreadable};
 use super::play::Launcher;
 use super::text;
 use super::values;
@@ -99,6 +99,10 @@ pub(crate) struct Engine {
     pub(super) unread: Mutex<BTreeSet<(u64, &'static str)>>,
     /// A doctor run is going.
     pub(super) checking: AtomicBool,
+    /// An update check is going.
+    pub(super) updating: AtomicBool,
+    /// What the checks of this session found of newer builds, per game.
+    pub(super) found: Mutex<HashMap<u64, Found>>,
     overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
     /// One token refresh at a time: gog-warp has no lock of its own.
     refresh: tokio::sync::Mutex<()>,
@@ -126,6 +130,8 @@ impl Engine {
             verified: Mutex::default(),
             unread: Mutex::default(),
             checking: AtomicBool::new(false),
+            updating: AtomicBool::new(false),
+            found: Mutex::default(),
             overviews: Mutex::default(),
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
@@ -431,9 +437,11 @@ impl Engine {
 
     async fn read_installed(&self) -> Result<Installed, Unreadable> {
         let local = Arc::clone(&self.parts.local);
-        tokio::task::spawn_blocking(move || local.installed())
+        let mut installed = tokio::task::spawn_blocking(move || local.installed())
             .await
-            .unwrap_or(Err(Unreadable))
+            .unwrap_or(Err(Unreadable))?;
+        self.with_found(&mut installed);
+        Ok(installed)
     }
 
     pub(super) async fn check(&self, id: u64, signed_in: bool) -> Option<Checks> {
@@ -690,14 +698,19 @@ fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read
 /// The `GameSummary` fields of an owned product.
 pub(super) fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 11] {
     let mut fields = plain_summary(id, title, machine);
-    if let Some((from, to)) = machine.built.get(&id).and_then(|b| b.update.as_ref()) {
+    let built = machine.built.get(&id);
+    if let Some((from, to)) = built.and_then(|b| b.update.as_ref()) {
+        let found = built.and_then(|b| b.found.as_ref());
         let hint = record([
             ("game", record(fields.clone())),
             ("from", line(from)),
             ("to", line(to)),
-            // Neither is cached: 0 and no, until a check finds them.
-            ("size", num(0)),
-            ("removes_dlc", Value::Bool(false)),
+            ("state", str("available")),
+            ("size", opt(found.map(|f| num(f.size)))),
+            (
+                "removes_dlc",
+                Value::Bool(found.is_some_and(|f| f.removes_dlc)),
+            ),
         ]);
         fields[10] = ("update", hint);
     }

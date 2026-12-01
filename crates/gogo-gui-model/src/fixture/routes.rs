@@ -118,6 +118,7 @@ fn update_hint() -> Value {
         ),
         ("from", text("1.0.2")),
         ("to", text("1.1.0")),
+        ("state", text("available")),
         ("size", num(1.2 * GB)),
         ("removes_dlc", Value::Bool(false)),
     ])

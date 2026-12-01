@@ -153,7 +153,7 @@ pads or a table of contents (§5: these are stock components).
 
 | Source | Shape | Live | From |
 |---|---|---|---|
-| `updates` | `List<UpdateHint{ game: GameSummary, from, to, size: Bytes, removes_dlc: Bool }>` | on demand + event | `update`, `builds --installed` |
+| `updates` | `List<UpdateHint{ game: GameSummary, from, to, state: available\|not_checked, size: Bytes?, removes_dlc: Bool }>` | on demand + event | `update`, `builds --installed` |
 | `apps` | `List<App{ game: GameSummary, entry_kind: menu\|app_bundle, runtime, renderer, dlc: Number, size: Bytes, last_launch: Time? }>` | event | `apps list` |
 | `runtimes`, `renderers` | `List<CatalogEntry{ id, latest, cached: [Text], used_by: [GameSummary], os: Os }>` | on demand | `runtimes list`, `renderers list` |
 | `doctor.all` | `List<{ game: GameSummary, summary{ok: Number, warn: Number, fail: Number} }>` | on demand | `doctor` for every app |
@@ -254,6 +254,7 @@ on any other element.
 | `account.sign_in` | — | prompt / safe | The app opens GOG's page in the browser and shows its own code dialog. The code never enters the skin |
 | `account.sign_out` | `purge_state` | plan / confirm; destructive with `purge_state` | The plan lists what is deleted |
 | `library.refresh` | — | immediate / safe | |
+| `updates.check` | — | immediate / safe | Asks GOG about every game set up for Linux, as `builds --installed` does, and reads the size and removed DLC of each newer build. `updates` is read again after each game |
 
 ### 4.3 Play, files, verify
 

@@ -684,8 +684,9 @@ As built (PR F1, `CoreBackend`, read-only):
   sign-in and no network. They are read again after `library.refresh`, a sign-in, a
   finished install, and when the `apps`, `saves` or `updates` route is opened, since
   nothing reports what the CLI changed. A read that fails is not kept. `updates` is the games whose cached builds list has a newer build,
-  then those with no cached list, whose `to` says "not checked": nothing asks GOG, and an
-  empty list means every game was checked. `size` is 0 and `removes_dlc` false.
+  then those with no cached list, with `state` `not_checked`: reading it asks GOG nothing,
+  and an empty list means every game was checked. `size` is null and `removes_dlc` false
+  until `updates.check` of this session has read them.
 - **`runtimes` and `renderers`** are the catalog entries of this system, without the
   helper tools, with the versions in the store and the games that name them. Nothing
   asks a publisher for the newest release: `latest` says "not checked". Unmanaged Proton
@@ -958,7 +959,16 @@ As built: updates (#803, #782):
   the card showed it. Both are unstoppable `update` jobs. A DLC change that stopped is
   not theirs. Finishing a lay that takes DLC out asks for the title. `download_stopped`
   offers "Continue update", which is `game.update`; it isn't said once the cached builds
-  list has no longer the build it was getting.
+  list no longer has the build it was getting.
+- **The check** (`core/update_check.rs`, `updates.check`). Only the "Check for updates"
+  button starts it. For each Linux game set up here it refreshes the builds list in
+  core's cache (an offline-installer game: its catalog entry) and, for a newer depot
+  build, reads its manifest for the download's upper bound and whether an installed DLC
+  goes. Those two are kept in memory for the session and match only the same installed
+  and newest build, by their ids. For a game whose update stopped while downloading, the
+  row and the check are about the build it was getting, which Update continues. One check runs at a time; games it couldn't check are counted in one
+  error. A row with `state` `not_checked` has no Update button, and "Update all" shows
+  only when an update is known.
 - `GameSummary.update` is set for a game whose cached builds list has a newer build.
 - The built-in skins' Builds tab offers "Switch" on the other builds of an installed
   game (`game.update(id, build)`).
