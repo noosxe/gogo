@@ -661,6 +661,7 @@ impl<'a, W: Write + Send + 'static> Live<'a, W> {
     /// Renders every depot event already queued (a download's `Finished`
     /// precedes what comes after it), then `text` on its own row: the status
     /// line is cleared first.
+    #[cfg(any(target_os = "linux", test))]
     pub fn note(&self, text: &str) {
         self.drain();
         self.act.note(text);
@@ -669,6 +670,7 @@ impl<'a, W: Write + Send + 'static> Live<'a, W> {
     /// A [`ProgressEvent::WorkProgress`], [`ProgressEvent::WorkStarted`] or
     /// [`ProgressEvent::WorkDone`] on the status line, drawn as it comes,
     /// after the depot events queued before it. `false` for any other event.
+    #[cfg(any(target_os = "linux", test))]
     pub fn work(&self, event: &ProgressEvent) -> bool {
         if !event.is_live_only() {
             return false;
@@ -806,6 +808,7 @@ impl<W: Write + Send + 'static> Activity<W> {
     }
 
     /// The status line shows it; live mode only.
+    #[cfg(any(target_os = "linux", test))]
     pub fn live(&self) -> bool {
         self.timer.is_some()
     }
@@ -853,6 +856,7 @@ impl<W: Write + Send + 'static> Activity<W> {
     }
 
     /// `text` on its own line above the status line, in either human mode.
+    #[cfg(any(target_os = "linux", test))]
     pub fn note(&self, text: &str) {
         self.shared.lock().unwrap().note(text);
     }

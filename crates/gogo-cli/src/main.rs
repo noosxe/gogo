@@ -6117,46 +6117,9 @@ fn args_text(r: &gogo::linuxapp::envargs::ArgsReport) -> String {
     out
 }
 
+use gogo::macapp::store::Shelf;
+
 // — runtimes (design 12 §4/§10): Wine runtime catalog + store management —
-
-/// Which catalog entries a `runtimes` / `renderers` command works on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shelf {
-    /// Wine runtimes (and the winetricks tool provisioned with them).
-    Runtimes,
-    Renderers,
-}
-
-impl Shelf {
-    fn command(self) -> &'static str {
-        match self {
-            Shelf::Runtimes => "runtimes",
-            Shelf::Renderers => "renderers",
-        }
-    }
-
-    fn noun(self) -> &'static str {
-        match self {
-            Shelf::Runtimes => "runtime",
-            Shelf::Renderers => "renderer",
-        }
-    }
-
-    fn holds(self, entry: &gogo::macapp::catalog::CatalogEntry) -> bool {
-        use gogo::macapp::catalog::Kind;
-        matches!(entry.kind, Kind::Renderer { .. }) == (self == Shelf::Renderers)
-    }
-
-    /// The shelf an id (`<id>[/<ver>]`) belongs on; ids the catalog no
-    /// longer has are runtimes (the store only kept those).
-    fn of(target: &str) -> Shelf {
-        let id = target.split_once('/').map_or(target, |(i, _)| i);
-        match gogo::macapp::catalog::find(id) {
-            Some(e) if Shelf::Renderers.holds(e) => Shelf::Renderers,
-            _ => Shelf::Runtimes,
-        }
-    }
-}
 
 /// The unmanaged Proton builds `runtimes list` shows (design 18 §1): what
 /// discovery finds, plus `[linux] default_runtime`'s `path:` build; each
@@ -6625,20 +6588,18 @@ async fn store_cmd(shelf: Shelf, cmd: crate::cli::StoreCmd) -> Result<i32, AppEr
             let targets: Vec<String> = match id {
                 // Per version: rollback pins only for ids a game uses (#69).
                 None if unused => {
-                    let plan = store::sweep();
-                    swept = plan
-                        .kept
-                        .into_iter()
-                        .filter(|(t, _)| Shelf::of(t) == shelf)
-                        .collect();
+                    let plan = store::sweep_shelf(shelf);
+                    swept = plan.kept;
                     plan.targets
-                        .into_iter()
-                        .filter(|t| Shelf::of(t) == shelf)
-                        .collect()
                 }
                 // clap requires one of the two.
                 None => return Ok(cli::exit::USAGE),
                 Some(t) => {
+                    // Not a name in the store: a usage mistake, said as one.
+                    if let Err(e) = store::check_target(&t) {
+                        eprintln!("gogo: {e}");
+                        return Ok(cli::exit::USAGE);
+                    }
                     let (tid, ver) = t
                         .split_once('/')
                         .map_or((t.as_str(), None), |(i, v)| (i, Some(v)));
