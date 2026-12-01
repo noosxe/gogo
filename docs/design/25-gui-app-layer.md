@@ -918,7 +918,10 @@ As built: play and file actions (#802):
     path into, for a desktop with no chooser. The folder is a game library: the game
     goes to `<folder>/<gogid>`, and core's library rules apply.
   - Across filesystems the plan is destructive. The card's yes covers exactly the
-    snapshots it listed.
+    snapshots it listed, the place the game is in and the way it goes: the run refuses
+    one that has come to differ, and a move agreed as a rename never becomes a copy
+    (`MoveOptions::no_copy`).
+  - The chooser is given up after ten minutes, and the field stays.
   - A `move` job with progress for copying and comparing. A cancel while it runs is
     only asked: the job shows `cancelled` if core stopped, `done` if the data was
     already in place. It is never resumed or retried.
