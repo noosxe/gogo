@@ -138,7 +138,11 @@ impl Engine {
     pub(super) async fn saves(&self, id: u64) -> Read {
         let name = "game.saves";
         match self.of_built(name, id, move |local| local.saves(id)).await {
-            Ok(Some(saves)) => (saves_value(&saves), Vec::new()),
+            // What a check of this session found, else what this machine knows.
+            Ok(Some(saves)) => {
+                let checked = self.checked_saves(id, saves.last_sync);
+                (checked.unwrap_or_else(|| saves_value(&saves)), Vec::new())
+            }
             Ok(None) => (values::nothing(name), Vec::new()),
             Err(errors) => (values::nothing(name), errors),
         }

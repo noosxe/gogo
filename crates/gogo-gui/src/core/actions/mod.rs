@@ -579,7 +579,7 @@ impl Actions {
         self.installs.live(id) || self.working_on(id) || self.engine.refuse_starting(id).is_err()
     }
 
-    fn refuse_busy(&self, id: u64) -> Result<(), ErrorView> {
+    pub(super) fn refuse_busy(&self, id: u64) -> Result<(), ErrorView> {
         self.engine.refuse_starting(id)?;
         if self.busy_game(id) {
             return Err(ErrorView::usage(

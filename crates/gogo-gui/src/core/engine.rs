@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use gogo::auth::TokenProvider;
+use gogo::auth::{Keep, OneRefresh, TokenProvider};
 use gogo::config::Config;
 use gogo::engine::FreeSpace;
 use gogo::engine::select::{self, Filters};
@@ -30,6 +30,7 @@ use super::folders;
 use super::install::Pipelines;
 use super::local::{Checks, Found, Installed, Local, Machine, Shelved, Unreadable};
 use super::play::Launcher;
+use super::saves::{self, Cloud};
 use super::text;
 use super::values;
 use super::values::{art, line, list, map, num, opt, os_word, str};
@@ -54,6 +55,8 @@ pub(crate) struct Parts {
     pub free_space: Arc<dyn FreeSpace>,
     /// The install pipelines.
     pub pipelines: Arc<dyn Pipelines>,
+    /// GOG's cloud saves.
+    pub cloud: Arc<dyn Cloud>,
 }
 
 /// The owned games and what is set up of them.
@@ -112,6 +115,8 @@ pub(crate) struct Engine {
     /// What the checks of this session found of newer builds, per game.
     pub(super) found: Mutex<HashMap<u64, Found>>,
     overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
+    /// What the cloud-save checks of this session found.
+    pub(super) saves: Mutex<saves::Checks>,
     /// One token refresh at a time: gog-warp has no lock of its own.
     refresh: tokio::sync::Mutex<()>,
     /// What the last read of the account found.
@@ -125,6 +130,13 @@ pub(crate) type Read = (Value, Vec<ErrorView>);
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[async_trait::async_trait]
+impl Keep for Engine {
+    async fn keep(&self) {
+        self.persist().await;
+    }
 }
 
 impl Engine {
@@ -143,6 +155,7 @@ impl Engine {
             updating: AtomicBool::new(false),
             found: Mutex::default(),
             overviews: Mutex::default(),
+            saves: Mutex::default(),
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
             cannot_sign_in: Mutex::new(None),
@@ -178,6 +191,8 @@ impl Engine {
 
     /// Mark `id` as starting; `false` if it is already.
     pub(super) fn begin_start(&self, id: u64) -> bool {
+        // The game writes its saves from here on.
+        self.forget_saves(id);
         lock(&self.starting).insert(id)
     }
 
@@ -216,6 +231,19 @@ impl Engine {
         };
         let _one = self.refresh.lock().await;
         session.bearer().await
+    }
+
+    /// `session` as everything else that refreshes it takes turns with it.
+    pub(super) fn one_refresh<'a>(&'a self, session: &'a dyn TokenProvider) -> OneRefresh<'a> {
+        OneRefresh {
+            inner: session,
+            lock: &self.refresh,
+            keeper: self,
+        }
+    }
+
+    pub(super) fn cloud(&self) -> Arc<dyn Cloud> {
+        Arc::clone(&self.parts.cloud)
     }
 
     /// The owned product ids; none when signed out.
@@ -342,6 +370,7 @@ impl Engine {
             .await
             .map_err(|e| errors::view("Sign-in failed", &e))?;
         self.signed_in.store(true, Ordering::Release);
+        self.forget_all_saves();
         self.forget();
         Ok(())
     }

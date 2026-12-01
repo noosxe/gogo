@@ -284,6 +284,7 @@ fn game_calls() -> Vec<(&'static str, Value)> {
                 ),
                 ("quota", Value::Null),
                 ("checked_at", num(NOW - 60.0)),
+                ("notes", list(Vec::new())),
             ]),
         ),
         (

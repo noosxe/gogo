@@ -41,10 +41,11 @@ use tokio_util::sync::CancellationToken;
 use wiremock::MockServer;
 
 use super::super::CoreBackend;
+use super::super::account::Account;
 use super::super::install::{Build, Failed, Pipelines, UpdateRun, enable_comet, on_runtime};
 use super::super::local::ThisMachine;
 use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
-use super::super::tests::{SignedIn, field, gog, rig_with, value};
+use super::super::tests::{NoCloud, SignedIn, field, gog, rig_cloud, rig_with, value};
 use super::update;
 use crate::app::{App, SAID};
 use crate::data::Data;
@@ -443,16 +444,19 @@ pub(crate) struct Driven {
 
 impl Driven {
     pub(crate) async fn new() -> Self {
+        Self::over(Arc::new(SignedIn(true)), Arc::new(NoCloud)).await
+    }
+
+    /// [`Driven::new`] signed in as `account`, with `cloud` for the saves.
+    pub(crate) async fn over(
+        account: Arc<dyn Account>,
+        cloud: Arc<dyn crate::core::saves::Cloud>,
+    ) -> Self {
         let server = gog().await;
         let this = ThisMachine {
             download_dir: root().join("downloads"),
         };
-        let rig = rig_with(
-            &server,
-            Arc::new(SignedIn(true)),
-            Arc::new(this),
-            Arc::new(Stub),
-        );
+        let rig = rig_cloud(&server, account, Arc::new(this), Arc::new(Stub), cloud);
         Driven {
             model: rig.model,
             _server: server,

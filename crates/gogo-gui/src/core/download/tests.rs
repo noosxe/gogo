@@ -185,6 +185,7 @@ impl Scratch {
             settings: gogo_contract::Value::List(Vec::new()),
             config_path: self.downloads().join("config.toml"),
             pipelines: Arc::new(super::super::install::NoPipelines),
+            cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
             free_space: Arc::new(Space(free)),
         }
     }

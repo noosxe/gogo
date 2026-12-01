@@ -727,11 +727,37 @@ As built (PR F1, `CoreBackend`, read-only):
   pending rollback first: only finished snapshots that exist (or whose drive is away),
   with the space as last measured. `exes` are the play tasks of `linux-app exes`, with a
   file name where a task has no name.
-- **`game.saves`** (#623) is local only: the sync record's `last_sync`, and `disabled`
-  when the cached cloud configuration says so. Anything else is `unchecked`, with no
-  counts, files or check time: only a cloud listing could say more, and reading a source
-  never asks one (#800). The built-in skins offer only "Check now" for `unchecked`. A game with no cloud saves reads `unchecked` until then, as a
-  404 is not cached.
+- **`game.saves`** (#623) reads this machine alone: the sync record's `last_sync`, and
+  `disabled` when the cached cloud configuration says so. Anything else is `unchecked`,
+  with no counts, files or check time, until `saves.check` has compared the game with the
+  cloud. A game with no cloud saves reads `unchecked` until then, as a 404 is not cached.
+- **`saves.check`** (#800) is `saves status` in the background: the remote config, the
+  build-file list where a location needs it, a token and one listing. It reads only: no
+  lock, no sync record, nothing written to the cloud or the game (the configuration cache
+  and a refreshed sign-in are kept, as the CLI does). One check per game at a time, refused
+  while a job holds the game or it is starting. A game with cloud saves off is told so
+  without a sign-in. The token is refreshed one at a time with everything else that uses
+  the session.
+  - **What it keeps**, in memory for the session: the state, counts, files, quota, notes
+    and the check time. `state` is one word: `conflicts` first, else `to_pull` (downloads
+    or local deletions), else `to_push` (or a push left pending), else `in_sync`;
+    `unchecked` when the only differences are files that couldn't be read or a damaged
+    cloud object, or when locations or cloud files were left out and nothing was compared.
+  - **Notes** are what `saves status` says beside its table: an old copy of the locations,
+    a record for another client (which is then no record, in this source's `last_sync`
+    too), a pending rollback or push, and what was left out of the comparison.
+  - **It is dropped** when a job on the game ends (not when it starts), when the game's
+    settings change, when the app starts the game, when its launcher registers and when it
+    exits, at a sign-in, and when the sync record's `last_sync` is no longer the one it was
+    made against (a sync from the CLI). A game started outside the app, or another
+    machine's upload, isn't seen: `checked_at` says how old the answer is.
+  - **The sign-in** is kept after every refresh made through the app's session, and again
+    when the check ends, however it ends. The content system's calls (the build-file list,
+    a build manifest) refresh an expired token by themselves, outside the app's lock; the
+    app refreshes through the lock just before, so this needs a token that expires in
+    between.
+  - **Errors** are in the app's words; the core's name commands and folders, so they only
+    go to the log.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

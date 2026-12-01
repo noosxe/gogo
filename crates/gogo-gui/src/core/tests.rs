@@ -246,6 +246,37 @@ pub(crate) fn rig_with(
     local: Arc<dyn Local>,
     pipelines: Arc<dyn super::install::Pipelines>,
 ) -> Rig {
+    rig_cloud(server, account, local, pipelines, Arc::new(NoCloud))
+}
+
+/// No test reaches GOG's cloud saves: a mock does, or nothing.
+pub(crate) struct NoCloud;
+
+impl super::saves::Cloud for NoCloud {
+    fn config_base(&self) -> String {
+        "http://127.0.0.1:1".to_string()
+    }
+
+    fn storage(&self) -> Result<gogo::cloud::http::StorageClient, gogo::cloud::error::CloudError> {
+        Err(gogo::cloud::error::CloudError::NotLoggedIn)
+    }
+
+    fn auth<'a>(
+        &'a self,
+        _: &'a dyn TokenProvider,
+    ) -> Result<gogo::cloud::auth::CloudAuth<'a>, gogo::cloud::error::CloudError> {
+        Err(gogo::cloud::error::CloudError::NotLoggedIn)
+    }
+}
+
+/// [`rig_with`] over `cloud`.
+pub(crate) fn rig_cloud(
+    server: &MockServer,
+    account: Arc<dyn Account>,
+    local: Arc<dyn Local>,
+    pipelines: Arc<dyn super::install::Pipelines>,
+    cloud: Arc<dyn super::saves::Cloud>,
+) -> Rig {
     let dir = scratch();
     let engine = Arc::new(Engine::new(Parts {
         account,
@@ -260,6 +291,7 @@ pub(crate) fn rig_with(
         settings: gogo_contract::Value::List(Vec::new()),
         config_path: dir.path().join("config.toml"),
         pipelines,
+        cloud,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(Arc::clone(&engine), tokio::runtime::Handle::current(), None);
