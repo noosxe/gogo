@@ -895,6 +895,18 @@ As built: play and file actions (#802):
   - `game.verify_fix` is a download job with its own card. It downloads each damaged
     file whole, whatever is on disk. A resume plans those it has not downloaded since
     the check. Refused while the game is starting.
+- **Remove and prune** (`core/actions/remove.rs`, Linux only). `apps::remove` of
+  gogo-core, as `apps remove` and `apps prune --orphaned`.
+  - The card lists what goes of each game and what stays; a running game, or one the
+    app is working on or starting, is refused (a prune leaves it out and says so).
+  - Each game is a job of kind `remove`: listed, unstoppable once it runs, never
+    resumed or retried. An interrupted move is finished first by the run, never by the
+    plan. A game that is no longer as the card showed it (its folder, size, snapshots,
+    saves set aside, whether it can be reached or is a link, or, in a prune, whether its
+    menu entry is still gone) is left alone, at the run as at the confirmations.
+  - A title with nothing in it is asked as `game <id>`, so it is still typed.
+  - Lines a job shows, which a skin reads, name no folder outside home.
+  - Saves set aside by rollbacks are always kept, and the card says where (#834).
 
 ## 8. Skin dev mode
 

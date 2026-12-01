@@ -42,6 +42,11 @@ pub(super) enum Op {
         on: bool,
         convert: bool,
     },
+    /// `game.remove`, and one game of `apps.prune_orphaned` (see [`super::remove`]).
+    Remove {
+        target: super::remove::Target,
+        keep_override: bool,
+    },
 }
 
 /// A planned snapshot action.
@@ -64,6 +69,23 @@ pub(super) fn prompt() -> PromptSpec {
 /// sources have it, home is `~` and a folder outside it is not named.
 pub(super) fn said(text: &str) -> String {
     text::prose(text, errors::home().as_deref())
+}
+
+/// A path as a job's line may show it, which a skin reads: home as `~`, and a folder
+/// outside it not named.
+pub(super) fn job_path(path: &std::path::Path) -> String {
+    text::shown(&path.display().to_string(), errors::home().as_deref())
+}
+
+/// Core's line as a removal's or a move's job may show it. One that names a folder
+/// outside home is not shown at all: a name with a space in it would be left in part.
+pub(super) fn job_line(line: &str) -> String {
+    let said = said(line);
+    if said.contains("custom path") {
+        "Something about a folder outside your home: gogo's log has it".to_string()
+    } else {
+        said
+    }
 }
 
 /// A refusal or failure of core's. One about a settings file would quote it, and is
@@ -250,7 +272,15 @@ pub(super) fn plan(
 impl Op {
     /// Whether it removes data: such a job is never taken up again.
     pub(super) fn destructive(&self) -> bool {
-        matches!(self, Op::Delete(_) | Op::Rollback(_) | Op::Settle)
+        matches!(
+            self,
+            Op::Delete(_) | Op::Rollback(_) | Op::Settle | Op::Remove { .. }
+        )
+    }
+
+    /// Whether it changes which games there are, or where, so everything is read again.
+    pub(super) fn reshapes(&self) -> bool {
+        matches!(self, Op::Remove { .. })
     }
 
     /// What its failure is titled.
@@ -261,6 +291,7 @@ impl Op {
             Op::Create { .. } => "The snapshot was not taken",
             Op::Delete(_) => "The snapshot was not deleted",
             Op::Auto { .. } => "Autosnapshot was not changed",
+            Op::Remove { .. } => "The game was not removed",
         }
     }
 
@@ -275,6 +306,14 @@ impl Op {
         keep_auto: usize,
         progress: &dyn Fn(f64),
     ) -> Result<Vec<String>, MacAppError> {
+        // Core settles what it must, once it knows the game is where it was.
+        if let Op::Remove {
+            target,
+            keep_override,
+        } = self
+        {
+            return super::remove::run(target, *keep_override, backends);
+        }
         let mut lines: Vec<String> = rollback::settle_pending(gogid, backends)?
             .iter()
             .map(|line| said(line))
@@ -299,6 +338,7 @@ impl Op {
         let agreed = |convert: bool| convert.then_some(&conv);
         match self {
             Op::Settle => return Ok(lines),
+            Op::Remove { .. } => {}
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;

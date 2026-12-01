@@ -137,7 +137,7 @@ Live job sources update at most 10 times a second each, and keep only the newest
 | `job(id)` | `Job` | live | same |
 | `job.log(id)` | log lines, **only** through the app-owned `log-view` widget | live | run logs, setup output |
 
-`Job` = `{ id: JobId, kind: download|depot|update|setup|dlc_add|dlc_remove|saves|runtime_install|move|rollback|verify|snapshot,
+`Job` = `{ id: JobId, kind: download|depot|update|setup|dlc_add|dlc_remove|saves|runtime_install|move|rollback|verify|snapshot|remove,
 game: GameSummary?, state: queued|running|paused|failed|done|cancelled, steps: List<Step{ name,
 state: done|now|pending|failed|asks_first, took: Duration? }>, bytes: Bytes, total: Bytes?, rate: Bytes, eta: Duration?, fraction: Fraction?,
 files: List<FileProgress{ name, bytes: Bytes, total: Bytes, chunks_done: Number, chunks_total: Number, state }>, error: ErrorView?, stoppable: Bool }`.
@@ -280,8 +280,8 @@ on any other element.
 | `game.build` | `id, platform, runtime?, renderer?, dlc?, lang?, build?` | plan → job / confirm | An omitted `runtime`, `renderer`, `lang` or `build` takes `linux-app`'s default, shown on the card (no picker yet). `runtime` takes a catalog id only: a `path:` runtime is refused and stays a CLI feature. An omitted `dlc` takes every owned DLC of the build; a rebuild keeps its recorded set. D3DMetal consent, Galaxy `ask` and the other asked-once choices are app prompts, all asked before the plan card |
 | `game.setup` | `id` | plan → job / confirm | It can download a runtime and create a prefix. Its questions are asked before the plan card |
 | `game.move` | `id, target: default\|chosen` | plan → job / confirm; **destructive** across filesystems (snapshots are deleted) | The folder is chosen in the app's native dialog |
-| `game.remove` | `id, keep_override` | plan / **destructive** | Deletes prefix and saves; refused while running |
-| `apps.prune_orphaned` | `keep_override` | plan / **destructive** | |
+| `game.remove` | `id, keep_override` | plan / **destructive** | Deletes prefix and saves; refused while running. The title is typed. Saves set aside by rollbacks are kept. Runs as a `remove` job that can't be stopped once started |
+| `apps.prune_orphaned` | `keep_override` | plan / **destructive** | The games whose menu entry is gone, listed on the card, after a hold; a `remove` job each. None → says so |
 | `runner.set_renderer` | `id, renderer` | immediate / safe | Applies on next launch |
 | `runner.next_renderer` | `id` | immediate / safe | None left → `Refused` |
 | `runner.set_runtime` | `id, runtime` | immediate, or plan → job if a download is needed / confirm | |

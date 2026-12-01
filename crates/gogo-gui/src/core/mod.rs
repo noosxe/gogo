@@ -315,14 +315,22 @@ impl CoreBackend {
             },
         );
         let (changed, failed) = (Arc::clone(&shared), Arc::clone(&shared));
+        let reshaped = Arc::clone(&shared);
         let actions = Actions::new(
             Arc::clone(&engine),
             Arc::clone(&installs),
             Arc::clone(&downloads),
             runtime.clone(),
             writing,
-            move |id| changed.refresh_setup(id),
-            move |error| failed.report(error),
+            actions::Tells {
+                changed: move |id| changed.refresh_setup(id),
+                reshaped: move |id| {
+                    reshaped.engine.forget_checks(id);
+                    reshaped.engine.forget_verdict(id);
+                    reshaped.refresh();
+                },
+                failed: move |error| failed.report(error),
+            },
         );
         let (played, failed) = (Arc::clone(&shared), Arc::clone(&shared));
         let player = play::Player::new(

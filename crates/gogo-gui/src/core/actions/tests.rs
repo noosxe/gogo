@@ -23,8 +23,8 @@ use gogo::macapp::launch::GameDirs;
 use gogo::snapshot::fake::{Fake, FakeStep};
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
-    DWELL, InputEvent, Invocation, JobState, Modal, Model, Outcome, Press, PromptAnswer,
-    PromptSpec, Secret, Strength, Ticket,
+    DWELL, HOLD, InputEvent, Invocation, JobKind, JobState, Modal, Model, Outcome, Press,
+    PromptAnswer, PromptSpec, Secret, Strength, Ticket,
 };
 use gogo_skin::expr::Scope as _;
 use gogo_ui_shell::ShellApp;
@@ -1468,5 +1468,221 @@ fn a_setter_that_cant_run_says_so_and_writes_nothing() {
         }
         app.written().await;
         assert_eq!(tree(&root()), before);
+    });
+}
+
+/// A built game whose launcher was made. Its menu entry is there only if `listed`.
+fn removable(gogid: &str, listed: bool) {
+    let dir = root().join("games").join(gogid);
+    std::fs::create_dir_all(dir.join("game")).expect("the game dir");
+    std::fs::create_dir_all(dir.join("prefix")).expect("the prefix");
+    std::fs::write(
+        dir.join("gogo-launch.toml"),
+        format!(
+            "schema = {}\ngogid = \"{gogid}\"\ntitle = \"Made Up {gogid}\"\n\
+             runtime = \"ge-proton\"\nrenderer = \"wined3d\"\nexe = 'C:\\GOG\\Game\\game.exe'\n\
+             workdir = 'C:\\GOG\\Game'\n[gogo]\npath = \"/usr/bin/gogo\"\nstate = \"/nowhere\"\n",
+            gogo::macapp::launch::SCHEMA
+        ),
+    )
+    .expect("gogo-launch.toml");
+    std::fs::write(dir.join("launch.sh"), "#!/bin/sh\n").expect("a launcher");
+    std::fs::write(dir.join("prefix/save"), "slot 1").expect("a save");
+    let over = gogo::macapp::compat::user_path(gogid);
+    std::fs::create_dir_all(over.parent().expect("a folder")).expect("the folder");
+    std::fs::write(over, "schema = 1\n").expect("settings");
+    if listed {
+        let entry = gogo::linuxapp::game::desktop_path(gogid);
+        std::fs::create_dir_all(entry.parent().expect("a folder")).expect("the folder");
+        std::fs::write(entry, "[Desktop Entry]\n").expect("a menu entry");
+    }
+}
+
+fn there(gogid: &str) -> bool {
+    root().join("games").join(gogid).exists()
+}
+
+fn done(d: &Driven, jobs: usize) -> bool {
+    let table = d.model.jobs();
+    table.ids().count() == jobs
+        && table.ids().all(|id| {
+            table
+                .status(id)
+                .is_some_and(|s| s.state == JobState::Done && s.kind == JobKind::Remove)
+        })
+}
+
+#[test]
+fn removing_a_game_asks_for_its_title_and_takes_its_prefix() {
+    if !isolated(
+        "removing_a_game_asks_for_its_title_and_takes_its_prefix",
+        false,
+    ) {
+        return;
+    }
+    removable(ID, true);
+    run(async {
+        let mut app = Driven::new().await;
+        let before = tree(&root());
+        let invoke = [("keep_override", Value::Bool(false))];
+        // This test's own process stands in for a running launcher.
+        let pid = std::process::id();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("a stat");
+        let (_, rest) = stat.rsplit_once(") ").expect("the fields");
+        let start = rest.split_whitespace().nth(19).expect("a start time");
+        let record = root().join("games").join(ID).join(".launchers");
+        std::fs::create_dir_all(&record).expect("the records");
+        std::fs::write(record.join(pid.to_string()), start).expect("a record");
+        app.invoke("game.remove", &invoke);
+        let said = app.error().await;
+        assert_eq!(said, "The game is running: Quit it first.");
+        std::fs::remove_dir_all(&record).expect("removed");
+        assert_eq!(tree(&root()), before, "nothing changed");
+
+        app.invoke("game.remove", &invoke);
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let card = format!("{:?}", app.model.modal());
+        assert!(card.contains("prefix and saves"), "{card}");
+        assert!(card.contains("your settings for it"), "{card}");
+        assert_eq!(tree(&root()), before, "a plan writes nothing");
+        app.confirm().await;
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        let Some(Modal::Strong {
+            ticket, strength, ..
+        }) = app.model.modal()
+        else {
+            unreachable!("just seen");
+        };
+        assert_eq!(strength, &Strength::Typed("Made Up 10".to_string()));
+        app.model.cancel(ticket);
+        app.model.pump();
+        assert_eq!(tree(&root()), before, "a cancel changes nothing");
+
+        app.invoke("game.remove", &invoke);
+        app.confirm().await;
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        let ticket = app.model.modal().expect("the confirmation").ticket();
+        let press = app.press(ticket);
+        app.model.type_name(ticket, "Made Up 10", press);
+        app.until("the job", |d| done(d, 1)).await;
+        assert!(!there(ID));
+        assert!(!gogo::macapp::compat::user_path(ID).exists());
+        assert!(!gogo::linuxapp::game::desktop_path(ID).exists());
+        // No resume and no retry of a removal.
+        assert!(!app.model.jobs().ids().any(|id| {
+            app.model
+                .jobs()
+                .status(id)
+                .is_some_and(|s| s.state != JobState::Done)
+        }));
+    });
+}
+
+#[test]
+fn pruning_takes_the_games_without_a_menu_entry_after_a_hold() {
+    if !isolated(
+        "pruning_takes_the_games_without_a_menu_entry_after_a_hold",
+        false,
+    ) {
+        return;
+    }
+    removable("11", true);
+    run(async {
+        let mut app = Driven::new().await;
+        let prune = |app: &mut Driven| {
+            let action = actions::action("apps.prune_orphaned").expect("an action");
+            let invocation = Invocation::new(action).arg("keep_override", Value::Bool(true));
+            let event = app.event();
+            app.model.invoke(&invocation, event);
+            app.model.pump();
+        };
+        prune(&mut app);
+        let said = app.error().await;
+        assert!(said.starts_with("Nothing to prune"), "{said}");
+
+        removable(ID, false);
+        removable("12", false);
+        let mut app = Driven::new().await;
+        prune(&mut app);
+        let card = app.confirm().await;
+        assert!(
+            card.contains("Made Up 10") && card.contains("Made Up 12"),
+            "{card}"
+        );
+        assert!(!card.contains("Made Up 11"), "{card}");
+        assert!(card.contains("settings for it are kept"), "{card}");
+        app.until("the hold", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        let Some(Modal::Strong {
+            ticket, strength, ..
+        }) = app.model.modal()
+        else {
+            unreachable!("just seen");
+        };
+        assert_eq!(strength, &Strength::Hold);
+        assert!(there(ID) && there("12"), "nothing yet");
+        let press = app.press(ticket);
+        app.model.hold_start(ticket, press);
+        app.model.tick(press.at + HOLD);
+        app.until("a job each", |d| done(d, 2)).await;
+        assert!(!there(ID) && !there("12") && there("11"));
+        assert!(gogo::macapp::compat::user_path(ID).exists(), "kept");
+    });
+}
+
+#[test]
+fn a_removal_waits_for_nothing_and_a_changed_card_is_shown_again() {
+    if !isolated(
+        "a_removal_waits_for_nothing_and_a_changed_card_is_shown_again",
+        false,
+    ) {
+        return;
+    }
+    removable(ID, true);
+    run(async {
+        let mut app = Driven::new().await;
+        let invoke = [("keep_override", Value::Bool(false))];
+        // A job of the game in the queue: no removal.
+        let mut held = app.model.backend().downloads().lease(10);
+        held.turn().await;
+        app.invoke("snapshot.create", &[]);
+        app.answer(text_answer("mine")).await;
+        app.confirm().await;
+        app.until("the job", |d| d.model.jobs().ids().count() == 1)
+            .await;
+        app.invoke("game.remove", &invoke);
+        let said = app.error().await;
+        assert!(said.starts_with("The game is busy"), "{said}");
+        let job = app.model.jobs().ids().next().expect("a job").clone();
+        app.model.cancel_job(&job);
+        drop(held);
+
+        // Saves set aside after the card, before the title is typed: asked anew.
+        app.invoke("game.remove", &invoke);
+        app.confirm().await;
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        std::fs::create_dir_all(root().join("saves-aside/10/now")).expect("saves aside");
+        let ticket = app.model.modal().expect("the confirmation").ticket();
+        let press = app.press(ticket);
+        app.model.type_name(ticket, "Made Up 10", press);
+        app.until("the card again", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        assert!(there(ID), "nothing went");
     });
 }

@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::lock;
 use super::Actions;
-use super::snapshots::{Op, failed};
+use super::snapshots::{Op, failed, job_line};
 
 /// Progress is reported at most this often (design 25 §3).
 const PACE: Duration = Duration::from_millis(100);
@@ -69,9 +69,13 @@ impl Actions {
         self.engine.refuse_starting(id)?;
         let mut status = JobStatus::queued(match op {
             Op::Rollback(_) | Op::Settle => JobKind::Rollback,
+            Op::Remove { .. } => JobKind::Remove,
             _ => JobKind::Snapshot,
         });
-        status.game = Some(self.engine.setup_game(id, title));
+        status.game = Some(match op {
+            Op::Remove { .. } => self.engine.plain_game(id, title),
+            _ => self.engine.setup_game(id, title),
+        });
         let cancel = CancellationToken::new();
         let job = Arc::new(Job {
             game: id,
@@ -169,7 +173,13 @@ impl Actions {
             }),
             other => {
                 let error = match other {
-                    Ok(Err(e)) => failed(job.op.failure(), &e),
+                    Ok(Err(e)) => {
+                        let mut error = failed(job.op.failure(), &e);
+                        if job.op.reshapes() {
+                            error.message = job_line(&error.message);
+                        }
+                        error
+                    }
                     _ => ErrorView::failed(job.op.failure(), "it stopped"),
                 };
                 job.update(|s| {
@@ -180,7 +190,11 @@ impl Actions {
             }
         }
         drop(game);
-        (self.changed)(job.game);
+        if job.op.reshapes() {
+            (self.reshaped)(job.game);
+        } else {
+            (self.changed)(job.game);
+        }
     }
 
     /// Whether a snapshot action of the game is queued or running.
