@@ -59,6 +59,10 @@ impl Backend for Engine {
         engine!(self, e => e.gates())
     }
 
+    fn restart_refused(&self) -> Option<ErrorView> {
+        engine!(self, e => e.restart_refused())
+    }
+
     fn rate_limit(&self) -> Option<u64> {
         engine!(self, e => e.rate_limit())
     }

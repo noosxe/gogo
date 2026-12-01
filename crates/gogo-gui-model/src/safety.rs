@@ -784,6 +784,9 @@ impl SafetyFlow {
                 ));
             }
         }
+        if restarts && let Some(why) = engine.backend.restart_refused() {
+            return self.refuse(why);
+        }
         if matches!(call.name(), "job.cancel" | "job.pause") && !engine.jobs.stoppable(&id) {
             return self.refuse(ErrorView::usage(
                 "This job can't be stopped now",

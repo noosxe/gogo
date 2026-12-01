@@ -51,6 +51,9 @@ impl Engine {
     /// a time. `checked` is called after each.
     pub(super) async fn check_updates(&self, checked: impl Fn()) -> Result<(), ErrorView> {
         let _running = Running(self);
+        let epoch = self.account_epoch();
+        // Signed out meanwhile: nothing more is read or kept.
+        let left = || self.account_epoch() != epoch;
         self.access_token().await.map_err(|_| signed_out())?;
         let Ok(Some(session)) = self.session().await else {
             return Err(signed_out());
@@ -82,16 +85,22 @@ impl Engine {
             })
             .await
             .unwrap_or(Err(()));
+            if left() {
+                return Ok(());
+            }
             match read {
                 Ok(Some(newer)) => self.keep_found(id, newer),
                 // The offline installer comes in one version, the catalog's.
                 Ok(None) => match self.detail(id).await {
-                    Ok(Some(product)) => {
-                        if let Err(e) = gogo::state::cache::save_product(&product) {
-                            tracing::warn!("update check: {}", errors::clean(&e.to_string()));
+                    _ if left() => return Ok(()),
+                    Ok(Some(product)) => match self.keep_product(epoch, &product) {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => {
+                            tracing::warn!("update check: {}", errors::clean(&e));
                             failed += 1;
                         }
-                    }
+                        None => return Ok(()),
+                    },
                     other => {
                         if let Err(e) = other {
                             tracing::warn!("update check: {}", errors::clean(&e.to_string()));
@@ -110,6 +119,21 @@ impl Engine {
         } else {
             Err(missed(failed))
         }
+    }
+
+    /// Keep a game's catalog entry in the product cache, unless a sign-out since
+    /// `epoch` began: `None`, and nothing is written. The check is made under the lock a
+    /// purge holds while it deletes, and the epoch changes before a purge starts, so an
+    /// entry is never written after the purge that should have removed it.
+    fn keep_product(
+        &self,
+        epoch: u64,
+        product: &gogo::gog::catalog::Product,
+    ) -> Option<Result<(), String>> {
+        let purges = self.purges();
+        let _held = lock(&purges);
+        (self.account_epoch() == epoch)
+            .then(|| gogo::state::cache::save_product(product).map_err(|e| e.to_string()))
     }
 
     fn keep_found(&self, id: u64, newer: Option<Newer>) {
@@ -138,5 +162,51 @@ impl Engine {
                 .filter(|f| ids.is_some_and(|(from, to)| *from == f.from && *to == f.to))
                 .cloned();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::account::StoredAccount;
+    use super::super::tests::{Empty, gog, rig, scratch};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_catalog_entry_read_before_a_purge_is_not_kept_after_it() {
+        let home = scratch();
+        let home = gogo::state::set_test_home(home.path().to_path_buf());
+        assert!(
+            gogo::auth::sign_out::Purged::ALL
+                .iter()
+                .all(|p| p.path().starts_with(&home))
+        );
+        let server = gog().await;
+        let rig = rig(
+            &server,
+            std::sync::Arc::new(StoredAccount::new(std::sync::Arc::new(Empty))),
+        );
+        let product = gogo::gog::catalog::Product {
+            id: 10,
+            title: Some("Made up".into()),
+            slug: None,
+            game_type: None,
+            downloads: None,
+            expanded_dlcs: Vec::new(),
+        };
+        let file = gogo::state::cache::product_path(10);
+
+        // The same sign-in: kept.
+        let epoch = rig.engine.account_epoch();
+        assert!(matches!(
+            rig.engine.keep_product(epoch, &product),
+            Some(Ok(()))
+        ));
+        assert!(file.is_file());
+
+        // A sign-out with a purge, while the entry was being read: not kept, and the
+        // purge's work stays done.
+        assert!(rig.engine.sign_out(true).await.expect("out").is_empty());
+        assert!(!file.exists());
+        assert!(rig.engine.keep_product(epoch, &product).is_none());
+        assert!(!file.exists());
     }
 }

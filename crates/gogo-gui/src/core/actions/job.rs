@@ -310,6 +310,17 @@ impl Actions {
             .any(|j| j.game == id && !lock(&j.state).status.state.is_terminal())
     }
 
+    /// Whether any job of these actions, runtime installs and prunes among them, is
+    /// queued, running or paused, or still ending.
+    pub(in crate::core) fn holds_jobs(&self) -> bool {
+        *self.going.borrow() > 0
+            || self.installing_any()
+            || lock(&self.jobs)
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .any(|j| !lock(&j.state).status.state.is_terminal())
+    }
+
     /// Whether an update, or the settling of one, is queued, running or paused.
     pub(super) fn updating_any(&self) -> bool {
         let jobs = lock(&self.jobs);

@@ -856,6 +856,35 @@ As built (PR F2, sign-in):
 - **Secrets in memory.** The model's `Secret` and the copies the app makes are wiped on
   drop; gogo-core and gog-warp take the code as an ordinary string.
 
+As built: sign-out (#806, `core/sign_out.rs`):
+
+- **Card.** It names the configured store the sign-in is removed from, and with
+  `purge_state` each thing deleted (design 02 §3) with its folder: from `~`, or "custom
+  path". Games, downloads, saves, prefixes and settings stay. While a game runs it warns
+  that the game keeps its own Galaxy sign-in until it exits. Nothing is revoked at GOG.
+- **Refused** at the plan, at the confirmation and at the run while a job is queued,
+  running or paused, or is still closing its files, and while a sign-in is under way. No
+  job so outlives the sign-out or writes records the purge deleted.
+- **Run.** Off the UI thread, as a keychain can wait for the user; until it ends every
+  other action is refused, `job.resume` and `job.retry` with it, and no job gets a
+  token; a sign-in is refused too, whichever way it is asked for. One lock is held over a
+  token write and over the clear with the session's reset, so a write under way can't
+  bring the sign-in back; core's own writes go only to a store that still holds this
+  account's tokens (02 §4).
+- **After it,** what was read for the account is dropped (account, library, save checks,
+  doctor checks, verify results, update-check sizes, and after a purge the record of
+  downloads and the covers in memory) and every source is read again. A doctor run or
+  update check under way keeps nothing more: its catalog entries are written to the
+  product cache under the lock a purge holds, and only if no sign-out began since the
+  check did.
+- **Closing the window** waits for a sign-out under way, so a purge is not cut short. A
+  store that hasn't answered the clear within 20 seconds is given up on: nothing is
+  deleted yet then.
+- **Covers.** A picture asked for before a purge ended is not written to the cache.
+- **A failure to clear** the store is shown as an error; nothing is deleted or dropped
+  and the app stays signed in. What a purge could not delete is said too, and logged.
+- It is not in the command palette.
+
 As built: a game's runner settings (#801, `core/actions/`):
 
 - **The CLI's calls.** `runner.set_renderer` and `set_runtime` write the key into the

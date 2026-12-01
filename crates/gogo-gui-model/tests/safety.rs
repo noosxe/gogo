@@ -1425,3 +1425,27 @@ fn s21_a_closed_gate_blocks_the_confirm_of_a_jobs_plan_card() {
     assert_eq!(*answers.lock().unwrap(), [None]);
     assert_eq!(app.screen(), "error");
 }
+
+#[test]
+fn a_backend_can_refuse_every_restart() {
+    // `job.resume` and `job.retry` reach the job itself, past `Backend::run`.
+    for (end, control) in [
+        (JobState::Failed, "job.retry"),
+        (JobState::Cancelled, "job.resume"),
+        (JobState::Paused, "job.resume"),
+    ] {
+        let (mut app, id) = with_job();
+        app.fake().sink(0).report(status(end));
+        app.model.pump();
+        app.model.dismiss();
+        app.fake().restart_error = Some(ErrorView::usage("Signing out", "Wait."));
+        let outcome = app.invoke(&job_call(control, &id));
+        assert!(matches!(outcome, Outcome::Refused(_)), "{control}");
+        assert!(app.fake().controls.lock().unwrap().is_empty(), "{control}");
+        app.model.pump();
+        assert_eq!(app.model.jobs().state(&JobId::new(&id)), Some(end));
+        app.model.dismiss();
+        app.fake().restart_error = None;
+        assert_eq!(app.invoke(&job_call(control, &id)), Outcome::Accepted);
+    }
+}

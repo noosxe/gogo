@@ -178,6 +178,10 @@ impl Account for Exchange {
     async fn persist(&self) -> Result<(), AuthError> {
         self.stored().persist().await
     }
+
+    async fn sign_out(&self) -> Result<(), AuthError> {
+        self.stored().sign_out().await
+    }
 }
 
 struct Nothing;

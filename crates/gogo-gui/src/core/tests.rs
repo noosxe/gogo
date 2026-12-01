@@ -1,6 +1,7 @@
 //! The real adapter over a local server standing in for GOG, a canned account and a
 //! canned machine. Nothing here talks to GOG or reads this machine's state.
 
+use gogo::auth::sign_out::Purged;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -56,6 +57,10 @@ impl Account for SignedIn {
 
     async fn login(&self, _: zeroize::Zeroizing<String>) -> Result<(), AuthError> {
         Err(AuthError::LoginAborted)
+    }
+
+    async fn sign_out(&self) -> Result<(), AuthError> {
+        unreachable!("it stays as it is made")
     }
 }
 
@@ -619,6 +624,83 @@ async fn a_cover_is_fetched_once_kept_and_never_follows_a_redirect_away() {
         boxes.iter().filter(|r| r.url.path() == "/box.jpg").count(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cover_a_purge_overtook_is_shown_but_not_kept() {
+    let home = scratch();
+    let home = gogo::state::set_test_home(home.path().to_path_buf());
+    assert!(Purged::ALL.iter().all(|p| p.path().starts_with(&home)));
+    let server = gog().await;
+    let jpeg = super::art::tests::encoded(40, 60, ImageFormat::Jpeg);
+    Mock::given(path("/box.jpg"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(jpeg)
+                .set_delay(Duration::from_millis(500)),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let rig = rig(
+        &server,
+        Arc::new(super::account::StoredAccount::new(Arc::new(Empty))),
+    );
+    let cache = rig.dir.path().join("covers");
+    let origin = server.uri();
+    let arrived = Arc::new(AtomicBool::new(false));
+    let woken = Arc::clone(&arrived);
+    let art = ArtStore::new(
+        Arc::clone(&rig.engine),
+        tokio::runtime::Handle::current(),
+        Arc::new(move |url: &reqwest::Url| url.as_str().starts_with(&origin)),
+        Some(cache.clone()),
+        move || woken.store(true, Ordering::SeqCst),
+    )
+    .expect("a store");
+    let cover = ImageKey::Handle("art:10:cover".into());
+    assert!(art.get(&cover).is_none(), "not yet");
+    let started = Instant::now();
+    let asked = || async {
+        let requests = server.received_requests().await.expect("recorded");
+        requests.iter().any(|r| r.url.path() == "/box.jpg")
+    };
+    while !asked().await {
+        assert!(started.elapsed() < Duration::from_secs(20), "never asked");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    assert!(
+        rig.engine
+            .sign_out(true)
+            .await
+            .expect("signed out")
+            .is_empty()
+    );
+
+    while !arrived.load(Ordering::SeqCst) {
+        assert!(started.elapsed() < Duration::from_secs(20), "no cover");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(art.get(&cover).is_some(), "it is still drawn");
+    assert!(!cache.exists(), "and nothing of it written");
+}
+
+/// A token store with nothing in it.
+pub(super) struct Empty;
+
+impl gogo::auth::store::TokenStore for Empty {
+    fn load(&self) -> Result<Option<String>, AuthError> {
+        Ok(None)
+    }
+
+    fn save(&self, _: &str) -> Result<(), AuthError> {
+        unreachable!("nothing to keep")
+    }
+
+    fn clear(&self) -> Result<(), AuthError> {
+        Ok(())
+    }
 }
 
 /// Every route of the contract, and every view of those with several, binds and lays out

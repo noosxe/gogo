@@ -190,6 +190,11 @@ impl Actions {
             .any(|j| j.agreed.preview.id == id && j.live())
     }
 
+    /// Whether any runtime or renderer install is queued or running.
+    pub(super) fn installing_any(&self) -> bool {
+        self.shelf_jobs().iter().any(|j| j.live())
+    }
+
     fn shelf_jobs(&self) -> Vec<Arc<Job>> {
         let mut jobs = lock(&self.installing);
         jobs.retain(|j| j.strong_count() > 0);

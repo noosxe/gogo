@@ -123,6 +123,8 @@ pub struct FakeBackend {
     pub plan_answers: Vec<Vec<PromptAnswer>>,
     /// Refuse every run with this.
     pub run_error: Option<ErrorView>,
+    /// What [`Backend::restart_refused`] says.
+    pub restart_error: Option<ErrorView>,
     /// The actions planned, in order.
     pub planned: Vec<&'static str>,
     /// Everything that ran.
@@ -246,6 +248,10 @@ impl Backend for FakeBackend {
 
     fn gates(&self) -> Gates {
         self.gates
+    }
+
+    fn restart_refused(&self) -> Option<ErrorView> {
+        self.restart_error.clone()
     }
 
     fn rate_limit(&self) -> Option<u64> {
