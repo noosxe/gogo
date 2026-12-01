@@ -556,6 +556,12 @@ impl SafetyFlow {
         fresh
     }
 
+    /// A press on a control of the app's own that is not an action: it counts as the
+    /// one thing its input does, and none acts behind a screen.
+    pub(crate) fn own_press(&mut self, event: InputEvent) -> bool {
+        self.fresh(event) && self.modal().is_none()
+    }
+
     /// The screen on top: a dialog, or else the oldest error.
     pub fn modal(&self) -> Option<Modal<'_>> {
         let Some(d) = &self.dialog else {

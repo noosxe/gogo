@@ -14,7 +14,8 @@ use crate::error::ErrorView;
 use crate::fixture::Fixture;
 use crate::jobs::{JobControl, JobKind, JobSink, JobStatus, Jobs};
 use crate::plan::{Plan, PlanHandle, PlanReply, PlanStep, Planned, StepKind};
-use crate::prompt::{PromptAnswer, PromptSpec};
+use crate::prompt::{PromptAnswer, PromptSpec, Secret};
+use crate::reveal::{RevealReply, Revealed};
 use crate::source::{Slot, SourceKey, lock};
 
 /// The plan the fake answers with.
@@ -109,6 +110,11 @@ pub struct FakeBackend {
     pub hold_plans: bool,
     /// Requests waiting for [`reply_next`](Self::reply_next), oldest first.
     pub held: VecDeque<(&'static str, PlanReply)>,
+    /// Keep reveal requests in [`held_reveals`](Self::held_reveals) instead of
+    /// answering at once.
+    pub hold_reveals: bool,
+    /// The names asked to be revealed and not yet answered, oldest first.
+    pub held_reveals: Vec<(String, RevealReply)>,
     /// The question per action name.
     pub prompts: HashMap<&'static str, PromptSpec>,
     /// What planning an action asks, in order, before it plans.
@@ -224,6 +230,18 @@ impl Backend for FakeBackend {
         } else {
             self.reply(call.name(), reply);
         }
+    }
+
+    /// Over the fictional data every variable has a fictional value.
+    fn reveal(&mut self, _id: &str, name: &str, reply: RevealReply) {
+        if self.hold_reveals {
+            self.held_reveals.push((name.to_owned(), reply));
+            return;
+        }
+        reply.send(self.fixture.is_some().then(|| Revealed {
+            value: Secret::new("fictional-value-not-a-real-token"),
+            source: "override",
+        }));
     }
 
     fn prompt_for(&mut self, call: &Call) -> Result<PromptSpec, ErrorView> {

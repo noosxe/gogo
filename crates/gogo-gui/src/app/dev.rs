@@ -13,7 +13,7 @@ use super::tests::{SIZE, app, at, bounds, click_at, frame, key, middle};
 use super::*;
 
 /// The built-in skin written out as a folder.
-fn copy_of_default() -> (TempDir, PathBuf) {
+pub(super) fn copy_of_default() -> (TempDir, PathBuf) {
     let dir = crate::core::tests::scratch();
     let root = dir.path().join("default");
     for (path, data) in gogo_skins::default().files {

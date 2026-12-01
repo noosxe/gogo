@@ -408,6 +408,7 @@ fn a_list_binds_the_rows_in_view_the_ends_and_those_by_the_focus() {
         height: 100.0,
         shown: [(key.clone(), 100..102)].into(),
         focus: Some(format!("{key}/i#1001/button.0")),
+        ..gogo_skin::Lists::default()
     };
     let b = windowed(LIST, 5_000, &there);
     let mut want = vec![0, 1];
@@ -800,6 +801,7 @@ fn the_env_table_draws_a_row_a_variable_with_secrets_masked() {
             "EXAMPLE_API_TOKEN",
             "override",
             "••••••",
+            "Reveal",
             "…",
             "PROTON_ENABLE_WAYLAND",
             "renderer",
@@ -860,6 +862,8 @@ fn a_rows_menu_holds_edit_and_unset_where_they_apply() {
         [
             ("Add a variable".to_owned(), Some(add)),
             ("Actions for DXVK_HUD".to_owned(), None),
+            // A secret can be revealed: the app's own control, not an action.
+            ("Reveal EXAMPLE_API_TOKEN".to_owned(), None),
             ("Actions for EXAMPLE_API_TOKEN".to_owned(), None),
             ("Actions for PROTON_ENABLE_WAYLAND".to_owned(), None),
             // WINEDLLOVERRIDES is gogo's own: it has no menu.
@@ -902,6 +906,50 @@ fn a_rows_menu_holds_edit_and_unset_where_they_apply() {
 }
 
 #[test]
+fn a_revealed_row_leaves_an_empty_box_and_never_the_value() {
+    let pkg = default_skin();
+    let scope = FixtureScope::new();
+    let ui = UiState::defaults(&pkg.manifest);
+    let binding = Binding {
+        scope: &scope,
+        ui: &ui,
+        mode: Mode::Dark,
+        default: None,
+    };
+    let masked = bind(&pkg, "game", &scope);
+    let slot = masked.reveals.first().expect("a secret row");
+    assert_eq!(slot.name, "EXAMPLE_API_TOKEN");
+    assert_eq!(slot.source, "override");
+    let cell = masked.tree.key(slot.cell).expect("a key").to_owned();
+    assert_eq!(masked.reveals.len(), 1);
+
+    for (lines, button) in [
+        (None, "Stop revealing EXAMPLE_API_TOKEN"),
+        (Some(3), "Hide EXAMPLE_API_TOKEN"),
+    ] {
+        let lists = gogo_skin::Lists {
+            reveal: Some(gogo_skin::RevealView {
+                cell: cell.clone(),
+                lines,
+            }),
+            ..gogo_skin::Lists::default()
+        };
+        let b = pkg
+            .bind_windowed("game", &binding, &lists)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let slot = &b.reveals[0];
+        let said = |id| b.tree.get(id).and_then(|n| n.a11y.name.clone());
+        assert_eq!(said(slot.button).as_deref(), Some(button));
+        let expected = lines.map_or("hidden value", |_| "value shown on screen");
+        assert_eq!(said(slot.cell).as_deref(), Some(expected));
+        if lines.is_some() {
+            let node = b.tree.get(slot.cell).expect("the box");
+            assert!(matches!(node.kind, Kind::Box), "{:?}", node.kind);
+        }
+    }
+}
+
+#[test]
 fn an_inline_env_table_shows_every_control_and_a_mac_build_has_no_add() {
     let mut f = base();
     rep(
@@ -925,6 +973,7 @@ fn an_inline_env_table_shows_every_control_and_a_mac_build_has_no_add() {
             "Add a variable",
             "Edit DXVK_HUD",
             "Unset DXVK_HUD",
+            "Reveal EXAMPLE_API_TOKEN",
             "Edit EXAMPLE_API_TOKEN",
             "Unset EXAMPLE_API_TOKEN",
             "Edit PROTON_ENABLE_WAYLAND",

@@ -35,6 +35,7 @@ mod importing;
 mod launcher;
 #[cfg(test)]
 mod menus;
+mod reveal;
 #[cfg(test)]
 mod safety;
 #[cfg(test)]
@@ -59,6 +60,7 @@ use gogo_ui_shell::{
     WindowTarget, Zeroizing,
 };
 use gogo_ui_text::EditOp;
+use gogo_ui_text::MonoAlphabet;
 
 use crate::check;
 use crate::colors;
@@ -203,6 +205,14 @@ pub(crate) struct App {
     holding: Option<Holding>,
     /// When the last frame reached the display.
     now: Option<Duration>,
+    /// The secret value the env table is reading or showing.
+    reveal: Option<reveal::Reveal>,
+    /// Where in `list` the value's glyphs start.
+    secret_from: Option<usize>,
+    /// A value was asked, shown or masked since the last frame was built.
+    reveal_changed: bool,
+    /// The glyphs values are set with, made at the first one.
+    alphabet: Option<MonoAlphabet>,
     /// The screen that shows a plan because the one confirmed changed.
     changed: Option<Ticket>,
     /// The layer of last resort, built while building still works.
@@ -260,6 +270,10 @@ impl App {
             paste_search: false,
             holding: None,
             now: None,
+            reveal: None,
+            secret_from: None,
+            reveal_changed: false,
+            alphabet: None,
             changed: None,
             #[cfg(test)]
             break_dialogs: false,
@@ -533,6 +547,11 @@ impl App {
             self.stop_hold();
             return;
         }
+        // Any other control being used takes the user's attention off a shown value.
+        let reveals = matches!(&intent, Intent::App { target, .. } if self.is_reveal(target));
+        if !reveals {
+            self.mask();
+        }
         if let Some(dialog) = self.shown.dialog.clone() {
             self.act_on_dialog(&dialog, intent);
             self.effects();
@@ -697,6 +716,10 @@ impl App {
                 if screen.layer().id != target.layer {
                     return;
                 }
+                if screen.reveals.iter().any(|r| r.button == target.node) {
+                    self.press_reveal(&target, act::number(provenance.event()));
+                    return;
+                }
                 if screen.popups.iter().any(|p| p.node == target.node) {
                     self.popups.clear();
                     let open = popup::Open::new(target.layer, target.key, self.shown.viewport());
@@ -846,6 +869,7 @@ impl App {
 
     fn effects(&mut self) {
         for effect in self.data.take_effects() {
+            self.mask();
             match effect {
                 Effect::SetUi { var, value } => self.set_ui(&var, value),
                 Effect::SetSkin(name) => self.set_skin(&name),
@@ -878,6 +902,11 @@ impl App {
     /// Hands `input` to the interaction layer and acts on what comes back. Returns whether
     /// to draw again.
     fn handle(&mut self, input: Input, at: Duration) -> bool {
+        // Before the layers are looked at: the window may have none to act on.
+        if matches!(input, Input::FocusLost) {
+            self.mask();
+        }
+        self.expire(at);
         let shown = self.shown.clone();
         let layers = shown.layers();
         if layers.is_empty() {
@@ -897,6 +926,8 @@ impl App {
 
     /// Binds, lays out and builds the next frame for a window of `size` logical px.
     fn draw(&mut self, size: (f32, f32)) {
+        self.take_revealed();
+        self.secret_from = None;
         let mut loading = false;
         let scrolled = Some(&self.interaction);
         // The inspector takes its width from the page rather than covering it.
@@ -976,6 +1007,8 @@ impl App {
         self.pending.size = size;
         self.pending.inspector = self.build_inspector(size);
         self.pending.popup = self.build_popup(self.pending.viewport());
+        // Last, as everything that could stand over it is known now.
+        let revealed = self.place_revealed(size, page);
         self.list = match &self.pending.screen {
             Some(screen) => {
                 // The ring goes where focus will be once this frame is presented: on the
@@ -1026,6 +1059,11 @@ impl App {
             panel.draw(&mut self.list);
         }
         self.draw_dialog(size);
+        if let Some(revealed) = revealed.filter(|_| self.reveal.is_some()) {
+            self.secret_from = Some(self.list.ops.len());
+            revealed.push(&mut self.list);
+        }
+        self.reveal_changed = false;
         self.unpresented = true;
     }
 
@@ -1141,6 +1179,7 @@ impl App {
     /// The pending frame is on the screen, since `at`. Returns whether to draw again.
     fn show(&mut self, at: Duration) -> bool {
         self.unpresented = false;
+        self.revealed_presented(at);
         let redraw = self.take_over();
         let again = self.shown_screen(at);
         redraw || again || self.stale()
@@ -1173,7 +1212,7 @@ impl App {
             signing_in: self.data.signing_in(),
             mode: Some(self.page.mode()),
         };
-        self.built != now || self.data.modal_ticket() != dialog
+        self.reveal_changed || self.built != now || self.data.modal_ticket() != dialog
     }
 }
 
@@ -1211,15 +1250,34 @@ impl ShellApp for App {
     }
 
     fn close_requested(&mut self) -> bool {
+        self.mask();
         !self.data.refuse_close()
     }
 
     fn wake(&mut self) -> bool {
         self.data.pump();
+        self.take_revealed();
+        // A question or an error covers a value even before a frame shows it.
+        if self.data.modal_ticket().is_some() {
+            self.mask();
+        }
         // Nothing changes, and no frame is asked for, if the desktop says what it did.
         self.offer_prefs();
         self.effects();
         // A question or an error that arrived by itself changes no source.
+        self.stale()
+    }
+
+    fn next_deadline(&self) -> Option<Duration> {
+        self.reveal_deadline()
+    }
+
+    fn timer(&mut self, at: Duration) -> bool {
+        self.expire(at)
+    }
+
+    fn occluded(&mut self) -> bool {
+        self.mask();
         self.stale()
     }
 
@@ -1228,6 +1286,7 @@ impl ShellApp for App {
     }
 
     fn files_changed(&mut self) -> bool {
+        self.mask();
         self.reload("reloaded");
         true
     }

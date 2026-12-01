@@ -113,7 +113,8 @@ pub struct DefaultSkin<'a> {
     pub ui: &'a UiState,
 }
 
-pub use list::{Lists, MAX_ITEMS, OVERSCAN};
+pub use env_table::RevealSlot;
+pub use list::{Lists, MAX_ITEMS, OVERSCAN, RevealView};
 
 /// A route, bound.
 #[derive(Debug, Clone)]
@@ -125,6 +126,8 @@ pub struct Bound {
     pub widgets: Vec<WidgetSlot>,
     /// What each `menu` and `select` in the tree opens.
     pub popups: Vec<PopupSlot>,
+    /// The Reveal controls of the tree's env tables.
+    pub reveals: Vec<RevealSlot>,
     /// The routes of this page the default skin drew instead (design 26 §8).
     pub fallbacks: Vec<Fallback>,
     /// Where the nodes came from, from [`SkinPackage::bind_traced`] only.
@@ -293,6 +296,7 @@ fn run<'a>(
         actions: bn.actions,
         widgets: bn.widgets,
         popups: bn.popups,
+        reveals: bn.reveals,
         fallbacks: bn.notes,
         provenance: bn.trace.map(|t| t.out),
     })
@@ -379,6 +383,7 @@ pub(crate) struct Binder<'a> {
     pub(crate) actions: ActionTable,
     pub(crate) widgets: Vec<WidgetSlot>,
     pub(crate) popups: Vec<PopupSlot>,
+    pub(crate) reveals: Vec<RevealSlot>,
     notes: Vec<Fallback>,
     nodes: usize,
     steps: usize,
@@ -491,6 +496,7 @@ impl<'a> Binder<'a> {
             actions: ActionTable::default(),
             widgets: Vec::new(),
             popups: Vec::new(),
+            reveals: Vec::new(),
             notes: Vec::new(),
             nodes: 1,
             steps: 0,

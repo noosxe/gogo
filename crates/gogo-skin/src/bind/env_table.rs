@@ -11,8 +11,8 @@ use gogo_contract::Value;
 use gogo_contract::actions::action;
 use gogo_contract::widgets::AppWidget;
 use gogo_ui_ir::{
-    ActionRef, Align, AppPart, Dim, DrawnBy, Justify, Node, NodeId, PartId, Role, Sides, Stroke,
-    WidgetId,
+    ActionRef, Align, AppPart, Color, Dim, DrawnBy, Justify, Node, NodeId, PartId, Role, Sides,
+    Stroke, WidgetId,
 };
 
 use super::style::Computed;
@@ -27,6 +27,27 @@ const MAX_ROWS: usize = super::MAX_ITEMS;
 
 /// What stands in the place of a secret value.
 const MASK: &str = "••••••";
+
+/// The height of a line of a shown value, of its text size.
+const SHOWN_LINE: f32 = 1.4;
+
+/// What the app needs to show the value behind one Reveal control. The value is never
+/// in the tree: the app draws it over [`cell`](Self::cell).
+#[derive(Debug, Clone)]
+pub struct RevealSlot {
+    /// The Reveal (or Hide) control.
+    pub button: NodeId,
+    /// The value's cell: the mask, or the empty box the value is drawn over.
+    pub cell: NodeId,
+    pub game: Value,
+    pub name: String,
+    /// The row's source word.
+    pub source: String,
+    /// The size and colour of the value's text, and the height of one of its lines.
+    pub size: f32,
+    pub color: Color,
+    pub line: f32,
+}
 
 /// A control of the table: what it says, what it is called and what it does.
 struct Control {
@@ -60,6 +81,8 @@ struct Row<'v> {
     /// `None`: a secret.
     value: Option<String>,
     source: String,
+    /// The source's word alone, without what it beats.
+    word: String,
     /// gogo sets it itself: nothing may edit it.
     locked: bool,
     /// The per-game override sets it: it can be unset.
@@ -79,6 +102,7 @@ impl<'v> Row<'v> {
                 other => Some(other.map(Value::display).unwrap_or_default()),
             },
             source: source_of(m),
+            word: m.get("source").map(Value::display).unwrap_or_default(),
             locked: matches!(m.get("locked"), Some(Value::Bool(true))),
             own: matches!(m.get("own"), Some(Value::Bool(true))),
         })
@@ -294,18 +318,100 @@ impl<'a> Binder<'a> {
         )?;
         let bottom = self.line(table, id, &format!("{key}/bottom"))?;
         let value_key = format!("{key}/value");
-        match &row.value {
-            Some(value) => {
+        let shown = self
+            .lists
+            .and_then(|l| l.reveal.as_ref())
+            .filter(|r| r.cell == value_key && row.value.is_none())
+            .map(|r| r.lines);
+        // The cell of a secret, with the size and colour of its text.
+        let mut secret = None;
+        match (&row.value, shown) {
+            (Some(value), _) => {
                 self.part_text(table, "value", bottom, &value_key, value, cx)?;
             }
-            None => {
+            (None, Some(Some(lines))) => {
+                secret = Some(self.shown_box(table, bottom, &value_key, lines, cx)?);
+            }
+            (None, _) => {
                 let mask = self.part_text(table, "masked", bottom, &value_key, MASK, cx)?;
                 if let Some(node) = self.tree.node_mut(mask) {
                     node.a11y.name = Some("hidden value".to_owned());
                 }
+                let look = self.part_look(table, "value", cx)?.look;
+                secret = Some((mask, look.text.size, look.text.color));
             }
         }
-        self.row_controls(table, row, bottom, &format!("{key}/controls"), cx)
+        let controls_key = format!("{key}/controls");
+        let controls = self.controls_box(table, bottom, &controls_key)?;
+        if let Some((cell, size, color)) = secret {
+            let name = row.name;
+            let (label, said) = match shown {
+                None => ("Reveal", format!("Reveal {name}")),
+                Some(None) => ("Cancel", format!("Stop revealing {name}")),
+                Some(Some(_)) => ("Hide", format!("Hide {name}")),
+            };
+            let reveal = Control {
+                part: "reveal",
+                label,
+                name: said,
+                action: None,
+            };
+            let at = format!("{controls_key}/reveal");
+            let button = self.control(table, reveal, controls, &at, cx)?;
+            self.reveals.push(RevealSlot {
+                button,
+                cell,
+                game: table.game.clone(),
+                name: name.to_owned(),
+                source: row.word.clone(),
+                size,
+                color,
+                line: (size * SHOWN_LINE).ceil(),
+            });
+        }
+        self.row_controls(table, row, controls, &controls_key, cx)
+    }
+
+    /// The empty box a shown value is drawn over, `lines` high, with the size and colour
+    /// of the value's text.
+    fn shown_box(
+        &mut self,
+        table: &Table<'a>,
+        parent: NodeId,
+        key: &str,
+        lines: u16,
+        cx: &Cx,
+    ) -> R<(NodeId, f32, Color)> {
+        let part = self.part_look(table, "value", cx)?;
+        let (size, color) = (part.look.text.size, part.look.text.color);
+        let mut node = Self::node_of(&part.look);
+        let padding = node.layout.padding.top + node.layout.padding.bottom;
+        node.layout.height = Dim::Px(f32::from(lines).mul_add((size * SHOWN_LINE).ceil(), padding));
+        node.drawn_by = DrawnBy::App(AppPart {
+            widget: table.id,
+            part: Some(part.id),
+        });
+        node.a11y.role = Role::Label;
+        node.a11y.name = Some("value shown on screen".to_owned());
+        let id = self.add(parent, key, node, table.at)?;
+        Ok((id, size, color))
+    }
+
+    /// The box at the end of a row's second line.
+    fn controls_box(&mut self, table: &Table<'a>, parent: NodeId, key: &str) -> R<NodeId> {
+        let mut node = Node::container();
+        node.layout.direction = gogo_ui_ir::Direction::Row;
+        node.layout.align_items = Some(Align::Center);
+        node.layout.justify = Some(Justify::End);
+        node.layout.column_gap = 6.0;
+        node.layout.shrink = 0.0;
+        // A row with nothing to offer is as high as the others.
+        node.layout.min_height = Dim::Px(24.0);
+        node.drawn_by = DrawnBy::App(AppPart {
+            widget: table.id,
+            part: None,
+        });
+        self.add(parent, key, node, table.at)
     }
 
     /// One of a row's two lines.
@@ -326,24 +432,10 @@ impl<'a> Binder<'a> {
         &mut self,
         table: &Table<'a>,
         row: &Row<'_>,
-        parent: NodeId,
+        controls: NodeId,
         key: &str,
         cx: &Cx,
     ) -> R<()> {
-        let mut node = Node::container();
-        node.layout.direction = gogo_ui_ir::Direction::Row;
-        node.layout.align_items = Some(Align::Center);
-        node.layout.justify = Some(Justify::End);
-        node.layout.column_gap = 6.0;
-        node.layout.shrink = 0.0;
-        // A row with nothing to offer is as high as the others.
-        node.layout.min_height = Dim::Px(24.0);
-        node.drawn_by = DrawnBy::App(AppPart {
-            widget: table.id,
-            part: None,
-        });
-        let controls = self.add(parent, key, node, table.at)?;
-
         let mut offered = Vec::new();
         let name = row.name;
         if !row.locked {

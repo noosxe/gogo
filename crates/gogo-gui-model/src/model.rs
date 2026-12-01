@@ -13,6 +13,7 @@ use crate::error::ErrorView;
 use crate::failures::Failures;
 use crate::jobs::{JobId, JobTable};
 use crate::prompt::{PromptAnswer, PromptSpec};
+use crate::reveal::{RevealReply, RevealWait};
 use crate::safety::{
     Effect, Engine, GuiFlag, InputEvent, Modal, Outcome, Press, Preview, Route, SafetyFlow, Ticket,
     route,
@@ -365,6 +366,18 @@ impl<B: Backend> Model<B> {
     /// `None` while another screen is up.
     pub fn ask(&mut self, spec: PromptSpec) -> Option<Ticket> {
         self.flow.ask(spec)
+    }
+
+    /// The value of the variable `name` of the game `id`, in the clear, for the app's
+    /// own env widget, from one real input (S4). No skin can ask for it. `None`: the
+    /// input was used already, or a screen of the safety flow is up.
+    pub fn reveal(&mut self, id: &str, name: &str, event: InputEvent) -> Option<RevealWait> {
+        if !self.flow.own_press(event) {
+            return None;
+        }
+        let (reply, wait) = RevealReply::channel(Arc::clone(&self.signal));
+        self.backend.reveal(id, name, reply);
+        Some(wait)
     }
 
     /// Cancel a screen or preview, or dismiss an error (S8).

@@ -32,6 +32,18 @@ pub struct Lists {
     pub shown: HashMap<String, Range<u32>>,
     /// The key of the focused control, whose item and its neighbours stay bound.
     pub focus: Option<String>,
+    /// The env value the app is showing in the clear, so the table leaves it room. The
+    /// value itself is never here.
+    pub reveal: Option<RevealView>,
+}
+
+/// The cell of an `env-table` whose value the app shows or is about to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevealView {
+    /// The tree key of the cell ([`RevealSlot::cell`](crate::RevealSlot)).
+    pub cell: String,
+    /// How many lines the value takes; `None` while it is being read.
+    pub lines: Option<u16>,
 }
 
 /// Which rows of one list to bind, once its length is known.
