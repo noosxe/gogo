@@ -715,6 +715,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         Gated,
         Escalation::DestructiveIfReplacesSaves,
     ),
+    act("saves.backup", ID, PlanThenJob, Safe),
     // §4.9 Queue and machine
     act("job.pause", JOB, Immediate, Safe),
     act("job.resume", JOB, Immediate, Safe),

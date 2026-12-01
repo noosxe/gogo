@@ -55,6 +55,8 @@ pub(super) enum Op {
     SettleUpdate(Box<super::update::Settle>),
     /// A cloud-save run (see [`super::saves`]).
     Saves(Box<super::saves::Run>),
+    /// A full copy of a game's cloud saves; it only reads.
+    Backup(super::cloud_backup::Held),
 }
 
 /// A planned snapshot action.
@@ -109,7 +111,7 @@ pub(super) fn failed(title: &str, error: &MacAppError) -> ErrorView {
 
 const CANT_PLAN: &str = "Can't be done now";
 
-fn digest(parts: &impl Hash) -> u64 {
+pub(super) fn digest(parts: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     parts.hash(&mut hasher);
     hasher.finish()
@@ -291,6 +293,8 @@ impl Op {
                 | Op::Update(_)
                 | Op::SettleUpdate(_)
                 | Op::Saves(_)
+                // Not for what it does to data: what it would do later is asked anew.
+                | Op::Backup(_)
         )
     }
 
@@ -315,6 +319,7 @@ impl Op {
             Op::Update(_) => "The game was not updated",
             Op::SettleUpdate(_) => "The stopped update was not settled",
             Op::Saves(run) => run.failure(),
+            Op::Backup(_) => super::cloud_backup::FAILED,
         }
     }
 
@@ -330,7 +335,7 @@ impl Op {
         progress: &dyn Fn(f64),
     ) -> Result<Vec<String>, MacAppError> {
         // Run by the job itself, which signs in and holds it to the card.
-        if matches!(self, Op::Saves(_)) {
+        if matches!(self, Op::Saves(_) | Op::Backup(_)) {
             return Ok(Vec::new());
         }
         // Core settles what it must, once it knows the game is where it was.
@@ -370,7 +375,8 @@ impl Op {
             | Op::Move(_)
             | Op::Update(_)
             | Op::SettleUpdate(_)
-            | Op::Saves(_) => {}
+            | Op::Saves(_)
+            | Op::Backup(_) => {}
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;

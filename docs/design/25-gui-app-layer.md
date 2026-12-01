@@ -794,6 +794,21 @@ As built (PR F1, `CoreBackend`, read-only):
     can't be undone, though copies are kept on this computer. A sync that only overwrites
     files here asks for the hold.
   - `no_delete` is the CLI's `--no-delete`.
+- **`saves.backup`** (#854) is core's full backup (design 22 §7.5, §12h): a dry run for
+  the card, the run as a `saves` job on the game's lease.
+  - **Refusals:** not set up on this machine, a set-up of the game or another job on it,
+    no cloud saves, and nothing in the cloud (said as an error, since the app draws no
+    "nothing to do"). A running game doesn't refuse it, and the cloud-writes gate is not
+    asked.
+  - **The card** is the plain one: the file count, the download size and the folder (home
+    as `~`, outside it "custom path"), and that nothing of the game or in the cloud
+    changes. A cloud with only deletion markers says they will be noted.
+  - **The job** is held to the card: it downloads nothing when the cloud then holds more
+    than the card's size plus the larger of 5% and 1 MiB, and says when the file count
+    differs. It can be cancelled while it waits and while it runs (before the next batch
+    of downloads; the folder stays `.partial`), so closing the app doesn't wait for the
+    whole download. It leaves the last saves check in place, and fails when any file
+    couldn't be saved, naming how many were and where.
 - **The built-in skins** offer Check now for every game, Pull once it has been checked,
   and Push and Sync only while `game.saves(id).cloud_writes` is true (#634). The conflicts
   are decided in the app's dialog; the inline `saves-conflicts` widget is not drawn yet.

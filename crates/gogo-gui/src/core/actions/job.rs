@@ -50,9 +50,10 @@ impl Job {
             return;
         }
         state.cancel.cancel();
-        if matches!(self.op, Op::Move(_) | Op::Update(_)) && state.status.state == JobState::Running
+        if matches!(self.op, Op::Move(_) | Op::Update(_) | Op::Backup(_))
+            && state.status.state == JobState::Running
         {
-            // A running move or update says itself whether it stopped.
+            // A running move, update or backup says itself whether it stopped.
             state.status.stoppable = false;
         } else {
             state.status.state = to;
@@ -75,13 +76,16 @@ impl Actions {
         if self.closing.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.engine.refuse_starting(id)?;
+        // A backup only reads the cloud: it runs beside the game.
+        if !matches!(op, Op::Backup(_)) {
+            self.engine.refuse_starting(id)?;
+        }
         let mut status = JobStatus::queued(match op {
             Op::Rollback(_) | Op::Settle => JobKind::Rollback,
             Op::Remove { .. } => JobKind::Remove,
             Op::Move(_) => JobKind::Move,
             Op::Update(_) | Op::SettleUpdate(_) => JobKind::Update,
-            Op::Saves(_) => JobKind::Saves,
+            Op::Saves(_) | Op::Backup(_) => JobKind::Saves,
             _ => JobKind::Snapshot,
         });
         status.game = Some(match op {
@@ -163,7 +167,9 @@ impl Actions {
                 return;
             }
             // A job taken up again may have been overtaken by a start.
-            if let Err(error) = self.engine.refuse_starting(job.game) {
+            if !matches!(job.op, Op::Backup(_))
+                && let Err(error) = self.engine.refuse_starting(job.game)
+            {
                 state.status.state = JobState::Failed;
                 state.status.error = Some(error);
                 if let Some(sink) = &state.sink {
@@ -172,8 +178,8 @@ impl Actions {
                 return;
             }
             state.status.state = JobState::Running;
-            // Only a move and an update take a stop once they run.
-            state.status.stoppable = matches!(job.op, Op::Move(_) | Op::Update(_));
+            // Only a move, an update and a backup take a stop once they run.
+            state.status.stoppable = matches!(job.op, Op::Move(_) | Op::Update(_) | Op::Backup(_));
             if let Some(sink) = &state.sink {
                 sink.report(state.status.clone());
             }
@@ -203,6 +209,11 @@ impl Actions {
             self.run_saves(job).await;
             drop(game);
             return (self.changed)(job.game);
+        }
+        // Nothing of the game changed, so the last saves check stands.
+        if matches!(job.op, Op::Backup(_)) {
+            self.run_backup(job, cancel).await;
+            return;
         }
         let pipelines = self.engine.pipelines();
         let running = Arc::clone(job);
@@ -332,39 +343,36 @@ impl Actions {
                 return Ok(Vec::new());
             };
             let (backends, keep_auto) = engine.pipelines().snapshots();
-            let reported = Mutex::new(Instant::now());
-            let progress = |fraction: f64| {
-                let mut reported = lock(&reported);
-                if reported.elapsed() >= PACE {
-                    *reported = Instant::now();
-                    running.update(|s| s.fraction = Some(fraction));
-                }
-            };
+            let progress = paced(&running);
             super::saves::run(&engine, &runtime, agreed, &backends, keep_auto, &progress)
         })
         .await
         .unwrap_or_else(|_| Err(ErrorView::failed(job.op.failure(), "it stopped")));
-        job.update(|s| {
-            s.stoppable = true;
-            match done {
-                Ok(said) => {
-                    s.state = JobState::Done;
-                    s.fraction = Some(1.0);
-                    s.steps = said
-                        .into_iter()
-                        .map(|name| Step {
-                            name,
-                            state: StepState::Done,
-                            took: None,
-                        })
-                        .collect();
-                }
-                Err(error) => {
-                    s.state = JobState::Failed;
-                    s.error = Some(error);
-                }
-            }
-        });
+        say(job, done);
+    }
+
+    /// A full backup of a game's cloud saves.
+    async fn run_backup(&self, job: &Arc<Job>, cancel: &CancellationToken) {
+        let (engine, running) = (Arc::clone(&self.engine), Arc::clone(job));
+        let (runtime, stop) = (self.runtime.clone(), cancel.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            let Op::Backup(held) = running.op else {
+                return Ok(Some(Vec::new()));
+            };
+            let progress = paced(&running);
+            let id = running.game;
+            super::cloud_backup::run(&engine, &runtime, id, held, stop, &progress)
+        })
+        .await
+        .unwrap_or_else(|_| Err(ErrorView::failed(job.op.failure(), "it stopped")));
+        match done {
+            Ok(None) => job.update(|s| {
+                s.state = JobState::Cancelled;
+                s.stoppable = true;
+            }),
+            Ok(Some(said)) => say(job, Ok(said)),
+            Err(error) => say(job, Err(error)),
+        }
     }
 
     async fn run_update(&self, id: u64, job: &Arc<Job>, cancel: &CancellationToken) {
@@ -454,4 +462,41 @@ impl JobControl for Control {
     fn retry(&mut self, sink: JobSink) {
         self.restart(sink);
     }
+}
+
+/// Report a job's progress, at most every [`PACE`].
+fn paced(job: &Job) -> impl Fn(f64) + '_ {
+    let reported = Mutex::new(Instant::now());
+    move |fraction: f64| {
+        let mut reported = lock(&reported);
+        if reported.elapsed() >= PACE {
+            *reported = Instant::now();
+            job.update(|s| s.fraction = Some(fraction));
+        }
+    }
+}
+
+/// How a cloud-save job ended: what it said as its steps, or why it failed.
+fn say(job: &Job, done: Result<Vec<String>, ErrorView>) {
+    job.update(|s| {
+        s.stoppable = true;
+        match done {
+            Ok(said) => {
+                s.state = JobState::Done;
+                s.fraction = Some(1.0);
+                s.steps = said
+                    .into_iter()
+                    .map(|name| Step {
+                        name,
+                        state: StepState::Done,
+                        took: None,
+                    })
+                    .collect();
+            }
+            Err(error) => {
+                s.state = JobState::Failed;
+                s.error = Some(error);
+            }
+        }
+    });
 }
