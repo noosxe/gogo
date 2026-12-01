@@ -70,6 +70,7 @@ impl TextCtx {
             wrap: self.wrap,
             max_lines: if self.wrap { self.max_lines } else { 0 },
             bloom: self.bloom,
+            break_words: false,
         }
     }
 

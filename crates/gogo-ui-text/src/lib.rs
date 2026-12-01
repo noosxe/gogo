@@ -28,7 +28,8 @@
 //!   font's own.
 //! - **Wrapping**: with `wrap`, lines break at word boundaries within the width; without
 //!   it the text is one line, however wide. With `wrap` and `max_lines > 0`, only that many
-//!   lines are kept, the last one ending in an ellipsis (`…`) when text was cut.
+//!   lines are kept, the last one ending in an ellipsis (`…`) when text was cut. A word wider than the box runs
+//!   past it unless the style sets `break_words`.
 //!
 //! The crate knows nothing about gogo (design 24 §2.1 rule 6).
 #![deny(unsafe_code)]

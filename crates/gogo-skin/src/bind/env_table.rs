@@ -201,7 +201,7 @@ impl<'a> Binder<'a> {
                 &table,
                 &row,
                 frame,
-                &format!("{frame_key}/{}", row.name),
+                &format!("{frame_key}/row:{}", row.name),
                 cx,
             )?;
         }
@@ -318,6 +318,8 @@ impl<'a> Binder<'a> {
         let mut node = Node::text(style.shown(text));
         if let gogo_ui_ir::Kind::Text { style: run, .. } = &mut node.kind {
             *run = style.run();
+            // A path or a long name is one word: it must still be cut inside its column.
+            run.break_words = true;
         }
         node.layout = part.look.layout;
         node.paint = part.look.paint;
