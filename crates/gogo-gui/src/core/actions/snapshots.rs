@@ -51,6 +51,8 @@ pub(super) enum Op {
     Move(Box<super::relocate::Move>),
     /// `game.update` (see [`super::update`]).
     Update(Box<super::update::Update>),
+    /// `game.update_finish` and `game.update_undo`.
+    SettleUpdate(Box<super::update::Settle>),
 }
 
 /// A planned snapshot action.
@@ -285,12 +287,16 @@ impl Op {
                 | Op::Remove { .. }
                 | Op::Move(_)
                 | Op::Update(_)
+                | Op::SettleUpdate(_)
         )
     }
 
     /// Whether it changes which games there are, or where, so everything is read again.
     pub(super) fn reshapes(&self) -> bool {
-        matches!(self, Op::Remove { .. } | Op::Move(_) | Op::Update(_))
+        matches!(
+            self,
+            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_)
+        )
     }
 
     /// What its failure is titled.
@@ -304,6 +310,7 @@ impl Op {
             Op::Remove { .. } => "The game was not removed",
             Op::Move(_) => "The game was not moved",
             Op::Update(_) => "The game was not updated",
+            Op::SettleUpdate(_) => "The stopped update was not settled",
         }
     }
 
@@ -351,7 +358,7 @@ impl Op {
         match self {
             Op::Settle => return Ok(lines),
             // A move and an update are run by their jobs, which can stop them.
-            Op::Remove { .. } | Op::Move(_) | Op::Update(_) => {}
+            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_) => {}
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;

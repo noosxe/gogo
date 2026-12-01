@@ -854,6 +854,10 @@ fn game(
         ),
         ("lane", str(lane)),
         ("running", Value::Bool(built.is_some_and(|b| b.running))),
+        (
+            "update_state",
+            str(built.and_then(|b| b.stopped_update).unwrap_or("none")),
+        ),
     ]);
     record(fields)
 }

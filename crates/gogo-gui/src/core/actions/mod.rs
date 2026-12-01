@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use gogo::gog::lay::Direction;
 use gogo::linuxapp::{envargs, rollback};
 use gogo::snapshot::saves::BuildFiles;
 
@@ -54,6 +55,10 @@ enum Agreed {
         title: String,
     },
     Update(Box<update::Update>),
+    SettleUpdate {
+        agreed: Box<update::Settle>,
+        title: String,
+    },
 }
 
 /// One write, waiting its turn.
@@ -233,8 +238,11 @@ impl Actions {
         if relocate::ACTIONS.contains(&call.name()) {
             return self.plan_move(call, answer, reply);
         }
-        if update::ACTIONS.contains(&call.name()) {
-            return self.plan_update(call, reply);
+        match call.name() {
+            "game.update" => return self.plan_update(call, reply),
+            "game.update_finish" => return self.plan_settle(call, Direction::Forward, reply),
+            "game.update_undo" => return self.plan_settle(call, Direction::Back, reply),
+            _ => {}
         }
         let planned = self.game(call).and_then(|id| {
             let edit = if runner::ACTIONS.contains(&call.name()) {
@@ -346,6 +354,40 @@ impl Actions {
                     handle: PlanHandle::new(Agreed::Update(agreed)),
                 }),
             }));
+        });
+    }
+
+    fn plan_settle(self: &Arc<Self>, call: &Call, way: Direction, reply: PlanReply) {
+        let id = match self.game(call) {
+            Ok(id) => id,
+            Err(e) => return reply.send(Err(e)),
+        };
+        let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
+        self.runtime.spawn(async move {
+            let planned = async {
+                built(&engine, id).await?;
+                let title = installs.title(id).await;
+                let named = title.clone();
+                tokio::task::spawn_blocking(move || update::plan_settle(id, &named, way))
+                    .await
+                    .unwrap_or_else(|_| Err(ErrorView::failed("Can't be done now", "it stopped")))
+                    .map(|planned| (planned, title))
+            }
+            .await;
+            if reply.is_abandoned() {
+                return;
+            }
+            reply.send(
+                planned.map(|((agreed, plan, facts, inputs), title)| Planned {
+                    plan,
+                    facts,
+                    inputs,
+                    handle: PlanHandle::new(Agreed::SettleUpdate {
+                        agreed: Box::new(agreed),
+                        title,
+                    }),
+                }),
+            );
         });
     }
 
@@ -498,6 +540,10 @@ impl Actions {
                 Some(Agreed::Update(agreed)) => {
                     let title = agreed.title.clone();
                     return self.queue_job(id, &title, snapshots::Op::Update(agreed), jobs);
+                }
+                Some(Agreed::SettleUpdate { agreed, title }) => {
+                    let op = snapshots::Op::SettleUpdate(agreed);
+                    return self.queue_job(id, &title, op, jobs);
                 }
                 Some(Agreed::Move { agreed, title }) => {
                     return self.queue_job(id, &title, snapshots::Op::Move(agreed), jobs);

@@ -324,6 +324,7 @@ const DIRECT: &[&str] = &[
 const TYPED: &[&str] = &[
     "game.remove",
     "game.update",
+    "game.update_finish",
     "game.move",
     "dlc.remove",
     "snapshot.delete",

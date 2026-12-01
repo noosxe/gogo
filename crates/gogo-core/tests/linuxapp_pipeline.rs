@@ -14679,6 +14679,119 @@ mod update {
         assert_eq!(tree(&w.game()), before);
     }
 
+    /// An update of a fresh game left half laid, and the game's files from before.
+    fn half_laid(name: &str) -> (World, BTreeMap<String, Vec<u8>>, update::HalfLaid) {
+        let w = built(name, false, None);
+        let before = tree(&w.game().join("game"));
+        let mut g = game(&w);
+        let p = plan(&g, &[]);
+        let broken = UpdateOptions {
+            fail_at: Some(lay::Step::Backup),
+            ..opts()
+        };
+        assert!(run(&mut g, &p, &broken, false).result.is_err());
+        let half = update::half_laid(&game(&w)).unwrap().expect("half laid");
+        assert!(half.can_finish && half.can_undo, "{half:?}");
+        (w, before, half)
+    }
+
+    fn settle(
+        w: &World,
+        way: gogo::gog::lay::Direction,
+        agreed: &update::HalfLaid,
+    ) -> Result<(), AddError> {
+        update::settle_half_laid(
+            &mut game(w),
+            way,
+            agreed,
+            gogo::gog::materialize::Reflink::Never,
+            &mut |_| {},
+        )
+    }
+
+    #[test]
+    fn a_half_laid_update_is_undone_when_asked() {
+        use gogo::gog::lay::Direction;
+        let (w, before, half) = half_laid("update-half-undo");
+        settle(&w, Direction::Back, &half).unwrap();
+        assert_eq!(tree(&w.game().join("game")), before);
+        assert_eq!(game(&w).content.build_id.as_deref(), Some("B1"));
+        no_leftovers(&w);
+    }
+
+    #[test]
+    fn a_half_laid_update_is_finished_when_asked() {
+        use gogo::gog::lay::Direction;
+        let (w, before, half) = half_laid("update-half-finish");
+        settle(&w, Direction::Forward, &half).unwrap();
+        assert_eq!(tree(&w.game().join("game")), after_b2(&before));
+        assert_eq!(game(&w).content.build_id.as_deref(), Some("B2"));
+        no_leftovers(&w);
+    }
+
+    #[test]
+    fn a_recorded_build_is_only_finished_even_with_the_cache_moved() {
+        use gogo::gog::lay::Direction;
+        let (w, _, agreed) = half_laid("update-half-committed");
+        let mut c = content::load(&w.game()).unwrap().unwrap();
+        c.build_id = Some("B2".into());
+        content::write(&w.game(), &c).unwrap();
+        depot::write_record(&cache_root(&w), "B3", "en-US", &[]).unwrap();
+        let now = update::half_laid(&game(&w)).unwrap().unwrap();
+        assert!(now.can_finish && !now.can_undo, "{now:?}");
+        // What was agreed to is not what is there.
+        let stale = settle(&w, Direction::Forward, &agreed);
+        assert!(matches!(stale, Err(AddError::Changed(_))));
+        let undo = settle(&w, Direction::Back, &now);
+        assert!(matches!(undo, Err(AddError::Changed(_))));
+        assert!(w.game().join(lay::JOURNAL).exists());
+    }
+
+    #[test]
+    fn a_half_laid_update_whose_cache_moved_is_only_undone() {
+        use gogo::gog::lay::Direction;
+        let (w, before, _) = half_laid("update-half-moved");
+        depot::write_record(&cache_root(&w), "B3", "en-US", &[]).unwrap();
+        let now = update::half_laid(&game(&w)).unwrap().unwrap();
+        assert!(!now.can_finish && now.can_undo, "{now:?}");
+        let finish = settle(&w, Direction::Forward, &now);
+        assert!(matches!(finish, Err(AddError::Changed(_))));
+        settle(&w, Direction::Back, &now).unwrap();
+        assert_eq!(tree(&w.game().join("game")), before);
+    }
+
+    #[test]
+    fn a_stopped_download_gog_no_longer_lists_is_not_offered() {
+        use gogo::linuxapp::update_fetch::Source;
+        let w = built("update-stopped-gone", false, None);
+        let base = cache_base(&w);
+        let mut g = game(&w);
+        let p = plan(&g, &[]);
+        assert!(run(&mut g, &p, &opts(), true).result.is_err());
+        let offered = || update::stopped_download(&w.game(), Some(&base), ID, "B1");
+        let side = offered().expect("no cached list says otherwise");
+        assert_eq!(side.build_id, "B2");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut listing = rt.block_on(Offline.builds(0)).unwrap();
+        let keep = |listing: &gogo::gog::builds::Listing| {
+            gogo::gog::builds::write_cache(
+                &base,
+                gog_warp::content_system::types::Platform::Windows,
+                ID.parse().unwrap(),
+                listing,
+                jiff::Timestamp::now(),
+            )
+            .unwrap();
+        };
+        keep(&listing);
+        assert!(offered().is_some());
+        listing.builds.retain(|b| b.build_id() != "B2");
+        keep(&listing);
+        assert!(offered().is_none());
+    }
+
     #[test]
     fn a_promised_snapshot_that_cant_be_taken_stops_the_update() {
         // No backend: no snapshot can be taken, whatever the plan said.

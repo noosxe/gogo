@@ -110,6 +110,7 @@ fn game_detail() -> Value {
     );
     set("lane", text("linux_app"));
     set("running", Value::Bool(false));
+    set("update_state", text("none"));
     Value::Map(m)
 }
 

@@ -40,6 +40,8 @@ route "game" {
                 }
             }
 
+            use "update-stopped"
+
             tabs bind="ui.tab" sections="overview builds dlc saves snapshots setup files" id="tabs" margin="4 0 0 0"
 
             switch "{ui.tab}" {

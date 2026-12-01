@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 use gogo::engine::events::ProgressEvent;
 use gogo::gog::content::Lane;
 use gogo::gog::depot::{self, DepotError, DepotEvent};
+use gogo::gog::lay::Direction;
+use gogo::gog::materialize::Reflink;
 use gogo::linuxapp::dlc::{self, AddError, Game};
 use gogo::linuxapp::game;
 use gogo::linuxapp::rollback;
 use gogo::linuxapp::snapshots::auto_skipped;
-use gogo::linuxapp::update::{self, Refusal, RefusalKind, UpdateOutcome, UpdatePlan};
+use gogo::linuxapp::update::{self, HalfLaid, Refusal, RefusalKind, UpdateOutcome, UpdatePlan};
 use gogo::linuxapp::update_fetch::{PrepareError, Prepared};
 use gogo_contract::PlanFacts;
 use gogo_gui_model::{ErrorView, JobState, JobStatus, Plan, PlanStep, Step, StepKind, StepState};
@@ -24,7 +26,7 @@ use super::super::engine::Engine;
 use super::super::errors;
 use super::super::install::UpdateRun;
 
-pub(super) const ACTIONS: &[&str] = &["game.update"];
+pub(super) const ACTIONS: &[&str] = &["game.update", "game.update_finish", "game.update_undo"];
 
 /// Progress is reported at most this often (design 25 §3).
 const PACE: Duration = Duration::from_millis(100);
@@ -107,23 +109,14 @@ fn unreached(e: &dyn std::fmt::Display) -> ErrorView {
     )
 }
 
-/// The built game `id` as an update may start on it. Blocks.
-fn ready(id: u64) -> Result<Game, ErrorView> {
+/// The built game `id`, with nothing running and no rollback stopped. Blocks.
+fn at_rest(id: u64) -> Result<Game, ErrorView> {
     let gogid = id.to_string();
     let cache = depot::default_cache_dir();
     let game = dlc::load_game(&gogid, cache.as_deref()).map_err(|e| {
         tracing::warn!("{CANT}: {}", errors::logged(&e));
         usage(CANT, "The game's files could not be read.")
     })?;
-    if game.content.lane == Lane::Installer {
-        return Err(refusal(&update::installer_refusal(&gogid)));
-    }
-    if dlc::journal_exists(&game.dirs.root) {
-        return Err(usage(
-            "A change stopped part way",
-            "Finish or undo it before updating the game.",
-        ));
-    }
     if rollback::pending(&gogid) {
         return Err(usage(
             "A rollback stopped part way",
@@ -135,6 +128,162 @@ fn ready(id: u64) -> Result<Game, ErrorView> {
         return Err(usage("The game is running", "Quit it, then try again."));
     }
     Ok(game)
+}
+
+/// The built game `id` as an update may start on it. Blocks.
+fn ready(id: u64) -> Result<Game, ErrorView> {
+    let game = at_rest(id)?;
+    if game.content.lane == Lane::Installer {
+        return Err(refusal(&update::installer_refusal(&game.gogid)));
+    }
+    if dlc::journal_exists(&game.dirs.root) {
+        // Only an update's can be finished or undone from the app.
+        return Err(match update::half_laid(&game) {
+            Ok(Some(_)) => usage(
+                "An update stopped part way",
+                "Finish or undo it before updating the game.",
+            ),
+            _ => dlc_stopped(),
+        });
+    }
+    Ok(game)
+}
+
+/// A confirmed finish or undo of a half-laid update.
+pub(super) struct Settle {
+    pub way: Direction,
+    agreed: HalfLaid,
+}
+
+fn dlc_stopped() -> ErrorView {
+    usage(
+        "A DLC change stopped part way",
+        "It isn't an update: settle it with gogo's DLC command.",
+    )
+}
+
+/// The half-laid update of `id`, which must be there.
+fn stopped(id: u64) -> Result<(Game, HalfLaid), ErrorView> {
+    let game = at_rest(id)?;
+    let unread = |e: &AddError| {
+        tracing::warn!("{CANT}: {}", errors::clean(&e.to_string()));
+        usage(CANT, "The stopped update's record could not be read.")
+    };
+    match update::half_laid(&game).map_err(|e| unread(&e))? {
+        Some(half) => Ok((game, half)),
+        None if dlc::journal_exists(&game.dirs.root) => Err(dlc_stopped()),
+        None => Err(usage(
+            "No update to settle",
+            "No update of this game stopped part way.",
+        )),
+    }
+}
+
+/// The card of finishing or undoing the stopped update of `id`. Blocks.
+pub(super) fn plan_settle(
+    id: u64,
+    title: &str,
+    way: Direction,
+) -> Result<(Settle, Plan, PlanFacts, u64), ErrorView> {
+    let (game, half) = stopped(id)?;
+    let finish = way == Direction::Forward;
+    if !half.can_finish && !half.can_undo {
+        return Err(usage(
+            "It can't be finished or undone",
+            "Restore a snapshot of the game, or set it up again.",
+        ));
+    }
+    if finish && !half.can_finish {
+        return Err(usage(
+            "It can only be undone",
+            "Files the update needs are gone.",
+        ));
+    }
+    if !finish && !half.can_undo {
+        return Err(usage(
+            "It can only be finished",
+            "The new build is already recorded.",
+        ));
+    }
+    let to = word(&half.to.label());
+    let mut steps = vec![step(
+        StepKind::Info,
+        format!("An update to {to} stopped while it laid its files"),
+    )];
+    let mut warnings = Vec::new();
+    if finish {
+        steps.push(step(
+            StepKind::Replace,
+            "The files still to be put in place are laid",
+        ));
+        if !half.removing.is_empty() {
+            let removed = names(half.removing.iter().map(String::as_str));
+            steps.push(step(StepKind::Delete, format!("Remove DLC: {removed}")));
+        }
+    } else {
+        steps.push(step(
+            StepKind::Replace,
+            "Replaced and removed files are put back, new ones are removed",
+        ));
+        warnings.push(
+            "Afterwards the game can't be updated in place: set it up again to update.".to_string(),
+        );
+    }
+    let verb = if finish { "Finish" } else { "Undo" };
+    let plan = Plan {
+        verb: verb.to_string(),
+        title: format!("{verb} the update of {}?", word(title)),
+        subject: title.to_string(),
+        steps,
+        download: None,
+        disk_delta: None,
+        free: None,
+        warnings,
+        reversible: false,
+    };
+    let mut h = DefaultHasher::new();
+    (
+        &half.from,
+        &half.to.build_id,
+        &half.removing,
+        half.can_finish,
+        half.can_undo,
+        &game.dirs.game,
+        finish,
+    )
+        .hash(&mut h);
+    let facts = PlanFacts {
+        removes_dlc: finish && !half.removing.is_empty(),
+        ..PlanFacts::changes()
+    };
+    Ok((Settle { way, agreed: half }, plan, facts, h.finish()))
+}
+
+/// Do the agreed finish or undo. Blocks.
+pub(super) fn run_settle(id: u64, agreed: &Settle) -> Ended {
+    let (mut game, _) = match stopped(id) {
+        Ok(found) => found,
+        Err(e) => return Ended::Failed(e),
+    };
+    let done = update::settle_half_laid(
+        &mut game,
+        agreed.way,
+        &agreed.agreed,
+        Reflink::Try,
+        &mut |event| {
+            if let ProgressEvent::Warn { message } = event {
+                tracing::info!("update: {}", errors::clean(message));
+            }
+        },
+    );
+    let to = word(&agreed.agreed.to.label());
+    match done {
+        Ok(()) => Ended::Done(vec![match agreed.way {
+            Direction::Forward => format!("Finished: now on {to}"),
+            Direction::Back => "Undone: the game is as before".to_string(),
+        }]),
+        Err(e) => Ended::Failed(failure(&e)),
+    }
 }
 
 /// Plan the update of `id`, to `build` when one is named. Reads GOG and writes

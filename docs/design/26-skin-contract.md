@@ -108,7 +108,7 @@ update: UpdateHint? }`. `BuildRef` = `{ version, build_id }`.
 
 | Source | Shape | Live | From |
 |---|---|---|---|
-| `game(id)` | `GameSummary` + `{ slug, genre, year: Number, developer, publisher, description: RichText, languages: [Text], installed_build: BuildRef?, lane: installer\|depot\|linux_app\|mac_app\|none, running: Bool }` | event | `info`, `apps show` |
+| `game(id)` | `GameSummary` + `{ slug, genre, year: Number, developer, publisher, description: RichText, languages: [Text], installed_build: BuildRef?, lane: installer\|depot\|linux_app\|mac_app\|none, running: Bool, update_state: none\|download_stopped\|half_laid }` | event | `info`, `apps show` |
 | `game.builds(id, os?)` | `List<Build{ version, build_id, date: Time, size: Bytes, generation: 1\|2, legacy: Bool, newest: Bool, this_machine: Bool }>` | on demand | `builds` |
 | `game.files(id)` | `List<FileEntry{ kind: installer\|patch\|extra\|lang_pack, os: Os, lang, name, size: Bytes, downloaded: Bool, verified: Bool? }>` | event | `download --dry-run`, `verify` |
 | `game.dlc(id)` | `List<Dlc{ id: GameId, title, owned: Bool, installed: Bool, download_size: Bytes, disk_size: Bytes, in_this_build: Bool }>` | event | `linux-app dlc list` |
@@ -271,7 +271,8 @@ on any other element.
 |---|---|---|---|
 | `game.update` | `id, build?` | plan → job / confirm; **destructive** if the plan removes DLC or downgrades | The plan shows size, files changed or removed, a snapshot first, and DLC removed. With DLC removal the default answer is no, as in the CLI |
 | `updates.apply_all` | `ids?` | plan → jobs / confirm; **destructive** if the plan removes DLC or downgrades | One combined plan card. One game that loses DLC or downgrades makes the whole batch destructive |
-| `game.update_finish`, `game.update_undo` | `id` | plan / confirm | For half-laid updates |
+| `game.update_finish` | `id` | plan / confirm; **destructive** if the plan removes DLC or downgrades | For half-laid updates (`game(id).update_state == half_laid`). Refused when files it needs are gone. Finishing an update that takes DLC out is destructive: the title is typed |
+| `game.update_undo` | `id` | plan / confirm | Refused once the new build is recorded. After an undo the game can't be updated in place until it is set up again, and the card says so. A stopped download (`download_stopped`) is continued by `game.update` |
 
 ### 4.5 Set up for this machine (Linux, Mac)
 

@@ -114,7 +114,9 @@ impl Pipelines for Stub {
                 ..self.auto_snapshots()
             },
             run_setup: false,
-            ..UpdateOptions::default()
+            fail_at: marker("break-lay")
+                .is_file()
+                .then_some(gogo::gog::lay::Step::Backup),
         };
         let fetch = async || {
             std::fs::write(marker("downloading"), b"")?;
@@ -2241,4 +2243,182 @@ fn a_stop_is_ignored_when_only_the_record_says_the_download_is_whole() {
         return;
     }
     stopped_at_the_end(true);
+}
+
+/// Plan `action`, confirm its card, and wait for the next job to be done.
+async fn settle(app: &mut Driven, action: &str) -> String {
+    let jobs = app.model.jobs().ids().count();
+    app.invoke(action, &[]);
+    let said = app.confirm().await;
+    app.until("the job", |d| {
+        d.model.jobs().ids().count() > jobs
+            && d.model
+                .jobs()
+                .ids()
+                .filter_map(|id| d.model.jobs().status(id))
+                .all(|j| j.state.is_terminal())
+    })
+    .await;
+    said
+}
+
+/// Run an update whose lay breaks off, leaving it half laid.
+async fn break_off(app: &mut Driven) {
+    std::fs::write(marker("break-lay"), b"").expect("a marker");
+    app.invoke("game.update", &[]);
+    app.confirm().await;
+    let said = app.error().await;
+    assert!(said.contains("Finish or undo"), "{said}");
+    std::fs::remove_file(marker("break-lay")).expect("gone");
+    assert!(game_file("dlc-journal.json").is_file());
+}
+
+#[test]
+fn a_half_laid_update_is_finished_from_the_app() {
+    if !isolated("a_half_laid_update_is_finished_from_the_app", false) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("game.update_finish", &[]);
+        let said = app.error().await;
+        assert!(said.contains("No update to settle"), "{said}");
+        break_off(&mut app).await;
+        // Nothing but finish and undo takes it on.
+        app.invoke("game.update", &[]);
+        let said = app.error().await;
+        assert!(said.contains("stopped part way"), "{said}");
+        let before = tree(&root().join("games"));
+        app.invoke("game.update_finish", &[]);
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let ticket = app.model.modal().expect("the card").ticket();
+        app.model.cancel(ticket);
+        app.model.pump();
+        assert_eq!(
+            tree(&root().join("games")),
+            before,
+            "a cancel changes nothing"
+        );
+
+        let said = settle(&mut app, "game.update_finish").await;
+        assert!(said.contains("Finish the update of Made Up?"), "{said}");
+        assert_eq!(installed_build(), "B2");
+        assert!(!game_file("dlc-journal.json").exists());
+        assert_eq!(
+            std::fs::read(game_file("game/data.pak")).expect("the file"),
+            b"data of B2"
+        );
+    });
+}
+
+#[test]
+fn a_dlc_change_that_stopped_is_not_called_an_update() {
+    if !isolated("a_dlc_change_that_stopped_is_not_called_an_update", false) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        break_off(&mut app).await;
+        // The same journal as a DLC add leaves it: of no `update` kind.
+        let path = game_file("dlc-journal.json");
+        let journal = std::fs::read_to_string(&path).expect("the journal");
+        assert!(journal.contains("\"update\""), "{journal}");
+        std::fs::write(&path, journal.replace("\"update\"", "null")).expect("written");
+        for action in ["game.update", "game.update_finish"] {
+            app.invoke(action, &[]);
+            let said = app.error().await;
+            assert!(said.contains("DLC change"), "{action}: {said}");
+            assert!(said.contains("DLC command"), "{action}: {said}");
+        }
+    });
+}
+
+#[test]
+fn a_half_laid_update_is_undone_from_the_app() {
+    if !isolated("a_half_laid_update_is_undone_from_the_app", false) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        break_off(&mut app).await;
+        let said = settle(&mut app, "game.update_undo").await;
+        assert!(said.contains("can't be updated in place"), "{said}");
+        assert_eq!(installed_build(), "B1");
+        assert_eq!(
+            std::fs::read(game_file("game/data.pak")).expect("the file"),
+            b"data of B1"
+        );
+        for gone in ["dlc-journal.json", "update-download.json"] {
+            assert!(!game_file(gone).exists(), "{gone}");
+        }
+        // As the card said: in place no more.
+        app.invoke("game.update", &[]);
+        let said = app.error().await;
+        assert!(said.contains("Set the game up again"), "{said}");
+    });
+}
+
+#[test]
+fn finishing_a_lay_that_takes_dlc_out_asks_for_the_title() {
+    if !isolated(
+        "finishing_a_lay_that_takes_dlc_out_asks_for_the_title",
+        false,
+    ) {
+        return;
+    }
+    updatable(true);
+    run(async {
+        let mut app = Driven::new().await;
+        std::fs::write(marker("break-lay"), b"").expect("a marker");
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        type_title(&mut app).await;
+        let said = app.error().await;
+        assert!(said.contains("Finish or undo"), "{said}");
+        std::fs::remove_file(marker("break-lay")).expect("gone");
+
+        app.invoke("game.update_finish", &[]);
+        let said = app.confirm().await;
+        assert!(said.contains("Remove DLC: Extra Pack"), "{said}");
+        type_title(&mut app).await;
+        app.until("the update finished", |d| {
+            d.model
+                .jobs()
+                .ids()
+                .filter_map(|id| d.model.jobs().status(id))
+                .any(|j| j.state == JobState::Done)
+        })
+        .await;
+        assert_eq!(installed_build(), "B2");
+    });
+}
+
+#[test]
+fn a_busy_game_is_neither_finished_nor_undone() {
+    if !isolated("a_busy_game_is_neither_finished_nor_undone", false) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        // A snapshot job of the game waits behind a download of it.
+        let mut download = app.model.backend().downloads().lease(10);
+        download.turn().await;
+        app.invoke("snapshot.create", &[]);
+        app.answer(|_| PromptAnswer::Text(String::new())).await;
+        app.confirm().await;
+        app.until("the waiting job", |d| d.model.jobs().ids().count() == 1)
+            .await;
+        for action in ["game.update", "game.update_finish", "game.update_undo"] {
+            app.invoke(action, &[]);
+            let said = app.error().await;
+            assert!(said.contains("busy"), "{action}: {said}");
+        }
+    });
 }

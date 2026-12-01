@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gogo::gog::catalog::Os;
+use gogo::gog::content::Content;
 use gogo::macapp::apps::App;
 use gogo::macapp::doctor::{Finding, Level};
 use gogo::macapp::store;
@@ -38,6 +39,9 @@ pub(crate) struct Built {
     /// whether there is a newer build.
     pub unchecked: Option<String>,
     pub running: bool,
+    /// `download_stopped` or `half_laid`, for an update of a Linux build that
+    /// stopped.
+    pub stopped_update: Option<&'static str>,
 }
 
 /// What was read about the products asked for.
@@ -427,7 +431,27 @@ fn built(app: &App) -> Built {
             (b.version.clone(), newest.unwrap_or_default())
         }),
         running: app.linux && running(&app.root),
+        stopped_update: app
+            .linux
+            .then(|| stopped_update(&app.root, &app.gogid, content))
+            .flatten(),
     }
+}
+
+/// An update of the game in `root` that stopped: while it laid its files, else
+/// while it downloaded for the build still installed, if it can be continued.
+fn stopped_update(root: &Path, gogid: &str, content: Option<&Content>) -> Option<&'static str> {
+    if gogo::gog::lay::read_journal(root)
+        .ok()
+        .flatten()
+        .is_some_and(|j| j.is_update())
+    {
+        return Some("half_laid");
+    }
+    let installed = content?.build_id.as_deref()?;
+    let cache = gogo::gog::depot::default_cache_dir();
+    gogo::linuxapp::update::stopped_download(root, cache.as_deref(), gogid, installed)
+        .map(|_| "download_stopped")
 }
 
 /// Whether a value that names a runtime, renderer or tool holds a local path

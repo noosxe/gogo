@@ -22,7 +22,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use gog_warp::content_system::types::Manifest;
+use gog_warp::content_system::types::{Manifest, Platform};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::events::ProgressEvent;
@@ -31,7 +31,7 @@ use crate::gog::depot::{self, CacheCheck, CacheWant, DepotError, Snapshot};
 use crate::gog::dlc_filter::DepotList;
 use crate::gog::lay::{self, AddingDlc, Direction, Journal, LayReport};
 use crate::gog::materialize::{self, Reflink, TreeMethod};
-use crate::gog::{build_manifest, content::Lane};
+use crate::gog::{build_manifest, builds, content::Lane};
 use crate::macapp::error::MacAppError;
 
 use super::dlc::{self, AddError, Game};
@@ -908,6 +908,24 @@ pub struct DownloadRecord {
     pub refetched: bool,
 }
 
+/// The target of an update of `gogid` that stopped while it downloaded for the
+/// installed build, if it can still be continued: not once the builds list cached
+/// under `cache_base` has no such build.
+pub fn stopped_download(
+    root: &Path,
+    cache_base: Option<&Path>,
+    gogid: &str,
+    installed: &str,
+) -> Option<BuildSide> {
+    let record = read_download(root).filter(|r| r.from == installed)?;
+    let listing = cache_base
+        .zip(gogid.parse().ok())
+        .and_then(|(base, id)| builds::read_cache(base, Platform::Windows, id));
+    listing
+        .is_none_or(|l| l.items.iter().any(|b| *b.build_id() == record.to.build_id))
+        .then_some(record.to)
+}
+
 /// The pending update's download record in game dir `root`.
 pub fn read_download(root: &Path) -> Option<DownloadRecord> {
     serde_json::from_str(&std::fs::read_to_string(root.join(DOWNLOAD)).ok()?).ok()
@@ -1078,6 +1096,84 @@ pub(crate) fn settle(
     let _ = std::fs::remove_file(root.join(DOWNLOAD));
     emit(&ProgressEvent::Warn { message });
     Ok(())
+}
+
+/// An update that stopped while laying its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HalfLaid {
+    /// The build it started from.
+    pub from: Option<String>,
+    pub to: BuildSide,
+    /// The titles of the DLC it takes out.
+    pub removing: Vec<String>,
+    /// Its files are all still to be had, so it can go forward.
+    pub can_finish: bool,
+    /// Nothing of the new build is recorded yet, so it can be taken back.
+    pub can_undo: bool,
+}
+
+/// The half-laid update of `game`, if its journal is one. Writes nothing.
+pub fn half_laid(game: &Game) -> Result<Option<HalfLaid>, AddError> {
+    let root = &game.dirs.root;
+    let Some(j) = lay::read_journal(root)?.filter(Journal::is_update) else {
+        return Ok(None);
+    };
+    let to_id = j.to.clone().unwrap_or_else(|| j.build_id.clone());
+    let to = read_download(root)
+        .map(|r| r.to)
+        .filter(|t| t.build_id == to_id)
+        .unwrap_or(BuildSide {
+            build_id: to_id.clone(),
+            version: None,
+            branch: None,
+            generation: None,
+        });
+    // The commit renames the new manifest into place before it writes the build.
+    let committed = installed(game).as_deref() == Some(to_id.as_str())
+        || (!root.join(NEXT_MANIFEST).exists()
+            && build_manifest::load(root).is_some_and(|m| m.build_id == to_id));
+    // Once the new build is recorded, what is left is cleaning up: the cache the
+    // files came from no longer matters.
+    let source_holds = committed || cache_moved(&j).is_none();
+    Ok(Some(HalfLaid {
+        from: j.from.clone(),
+        to,
+        removing: j.removing.iter().map(|d| d.title.clone()).collect(),
+        can_finish: source_holds && lay::can_finish(root, &j),
+        can_undo: !committed,
+    }))
+}
+
+/// Finish ([`Direction::Forward`]) or take back ([`Direction::Back`]) the half-laid
+/// update of `game`, under its lock and refused while it runs. Unlike
+/// [`dlc::recover`], the way is the caller's: refused when it can't go that way, or
+/// when what is there isn't `agreed` any more.
+pub fn settle_half_laid(
+    game: &mut Game,
+    way: Direction,
+    agreed: &HalfLaid,
+    reflink: Reflink,
+    emit: &mut dyn FnMut(&ProgressEvent),
+) -> Result<(), AddError> {
+    let _lock = crate::macapp::relocate::lock_game(&game.gogid)?;
+    game::refuse_running(&game.gogid, &game.dirs.root, &game.dirs.prefix)?;
+    *game = game.reload()?;
+    if half_laid(game)?.as_ref() != Some(agreed) {
+        return Err(changed(&game.gogid, "the stopped update is not as it was"));
+    }
+    let root = game.dirs.root.clone();
+    let (settled, why) = match way {
+        Direction::Forward if agreed.can_finish => (lay::recover(&root, reflink)?, None),
+        Direction::Back if agreed.can_undo => (
+            lay::roll_back(&root, reflink)?,
+            Some("was to be undone".to_string()),
+        ),
+        _ => return Err(changed(&game.gogid, "it can't go that way")),
+    };
+    let Some((j, dir)) = settled else {
+        return Ok(());
+    };
+    settle(game, &j, dir, why, emit)
 }
 
 /// `, removing X` for a journal that takes DLC out.

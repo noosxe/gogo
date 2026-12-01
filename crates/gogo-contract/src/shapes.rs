@@ -342,6 +342,10 @@ pub static GAME_DETAIL: Shape = Shape {
             T::OneOf(&["installer", "depot", "linux_app", "mac_app", "none"]),
         ),
         f("running", T::Bool),
+        f(
+            "update_state",
+            T::OneOf(&["none", "download_stopped", "half_laid"]),
+        ),
     ],
 };
 
