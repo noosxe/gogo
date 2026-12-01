@@ -678,7 +678,14 @@ pub const ACTIONS: &[ActionSpec] = &[
         PlanThenJob,
         Destructive,
     ),
-    act("dlc.abandon", ID, Plan, Confirm),
+    esc(
+        "dlc.finish",
+        ID,
+        PlanThenJob,
+        Confirm,
+        Escalation::DestructiveIfRemovesDlcOrDowngrades,
+    ),
+    act("dlc.abandon", ID, Plan, Destructive),
     // §4.7 Snapshots
     act("snapshot.create", ID, PromptThenPlan, Confirm),
     act(
@@ -870,7 +877,7 @@ mod tests {
 
     #[test]
     fn update_is_destructive_when_it_removes_dlc_or_downgrades() {
-        for name in ["game.update", "updates.apply_all"] {
+        for name in ["game.update", "updates.apply_all", "dlc.finish"] {
             let a = get(name);
             assert_eq!(run(a.decide(&PlanFacts::changes(), &OPEN)).1, Tier::Confirm);
             for facts in [

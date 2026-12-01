@@ -272,7 +272,7 @@ fn ready(id: u64, exe: Option<u64>) -> Result<(PathBuf, Vec<OsString>, PathBuf),
         }
         return Err(ErrorView::usage(
             "A DLC change stopped part way",
-            "Finish or undo it with `gogo linux-app dlc` first.",
+            "Finish or abandon it on the game's DLC tab first.",
         ));
     }
     if rollback::pending(&gogid) {

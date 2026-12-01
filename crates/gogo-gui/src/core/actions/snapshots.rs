@@ -57,6 +57,8 @@ pub(super) enum Op {
     Saves(Box<super::saves::Run>),
     /// A full copy of a game's cloud saves; it only reads.
     Backup(super::cloud_backup::Held),
+    /// `dlc.add`, `dlc.remove`, `dlc.finish` and `dlc.abandon` (see [`super::dlc`]).
+    Dlc(Box<super::dlc::Dlc>),
 }
 
 /// A planned snapshot action.
@@ -292,16 +294,26 @@ impl Op {
                 | Op::Update(_)
                 | Op::SettleUpdate(_)
                 | Op::Saves(_)
+                | Op::Dlc(_)
                 // Not for what it does to data: what it would do later is asked anew.
                 | Op::Backup(_)
         )
+    }
+
+    /// Whether it may put a runtime into the store.
+    pub(super) fn provisions(&self) -> bool {
+        match self {
+            Op::Update(_) | Op::SettleUpdate(_) => true,
+            Op::Dlc(agreed) => agreed.provisions(),
+            _ => false,
+        }
     }
 
     /// Whether it changes which games there are, or where, so everything is read again.
     pub(super) fn reshapes(&self) -> bool {
         matches!(
             self,
-            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_)
+            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_) | Op::Dlc(_)
         )
     }
 
@@ -319,6 +331,7 @@ impl Op {
             Op::SettleUpdate(_) => "The stopped update was not settled",
             Op::Saves(run) => run.failure(),
             Op::Backup(_) => super::cloud_backup::FAILED,
+            Op::Dlc(agreed) => agreed.failure(),
         }
     }
 
@@ -334,7 +347,7 @@ impl Op {
         progress: &dyn Fn(f64),
     ) -> Result<Vec<String>, MacAppError> {
         // Run by the job itself, which signs in and holds it to the card.
-        if matches!(self, Op::Saves(_) | Op::Backup(_)) {
+        if matches!(self, Op::Saves(_) | Op::Backup(_) | Op::Dlc(_)) {
             return Ok(Vec::new());
         }
         // Core settles what it must, once it knows the game is where it was.
@@ -375,7 +388,8 @@ impl Op {
             | Op::Update(_)
             | Op::SettleUpdate(_)
             | Op::Saves(_)
-            | Op::Backup(_) => {}
+            | Op::Backup(_)
+            | Op::Dlc(_) => {}
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;

@@ -328,6 +328,8 @@ const TYPED: &[&str] = &[
     "game.update_finish",
     "game.move",
     "dlc.remove",
+    // Only destructive when it finishes a removal.
+    "dlc.finish",
     "snapshot.delete",
     "snapshot.rollback",
 ];

@@ -6,11 +6,16 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
+use gogo::app::AppContext;
 use gogo::auth::TokenProvider;
 use gogo::config::{ProtonDir, UmuMode};
 use gogo::engine::events::ProgressEvent;
+use gogo::engine::job::JobScope;
 use gogo::gog::depot::{DepotError, DepotEvent};
+use gogo::gog::lay::Direction;
 use gogo::linuxapp::dlc::{AddError, Game};
+use gogo::linuxapp::dlc_change::{self as dc, PlanError, PlanOptions, Planned, RunError};
+use gogo::linuxapp::dlc_installer::InstallerDlc;
 use gogo::linuxapp::envargs;
 use gogo::linuxapp::leftovers::{Leftover, Processes};
 use gogo::linuxapp::preview::{
@@ -42,7 +47,10 @@ use wiremock::MockServer;
 
 use super::super::CoreBackend;
 use super::super::account::Account;
-use super::super::install::{Build, Failed, Pipelines, UpdateRun, enable_comet, on_runtime};
+use super::super::install::{
+    Build, DlcAsk, DlcDepotRun, DlcInstallerRun, Failed, Pipelines, UpdateRun, enable_comet,
+    on_runtime,
+};
 use super::super::local::ThisMachine;
 use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
 use super::super::tests::{NoCloud, SignedIn, field, gog, rig_cloud, rig_with, value};
@@ -51,6 +59,8 @@ use crate::app::{App, SAID};
 use crate::data::Data;
 use crate::s1::Driven as Window;
 use crate::s1::{Log, files_under};
+
+mod dlc;
 
 fn isolated(test: &str, comet: bool) -> bool {
     isolated_in("core::actions::tests", test, comet)
@@ -101,6 +111,56 @@ fn marker(name: &str) -> PathBuf {
 }
 
 impl Pipelines for Stub {
+    fn dlc_plan(
+        &self,
+        _: Arc<dyn TokenProvider>,
+        ctx: &Arc<AppContext>,
+        game: &Game,
+        ask: &DlcAsk,
+        opts: &PlanOptions,
+    ) -> Result<Planned, PlanError> {
+        dlc::plan(ctx, game, ask, opts)
+    }
+
+    fn dlc_depot_run(&self, run: DlcDepotRun<'_>) -> Result<Vec<String>, RunError> {
+        dlc::depot_run(run)
+    }
+
+    fn dlc_installers(
+        &self,
+        _: &Arc<AppContext>,
+        scope: &JobScope,
+        add: &dc::InstallerAdd,
+        _: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<Vec<InstallerDlc>, dc::InstallersError> {
+        dlc::installers(scope, add)
+    }
+
+    fn dlc_installer_add(
+        &self,
+        _: &dc::InstallerAdd,
+        installers: Vec<InstallerDlc>,
+        run: DlcInstallerRun<'_>,
+    ) -> Result<Vec<String>, AddError> {
+        dlc::installer_add(installers, run)
+    }
+
+    fn dlc_installer_remove(
+        &self,
+        remove: &dc::InstallerRemove,
+        run: DlcInstallerRun<'_>,
+    ) -> Result<Vec<String>, AddError> {
+        dlc::installer_remove(remove, run)
+    }
+
+    fn dlc_recover(
+        &self,
+        game: &mut Game,
+        _: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<Option<Direction>, AddError> {
+        dlc::recover(game)
+    }
+
     /// Core's planning over made-up builds; `up-to-date` makes the installed one
     /// the newest.
     fn update_plan(
@@ -2504,7 +2564,7 @@ fn a_dlc_change_that_stopped_is_not_called_an_update() {
             app.invoke(action, &[]);
             let said = app.error().await;
             assert!(said.contains("DLC change"), "{action}: {said}");
-            assert!(said.contains("DLC command"), "{action}: {said}");
+            assert!(said.contains("DLC tab"), "{action}: {said}");
         }
     });
 }
