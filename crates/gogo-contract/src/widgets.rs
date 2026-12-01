@@ -110,8 +110,8 @@ const fn stock(name: &'static str) -> AppWidget {
 /// Every app-owned widget and stock component in contract 1.0, in the doc's order.
 ///
 /// The prototype built `plan-card` (inline; the `labels`, `layout` and `markers` variants;
-/// all parts but `step.kind-icon`, `totals` and `warning`). `env-table` is built. The rest is specified but not yet built, and each entry is reconciled when
-/// its widget is.
+/// all parts but `step.kind-icon`, `totals` and `warning`). `env-table` is built. The
+/// rest is specified but not yet built, and each entry is reconciled when its widget is.
 pub const WIDGETS: &[AppWidget] = &[
     AppWidget {
         name: "plan-card",

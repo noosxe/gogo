@@ -309,6 +309,16 @@ fn env_and_compat_hide_secrets_and_say_where_values_come_from() {
     assert_eq!(field(row("DXVK_HUD"), "value"), &Value::str("fps"));
     assert_eq!(field(row("DXVK_HUD"), "source"), &Value::str("override"));
     assert_eq!(field(row("DXVK_HUD"), "locked"), &Value::Bool(false));
+    // `own` is what the user's layer sets, and nothing else's rows.
+    let set = ["MADE_UP_TOKEN", "MADE_UP_DIR", "DXVK_HUD"];
+    for item in rows {
+        let Value::Map(m) = item else {
+            panic!("{item:?}")
+        };
+        let name = m.get("name").map(Value::display).unwrap_or_default();
+        let own = Value::Bool(set.contains(&name.as_str()));
+        assert_eq!(m.get("own"), Some(&own), "{name}");
+    }
     let items = format!("{:?}", field(&compat, "items"));
     assert!(items.contains("env.MADE_UP_TOKEN"), "{items}");
     assert!(items.contains("L4 user override"), "{items}");
