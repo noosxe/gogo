@@ -363,6 +363,7 @@ impl Scratch {
             launcher: Arc::new(crate::core::tests::NoLauncher),
             config,
             settings: gogo_contract::Value::List(Vec::new()),
+            config_path: self.root.path().join("config.toml"),
             free_space: Arc::new(Space(free)),
             pipelines: Arc::clone(&self.fake) as Arc<dyn Pipelines>,
         }));

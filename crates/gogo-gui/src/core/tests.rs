@@ -109,6 +109,11 @@ impl Browser for NoBrowser {
         OPENED.lock().expect("opened").push(dir.to_path_buf());
         true
     }
+
+    fn open_file(&self, file: &std::path::Path) -> bool {
+        OPENED.lock().expect("opened").push(file.to_path_buf());
+        true
+    }
 }
 
 /// Game 10 is built; nothing else is on this machine.
@@ -249,6 +254,7 @@ pub(crate) fn rig_with(
         launcher: Arc::new(NoLauncher),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
+        config_path: dir.path().join("config.toml"),
         pipelines,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));

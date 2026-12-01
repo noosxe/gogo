@@ -183,6 +183,7 @@ impl Scratch {
             launcher: Arc::new(crate::core::tests::NoLauncher),
             config,
             settings: gogo_contract::Value::List(Vec::new()),
+            config_path: self.downloads().join("config.toml"),
             pipelines: Arc::new(super::super::install::NoPipelines),
             free_space: Arc::new(Space(free)),
         }
