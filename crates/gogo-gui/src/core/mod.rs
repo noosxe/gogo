@@ -176,6 +176,24 @@ struct Shared {
     signing_in: Arc<AtomicBool>,
 }
 
+/// The run [`Engine::start_checking`] claimed, on the runtime.
+fn run_doctor(shared: &Arc<Shared>, only: Option<u64>) {
+    let shared = Arc::clone(shared);
+    shared.runtime.clone().spawn(async move {
+        let all = |key: &SourceKey| matches!(key.name(), "doctor.all" | "game.doctor");
+        let done = shared
+            .engine
+            .run_doctor(only, || shared.refresh_where(all))
+            .await;
+        // A game whose check no longer runs leaves the list.
+        shared.refresh_where(all);
+        if let Err(error) = done {
+            tracing::warn!("{}: {}", error.title, error.message);
+            shared.report(error);
+        }
+    });
+}
+
 impl Shared {
     fn report(&self, error: ErrorView) {
         if let Some(failures) = lock(&self.failures).as_ref() {
@@ -320,7 +338,7 @@ impl CoreBackend {
             },
         );
         let (changed, failed) = (Arc::clone(&shared), Arc::clone(&shared));
-        let shelved = Arc::clone(&shared);
+        let (shelved, stopped) = (Arc::clone(&shared), Arc::clone(&shared));
         let reshaped = Arc::clone(&shared);
         let actions = Actions::new(
             Arc::clone(&engine),
@@ -344,6 +362,15 @@ impl CoreBackend {
                             "runtimes" | "renderers" | "settings" | "game.runner"
                         )
                     });
+                },
+                stopped: move |id| {
+                    // What the doctor found no longer holds: look again, unless a
+                    // run is going, which will.
+                    stopped.engine.forget_checks(id);
+                    if stopped.engine.start_checking() {
+                        run_doctor(&stopped, Some(id));
+                    }
+                    stopped.refresh_where(|key| matches!(key.name(), "doctor.all" | "game.doctor"));
                 },
                 failed: move |error| failed.report(error),
             },
@@ -397,24 +424,10 @@ impl CoreBackend {
                 "Its results show as it finds them.",
             ));
         }
-        let shared = Arc::clone(&self.shared);
-        self.shared.runtime.spawn(async move {
-            let all = |key: &SourceKey| matches!(key.name(), "doctor.all" | "game.doctor");
-            let done = shared
-                .engine
-                .run_doctor(only, || shared.refresh_where(all))
-                .await;
-            // A game whose check no longer runs leaves the list.
-            shared.refresh_where(all);
-            if let Err(error) = done {
-                tracing::warn!("{}: {}", error.title, error.message);
-                shared.report(error);
-            }
-        });
+        run_doctor(&self.shared, only);
         Ok(())
     }
 
-    /// `updates.check` on the runtime; what lists games is read again after each.
     fn start_update_check(&mut self) -> Result<(), ErrorView> {
         if !self.shared.engine.start_update_check() {
             return Err(ErrorView::usage(

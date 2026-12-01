@@ -194,3 +194,14 @@ async fn a_store_page_needs_a_game_with_a_known_slug() {
     assert!(visited(&mut rig, 1).await.is_empty());
     assert!(screen(&rig).contains("No store page"), "{}", screen(&rig));
 }
+
+/// Where there are no pipelines, as on macOS, it is refused before anything is asked
+/// of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn leftovers_are_not_stopped_where_there_are_no_pipelines() {
+    let server = MockServer::start().await;
+    let mut rig = rig(&server, Arc::new(SignedIn(false)));
+    call(&mut rig, "doctor.stop_leftovers", &[("id", "10")], 1);
+    let said = screen(&rig);
+    assert!(said.contains("Not available yet"), "{said}");
+}

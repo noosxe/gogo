@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gogo::auth::TokenProvider;
 use gogo::config::Config;
@@ -13,6 +14,7 @@ use gogo::gog::depot::{self, DepotError, DepotEvent};
 use gogo::linuxapp::build::{self, LinuxAppOptions};
 use gogo::linuxapp::dlc::{AddError, Game};
 use gogo::linuxapp::game;
+use gogo::linuxapp::leftovers::{self, Processes, System};
 use gogo::linuxapp::preview::{
     self, Answers, BuildPreview, BuildRequest, EntryPreview, Env, Preview, SetupPreview,
 };
@@ -139,6 +141,16 @@ pub(crate) trait Pipelines: Send + Sync {
         _emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<bool, MacAppError> {
         unreachable!("not supported")
+    }
+
+    /// The processes `doctor.stop_leftovers` looks at and signals.
+    fn processes(&self) -> Arc<dyn Processes> {
+        unreachable!("not supported")
+    }
+
+    /// How long a leftover process gets to end by itself.
+    fn stop_grace(&self) -> Duration {
+        leftovers::GRACE
     }
 
     /// Whether this system has these pipelines.
@@ -299,6 +311,10 @@ fn signed_out() -> DepotError {
 impl Pipelines for Core {
     fn supported(&self) -> bool {
         cfg!(target_os = "linux")
+    }
+
+    fn processes(&self) -> Arc<dyn Processes> {
+        Arc::new(System)
     }
 
     fn preview_entry(

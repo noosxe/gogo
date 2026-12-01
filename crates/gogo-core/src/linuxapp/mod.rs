@@ -24,6 +24,7 @@ pub mod galaxy_switch;
 pub mod game;
 pub mod icon;
 pub mod launcher;
+pub mod leftovers;
 pub mod manage;
 pub mod preview;
 pub mod proton;

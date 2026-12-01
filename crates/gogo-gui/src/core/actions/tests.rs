@@ -12,6 +12,7 @@ use gogo::engine::events::ProgressEvent;
 use gogo::gog::depot::{DepotError, DepotEvent};
 use gogo::linuxapp::dlc::{AddError, Game};
 use gogo::linuxapp::envargs;
+use gogo::linuxapp::leftovers::{Leftover, Processes};
 use gogo::linuxapp::preview::{
     Answers, Ask, BuildPreview, BuildRequest, Download, EntryPreview, Item, Preview, Question,
     SetupPreview, Tools,
@@ -52,6 +53,42 @@ use crate::s1::{Log, files_under};
 
 fn isolated(test: &str, comet: bool) -> bool {
     isolated_in("core::actions::tests", test, comet)
+}
+
+/// The processes `procs` lists, one `pid started` per line. Signals are written to
+/// `signalled` and end the process, unless `stubborn` is there.
+struct Table;
+
+impl Processes for Table {
+    fn in_prefix(&self, _: &std::path::Path) -> Vec<Leftover> {
+        std::fs::read_to_string(marker("procs"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let (pid, started) = line.split_once(' ')?;
+                Some(Leftover {
+                    pid: pid.parse().ok()?,
+                    name: "made-up.exe".to_string(),
+                    started: started.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    fn signal(&self, prefix: &std::path::Path, process: &Leftover, kill: bool) {
+        let mut said = std::fs::read_to_string(marker("signalled")).unwrap_or_default();
+        said.push_str(&format!("{} {kill}\n", process.pid));
+        std::fs::write(marker("signalled"), said).expect("recorded");
+        if !marker("stubborn").is_file() {
+            let left: String = self
+                .in_prefix(prefix)
+                .iter()
+                .filter(|p| p.pid != process.pid)
+                .map(|p| format!("{} {}\n", p.pid, p.started))
+                .collect();
+            std::fs::write(marker("procs"), left).expect("ended");
+        }
+    }
 }
 
 /// Runtimes and Comet as files say, with no download. A set-up writes what core
@@ -189,6 +226,15 @@ impl Pipelines for Stub {
 
     fn supported(&self) -> bool {
         true
+    }
+
+    /// A made-up table: no process of this machine is looked at or signalled.
+    fn processes(&self) -> Arc<dyn Processes> {
+        Arc::new(Table)
+    }
+
+    fn stop_grace(&self) -> Duration {
+        Duration::from_millis(20)
     }
 
     /// GE-Proton asks where it goes while `steam` is there; `cached` has it already.
@@ -3240,5 +3286,44 @@ fn an_install_waits_while_an_update_holds_the_runtime_store() {
             state_of(d, &install) == Some(JobState::Done)
         })
         .await;
+    });
+}
+
+#[test]
+fn leftover_processes_are_named_and_only_those_stopped() {
+    if !isolated("leftover_processes_are_named_and_only_those_stopped", false) {
+        return;
+    }
+    build_game();
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("doctor.stop_leftovers", &[]);
+        assert!(app.error().await.contains("Nothing to stop"));
+
+        std::fs::write(marker("procs"), "700001 1\n700002 1\n").expect("two");
+        app.invoke("doctor.stop_leftovers", &[]);
+        let said = app.confirm().await;
+        assert!(said.contains("made-up.exe (pid 700001)"), "{said}");
+        app.until("the stop", |_| {
+            std::fs::read_to_string(marker("procs")).is_ok_and(|p| p.is_empty())
+        })
+        .await;
+        app.written().await;
+        let signalled = std::fs::read_to_string(marker("signalled")).expect("asked");
+        assert_eq!(signalled, "700001 false\n700002 false\n");
+
+        // One that won't end is asked, then killed, then reported.
+        std::fs::write(marker("stubborn"), b"").expect("stubborn");
+        std::fs::write(marker("procs"), "700003 1\n").expect("one");
+        std::fs::remove_file(marker("signalled")).expect("cleared");
+        app.invoke("doctor.stop_leftovers", &[]);
+        app.confirm().await;
+        let said = app.error().await;
+        assert!(
+            said.contains("still running") && said.contains("700003"),
+            "{said}"
+        );
+        let signalled = std::fs::read_to_string(marker("signalled")).expect("asked");
+        assert_eq!(signalled, "700003 false\n700003 true\n");
     });
 }

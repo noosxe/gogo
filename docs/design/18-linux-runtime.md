@@ -2362,7 +2362,9 @@ umu (the container carries its libraries), and a gogo other than the flake's `go
   under which `/etc/NIXOS`, `/proc/sys`, `/sys/class/drm` and the ICD dirs are read, and
   an env), so the tests run each check on a fake root.
 - **Read-only, strictly.** Unlike `mac-app doctor` there is no `--stop-leftovers`:
-  `processes` names the pids and the `kill` to run. umu and Proton are never run: umu-run
+  `processes` names the pids and the `kill` to run. (Amended by #804: core can stop them,
+  `linuxapp::leftovers`, and the desktop GUI does after a plan card; the CLI's doctor
+  still only reads, #848.) umu and Proton are never run: umu-run
   exits 0 on a broken `PROTONPATH` (§2.1), so a run would prove nothing, and
   running gogo's FHS env starts bwrap. `vulkaninfo --summary` is the one program run, when
   it's on `PATH`, for device names (10 s limit).
