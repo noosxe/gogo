@@ -292,3 +292,158 @@ async fn a_set_up_asks_in_setups_order_and_stores_only_what_is_asked_to() {
         Preview::Ready(_)
     ));
 }
+
+/// GE-Proton's release, whose asset the mock holds back for a minute.
+async fn slow_proton() -> (MockServer, String) {
+    let server = MockServer::start().await;
+    let Some(Discovery::Pinned(pin)) = &catalog::find(catalog::GE_PROTON).unwrap().discovery else {
+        panic!("pinned to a release asset");
+    };
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/{}/releases/tags/{}",
+            pin.repo, pin.tag
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "tag_name": pin.tag,
+            "assets": [{
+                "name": pin.asset,
+                "size": 1000,
+                "browser_download_url": format!("{}/asset", server.uri()),
+            }]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/asset"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
+        .mount(&server)
+        .await;
+    (server, pin.tag.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_install_asks_where_proton_goes_and_a_stop_leaves_nothing() {
+    let (server, tag) = slow_proton().await;
+    let s = scratch("");
+    let vars = s.vars();
+    let config = s.root.join("config.toml");
+    let env = Env {
+        config: config.clone(),
+        host: Host {
+            root: &s.root,
+            env: &vars,
+        },
+        api: server.uri(),
+        http: reqwest::Client::new(),
+    };
+    let mut answers = Answers::default();
+    let (asked, ready) = walk(&mut answers, |a| {
+        preview::entry_preview(catalog::GE_PROTON, None, a, &env).unwrap()
+    });
+    assert_eq!(asks(&asked), [proton_dirs()]);
+    assert_eq!((ready.version.as_str(), ready.bytes), (tag.as_str(), 1000));
+    assert!(!ready.cached && ready.into.is_none());
+    assert!(!config.exists(), "a preview stores nothing");
+
+    let stop = tokio_util::sync::CancellationToken::new();
+    let cancel = stop.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        cancel.cancel();
+    });
+    let mut committed = false;
+    let done = tokio::task::block_in_place(|| {
+        preview::install_entry(
+            &ready,
+            &answers,
+            &env,
+            &stop,
+            &mut || {
+                committed = true;
+                true
+            },
+            &mut |_| {},
+        )
+    })
+    .unwrap();
+    assert!(!done && !committed);
+    // The answer was kept; of the download, nothing.
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("proton_dir")
+    );
+    let left: Vec<PathBuf> = std::fs::read_dir(gogo::macapp::store::runtimes_dir().join(".tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retired_or_consent_entry_is_not_previewed() {
+    let server = MockServer::start().await;
+    let s = scratch("");
+    let vars = s.vars();
+    let env = Env {
+        config: s.root.join("config.toml"),
+        host: Host {
+            root: &s.root,
+            env: &vars,
+        },
+        api: server.uri(),
+        http: reqwest::Client::new(),
+    };
+    for id in ["wine-crossover", "d3dmetal"] {
+        let said = preview::entry_preview(id, None, &Answers::default(), &env)
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("can no longer be installed"), "{id}: {said}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// A stop that gets in between the last check and `committed` is still a stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_refused_at_commit_leaves_nothing() {
+    let server = MockServer::start().await;
+    // A listing with no digest, so any bytes pass the download.
+    Mock::given(method("GET"))
+        .and(path("/repos/Gcenx/macOS_Wine_builds/releases/latest"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "tag_name": "11.18",
+            "prerelease": false,
+            "assets": [{
+                "name": "wine-staging-11.18-osx64.tar.xz",
+                "size": 3,
+                "browser_download_url": format!("{}/asset", server.uri()),
+            }]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/asset"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"abc".to_vec()))
+        .mount(&server)
+        .await;
+    let _s = scratch("");
+    let done = gogo::macapp::store::install_stoppable(
+        catalog::find("wine-staging").unwrap(),
+        None,
+        &reqwest::Client::new(),
+        &server.uri(),
+        false,
+        None,
+        &tokio_util::sync::CancellationToken::new(),
+        &mut || false,
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(done.is_none());
+    let runtimes = gogo::macapp::store::runtimes_dir();
+    assert!(!runtimes.join("wine-staging").exists());
+    let left = std::fs::read_dir(runtimes.join(".tmp")).unwrap().count();
+    assert_eq!(left, 0);
+}

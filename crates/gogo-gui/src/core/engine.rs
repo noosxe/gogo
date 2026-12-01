@@ -84,6 +84,9 @@ type InstalledCell = Arc<OnceCell<Arc<Installed>>>;
 
 pub(crate) struct Engine {
     pub(super) parts: Parts,
+    /// The runtime store, which takes no lock of its own (#653): installs and prunes
+    /// hold it alone, jobs that may provision a runtime share it.
+    pub(super) store: tokio::sync::RwLock<()>,
     /// The `settings` source as it stands.
     pub(super) settings: Mutex<Value>,
     /// Replaced by [`Engine::forget`].
@@ -127,6 +130,7 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Engine {
     pub(crate) fn new(parts: Parts) -> Self {
         Engine {
+            store: tokio::sync::RwLock::new(()),
             settings: Mutex::new(parts.settings.clone()),
             parts,
             snapshot: Mutex::default(),

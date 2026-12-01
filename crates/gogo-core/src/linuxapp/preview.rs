@@ -20,9 +20,11 @@ use super::game::{self, LinuxState, refuse_private_tmp};
 use super::proton::{self, ProtonRef};
 use super::setup;
 use super::umu::{self, Host};
+use tokio_util::sync::CancellationToken;
+
 use crate::config::{Config, GalaxyDefault, ProtonDir, UmuMode};
 use crate::engine::events::ProgressEvent;
-use crate::macapp::catalog::{self, CatalogEntry};
+use crate::macapp::catalog::{self, CatalogEntry, Status};
 use crate::macapp::compat::{self, GalaxyMode, Layer, Os};
 use crate::macapp::error::MacAppError;
 use crate::macapp::launch::GameDirs;
@@ -395,6 +397,124 @@ pub fn install_comet(
     comet::after_install(&installed.id, &file)
 }
 
+/// What installing a catalogue entry on its own would do: `runtimes install` and
+/// `renderers install`, shown before they run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryPreview {
+    pub id: &'static str,
+    pub version: String,
+    /// The file to download.
+    pub asset: String,
+    pub bytes: u64,
+    pub sha256: Option<String>,
+    /// It is here already: nothing would be downloaded.
+    pub cached: bool,
+    /// A Steam's `compatibilitytools.d`; `None` for gogo's store.
+    pub into: Option<PathBuf>,
+}
+
+/// What installing `id`, at `version` if given, would do. For a Proton build where
+/// Steam is installed and `proton_dir` unset, asks where it goes. Writes nothing.
+pub fn entry_preview(
+    id: &str,
+    version: Option<&str>,
+    answers: &Answers,
+    env: &Env<'_>,
+) -> Result<Preview<EntryPreview>, MacAppError> {
+    let entry = entry(id)?;
+    // A retired entry stays listed while copies remain, and one that needs consent
+    // can't be asked for it here: neither would get past the confirmation.
+    if !matches!(entry.status, Status::Available | Status::Tool) {
+        return Err(MacAppError::Proton(format!(
+            "{id} can no longer be installed this way"
+        )));
+    }
+    entry
+        .check_os(catalog::Os::current())
+        .map_err(MacAppError::Proton)?;
+    let release = lutris::block_on_detached(catalog::probe(entry, version, &env.http, &env.api))?;
+    let cached = store::installed(entry.id, Some(&release.tag)).is_some();
+    let mut into = None;
+    if !cached && matches!(entry.kind, catalog::Kind::Proton { .. }) {
+        let roots = proton::steam_roots(&env.host);
+        let choice = answers
+            .proton_dir
+            .or_else(|| proton::stored_at(&env.config));
+        let choice = match choice {
+            Some(c) => c,
+            None if roots.is_empty() => ProtonDir::Store,
+            None => {
+                return Ok(Preview::Ask(ask_proton_dir(
+                    entry,
+                    release.size,
+                    &roots,
+                    env,
+                )));
+            }
+        };
+        into = proton::root_for(choice, &roots).map(|r| r.tools_dir());
+    }
+    Ok(Preview::Ready(EntryPreview {
+        id: entry.id,
+        version: release.tag,
+        asset: release.asset_name,
+        bytes: release.size,
+        sha256: release.sha256,
+        cached,
+        into,
+    }))
+}
+
+/// Install what [`entry_preview`] showed, storing the answer it needed. `stop` ends
+/// it while it downloads (`Ok(false)`); `committed` as in
+/// [`store::install_stoppable`].
+pub fn install_entry(
+    preview: &EntryPreview,
+    answers: &Answers,
+    env: &Env<'_>,
+    stop: &CancellationToken,
+    committed: &mut dyn FnMut() -> bool,
+    emit: &mut dyn FnMut(&ProgressEvent),
+) -> Result<bool, MacAppError> {
+    let entry = entry(preview.id)?;
+    answers.store(&env.config)?;
+    if let Some(tools) = &preview.into {
+        std::fs::create_dir_all(tools)?;
+    }
+    let installed = lutris::block_on_detached(store::install_stoppable(
+        entry,
+        Some(&preview.version),
+        &env.http,
+        &env.api,
+        false,
+        preview.into.as_deref(),
+        stop,
+        committed,
+        emit,
+    ))?;
+    let Some(installed) = installed else {
+        return Ok(false);
+    };
+    let file = store::tree_root(&installed).join(&installed.entry_rel);
+    comet::after_install(&installed.id, &file)?;
+    Ok(true)
+}
+
+fn ask_proton_dir(
+    entry: &CatalogEntry,
+    bytes: u64,
+    roots: &[proton::SteamRoot],
+    env: &Env<'_>,
+) -> Question {
+    let store = store::runtimes_dir().join(entry.id);
+    let mut dirs = vec![ProtonDir::Store];
+    dirs.extend(roots.iter().map(|r| r.kind.proton_dir()));
+    Question {
+        ask: Ask::ProtonDir(dirs),
+        spec: proton::prompt_spec(entry, Some(bytes), roots, &store, &env.config),
+    }
+}
+
 fn entry(id: &str) -> Result<&'static CatalogEntry, MacAppError> {
     catalog::find(id).ok_or_else(|| MacAppError::Proton(format!("{id} is not in gogo's catalog")))
 }
@@ -473,15 +593,7 @@ fn proton(
     let choice = match choice {
         Some(c) => c,
         None if roots.is_empty() => ProtonDir::Store,
-        None => {
-            let store = store::runtimes_dir().join(entry.id);
-            let mut dirs = vec![ProtonDir::Store];
-            dirs.extend(roots.iter().map(|r| r.kind.proton_dir()));
-            return Ok(Preview::Ask(Question {
-                ask: Ask::ProtonDir(dirs),
-                spec: proton::prompt_spec(entry, Some(bytes), &roots, &store, &env.config),
-            }));
-        }
+        None => return Ok(Preview::Ask(ask_proton_dir(entry, bytes, &roots, env))),
     };
     downloads.push(Download {
         item: Item::Proton,

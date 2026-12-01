@@ -14,7 +14,7 @@ use gogo::linuxapp::build::{self, LinuxAppOptions};
 use gogo::linuxapp::dlc::{AddError, Game};
 use gogo::linuxapp::game;
 use gogo::linuxapp::preview::{
-    self, Answers, BuildPreview, BuildRequest, Env, Preview, SetupPreview,
+    self, Answers, BuildPreview, BuildRequest, EntryPreview, Env, Preview, SetupPreview,
 };
 use gogo::linuxapp::proton::ProtonRef;
 use gogo::linuxapp::setup::{self, SetupOptions};
@@ -115,6 +115,30 @@ pub(crate) trait Pipelines: Send + Sync {
     /// Run a planned update: only after the user confirmed.
     fn update_run(&self, _run: UpdateRun<'_>) -> Result<UpdateOutcome, AddError> {
         Err(AddError::Depot(no_updates()))
+    }
+
+    /// What installing the catalogue entry `id` on its own would do. Reads the
+    /// release from GitHub; writes nothing.
+    fn preview_entry(
+        &self,
+        _id: &str,
+        _version: Option<&str>,
+        _answers: &Answers,
+    ) -> Result<Preview<EntryPreview>, MacAppError> {
+        unreachable!("not supported")
+    }
+
+    /// Install what [`preview_entry`](Self::preview_entry) showed. `false`: `stop`
+    /// ended it. `committed` once it can't.
+    fn install_entry(
+        &self,
+        _preview: &EntryPreview,
+        _answers: &Answers,
+        _stop: &CancellationToken,
+        _committed: &mut dyn FnMut() -> bool,
+        _emit: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<bool, MacAppError> {
+        unreachable!("not supported")
     }
 
     /// Whether this system has these pipelines.
@@ -275,6 +299,26 @@ fn signed_out() -> DepotError {
 impl Pipelines for Core {
     fn supported(&self) -> bool {
         cfg!(target_os = "linux")
+    }
+
+    fn preview_entry(
+        &self,
+        id: &str,
+        version: Option<&str>,
+        answers: &Answers,
+    ) -> Result<Preview<EntryPreview>, MacAppError> {
+        preview::entry_preview(id, version, answers, &Env::real()?)
+    }
+
+    fn install_entry(
+        &self,
+        preview: &EntryPreview,
+        answers: &Answers,
+        stop: &CancellationToken,
+        committed: &mut dyn FnMut() -> bool,
+        emit: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<bool, MacAppError> {
+        preview::install_entry(preview, answers, &Env::real()?, stop, committed, emit)
     }
 
     fn update_plan(

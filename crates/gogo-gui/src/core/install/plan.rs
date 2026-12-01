@@ -189,7 +189,7 @@ fn cannot_answer(title: &str) -> ErrorView {
 
 /// Preview until there is no question left, taking `given` in the order asked.
 /// `answers` holds the ones already known.
-fn answered<T>(
+pub(in crate::core) fn answered<T>(
     title: &str,
     mut answers: Answers,
     given: &[PromptAnswer],
@@ -257,7 +257,7 @@ fn tool_steps(tools: &Tools, answers: &Answers, steps: &mut Vec<PlanStep>) {
 }
 
 /// The line about the choices the run will store.
-fn saved(answers: &Answers) -> Option<PlanStep> {
+pub(in crate::core) fn saved(answers: &Answers) -> Option<PlanStep> {
     let mut saved = Vec::new();
     if let Some(mode) = answers.umu {
         saved.push(format!("umu = {}", mode.as_str()));
@@ -279,7 +279,7 @@ fn free_at(space: &dyn FreeSpace, dir: &Path) -> Option<u64> {
     space.available_bytes(there).ok()
 }
 
-fn digest(parts: &impl std::fmt::Debug) -> u64 {
+pub(in crate::core) fn digest(parts: &impl std::fmt::Debug) -> u64 {
     let mut hasher = DefaultHasher::new();
     format!("{parts:?}").hash(&mut hasher);
     hasher.finish()
