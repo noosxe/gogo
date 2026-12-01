@@ -758,6 +758,31 @@ As built (PR F1, `CoreBackend`, read-only):
     between.
   - **Errors** are in the app's words; the core's name commands and folders, so they only
     go to the log.
+- **`saves.pull`** (#805) is planned as a dry run of `gogo saves pull` and run by core's
+  own runner, so the order, the locks, the `cloud-pull` snapshot and the backups are the
+  CLI's (design 22 §12e).
+  - **Refusals before anything:** the common busy check, a game that isn't built, one
+    with cloud saves off, and a running game.
+  - **Conflicts** are asked during planning, on the app's conflicts dialog: each file
+    takes keep this computer's, keep the cloud's, keep both or skip, as far as the run
+    offers them, with one control for all. Nothing is chosen in advance. `prefer` settles
+    what it can without asking, as the CLI's `--prefer` does, and a side the action can't
+    take is refused. The card still lists every file.
+  - **The card** has a line for every save that is overwritten, deleted or kept aside,
+    with the size and time of both sides; the files added are counted. It names the backup
+    folder (home as `~`) and the snapshot, and warns of what is left alone. A conflict
+    says who settled it: the user, or the skin's `prefer`. Anything overwritten or deleted
+    on this computer makes it destructive (a 1 s hold). A `both` loses nothing, a copy
+    being kept under another name, and core takes no snapshot for it: it keeps the plain
+    card. `cloud_saves.keep_backups` is what planning read.
+  - **Drift.** The check after the confirm plans again, and any other result is a new
+    card. The job then holds the run to the card: `Decide::review` compares every file's
+    operation, answer and both sides under core's locks, and refuses with nothing changed.
+  - **The job** (`saves`) takes the game's lease like the other jobs on a game and is
+    never paused, retried or resumed. It can be cancelled while it waits, not once it
+    runs (#652). It fails when a file ends otherwise than the card said: what the card
+    already listed as left alone (a skip, a damaged or unreadable file) doesn't. The
+    sign-in is kept when planning or the run ends, however it ends.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

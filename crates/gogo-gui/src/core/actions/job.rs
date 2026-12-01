@@ -81,6 +81,7 @@ impl Actions {
             Op::Remove { .. } => JobKind::Remove,
             Op::Move(_) => JobKind::Move,
             Op::Update(_) | Op::SettleUpdate(_) => JobKind::Update,
+            Op::Saves(_) => JobKind::Saves,
             _ => JobKind::Snapshot,
         });
         status.game = Some(match op {
@@ -197,6 +198,11 @@ impl Actions {
             job.update(|s| update::end(s, ended));
             drop(game);
             return (self.reshaped)(job.game);
+        }
+        if matches!(job.op, Op::Saves(_)) {
+            self.run_saves(job).await;
+            drop(game);
+            return (self.changed)(job.game);
         }
         let pipelines = self.engine.pipelines();
         let running = Arc::clone(job);
@@ -317,6 +323,50 @@ impl Actions {
 }
 
 impl Actions {
+    /// A cloud-save run, once it can't be stopped any more.
+    async fn run_saves(&self, job: &Arc<Job>) {
+        let (engine, running) = (Arc::clone(&self.engine), Arc::clone(job));
+        let runtime = self.runtime.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let Op::Saves(agreed) = &running.op else {
+                return Ok(Vec::new());
+            };
+            let (backends, keep_auto) = engine.pipelines().snapshots();
+            let reported = Mutex::new(Instant::now());
+            let progress = |fraction: f64| {
+                let mut reported = lock(&reported);
+                if reported.elapsed() >= PACE {
+                    *reported = Instant::now();
+                    running.update(|s| s.fraction = Some(fraction));
+                }
+            };
+            super::saves::run(&engine, &runtime, agreed, &backends, keep_auto, &progress)
+        })
+        .await
+        .unwrap_or_else(|_| Err(ErrorView::failed(job.op.failure(), "it stopped")));
+        job.update(|s| {
+            s.stoppable = true;
+            match done {
+                Ok(said) => {
+                    s.state = JobState::Done;
+                    s.fraction = Some(1.0);
+                    s.steps = said
+                        .into_iter()
+                        .map(|name| Step {
+                            name,
+                            state: StepState::Done,
+                            took: None,
+                        })
+                        .collect();
+                }
+                Err(error) => {
+                    s.state = JobState::Failed;
+                    s.error = Some(error);
+                }
+            }
+        });
+    }
+
     async fn run_update(&self, id: u64, job: &Arc<Job>, cancel: &CancellationToken) {
         let Op::Update(_) = &job.op else { return };
         let session = match self.engine.access_token().await {

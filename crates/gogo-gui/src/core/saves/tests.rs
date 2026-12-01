@@ -12,11 +12,14 @@ use gogo::auth::TokenProvider;
 use gogo::cloud::auth::CloudAuth;
 use gogo::cloud::error::CloudError;
 use gogo::cloud::http::StorageClient;
+use gogo::cloud::record::{self, FileRecord, Record, SyncLock};
 use gogo::cloud::storage::{gzip, md5_hex};
 use gogo::cloud::testing::{FixedExchange, MainSession, NoManifests, SECRET, keep_manifest};
 use gogo::gog::error::AuthError;
-use gogo_contract::{Value, actions};
-use gogo_gui_model::{Invocation, SourceKey};
+use gogo_contract::{Tier, Value, actions};
+use gogo_gui_model::{
+    HOLD, Invocation, JobState, Modal, PromptAnswer, PromptSpec, Side, SourceKey, Strength,
+};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -91,26 +94,7 @@ impl MockCloud {
             .respond_with(ResponseTemplate::new(200).set_body_string(config))
             .mount(&self.server)
             .await;
-        let listing: Vec<String> = objects
-            .iter()
-            .map(|(name, body)| {
-                let stored = gzip(body);
-                format!(
-                    r#"{{"name":"{name}","bytes":{},"hash":"{}","last_modified":"2024-02-11T03:49:21.000000"}}"#,
-                    stored.len(),
-                    md5_hex(&stored),
-                )
-            })
-            .collect();
-        Mock::given(method("GET"))
-            .and(path(format!("/v1/7/{CLIENT}")))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("x-container-object-count", objects.len().to_string())
-                    .set_body_string(format!("[{}]", listing.join(","))),
-            )
-            .mount(&self.server)
-            .await;
+        self.list(objects, None).await;
         for (name, body) in objects {
             let stored = gzip(body);
             let at = format!("/v1/7/{CLIENT}/{name}");
@@ -139,6 +123,44 @@ impl MockCloud {
                 .mount(&self.server)
                 .await;
         }
+    }
+
+    /// Mount the listing of `objects`, answered `times` times.
+    async fn list(&self, objects: &[(&str, &[u8])], times: Option<u64>) {
+        let listing: Vec<String> = objects
+            .iter()
+            .map(|(name, body)| {
+                let stored = gzip(body);
+                format!(
+                    r#"{{"name":"{name}","bytes":{},"hash":"{}","last_modified":"2024-02-11T03:49:21.000000"}}"#,
+                    stored.len(),
+                    md5_hex(&stored),
+                )
+            })
+            .collect();
+        let mock = Mock::given(method("GET"))
+            .and(path(format!("/v1/7/{CLIENT}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-container-object-count", objects.len().to_string())
+                    .set_body_string(format!("[{}]", listing.join(","))),
+            );
+        match times {
+            Some(n) => {
+                mock.up_to_n_times(n)
+                    .with_priority(1)
+                    .mount(&self.server)
+                    .await
+            }
+            None => mock.mount(&self.server).await,
+        }
+    }
+
+    /// Serve `first`, and `later` from the `n + 1`th listing on: a cloud that changes
+    /// meanwhile.
+    pub async fn serve_then(&self, first: &[(&str, &[u8])], n: u64, later: &[(&str, &[u8])]) {
+        self.serve(later).await;
+        self.list(first, Some(n)).await;
     }
 
     /// The requests that would have changed the cloud.
@@ -339,6 +361,298 @@ fn a_check_that_fails_says_so_in_the_apps_words() {
             field(&value(&mut app.model, "game.saves", &[ID]).await, "state"),
             &Value::str("unchecked")
         );
+    });
+}
+
+/// The card on screen: its text and its tier.
+async fn card(app: &mut Driven) -> (String, Tier) {
+    app.until("a plan card", |d| {
+        matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+    })
+    .await;
+    let Some(Modal::PlanCard { plan, tier, .. }) = app.model.modal() else {
+        unreachable!("just seen");
+    };
+    let text: Vec<&str> = plan.steps.iter().map(|s| s.text.as_str()).collect();
+    (
+        format!("{}\n{}", text.join("\n"), plan.warnings.join("\n")),
+        tier,
+    )
+}
+
+/// Hold the button of the strong confirmation on screen.
+async fn hold(app: &mut Driven) {
+    app.until("a hold", |d| {
+        matches!(
+            d.model.modal(),
+            Some(Modal::Strong {
+                strength: Strength::Hold,
+                ..
+            })
+        )
+    })
+    .await;
+    let Some(Modal::Strong { ticket, .. }) = app.model.modal() else {
+        unreachable!("just seen");
+    };
+    let press = app.press(ticket);
+    app.model.hold_start(ticket, press);
+    app.model.tick(press.at + HOLD);
+    app.model.pump();
+}
+
+/// How the `n`th job ended, once it has: its state, what it said and why it failed.
+async fn job(app: &mut Driven, n: usize) -> (JobState, String) {
+    app.until("the job to end", |d| {
+        let jobs = d.model.jobs();
+        jobs.ids().count() == n
+            && jobs
+                .ids()
+                .last()
+                .and_then(|id| jobs.status(id))
+                .is_some_and(|s| s.state.is_terminal())
+    })
+    .await;
+    let jobs = app.model.jobs();
+    let status = jobs
+        .ids()
+        .last()
+        .and_then(|id| jobs.status(id))
+        .expect("the job");
+    let mut said: Vec<String> = status.steps.iter().map(|s| s.name.clone()).collect();
+    said.extend(status.error.iter().map(|e| e.message.clone()));
+    (status.state, said.join("\n"))
+}
+
+/// The pull's backup folders.
+fn backups() -> Vec<PathBuf> {
+    let dir = root().join("cloud-saves/backups").join(ID);
+    std::fs::read_dir(dir)
+        .map(|d| d.map(|e| e.expect("an entry").path()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_pull_that_only_adds_files_takes_the_plain_card() {
+    if !isolated("a_pull_that_only_adds_files_takes_the_plain_card") {
+        return;
+    }
+    let saves = game();
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/theirs.sav", b"only there")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.pull", &[]);
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Confirm, "{text}");
+        assert!(
+            text.contains("Download 1 file not on this computer yet"),
+            "{text}"
+        );
+        assert!(
+            !saves.join("theirs.sav").exists(),
+            "nothing before the confirm"
+        );
+        app.confirm().await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(said, "1 file downloaded");
+        assert_eq!(
+            std::fs::read(saves.join("theirs.sav")).expect("pulled"),
+            b"only there"
+        );
+        assert!(backups().is_empty(), "nothing was replaced");
+        assert_eq!(cloud.writes().await, Vec::<String>::new());
+    });
+}
+
+/// A save changed in the cloud since the last sync, which a pull overwrites.
+fn newer_in_the_cloud() -> PathBuf {
+    let saves = game();
+    let file = saves.join("slot.sav");
+    std::fs::write(&file, b"old").expect("a save");
+    let meta = std::fs::metadata(&file).expect("its metadata");
+    let mut synced = Record::new(CLIENT);
+    synced.files.insert(
+        "saves/slot.sav".into(),
+        FileRecord {
+            cloud_hash: md5_hex(&gzip(b"old")),
+            local_md5: md5_hex(b"old"),
+            size: meta.len(),
+            mtime: record::datetime(meta.modified().expect("a time")),
+        },
+    );
+    SyncLock::acquire(&root().join("cloud-saves"), 10)
+        .expect("the lock")
+        .save(&synced)
+        .expect("a record");
+    saves
+}
+
+#[test]
+fn a_pull_that_overwrites_asks_for_a_hold_and_copies_and_snapshots_first() {
+    if !isolated("a_pull_that_overwrites_asks_for_a_hold_and_copies_and_snapshots_first") {
+        return;
+    }
+    let saves = newer_in_the_cloud();
+    let file = saves.join("slot.sav");
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/slot.sav", b"newer")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("snapshot.set_auto", &[("on", Value::Bool(true))]);
+        app.confirm().await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+
+        // A snapshot that can't be taken stops the run with the save as it was.
+        std::fs::write(root().join("fail-snapshot"), b"").expect("a marker");
+        app.invoke("saves.pull", &[]);
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Destructive, "{text}");
+        assert!(
+            text.contains("Overwrite on this computer: saves/slot.sav (3 bytes, "),
+            "{text}"
+        );
+        assert!(text.contains("keep a copy of everything"), "{text}");
+        private(&text);
+        app.confirm().await;
+        assert_eq!(std::fs::read(&file).expect("there"), b"old");
+        hold(&mut app).await;
+        let (state, said) = job(&mut app, 2).await;
+        assert_eq!(state, JobState::Failed, "{said}");
+        assert_eq!(std::fs::read(&file).expect("there"), b"old");
+        assert!(backups().is_empty(), "nothing was changed at all");
+        app.error().await;
+
+        std::fs::remove_file(root().join("fail-snapshot")).expect("the marker");
+        app.invoke("saves.pull", &[]);
+        app.confirm().await;
+        hold(&mut app).await;
+        let (state, said) = job(&mut app, 3).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        private(&said);
+        assert_eq!(std::fs::read(&file).expect("there"), b"newer");
+        let kept = backups();
+        let [dir] = kept.as_slice() else {
+            panic!("one backup: {kept:?}");
+        };
+        assert_eq!(
+            std::fs::read(dir.join("local/saves/slot.sav")).expect("the copy"),
+            b"old"
+        );
+        assert_eq!(cloud.writes().await, Vec::<String>::new());
+    });
+}
+
+#[test]
+fn a_conflict_is_asked_before_the_card() {
+    if !isolated("a_conflict_is_asked_before_the_card") {
+        return;
+    }
+    let saves = game();
+    std::fs::write(saves.join("a.sav"), b"mine").expect("a save");
+    std::fs::write(saves.join("b.sav"), b"mine too").expect("a save");
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud
+            .serve(&[("saves/a.sav", b"theirs"), ("saves/b.sav", b"theirs too")])
+            .await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.pull", &[]);
+        let asked = app
+            .answer(|spec| {
+                let PromptSpec::Conflicts { files } = spec else {
+                    panic!("conflicts: {spec:?}");
+                };
+                PromptAnswer::Sides(
+                    files
+                        .iter()
+                        .zip([Side::Cloud, Side::Skip])
+                        .map(|(f, side)| (f.id.clone(), side))
+                        .collect(),
+                )
+            })
+            .await;
+        let PromptSpec::Conflicts { files } = asked else {
+            unreachable!("just seen");
+        };
+        assert_eq!(
+            files[0].choices,
+            [Side::Cloud, Side::Local, Side::Both, Side::Skip]
+        );
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Destructive);
+        assert!(text.contains("saves/a.sav"), "{text}");
+        assert!(text.contains("a conflict you settled"), "{text}");
+        assert!(!text.contains("saves/b.sav"), "{text}");
+        assert!(text.contains("Skipped and left alone: 1 file"), "{text}");
+        app.confirm().await;
+        hold(&mut app).await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert!(said.contains("1 file skipped"), "{said}");
+        assert_eq!(std::fs::read(saves.join("a.sav")).expect("a"), b"theirs");
+        assert_eq!(std::fs::read(saves.join("b.sav")).expect("b"), b"mine too");
+    });
+}
+
+#[test]
+fn a_cloud_that_changed_before_the_confirm_shows_a_new_card() {
+    if !isolated("a_cloud_that_changed_before_the_confirm_shows_a_new_card") {
+        return;
+    }
+    let saves = newer_in_the_cloud();
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/slot.sav", b"newer")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.pull", &[]);
+        card(&mut app).await;
+        cloud.serve(&[("saves/slot.sav", b"newer still")]).await;
+        // The check comes after the hold: nothing runs on what was shown.
+        app.confirm().await;
+        hold(&mut app).await;
+        app.until("the new card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        assert_eq!(app.model.jobs().ids().count(), 0);
+        assert_eq!(
+            std::fs::read(saves.join("slot.sav")).expect("there"),
+            b"old"
+        );
+    });
+}
+
+#[test]
+fn a_cloud_that_changed_after_the_confirm_stops_the_job() {
+    if !isolated("a_cloud_that_changed_after_the_confirm_stops_the_job") {
+        return;
+    }
+    let saves = newer_in_the_cloud();
+    run(async {
+        let cloud = MockCloud::new().await;
+        // The card's listing and the check after the hold; then it changes.
+        cloud
+            .serve_then(
+                &[("saves/slot.sav", b"newer")],
+                2,
+                &[("saves/slot.sav", b"newer still")],
+            )
+            .await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.pull", &[]);
+        app.confirm().await;
+        hold(&mut app).await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Failed, "{said}");
+        assert!(said.contains("changed since you confirmed"), "{said}");
+        assert_eq!(
+            std::fs::read(saves.join("slot.sav")).expect("there"),
+            b"old"
+        );
+        assert!(backups().is_empty());
     });
 }
 
@@ -579,5 +893,188 @@ fn a_record_of_another_client_and_its_marks_are_told_as_status_tells_them() {
             notes.contains("rolled back") && notes.contains("pending"),
             "{notes}"
         );
+    });
+}
+
+/// Serve `name` with bytes that aren't what the listing says.
+async fn damaged(cloud: &MockCloud, name: &str) {
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/7/{CLIENT}/{name}")))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(gzip(b"something else")))
+        .with_priority(1)
+        .mount(&cloud.server)
+        .await;
+}
+
+#[test]
+fn what_the_card_left_alone_does_not_fail_the_run_and_a_surprise_does() {
+    if !isolated("what_the_card_left_alone_does_not_fail_the_run_and_a_surprise_does") {
+        return;
+    }
+    let saves = game();
+    // On both sides with no record: compared by content while planning.
+    std::fs::write(saves.join("bad.sav"), b"mine").expect("a save");
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud
+            .serve(&[("saves/bad.sav", b"theirs"), ("saves/new.sav", b"new")])
+            .await;
+        damaged(&cloud, "saves/bad.sav").await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.pull", &[]);
+        let (text, _) = card(&mut app).await;
+        assert!(text.contains("damaged in the cloud: 1 file"), "{text}");
+        app.confirm().await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(std::fs::read(saves.join("new.sav")).expect("new"), b"new");
+
+        // Only downloading finds this one out: the card didn't say.
+        cloud
+            .serve(&[
+                ("saves/bad.sav", b"theirs"),
+                ("saves/new.sav", b"new"),
+                ("saves/later.sav", b"later"),
+            ])
+            .await;
+        damaged(&cloud, "saves/bad.sav").await;
+        std::fs::remove_file(saves.join("bad.sav")).expect("removed");
+        app.invoke("saves.pull", &[]);
+        app.confirm().await;
+        let (state, said) = job(&mut app, 2).await;
+        assert_eq!(state, JobState::Failed, "{said}");
+        assert!(said.contains("could not be done: 1 file"), "{said}");
+    });
+}
+
+#[test]
+fn keeping_both_loses_nothing_and_takes_the_plain_card() {
+    if !isolated("keeping_both_loses_nothing_and_takes_the_plain_card") {
+        return;
+    }
+    let saves = game();
+    std::fs::write(saves.join("a.sav"), b"mine").expect("a save");
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/a.sav", b"theirs")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("snapshot.set_auto", &[("on", Value::Bool(true))]);
+        app.confirm().await;
+        job(&mut app, 1).await;
+        // A snapshot would fail: none is taken for a `both`.
+        std::fs::write(root().join("fail-snapshot"), b"").expect("a marker");
+        app.invoke("saves.pull", &[]);
+        app.answer(|spec| {
+            let PromptSpec::Conflicts { files } = spec else {
+                panic!("conflicts: {spec:?}");
+            };
+            PromptAnswer::Sides(vec![(files[0].id.clone(), Side::Both)])
+        })
+        .await;
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Confirm, "{text}");
+        assert!(text.contains("is kept under another name"), "{text}");
+        assert!(text.contains("keep a copy of everything"), "{text}");
+        assert!(!text.contains("snapshot"), "{text}");
+        app.confirm().await;
+        let (state, said) = job(&mut app, 2).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(std::fs::read(saves.join("a.sav")).expect("a"), b"theirs");
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(&saves)
+            .expect("the folder")
+            .map(|e| e.expect("an entry").path())
+            .filter(|p| p.file_name().is_some_and(|n| n != "a.sav"))
+            .map(|p| std::fs::read(p).expect("the copy"))
+            .collect();
+        assert_eq!(kept, [b"mine".to_vec()]);
+    });
+}
+
+#[test]
+fn preferring_the_cloud_settles_a_pull_and_the_card_says_who_did() {
+    if !isolated("preferring_the_cloud_settles_a_pull_and_the_card_says_who_did") {
+        return;
+    }
+    let saves = game();
+    std::fs::write(saves.join("a.sav"), b"mine").expect("a save");
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/a.sav", b"theirs")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.pull", &[("prefer", Value::str("cloud"))]);
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Destructive, "{text}");
+        assert!(text.contains("settled by the skin's choice"), "{text}");
+        assert!(!text.contains("you settled"), "{text}");
+        app.confirm().await;
+        hold(&mut app).await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(std::fs::read(saves.join("a.sav")).expect("a"), b"theirs");
+    });
+}
+
+/// A confirmed pull whose job waits for the game, as behind a download of it.
+async fn queued_pull(app: &mut Driven) -> impl Drop + use<> {
+    let downloads = Arc::clone(&app.model.backend().downloads);
+    let mut held = downloads.lease(10);
+    held.turn().await;
+    // The lease is the test's: planning looks only at jobs and builds.
+    app.invoke("saves.pull", &[]);
+    app.confirm().await;
+    hold(app).await;
+    app.until("the job", |d| d.model.jobs().ids().count() == 1)
+        .await;
+    held
+}
+
+#[test]
+fn a_save_changed_after_the_confirm_is_left_as_it_is() {
+    if !isolated("a_save_changed_after_the_confirm_is_left_as_it_is") {
+        return;
+    }
+    let saves = newer_in_the_cloud();
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/slot.sav", b"newer")]).await;
+        let mut app = app(&cloud).await;
+        let held = queued_pull(&mut app).await;
+        std::fs::write(saves.join("slot.sav"), b"played since").expect("a save");
+        drop(held);
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Failed, "{said}");
+        assert!(said.contains("changed since you confirmed"), "{said}");
+        assert_eq!(
+            std::fs::read(saves.join("slot.sav")).expect("there"),
+            b"played since"
+        );
+        assert!(backups().is_empty());
+    });
+}
+
+#[test]
+fn a_queued_pull_can_be_cancelled() {
+    if !isolated("a_queued_pull_can_be_cancelled") {
+        return;
+    }
+    let saves = newer_in_the_cloud();
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/slot.sav", b"newer")]).await;
+        let mut app = app(&cloud).await;
+        let held = queued_pull(&mut app).await;
+        let id = app.model.jobs().ids().next().expect("the job").clone();
+        let cancel = Invocation::new(actions::action("job.cancel").expect("an action"))
+            .arg("job", Value::str(id.as_str()));
+        let event = app.event();
+        app.model.invoke(&cancel, event);
+        drop(held);
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Cancelled, "{said}");
+        assert_eq!(
+            std::fs::read(saves.join("slot.sav")).expect("there"),
+            b"old"
+        );
+        assert!(backups().is_empty());
     });
 }
