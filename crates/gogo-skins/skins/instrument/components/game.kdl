@@ -24,6 +24,7 @@ component "update-module" {
 }
 
 component "game.builds" {
+    let g="{game($id)}"
     use "update-module"
     card title="Builds" id="builds" {
         data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
@@ -34,6 +35,7 @@ component "game.builds" {
             col "" {
                 badge "Newest" tone="warn" when="{row.newest}"
                 badge "This machine" tone="success" when="{row.this_machine}"
+                button "Switch" style="small" action="game.update" args="{$id} {row.build_id}" label="Switch to build {row.version}" when="{app.os == linux and g.lane == linux_app and g.installed_build and not row.this_machine and row.generation == 2}"
             }
         }
     }

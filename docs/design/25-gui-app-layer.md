@@ -927,6 +927,33 @@ As built: play and file actions (#802):
     already in place. It is never resumed or retried.
   - The built-in skins' installed apps page offers "Move…" and "Move to default".
 
+As built: updates (#803, #782):
+
+- **Planning** (`core/actions/update.rs`, Linux only). The network half of
+  `linux-app update`'s plan moved to `gogo::linuxapp::update_fetch`, so the app and the
+  CLI pick the target and refuse the same way. It needs a sign-in, reads GOG on every
+  plan and again on every confirm, and writes nothing in the game.
+  - Only a depot-lane game built for Linux here is updated. A game from the offline
+    installer is refused with the way out: download, then set up again. Core's other
+    refusals are said by kind in the app's words.
+  - The card is a promise: with "a snapshot is taken first" the run changes nothing if
+    none can be taken, and without it none is taken. An update that would do nothing
+    says "Already up to date".
+  - Also refused: running, starting, a job of the game, a half-laid change, a rollback
+    that stopped.
+  - The card: the versions, whether it continues a stopped download, the snapshot (or a
+    warning that there is none, so no undo), the download as an upper bound, the files
+    and DLC that go, the DLC that stay. A downgrade or a removed DLC makes it
+    destructive: the title is typed.
+- **The `update` job.** One update runs at a time; it holds the game against downloads
+  and takes a download slot. It can be cancelled while it waits and while it downloads,
+  not once files are laid, and the window follows the same rule. It is never paused,
+  resumed or retried: pressing Update again shows a new card, which continues a stopped
+  download. Core checks that the game is still as planned.
+- `GameSummary.update` is set for a game whose cached builds list has a newer build.
+- The built-in skins' Builds tab offers "Switch" on the other builds of an installed
+  game (`game.update(id, build)`).
+
 ## 8. Skin dev mode
 
 - **`gogo-gui --dev <skin dir>`:**

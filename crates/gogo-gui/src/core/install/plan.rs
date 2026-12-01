@@ -424,6 +424,7 @@ fn no_build(error: &DepotError) -> ErrorView {
              apart.",
         ),
         DepotError::Io(_) => ("Error", "A file could not be read."),
+        DepotError::Space { .. } => ("Disk", "There isn't enough free space."),
     };
     ErrorView::new(class, NO_INSTALL, message, "", "1")
 }

@@ -686,6 +686,18 @@ impl UpdatePlan {
         }
     }
 
+    /// Feed the target's manifest, as the plan holds it, into `state`: for a
+    /// digest of what the plan acts on. Nothing of it is shown: it holds the game's
+    /// client secret.
+    pub fn hash_manifest<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::Hash as _;
+        if let Some((build, generation, manifest)) = &self.manifest {
+            // Through a `Value`, whose maps are sorted.
+            let text = serde_json::to_value(manifest).map(|v| v.to_string());
+            (build, generation, text.ok()).hash(state);
+        }
+    }
+
     /// The DLC that stay.
     pub fn keeping(&self) -> Vec<DlcRef> {
         self.dlcs
@@ -1107,9 +1119,9 @@ fn entry_warning(game: &Game) -> Option<String> {
 }
 
 fn changed(gogid: &str, why: &str) -> AddError {
-    AddError::Game(MacAppError::Apps(format!(
+    AddError::Changed(format!(
         "{gogid} changed since the plan ({why}): run the update again"
-    )))
+    ))
 }
 
 /// What differs between the game as read under the lock and the plan: its DLC,
@@ -1297,6 +1309,10 @@ where
                 &opts.snapshots,
                 emit,
             )?;
+            // The plan promised one: without it nothing is changed.
+            if plan.autosnapshot && taken.is_none() {
+                return Err(changed(&gogid, "no snapshot can be taken now"));
+            }
             match &plan.manifest {
                 Some((id, generation, m)) if *id == plan.to.build_id => {
                     build_manifest::write_named(&root, NEXT_MANIFEST, id, *generation, m)?;

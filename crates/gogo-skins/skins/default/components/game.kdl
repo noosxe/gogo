@@ -2,6 +2,7 @@
 // borrow them with `use default "game.<tab>"`. Plain layouts, built from the contract's data.
 
 component "game.builds" {
+    let here="{game($id)}"
     card title="Builds" {
         data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
             col "Build" "{row.version}" mono=#true w=100
@@ -11,6 +12,7 @@ component "game.builds" {
             col "" {
                 badge "Newest" tone="warn" when="{row.newest}"
                 badge "This machine" tone="success" when="{row.this_machine}"
+                button "Switch" style="small" action="game.update" args="{$id} {row.build_id}" label="Switch to build {row.version}" when="{app.os == linux and here.lane == linux_app and here.installed_build and not row.this_machine and row.generation == 2}"
             }
         }
     }

@@ -6,11 +6,11 @@
 
 use gog_warp::content_system::types::{Build, Manifest, Platform};
 
-use crate::gog::build_manifest;
 use crate::gog::builds::{self, Listing, ResolveCtx};
 use crate::gog::depot::{self, DepotError, DepotOptions, DlcContext};
 use crate::gog::dlc::{self, DlcSet};
 use crate::gog::dlc_filter::{self, DepotList};
+use crate::gog::{build_manifest, catalog, library};
 
 use super::dlc::Game;
 use super::update::{self, BuildSide, Planned, Refusal, RefusalKind, UpdatePlan};
@@ -336,6 +336,25 @@ pub async fn prepare<S: Source>(
     })
 }
 
+/// What `depot::run`'s DLC check needs when DLC stay: the owned set and the
+/// catalog's titles, read with the access token `token`.
+pub async fn dlc_context(
+    core: &gog_warp::Core,
+    token: &str,
+    product: u64,
+) -> Result<DlcContext, DepotError> {
+    let http = core.reqwest_client();
+    Ok(DlcContext {
+        owned: library::owned_ids(http, token)
+            .await
+            .map_err(DepotError::library)?,
+        catalog_dlcs: catalog::detail(http, token, product)
+            .await
+            .map_err(DepotError::library)?
+            .expanded_dlcs,
+    })
+}
+
 /// The cache switch `plan` makes, as `depot::run` takes it. `context` is what its
 /// DLC check needs when DLC stay ([`UpdatePlan::keeping`]), else the default.
 pub fn depot_options(
@@ -363,5 +382,80 @@ pub fn depot_options(
         dry_run: false,
         dropping: plan.removing.iter().map(|d| d.id.to_string()).collect(),
         dropping_paths: plan.dlc_cache_paths.clone(),
+    }
+}
+
+/// GOG as a test makes it up, with no network: the builds `1.1` (`B2`), `1.0`
+/// (`B1`) and `0.9` (`B0`) of one game, none of which carries a DLC.
+#[cfg(any(test, feature = "test-util"))]
+pub struct MadeUp {
+    pub product: String,
+    /// The install directory of every build: the tree's name in the depot cache.
+    pub tree: String,
+    /// The newest build's id; `B1` makes a game on it up to date.
+    pub newest: String,
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl MadeUp {
+    fn manifest(&self) -> Result<Manifest, DepotError> {
+        serde_json::from_value(serde_json::json!({
+            "baseProductId": self.product, "installDirectory": self.tree,
+            "platform": "windows",
+            "products": [{
+                "name": self.tree, "productId": self.product,
+                "temp_executable": "", "temp_arguments": ""
+            }],
+            "depots": []
+        }))
+        .map_err(DepotError::library)
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl Source for MadeUp {
+    async fn builds(&self, _: u64) -> Result<Listing, DepotError> {
+        let all = [
+            ("B2", "1.1", "2026-02-01T00:00:00Z"),
+            ("B1", "1.0", "2026-01-01T00:00:00Z"),
+            ("B0", "0.9", "2025-12-01T00:00:00Z"),
+        ];
+        let from = all.iter().position(|b| b.0 == self.newest).unwrap_or(0);
+        let builds = all[from..]
+            .iter()
+            .map(|(id, version, date)| {
+                serde_json::from_value(serde_json::json!({
+                    "build_id": id, "product_id": self.product, "os": "windows",
+                    "branch": null, "version_name": version, "tags": [], "public": true,
+                    "date_published": date, "generation": 2, "urls": []
+                }))
+                .map_err(DepotError::library)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Listing {
+            total_count: builds.len() as u32,
+            builds,
+            with_password: false,
+        })
+    }
+
+    async fn target_manifest(&self, _: &Build) -> Result<Manifest, DepotError> {
+        self.manifest()
+    }
+
+    async fn installed_manifest(&self, _: &Build) -> Result<Manifest, DepotError> {
+        self.manifest()
+    }
+
+    async fn depots(
+        &self,
+        _: (&Manifest, &[String]),
+        _: (&Manifest, &[String]),
+        _: &[String],
+    ) -> (
+        Result<Vec<DepotList>, DepotError>,
+        Result<Vec<DepotList>, DepotError>,
+    ) {
+        (Ok(Vec::new()), Ok(Vec::new()))
     }
 }

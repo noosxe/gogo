@@ -49,6 +49,8 @@ pub(super) enum Op {
     },
     /// `game.move` (see [`super::relocate`]).
     Move(Box<super::relocate::Move>),
+    /// `game.update` (see [`super::update`]).
+    Update(Box<super::update::Update>),
 }
 
 /// A planned snapshot action.
@@ -272,17 +274,23 @@ pub(super) fn plan(
 }
 
 impl Op {
-    /// Whether it removes data: such a job is never taken up again.
+    /// Whether it is never taken up again: it removes or replaces data, and what it
+    /// would do then is asked anew.
     pub(super) fn destructive(&self) -> bool {
         matches!(
             self,
-            Op::Delete(_) | Op::Rollback(_) | Op::Settle | Op::Remove { .. } | Op::Move(_)
+            Op::Delete(_)
+                | Op::Rollback(_)
+                | Op::Settle
+                | Op::Remove { .. }
+                | Op::Move(_)
+                | Op::Update(_)
         )
     }
 
     /// Whether it changes which games there are, or where, so everything is read again.
     pub(super) fn reshapes(&self) -> bool {
-        matches!(self, Op::Remove { .. } | Op::Move(_))
+        matches!(self, Op::Remove { .. } | Op::Move(_) | Op::Update(_))
     }
 
     /// What its failure is titled.
@@ -295,6 +303,7 @@ impl Op {
             Op::Auto { .. } => "Autosnapshot was not changed",
             Op::Remove { .. } => "The game was not removed",
             Op::Move(_) => "The game was not moved",
+            Op::Update(_) => "The game was not updated",
         }
     }
 
@@ -341,8 +350,8 @@ impl Op {
         let agreed = |convert: bool| convert.then_some(&conv);
         match self {
             Op::Settle => return Ok(lines),
-            // A move is run by its job, which can stop it.
-            Op::Remove { .. } | Op::Move(_) => {}
+            // A move and an update are run by their jobs, which can stop them.
+            Op::Remove { .. } | Op::Move(_) | Op::Update(_) => {}
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;

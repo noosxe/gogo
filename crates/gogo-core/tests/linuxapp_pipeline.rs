@@ -14680,6 +14680,21 @@ mod update {
     }
 
     #[test]
+    fn a_promised_snapshot_that_cant_be_taken_stops_the_update() {
+        // No backend: no snapshot can be taken, whatever the plan said.
+        let w = built("update-promised", false, None);
+        let before = tree(&w.game().join("game"));
+        let mut g = game(&w);
+        let mut p = plan(&g, &[]);
+        p.autosnapshot = true;
+        let run = run(&mut g, &p, &opts(), false);
+        assert!(matches!(run.result, Err(AddError::Changed(_))));
+        assert_eq!(run.fetched, 0);
+        assert_eq!(tree(&w.game().join("game")), before);
+        no_leftovers(&w);
+    }
+
+    #[test]
     fn an_update_lays_changed_and_new_files_removes_dropped_ones_and_records_b2() {
         let w = built("update-lay", false, None);
         let before = tree(&w.game().join("game"));
@@ -15430,7 +15445,7 @@ mod update {
             let w = with_dlc("update-drop-overlay", Shape::Overlay);
             let before = tree(&w.game().join("game"));
             let mut g = game(&w);
-            let p = drop_plan(&g, Shape::Overlay, true);
+            let mut p = drop_plan(&g, Shape::Overlay, true);
             assert_eq!(p.removing.len(), 1);
             assert_eq!(
                 p.dlc_files
@@ -15471,6 +15486,8 @@ mod update {
                 [tree_path("dlc/ep1.pak"), overlay_path("shared.pak")]
             );
 
+            // The lines named a snapshot; this game has no backend to take one.
+            p.autosnapshot = false;
             let out = run_drop(&mut g, &p, &opts(), None).unwrap();
             assert_eq!(out.dlcs_removed.len(), 1);
             assert!(out.dlcs.is_empty());

@@ -17,6 +17,7 @@ use super::super::lock;
 use super::Actions;
 use super::relocate;
 use super::snapshots::{Op, failed, job_line};
+use super::update;
 
 /// Progress is reported at most this often (design 25 §3).
 const PACE: Duration = Duration::from_millis(100);
@@ -49,8 +50,9 @@ impl Job {
             return;
         }
         state.cancel.cancel();
-        if matches!(self.op, Op::Move(_)) && state.status.state == JobState::Running {
-            // A running move says itself whether it stopped.
+        if matches!(self.op, Op::Move(_) | Op::Update(_)) && state.status.state == JobState::Running
+        {
+            // A running move or update says itself whether it stopped.
             state.status.stoppable = false;
         } else {
             state.status.state = to;
@@ -78,10 +80,11 @@ impl Actions {
             Op::Rollback(_) | Op::Settle => JobKind::Rollback,
             Op::Remove { .. } => JobKind::Remove,
             Op::Move(_) => JobKind::Move,
+            Op::Update(_) => JobKind::Update,
             _ => JobKind::Snapshot,
         });
         status.game = Some(match op {
-            Op::Remove { .. } | Op::Move(_) => self.engine.plain_game(id, title),
+            Op::Remove { .. } | Op::Move(_) | Op::Update(_) => self.engine.plain_game(id, title),
             _ => self.engine.setup_game(id, title),
         });
         let cancel = CancellationToken::new();
@@ -118,8 +121,22 @@ impl Actions {
     }
 
     async fn drive(&self, job: &Arc<Job>, cancel: &CancellationToken) {
-        // Beside the downloads: no download, set-up or build of the game meanwhile.
-        let mut game = self.downloads.lease(job.game);
+        let update = matches!(job.op, Op::Update(_));
+        // One update at a time. Only an update takes a place in that line: one
+        // never waited for would hold up everything behind it.
+        let mut one = update.then(|| self.updates.join(job.game));
+        if let Some(place) = &mut one
+            && cancel.run_until_cancelled(place.turn()).await.is_none()
+        {
+            return;
+        }
+        // No download, set-up or build of the game meanwhile; an update takes a
+        // download's slot too.
+        let mut game = if update {
+            self.downloads.join(job.game)
+        } else {
+            self.downloads.lease(job.game)
+        };
         if cancel.run_until_cancelled(game.turn()).await.is_none() {
             return;
         }
@@ -142,11 +159,16 @@ impl Actions {
                 return;
             }
             state.status.state = JobState::Running;
-            // Only a move takes a stop once it runs.
-            state.status.stoppable = matches!(job.op, Op::Move(_));
+            // Only a move and an update take a stop once they run.
+            state.status.stoppable = matches!(job.op, Op::Move(_) | Op::Update(_));
             if let Some(sink) = &state.sink {
                 sink.report(state.status.clone());
             }
+        }
+        if update {
+            self.run_update(job.game, job, cancel).await;
+            drop(game);
+            return (self.reshaped)(job.game);
         }
         let pipelines = self.engine.pipelines();
         let running = Arc::clone(job);
@@ -254,6 +276,44 @@ impl Actions {
                 tracing::warn!("waiting for a job that can't be stopped");
             }
         }
+    }
+}
+
+impl Actions {
+    async fn run_update(&self, id: u64, job: &Arc<Job>, cancel: &CancellationToken) {
+        let Op::Update(_) = &job.op else { return };
+        let session = match self.engine.access_token().await {
+            Ok(_) => self.engine.session().await.ok().flatten(),
+            Err(_) => None,
+        };
+        let ended = match session {
+            None => update::Ended::Failed(ErrorView::usage(
+                "Sign in to update",
+                "Updating reads the game's builds from GOG.",
+            )),
+            Some(session) => {
+                let (engine, running) = (Arc::clone(&self.engine), Arc::clone(job));
+                let (limit, stop) = (self.downloads.rate_limit(), cancel.clone());
+                tokio::task::spawn_blocking(move || {
+                    let Op::Update(agreed) = &running.op else {
+                        return update::Ended::Cancelled;
+                    };
+                    let report = |fraction: Option<f64>, stoppable: bool| {
+                        running.update(|s| {
+                            s.fraction = fraction;
+                            s.stoppable = stoppable && !stop.is_cancelled();
+                        });
+                    };
+                    update::run(&engine, session, id, agreed, limit, &stop, &report)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    update::Ended::Failed(ErrorView::failed(job.op.failure(), "it stopped"))
+                })
+            }
+        };
+        self.engine.persist().await;
+        job.update(|s| update::end(s, ended));
     }
 }
 

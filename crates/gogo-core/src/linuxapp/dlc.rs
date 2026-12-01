@@ -889,6 +889,9 @@ pub enum AddError {
     /// during the lay the journal stays and the next `dlc add` settles it.
     #[error("stopped during the {0}; {1}")]
     Interrupted(&'static str, String),
+    /// What a run was planned over is not there any more.
+    #[error("{0}")]
+    Changed(String),
 }
 
 impl From<lay::LayError> for AddError {

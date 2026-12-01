@@ -11,6 +11,7 @@ use gogo::engine::FreeSpace;
 use gogo::engine::events::ProgressEvent;
 use gogo::gog::depot::{self, DepotError, DepotEvent};
 use gogo::linuxapp::build::{self, LinuxAppOptions};
+use gogo::linuxapp::dlc::{AddError, Game};
 use gogo::linuxapp::game;
 use gogo::linuxapp::preview::{
     self, Answers, BuildPreview, BuildRequest, Env, Preview, SetupPreview,
@@ -19,6 +20,8 @@ use gogo::linuxapp::proton::ProtonRef;
 use gogo::linuxapp::setup::{self, SetupOptions};
 use gogo::linuxapp::snapshots::{AutoOptions, Backends, SnapshotOptions};
 use gogo::linuxapp::source::{self, Files, Source};
+use gogo::linuxapp::update::{self as linux_update, UpdateOptions, UpdateOutcome, UpdatePlan};
+use gogo::linuxapp::update_fetch::{self, Gog, PrepareError, Prepared, Wanted};
 use gogo::linuxapp::{comet, galaxy_switch};
 use gogo::macapp::compat::{self, GalaxyMode, Os};
 use gogo::macapp::launch::Library;
@@ -53,12 +56,56 @@ pub(crate) struct Build {
     pub gogo: PathBuf,
 }
 
+/// One update to run.
+pub(crate) struct UpdateRun<'a> {
+    pub session: Arc<dyn TokenProvider>,
+    pub game: &'a mut Game,
+    pub plan: &'a UpdatePlan,
+    /// Bytes a second.
+    pub limit: Option<u64>,
+    /// Stops the download.
+    pub cancel: &'a CancellationToken,
+    /// Whether core should stop: only while nothing is being laid.
+    pub stop: &'a dyn Fn() -> bool,
+    /// Called once the download is whole, before anything is laid.
+    pub fetched: &'a dyn Fn(),
+    pub progress: &'a mut dyn FnMut(&DepotEvent),
+    pub emit: &'a mut dyn FnMut(&ProgressEvent),
+}
+
 /// How installs reach gogo-core. Every method blocks: call it off the runtime's
 /// workers.
 pub(crate) trait Pipelines: Send + Sync {
     /// What `game.move` is run with; only tests pretend anything.
     fn move_faults(&self) -> gogo::macapp::relocate::Faults {
         gogo::macapp::relocate::Faults::default()
+    }
+
+    /// Plan the update of `game`, to `build` when one is named. Writes nothing in
+    /// the game.
+    fn update_plan(
+        &self,
+        _session: Arc<dyn TokenProvider>,
+        _game: &Game,
+        _title: &str,
+        _build: Option<&str>,
+    ) -> Result<Prepared, PrepareError> {
+        Err(PrepareError::Net(no_updates()))
+    }
+
+    /// `[snapshots] auto` and `keep_auto`, for an update.
+    fn auto_snapshots(&self) -> AutoOptions {
+        let (backends, keep_auto) = self.snapshots();
+        AutoOptions {
+            skip: false,
+            keep_auto,
+            backends,
+        }
+    }
+
+    /// Run a planned update: only after the user confirmed.
+    fn update_run(&self, _run: UpdateRun<'_>) -> Result<UpdateOutcome, AddError> {
+        Err(AddError::Depot(no_updates()))
     }
 
     /// Whether this system has these pipelines.
@@ -208,6 +255,10 @@ fn is_executable(p: &Path) -> bool {
     p.is_file()
 }
 
+fn no_updates() -> DepotError {
+    DepotError::Library("these pipelines don't update".to_string())
+}
+
 fn signed_out() -> DepotError {
     DepotError::Library("the sign-in can't reach GOG's builds".to_string())
 }
@@ -215,6 +266,98 @@ fn signed_out() -> DepotError {
 impl Pipelines for Core {
     fn supported(&self) -> bool {
         cfg!(target_os = "linux")
+    }
+
+    fn update_plan(
+        &self,
+        session: Arc<dyn TokenProvider>,
+        game: &Game,
+        title: &str,
+        build: Option<&str>,
+    ) -> Result<Prepared, PrepareError> {
+        let core = session.gog_warp_core().ok_or_else(signed_out)?;
+        let wanted = Wanted {
+            title,
+            build,
+            discard_stale: false,
+        };
+        Handle::current().block_on(update_fetch::prepare(
+            &Gog(core),
+            game,
+            &wanted,
+            &mut |note| tracing::info!("update: {}", errors::clean(&note)),
+        ))
+    }
+
+    fn auto_snapshots(&self) -> AutoOptions {
+        AutoOptions {
+            skip: !self.snapshots,
+            keep_auto: self.keep_auto,
+            backends: Backends::real(),
+        }
+    }
+
+    fn update_run(&self, run: UpdateRun<'_>) -> Result<UpdateOutcome, AddError> {
+        let UpdateRun {
+            session,
+            game,
+            plan,
+            limit,
+            cancel,
+            stop,
+            fetched,
+            progress,
+            emit,
+        } = run;
+        let core = session
+            .gog_warp_core()
+            .ok_or_else(|| AddError::Depot(signed_out()))?;
+        let product = plan.gogid.parse().unwrap_or(0);
+        // As the card said: one is taken, or none is.
+        let options = UpdateOptions {
+            snapshots: AutoOptions {
+                skip: !plan.autosnapshot,
+                ..self.auto_snapshots()
+            },
+            ..UpdateOptions::default()
+        };
+        Handle::current().block_on(async {
+            let context = if plan.keeping().is_empty() {
+                Default::default()
+            } else {
+                let token = session
+                    .bearer()
+                    .await
+                    .map_err(|e| AddError::Depot(DepotError::library(e)))?;
+                update_fetch::dlc_context(core, &token, product).await?
+            };
+            let depot = update_fetch::depot_options(plan, context, limit, true);
+            let fetch = async || {
+                let (events, mut said) = mpsc::unbounded_channel();
+                let run = depot::run(
+                    core,
+                    product,
+                    &plan.title,
+                    &depot,
+                    &events,
+                    cancel,
+                    self.free_space.as_ref(),
+                );
+                tokio::pin!(run);
+                // Never dropped early: a cancel goes through the token.
+                loop {
+                    tokio::select! {
+                        ended = &mut run => {
+                            ended.map(drop)?;
+                            fetched();
+                            return Ok(());
+                        }
+                        Some(event) = said.recv() => progress(&event),
+                    }
+                }
+            };
+            linux_update::update(game, plan, fetch, &options, emit, stop).await
+        })
     }
 
     fn preview_setup(

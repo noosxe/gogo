@@ -10,6 +10,7 @@ use gogo::auth::TokenProvider;
 use gogo::config::UmuMode;
 use gogo::engine::events::ProgressEvent;
 use gogo::gog::depot::{DepotError, DepotEvent};
+use gogo::linuxapp::dlc::{AddError, Game};
 use gogo::linuxapp::envargs;
 use gogo::linuxapp::preview::{
     Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
@@ -17,6 +18,8 @@ use gogo::linuxapp::preview::{
 use gogo::linuxapp::rollback::{self, RbStep, RollbackOptions};
 use gogo::linuxapp::snapshots::{self, Backends};
 use gogo::linuxapp::source::{self, Source};
+use gogo::linuxapp::update::{self as linux_update, UpdateOptions, UpdateOutcome};
+use gogo::linuxapp::update_fetch::{self, MadeUp, PrepareError, Prepared, Wanted};
 use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
@@ -34,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 use wiremock::MockServer;
 
 use super::super::CoreBackend;
-use super::super::install::{Build, Failed, Pipelines, enable_comet, on_runtime};
+use super::super::install::{Build, Failed, Pipelines, UpdateRun, enable_comet, on_runtime};
 use super::super::local::ThisMachine;
 use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
 use super::super::tests::{SignedIn, field, gog, rig_with, value};
@@ -56,6 +59,98 @@ fn marker(name: &str) -> PathBuf {
 }
 
 impl Pipelines for Stub {
+    /// Core's planning over made-up builds; `up-to-date` makes the installed one
+    /// the newest.
+    fn update_plan(
+        &self,
+        _: Arc<dyn TokenProvider>,
+        game: &Game,
+        title: &str,
+        build: Option<&str>,
+    ) -> Result<Prepared, PrepareError> {
+        if marker("offline").is_file() {
+            return Err(PrepareError::Net(DepotError::Library(
+                "https://secret.example/token".to_string(),
+            )));
+        }
+        let source = MadeUp {
+            product: ID.to_string(),
+            tree: TREE.to_string(),
+            newest: if marker("up-to-date").is_file() {
+                "B1".to_string()
+            } else {
+                "B2".to_string()
+            },
+        };
+        let wanted = Wanted {
+            title,
+            build,
+            discard_stale: false,
+        };
+        tokio::runtime::Handle::current().block_on(update_fetch::prepare(
+            &source,
+            game,
+            &wanted,
+            &mut |_| {},
+        ))
+    }
+
+    /// Core's update over a download that only edits the made-up cache. `slow`
+    /// waits for the cancel, `fail` fails.
+    fn update_run(&self, run: UpdateRun<'_>) -> Result<UpdateOutcome, AddError> {
+        let UpdateRun {
+            game,
+            plan,
+            cancel,
+            stop,
+            fetched,
+            emit,
+            ..
+        } = run;
+        let options = UpdateOptions {
+            reflink: gogo::gog::materialize::Reflink::Never,
+            snapshots: snapshots::AutoOptions {
+                skip: !plan.autosnapshot,
+                ..self.auto_snapshots()
+            },
+            run_setup: false,
+            ..UpdateOptions::default()
+        };
+        let fetch = async || {
+            std::fs::write(marker("downloading"), b"")?;
+            if marker("slow").is_file() {
+                cancel.cancelled().await;
+                return Err(DepotError::Library("cancelled".to_string()));
+            }
+            if marker("fail").is_file() {
+                return Err(DepotError::Library(
+                    "https://secret.example/token".to_string(),
+                ));
+            }
+            let tree = plan.cache_root.join(TREE);
+            std::fs::write(
+                tree.join("data.pak"),
+                format!("data of {}", plan.to.build_id),
+            )?;
+            let held: Vec<String> = plan.keeping().iter().map(|d| d.id.to_string()).collect();
+            gogo::gog::depot::write_record(&plan.cache_root, &plan.to.build_id, "en-US", &held)?;
+            // As a Cancel (or a closing window) just as the download ends: with
+            // the app told, or with the download finished behind its back.
+            if marker("stop-at-end").is_file() {
+                if !marker("untold").is_file() {
+                    fetched();
+                }
+                cancel.cancel();
+                return Ok(());
+            }
+            fetched();
+            Ok(())
+        };
+        tokio::runtime::Handle::current().block_on(linux_update::update(
+            game, plan, fetch, &options, emit, stop,
+        ))
+    }
+
     /// As if the target were on another filesystem, while the marker says so.
     fn move_faults(&self) -> Faults {
         Faults {
@@ -1810,4 +1905,340 @@ fn a_move_across_filesystems_asks_for_the_title() {
         assert!(library.join(ID).join("prefix/save").is_file());
         assert!(!games.exists(), "the old place goes");
     });
+}
+
+const TREE: &str = "Made Up";
+
+fn game_file(rel: &str) -> PathBuf {
+    root().join("games").join(ID).join(rel)
+}
+
+/// A built depot-lane game on build `B1`, with its depot cache.
+fn updatable(dlc: bool) {
+    use gogo::gog::{content, depot};
+    build_game();
+    std::fs::write(game_file("game/data.pak"), b"data of B1").expect("a file");
+    let dlcs = if dlc {
+        vec![content::DlcRow {
+            id: 777_001,
+            title: "Extra Pack".to_string(),
+            build_id: Some("B1".to_string()),
+            version: Some("1.0".to_string()),
+            added: None,
+        }]
+    } else {
+        Vec::new()
+    };
+    let held: Vec<String> = dlcs.iter().map(|d| d.id.to_string()).collect();
+    content::write(
+        &game_file(""),
+        &content::Content {
+            schema: 1,
+            lane: content::Lane::Depot,
+            build_id: Some("B1".to_string()),
+            version: Some("1.0".to_string()),
+            branch: None,
+            language: Some("en-US".to_string()),
+            dlc: dlcs,
+        },
+    )
+    .expect("content.toml");
+    let cache = depot::default_cache_dir()
+        .expect("a cache dir")
+        .join("gogo/depot")
+        .join(ID);
+    std::fs::create_dir_all(cache.join(TREE)).expect("the cache");
+    std::fs::write(cache.join(TREE).join("data.pak"), b"data of B1").expect("a file");
+    depot::write_record(&cache, "B1", "en-US", &held).expect("the record");
+}
+
+fn installed_build() -> String {
+    gogo::gog::content::load(&game_file(""))
+        .expect("content.toml")
+        .expect("there")
+        .build_id
+        .expect("a build")
+}
+
+fn first_job(d: &Driven) -> Option<gogo_gui_model::JobStatus> {
+    let id = d.model.jobs().ids().next()?.clone();
+    d.model.jobs().status(&id).cloned()
+}
+
+fn job_is(d: &Driven, state: JobState) -> bool {
+    first_job(d).is_some_and(|j| j.state == state)
+}
+
+/// Wait for the typed confirmation and type the title.
+async fn type_title(app: &mut Driven) {
+    app.until("the typed confirmation", |d| {
+        matches!(d.model.modal(), Some(Modal::Strong { .. }))
+    })
+    .await;
+    let Some(Modal::Strong {
+        ticket, strength, ..
+    }) = app.model.modal()
+    else {
+        unreachable!("just seen");
+    };
+    assert_eq!(strength, &Strength::Typed("Made Up".to_string()));
+    let press = app.press(ticket);
+    app.model.type_name(ticket, "Made Up", press);
+    app.model.pump();
+}
+
+/// Plan `action` and give the card, then cancel it.
+async fn card(app: &mut Driven, args: &[(&str, Value)]) -> String {
+    app.invoke("game.update", args);
+    app.until("a plan card", |d| {
+        matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+    })
+    .await;
+    let Some(Modal::PlanCard { ticket, plan, .. }) = app.model.modal() else {
+        unreachable!("just seen");
+    };
+    let said = format!("{plan:?}");
+    app.model.cancel(ticket);
+    app.model.pump();
+    said
+}
+
+#[test]
+fn an_update_asks_on_its_card_and_lays_the_new_build() {
+    if !isolated("an_update_asks_on_its_card_and_lays_the_new_build", false) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        let before = tree(&root().join("games"));
+        let said = card(&mut app, &[]).await;
+        assert!(said.contains("Update Made Up to 1.1?"), "{said}");
+        assert!(said.contains("From 1.0 to 1.1"), "{said}");
+        assert_eq!(
+            tree(&root().join("games")),
+            before,
+            "a cancel changes nothing"
+        );
+        assert!(app.model.jobs().ids().next().is_none());
+
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        app.until("the update done", |d| job_is(d, JobState::Done))
+            .await;
+        let job = first_job(&app).expect("the job");
+        assert_eq!(job.kind, JobKind::Update);
+        assert!(
+            job.steps.iter().any(|s| s.name == "Updated to 1.1"),
+            "{:?}",
+            job.steps
+        );
+        assert_eq!(installed_build(), "B2");
+        assert_eq!(
+            std::fs::read(game_file("game/data.pak")).expect("the file"),
+            b"data of B2"
+        );
+    });
+}
+
+#[test]
+fn a_downgrade_and_a_removed_dlc_ask_for_the_title() {
+    if !isolated("a_downgrade_and_a_removed_dlc_ask_for_the_title", false) {
+        return;
+    }
+    updatable(true);
+    run(async {
+        let mut app = Driven::new().await;
+        let said = card(&mut app, &[]).await;
+        assert!(
+            said.contains("Remove DLC the new build lacks: Extra Pack"),
+            "{said}"
+        );
+        assert!(said.contains("may not load without it"), "{said}");
+        let down = card(&mut app, &[("build", Value::str("B0"))]).await;
+        assert!(down.contains("may be, an older build"), "{down}");
+        assert_eq!(installed_build(), "B1");
+
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        type_title(&mut app).await;
+        app.until("the update done", |d| job_is(d, JobState::Done))
+            .await;
+        let content = gogo::gog::content::load(&game_file(""))
+            .expect("content.toml")
+            .expect("there");
+        assert!(content.dlc.is_empty(), "{:?}", content.dlc);
+    });
+}
+
+#[test]
+fn a_plan_that_changed_since_the_card_is_shown_again() {
+    if !isolated("a_plan_that_changed_since_the_card_is_shown_again", false) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("game.update", &[]);
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let first = app.model.modal().expect("the card").ticket();
+        // The installed version is renamed behind the card.
+        let mut content = gogo::gog::content::load(&game_file(""))
+            .expect("content.toml")
+            .expect("there");
+        content.branch = Some("beta".to_string());
+        gogo::gog::content::write(&game_file(""), &content).expect("written");
+        let press = app.press(first);
+        app.model.confirm(first, press);
+        app.until("the new card", |d| {
+            d.model.modal().is_some_and(|m| m.ticket() != first)
+        })
+        .await;
+        assert!(app.model.jobs().ids().next().is_none(), "nothing runs");
+    });
+}
+
+#[test]
+fn a_dlc_renamed_since_the_card_shows_the_card_again() {
+    if !isolated("a_dlc_renamed_since_the_card_shows_the_card_again", false) {
+        return;
+    }
+    updatable(true);
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("game.update", &[]);
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let first = app.model.modal().expect("the card").ticket();
+        let mut content = gogo::gog::content::load(&game_file(""))
+            .expect("content.toml")
+            .expect("there");
+        content.dlc[0].title = "Another Pack".to_string();
+        gogo::gog::content::write(&game_file(""), &content).expect("written");
+        let press = app.press(first);
+        app.model.confirm(first, press);
+        app.until("the new card", |d| {
+            d.model.modal().is_some_and(|m| m.ticket() != first)
+        })
+        .await;
+        assert!(app.model.jobs().ids().next().is_none(), "nothing runs");
+    });
+}
+
+#[test]
+fn a_download_can_be_stopped_and_is_not_taken_up_by_itself() {
+    if !isolated(
+        "a_download_can_be_stopped_and_is_not_taken_up_by_itself",
+        false,
+    ) {
+        return;
+    }
+    updatable(false);
+    std::fs::write(marker("slow"), b"").expect("a marker");
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        app.until("the download", |_| marker("downloading").is_file())
+            .await;
+        assert!(first_job(&app).expect("the job").stoppable);
+        // While it runs, nothing else changes the game.
+        app.invoke("game.update", &[]);
+        let said = app.error().await;
+        assert!(said.contains("busy"), "{said}");
+
+        let id = app.model.jobs().ids().next().expect("the job").clone();
+        let invocation = Invocation::new(actions::action("job.cancel").expect("an action"))
+            .arg("job", Value::str(id.as_str()));
+        let event = app.event();
+        app.model.invoke(&invocation, event);
+        app.until("stopped", |d| job_is(d, JobState::Cancelled))
+            .await;
+        assert_eq!(installed_build(), "B1");
+        // The card says the stopped download goes on.
+        let said = card(&mut app, &[]).await;
+        assert!(said.contains("Continues a download that stopped"), "{said}");
+    });
+}
+
+#[test]
+fn what_cannot_be_updated_is_refused_in_the_apps_words() {
+    if !isolated("what_cannot_be_updated_is_refused_in_the_apps_words", false) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        std::fs::write(marker("offline"), b"").expect("a marker");
+        app.invoke("game.update", &[]);
+        let said = app.error().await;
+        assert!(said.contains("GOG could not be reached"), "{said}");
+        assert!(!said.contains("secret"), "{said}");
+        std::fs::remove_file(marker("offline")).expect("back");
+
+        app.invoke("game.update", &[("build", Value::str("9.9"))]);
+        let said = app.error().await;
+        assert!(said.contains("no such build"), "{said}");
+
+        // A failed download says nothing of core's, and keeps the game.
+        std::fs::write(marker("fail"), b"").expect("a marker");
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        let said = app.error().await;
+        assert!(said.contains("The game was not updated"), "{said}");
+        assert!(!said.contains("secret"), "{said}");
+        assert_eq!(installed_build(), "B1");
+
+        // Up to date: said, and nothing runs.
+        std::fs::write(marker("up-to-date"), b"").expect("a marker");
+        std::fs::remove_file(marker("fail")).expect("gone");
+        std::fs::remove_file(game_file("update-download.json")).expect("the record");
+        let jobs = app.model.jobs().ids().count();
+        app.invoke("game.update", &[]);
+        let said = app.error().await;
+        assert!(said.contains("Already up to date"), "{said}");
+        assert_eq!(app.model.jobs().ids().count(), jobs);
+    });
+}
+
+/// A Cancel that arrives once the download is whole lays the build anyway.
+fn stopped_at_the_end(untold: bool) {
+    updatable(false);
+    std::fs::write(marker("stop-at-end"), b"").expect("a marker");
+    if untold {
+        std::fs::write(marker("untold"), b"").expect("a marker");
+    }
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        app.until("the update done", |d| job_is(d, JobState::Done))
+            .await;
+        assert_eq!(installed_build(), "B2");
+        assert!(!game_file("dlc-journal.json").exists());
+    });
+}
+
+#[test]
+fn a_stop_after_the_download_is_whole_is_ignored() {
+    if !isolated("a_stop_after_the_download_is_whole_is_ignored", false) {
+        return;
+    }
+    stopped_at_the_end(false);
+}
+
+#[test]
+fn a_stop_is_ignored_when_only_the_record_says_the_download_is_whole() {
+    if !isolated(
+        "a_stop_is_ignored_when_only_the_record_says_the_download_is_whole",
+        false,
+    ) {
+        return;
+    }
+    stopped_at_the_end(true);
 }
