@@ -69,6 +69,7 @@ words!(
         Rollback => "rollback",
         Verify => "verify",
         Snapshot => "snapshot",
+        Remove => "remove",
     }
 );
 

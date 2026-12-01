@@ -645,6 +645,7 @@ pub static JOB: Shape = shape(
                 "rollback",
                 "verify",
                 "snapshot",
+                "remove",
             ]),
         ),
         f("game", OPT_GAME),

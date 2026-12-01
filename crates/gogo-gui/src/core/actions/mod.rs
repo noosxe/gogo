@@ -7,6 +7,7 @@
 
 mod job;
 mod prompts;
+mod remove;
 mod runner;
 mod snapshots;
 #[cfg(all(test, target_os = "linux"))]
@@ -38,7 +39,14 @@ use super::{errors, lock};
 enum Agreed {
     Write(Edit),
     Download(Box<install::Computed>),
-    Snapshot { op: snapshots::Op, title: String },
+    Snapshot {
+        op: snapshots::Op,
+        title: String,
+    },
+    Remove {
+        targets: Vec<remove::Target>,
+        keep_override: bool,
+    },
 }
 
 /// One write, waiting its turn.
@@ -56,6 +64,14 @@ struct Hears {
 type Failed = dyn Fn(ErrorView) + Send + Sync;
 
 type Changed = dyn Fn(u64) + Send + Sync;
+
+/// What the app hears of: a game that changed, one that is gone or elsewhere, and a
+/// failure no call waits for.
+pub(super) struct Tells<C, R, F> {
+    pub changed: C,
+    pub reshaped: R,
+    pub failed: F,
+}
 
 pub(crate) struct Actions {
     /// What each args or wrapper field was last filled from, by game and action.
@@ -75,6 +91,8 @@ pub(crate) struct Actions {
     closing: AtomicBool,
     /// Hears that something of a game changed.
     changed: Arc<Changed>,
+    /// Hears that a game is gone or elsewhere.
+    reshaped: Box<Changed>,
     /// Raises the error screen for what no call waits for.
     failed: Arc<Failed>,
 }
@@ -86,12 +104,15 @@ impl Actions {
         downloads: Arc<Downloads>,
         runtime: Handle,
         writing: watch::Sender<usize>,
-        changed: impl Fn(u64) + Send + Sync + 'static,
-        failed: impl Fn(ErrorView) + Send + Sync + 'static,
+        tells: Tells<
+            impl Fn(u64) + Send + Sync + 'static,
+            impl Fn(u64) + Send + Sync + 'static,
+            impl Fn(ErrorView) + Send + Sync + 'static,
+        >,
     ) -> Arc<Self> {
         let (queue, mut writes) = mpsc::unbounded_channel::<Write>();
-        let changed: Arc<Changed> = Arc::new(changed);
-        let failed: Arc<Failed> = Arc::new(failed);
+        let changed: Arc<Changed> = Arc::new(tells.changed);
+        let failed: Arc<Failed> = Arc::new(tells.failed);
         let hears = Hears {
             changed: Arc::clone(&changed),
             failed: Arc::clone(&failed),
@@ -115,15 +136,21 @@ impl Actions {
             going: watch::Sender::new(0),
             closing: AtomicBool::new(false),
             changed,
+            reshaped: Box::new(tells.reshaped),
             failed,
         })
     }
 
     /// Whether `action` is one of these.
     pub(super) fn handles(action: &str) -> bool {
-        [runner::ACTIONS, prompts::ACTIONS, snapshots::ACTIONS]
-            .iter()
-            .any(|actions| actions.contains(&action))
+        [
+            runner::ACTIONS,
+            prompts::ACTIONS,
+            snapshots::ACTIONS,
+            remove::ACTIONS,
+        ]
+        .iter()
+        .any(|actions| actions.contains(&action))
     }
 
     /// `Backend::prompt_for`: reads the game's override file, and nothing else.
@@ -188,6 +215,9 @@ impl Actions {
         answer: Option<&PromptAnswer>,
         reply: PlanReply,
     ) {
+        if remove::ACTIONS.contains(&call.name()) {
+            return self.plan_removal(call, reply);
+        }
         let planned = self.game(call).and_then(|id| {
             let edit = if runner::ACTIONS.contains(&call.name()) {
                 Some(runner::edit(call)?)
@@ -262,8 +292,80 @@ impl Actions {
         });
     }
 
+    /// Whether the game is held by a job or about to run, so nothing may remove it.
+    fn busy_game(&self, id: u64) -> bool {
+        self.installs.live(id) || self.working_on(id) || self.engine.refuse_starting(id).is_err()
+    }
+
+    fn refuse_busy(&self, id: u64) -> Result<(), ErrorView> {
+        self.engine.refuse_starting(id)?;
+        if self.busy_game(id) {
+            return Err(ErrorView::usage(
+                "The game is busy",
+                "Try again once the queue has finished with it.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn plan_removal(self: &Arc<Self>, call: &Call, reply: PlanReply) {
+        let keep_override = call.bool("keep_override").unwrap_or(false);
+        // `game.remove` names one game; a prune takes what it finds.
+        let id = match call.name() {
+            "game.remove" => match self.game(call).and_then(|id| {
+                self.refuse_busy(id)?;
+                Ok(id)
+            }) {
+                Ok(id) => Some(id),
+                Err(e) => return reply.send(Err(e)),
+            },
+            _ if !cfg!(target_os = "linux") => return reply.send(Err(errors::unavailable())),
+            _ => None,
+        };
+        let this = Arc::clone(self);
+        self.runtime.spawn(async move {
+            let planned = tokio::task::spawn_blocking(move || match id {
+                Some(id) => remove::plan_remove(&id.to_string(), keep_override),
+                None => remove::plan_prune(keep_override, &|id| this.busy_game(id)),
+            })
+            .await
+            .unwrap_or_else(|_| Err(ErrorView::failed("Can't be done now", "it stopped")));
+            if reply.is_abandoned() {
+                return;
+            }
+            reply.send(planned.map(|p| Planned {
+                plan: p.plan,
+                facts: PlanFacts::changes(),
+                inputs: p.inputs,
+                handle: PlanHandle::new(Agreed::Remove {
+                    targets: p.targets,
+                    keep_override,
+                }),
+            }));
+        });
+    }
+
     /// `Backend::run`: queue the write or the job.
     pub(super) fn run(self: &Arc<Self>, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
+        if remove::ACTIONS.contains(&run.call().name()) {
+            let Some(Agreed::Remove {
+                targets,
+                keep_override,
+            }) = run.into_plan().and_then(PlanHandle::take::<Agreed>)
+            else {
+                return Err(ErrorView::failed("This action can't run", "it has no plan"));
+            };
+            // A job each: one that can't be queued doesn't stop the rest.
+            return each(targets, |target| {
+                let (id, title) = (target.id, target.title.clone());
+                self.refuse_busy(id)?;
+                let op = snapshots::Op::Remove {
+                    target,
+                    keep_override,
+                };
+                self.queue_job(id, &title, op, jobs)
+            });
+        }
         let id = self.game(run.call())?;
         let name = run.call().name();
         // A planned action runs what was planned.
@@ -273,6 +375,10 @@ impl Actions {
                 Some(Agreed::Write(edit)) => edit,
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
+                }
+                // Taken above, before there is a single game to speak of.
+                Some(Agreed::Remove { .. }) => {
+                    return Err(ErrorView::failed("This action can't run", "it has no plan"));
                 }
                 // Turning it off waits for nothing but the writes before it.
                 Some(Agreed::Snapshot {
@@ -315,12 +421,12 @@ impl Actions {
         if self.installs.live(id) {
             return Err(ErrorView::usage(
                 "The game is being set up",
-                "Change its settings once the queue has finished with it.",
+                "Try again once the queue has finished with it.",
             ));
         }
         if self.working_on(id) {
             return Err(ErrorView::usage(
-                "The game's snapshots are busy",
+                "The game is busy",
                 "Try again once the queue has finished with it.",
             ));
         }
@@ -349,6 +455,20 @@ impl Actions {
             let _ = count.wait_for(|&n| n == 0).await;
         }
     }
+}
+
+/// Do `one` for every item, whatever fails; the first failure is what is returned.
+fn each<T>(
+    items: Vec<T>,
+    mut one: impl FnMut(T) -> Result<(), ErrorView>,
+) -> Result<(), ErrorView> {
+    let mut failed = None;
+    for item in items {
+        if let Err(e) = one(item) {
+            failed.get_or_insert(e);
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// An argument the app can't take. The message never quotes it.
@@ -494,4 +614,20 @@ async fn make(engine: &Engine, hears: &Hears, write: Write) {
     }
     // Also after a failure: part of it may be written.
     (hears.changed)(id);
+}
+
+#[cfg(test)]
+mod each_tests {
+    use super::*;
+
+    #[test]
+    fn one_that_fails_does_not_stop_the_rest() {
+        let mut done = Vec::new();
+        let result = each(vec![1, 2, 3], |n| {
+            done.push(n);
+            if n == 2 { Err(refused("two")) } else { Ok(()) }
+        });
+        assert_eq!(done, [1, 2, 3]);
+        assert!(result.is_err());
+    }
 }
