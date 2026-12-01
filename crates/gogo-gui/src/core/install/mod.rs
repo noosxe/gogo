@@ -262,6 +262,11 @@ impl Installs {
             .any(|j| !lock(&j.state).status.state.is_terminal())
     }
 
+    /// [`any_live`](Self::any_live), or one that ended is still closing.
+    pub(super) fn holds_jobs(&self) -> bool {
+        *self.going.borrow() > 0 || self.any_live()
+    }
+
     /// Whether an install of `product` is queued, running or paused.
     pub(super) fn live(&self, product: u64) -> bool {
         self.jobs()

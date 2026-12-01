@@ -27,6 +27,7 @@ pub(crate) mod play;
 mod reads;
 mod saves;
 pub(crate) mod settings;
+mod sign_out;
 #[cfg(test)]
 pub(crate) mod tests;
 mod text;
@@ -562,7 +563,11 @@ impl CoreBackend {
 
     fn refuse_sign_in(&self) -> Option<ErrorView> {
         let busy = |title: &str| Some(ErrorView::usage(title, "There is nothing to do."));
-        if self.shared.signing_in.load(Ordering::Acquire) {
+        // Whoever asks, a sign-in may not begin while a sign-out is still clearing or
+        // purging: the purge would delete what the new account has just read.
+        if self.shared.engine.signing_out() {
+            Some(sign_out::going())
+        } else if self.shared.signing_in.load(Ordering::Acquire) {
             busy("A sign-in is already running")
         } else if self.shared.engine.signed_in() {
             busy("Already signed in")
@@ -598,6 +603,11 @@ impl CoreBackend {
 }
 
 impl Backend for CoreBackend {
+    /// Nothing starts under a sign-out, a stopped job included.
+    fn restart_refused(&self) -> Option<ErrorView> {
+        self.shared.engine.signing_out().then(sign_out::going)
+    }
+
     fn attach(&mut self, failures: Failures) {
         *lock(&self.shared.failures) = Some(failures);
     }
@@ -649,7 +659,11 @@ impl Backend for CoreBackend {
     }
 
     fn plan(&mut self, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply) {
+        if self.shared.engine.signing_out() {
+            return reply.send(Err(sign_out::going()));
+        }
         match call.name() {
+            "account.sign_out" => return self.plan_sign_out(call, reply),
             "game.download" => return self.downloads.plan(call, reply),
             "game.verify_fix" => return self.downloads.plan_repair(call, reply),
             "game.setup" | "game.build" => return self.installs.plan(call, reply),
@@ -682,6 +696,9 @@ impl Backend for CoreBackend {
     }
 
     fn prompt_for(&mut self, call: &Call) -> Result<PromptSpec, ErrorView> {
+        if self.shared.engine.signing_out() {
+            return Err(sign_out::going());
+        }
         if Actions::handles(call.name()) {
             return self.actions.prompt_for(call);
         }
@@ -698,7 +715,12 @@ impl Backend for CoreBackend {
     }
 
     fn run(&mut self, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
+        // Nothing starts under a sign-out: no job may outlive it.
+        if self.shared.engine.signing_out() {
+            return Err(sign_out::going());
+        }
         match run.call().name() {
+            "account.sign_out" => self.run_sign_out(run),
             "game.download" | "game.verify_fix" => self.downloads.run(run, jobs),
             "game.verify" => self.downloads.verify(run.call(), jobs),
             "game.setup" | "game.build" => self.installs.run(run, jobs),

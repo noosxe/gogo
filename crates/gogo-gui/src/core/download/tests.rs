@@ -541,6 +541,37 @@ async fn a_paused_download_resumes_without_a_card_and_verifies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn signing_out_waits_for_the_queue() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa"], "1.0").await;
+    serve_stalling_once(&server, "aaa").await;
+    let mut rig = Rig::new(&server);
+    rig.start(1).await;
+    rig.job_has(0, 10).await;
+    let spec = actions::action("account.sign_out").expect("an action");
+    let sign_out = Invocation::new(spec).arg("purge_state", Value::Bool(false));
+    let refused = "Finish or cancel the queue first";
+
+    // Running, then paused.
+    rig.invoke(&sign_out);
+    assert_eq!(rig.error().await.title, refused);
+    rig.model.dismiss();
+    rig.job("job.pause", 0);
+    rig.job_is(0, JobState::Paused).await;
+    rig.invoke(&sign_out);
+    assert_eq!(rig.error().await.title, refused);
+    rig.model.dismiss();
+
+    rig.job("job.cancel", 0);
+    rig.job_is(0, JobState::Cancelled).await;
+    // A stopped run closes its files first.
+    let downloads = Arc::clone(&rig.downloads);
+    rig.until("nothing held", |_| !downloads.holds_jobs()).await;
+    rig.invoke(&sign_out);
+    assert!(rig.card().await.contains("Remove the stored sign-in"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_plan_that_changed_while_paused_is_shown_again() {
     let server = MockServer::start().await;
     product(&server, 1, &["aaa"], "1.0").await;
@@ -920,4 +951,45 @@ async fn a_resumed_repair_does_not_fetch_again_what_it_finished() {
     assert_eq!(asked(&server, "/cdn/aaa").await, first);
     assert_complete(&rig.scratch.game(1), "aaa");
     assert_complete(&rig.scratch.game(1), "bbb");
+}
+
+/// A sign-out waits for the queue: a download that has not started is held too.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_is_refused_while_a_download_is_queued() {
+    let server = MockServer::start().await;
+    for (id, name) in [(1, "aaa"), (2, "bbb"), (3, "ccc")] {
+        product(&server, id, &[name], "1.0").await;
+        serve(&server, name, [NEVER; 3]).await;
+    }
+    let mut rig = Rig::new(&server);
+    // Two hold both slots, so the third waits.
+    rig.start(2).await;
+    rig.start(3).await;
+    rig.start(1).await;
+    rig.job_is(2, JobState::Queued).await;
+    let spec = actions::action("account.sign_out").expect("an action");
+    rig.invoke(&Invocation::new(spec).arg("purge_state", Value::Bool(false)));
+    assert_eq!(rig.error().await.title, "Finish or cancel the queue first");
+    // Still queued: the refusal changed nothing.
+    assert_eq!(rig.status(2).state, JobState::Queued);
+    rig.downloads.shutdown().await;
+}
+
+/// The refusal is made again when the card is agreed to: a job that appeared in between
+/// stops the sign-out, whatever the card said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_appears_after_the_card_stops_the_sign_out() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa"], "1.0").await;
+    let mut rig = Rig::new(&server);
+    let spec = actions::action("account.sign_out").expect("an action");
+    rig.invoke(&Invocation::new(spec).arg("purge_state", Value::Bool(false)));
+    assert!(rig.card().await.contains("Remove the stored sign-in"));
+    assert!(!rig.downloads.holds_jobs(), "none when it was planned");
+
+    // A run that is still ending counts as held, as a job does.
+    rig.downloads.going.send_modify(|n| *n += 1);
+    assert!(rig.downloads.holds_jobs());
+    rig.confirm();
+    assert_eq!(rig.error().await.title, "Finish or cancel the queue first");
 }

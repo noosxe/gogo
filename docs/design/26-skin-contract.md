@@ -252,7 +252,7 @@ on any other element.
 | Action | Params | Kind / tier | Notes |
 |---|---|---|---|
 | `account.sign_in` | — | prompt / safe | The app opens GOG's page in the browser and shows its own code dialog. The code never enters the skin |
-| `account.sign_out` | `purge_state` | plan / confirm; destructive with `purge_state` | The plan lists what is deleted |
+| `account.sign_out` | `purge_state` | plan / confirm; destructive with `purge_state` | The plan lists what is deleted. Refused while a job is queued, running or paused, or a sign-in is under way (design 25 §7) |
 | `library.refresh` | — | immediate / safe | |
 | `updates.check` | — | immediate / safe | Asks GOG about every game set up for Linux, as `builds --installed` does, and reads the size and removed DLC of each newer build. `updates` is read again after each game |
 

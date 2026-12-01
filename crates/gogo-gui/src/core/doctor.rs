@@ -108,9 +108,14 @@ impl Engine {
             .map(|(&id, _)| id)
             .collect();
         ids.sort_unstable();
-        let mut missed = 0;
+        let (mut missed, epoch) = (0, self.account_epoch());
         for id in ids {
-            match self.check(id, signed_in).await {
+            let found = self.check(id, signed_in).await;
+            // Signed out meanwhile: what was found is of before.
+            if self.account_epoch() != epoch {
+                return Ok(());
+            }
+            match found {
                 Some(mut found) => {
                     found.checked_at = super::pages::now();
                     lock(&self.checks).insert(id, found);

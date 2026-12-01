@@ -234,6 +234,10 @@ impl Downloads {
         }
     }
 
+    pub(super) fn checking_any(&self) -> bool {
+        self.checks().iter().any(|check| check.live())
+    }
+
     pub(super) fn stop_checks(&self) {
         for check in self.checks() {
             lock(&check.state).cancel.cancel();

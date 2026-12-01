@@ -932,6 +932,10 @@ impl Account for Counting {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+
+    async fn sign_out(&self) -> Result<(), AuthError> {
+        unreachable!("it stays signed in")
+    }
 }
 
 #[test]

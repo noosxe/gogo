@@ -44,6 +44,9 @@ const PACE: Duration = Duration::from_millis(100);
 /// How long closing the app waits for the downloads to stop.
 const STOPPING: Duration = Duration::from_secs(5);
 
+/// How long closing the app waits for a token store to answer a sign-out.
+const UNANSWERED: Duration = Duration::from_secs(20);
+
 /// The session as the engine asks for it: whoever is signed in now, one token refresh
 /// at a time.
 struct Tokens(Arc<Engine>);
@@ -232,6 +235,25 @@ impl Downloads {
         self.jobs().iter().any(|job| {
             job.request.product == product && !lock(&job.state).status.state.is_terminal()
         })
+    }
+
+    /// Whether any download or check of files is queued, running or paused, or still
+    /// closing its files.
+    pub(super) fn holds_jobs(&self) -> bool {
+        *self.going.borrow() > 0
+            || self
+                .jobs()
+                .iter()
+                .any(|job| !lock(&job.state).status.state.is_terminal())
+            || self.checking_any()
+    }
+
+    /// Read the record of downloads again: a purge deleted it.
+    pub(super) fn forget_records(&self) {
+        if let Some(ctx) = self.ctx.get() {
+            let state = gogo::state::State::load().unwrap_or_default();
+            *ctx.state.lock().expect("state lock") = state;
+        }
     }
 
     /// What the other live jobs still have to write.
@@ -530,6 +552,8 @@ impl Downloads {
         {
             tracing::warn!("a download did not stop in time");
         }
+        // No job runs beside one, so this is all closing has to wait for.
+        self.engine.finish_sign_out(UNANSWERED).await;
         self.engine.persist().await;
     }
 }

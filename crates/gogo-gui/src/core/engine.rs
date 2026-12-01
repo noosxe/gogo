@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use gogo::auth::sign_out::{self, Purged};
 use gogo::auth::{Keep, OneRefresh, TokenProvider};
 use gogo::config::Config;
 use gogo::engine::FreeSpace;
@@ -18,7 +20,7 @@ use gogo::gog::library::LibraryProduct;
 use gogo::gog::overview::Overview;
 use gogo_contract::Value;
 use gogo_gui_model::{ErrorView, SourceKey};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use zeroize::Zeroizing;
 
 use super::account::Account;
@@ -85,6 +87,16 @@ type Cell<T> = Arc<OnceCell<Arc<T>>>;
 
 type InstalledCell = Arc<OnceCell<Arc<Installed>>>;
 
+/// How far a sign-out is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SigningOut {
+    No,
+    /// The store has not answered yet: nothing is deleted.
+    Clearing,
+    /// The sign-in is gone.
+    SignedOut,
+}
+
 pub(crate) struct Engine {
     pub(super) parts: Parts,
     /// The runtime store, which takes no lock of its own (#653): installs and prunes
@@ -123,6 +135,13 @@ pub(crate) struct Engine {
     signed_in: AtomicBool,
     /// Why a sign-in could not be kept.
     cannot_sign_in: Mutex<Option<ErrorView>>,
+    /// How far a sign-out is.
+    signing_out: watch::Sender<SigningOut>,
+    /// Counts the purges. Held while one deletes and while a cover is written, so
+    /// that a fetch a purge overtook keeps nothing.
+    purges: Arc<Mutex<u64>>,
+    /// Counts the sign-outs: what a check began to read before one is dropped.
+    account_epoch: AtomicU64,
 }
 
 /// A source's value, and what to tell the user if it could not be read.
@@ -159,6 +178,9 @@ impl Engine {
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
             cannot_sign_in: Mutex::new(None),
+            signing_out: watch::Sender::new(SigningOut::No),
+            purges: Arc::default(),
+            account_epoch: AtomicU64::new(0),
         }
     }
 
@@ -226,6 +248,10 @@ impl Engine {
 
     /// A current access token of whoever is signed in.
     pub(super) async fn access_token(&self) -> Result<String, AuthError> {
+        // A job resumed while the sign-out waits for the keychain gets nothing.
+        if self.signing_out() {
+            return Err(AuthError::Unauthorized);
+        }
         let Some(session) = self.parts.account.session().await? else {
             return Err(AuthError::Unauthorized);
         };
@@ -375,6 +401,94 @@ impl Engine {
         Ok(())
     }
 
+    pub(super) fn signing_out(&self) -> bool {
+        *self.signing_out.borrow() != SigningOut::No
+    }
+
+    /// Claim the one sign-out; `false` while one is going.
+    pub(super) fn start_sign_out(&self) -> bool {
+        self.signing_out.send_if_modified(|phase| {
+            let free = *phase == SigningOut::No;
+            if free {
+                *phase = SigningOut::Clearing;
+            }
+            free
+        })
+    }
+
+    pub(super) fn end_sign_out(&self) {
+        self.signing_out.send_replace(SigningOut::No);
+    }
+
+    /// Wait for a sign-out under way, so that closing the app doesn't cut its purge
+    /// short. A store that hasn't answered within `unanswered` is given up on: a
+    /// keychain nobody answers must not keep the app running, and nothing has been
+    /// deleted yet.
+    pub(super) async fn finish_sign_out(&self, unanswered: Duration) {
+        let mut phase = self.signing_out.subscribe();
+        let answered = phase.wait_for(|&p| p != SigningOut::Clearing);
+        if tokio::time::timeout(unanswered, answered).await.is_err() {
+            tracing::warn!("the token store didn't answer the sign-out in time");
+            return;
+        }
+        // The sender lives as long as `self`.
+        let _ = phase.wait_for(|&p| p == SigningOut::No).await;
+    }
+
+    /// The purges so far, to give to [`purges`](Self::purges)' holder later.
+    pub(super) fn purge_count(&self) -> u64 {
+        *lock(&self.purges)
+    }
+
+    pub(super) fn purges(&self) -> Arc<Mutex<u64>> {
+        Arc::clone(&self.purges)
+    }
+
+    /// Changes with every sign-out.
+    pub(super) fn account_epoch(&self) -> u64 {
+        self.account_epoch.load(Ordering::Acquire)
+    }
+
+    /// Remove the stored sign-in, delete what the purge lists if `purge`, and drop
+    /// what was read for the account. What could not be deleted is returned. When the
+    /// sign-in can't be removed, nothing is deleted or dropped.
+    pub(super) async fn sign_out(
+        &self,
+        purge: bool,
+    ) -> Result<Vec<(Purged, std::io::Error)>, AuthError> {
+        self.parts.account.sign_out().await?;
+        self.signing_out.send_if_modified(|phase| {
+            let claimed = *phase == SigningOut::Clearing;
+            if claimed {
+                *phase = SigningOut::SignedOut;
+            }
+            claimed
+        });
+        self.account_epoch.fetch_add(1, Ordering::AcqRel);
+        self.signed_in.store(false, Ordering::Release);
+        let mut left = Vec::new();
+        if purge {
+            let purges = self.purges();
+            let deleting = tokio::task::spawn_blocking(move || {
+                let mut count = lock(&purges);
+                let failed = sign_out::purge();
+                // After, so that a cover asked for meanwhile is not kept either.
+                *count += 1;
+                failed
+            });
+            match deleting.await {
+                Ok(failed) => left = failed,
+                Err(_) => left = vec![(Purged::DownloadRecords, std::io::Error::other("stopped"))],
+            }
+        }
+        self.forget_all_saves();
+        lock(&self.checks).clear();
+        lock(&self.verified).clear();
+        lock(&self.found).clear();
+        self.forget();
+        Ok(left)
+    }
+
     /// Drop what was read, so that the next read asks again.
     pub(crate) fn forget(&self) {
         *lock(&self.snapshot) = Cell::default();
@@ -389,6 +503,11 @@ impl Engine {
     }
 
     pub(crate) async fn persist(&self) {
+        // The sign-in is on its way out, and closing the app must not wait here on
+        // a store that doesn't answer the sign-out.
+        if self.signing_out() {
+            return;
+        }
         if let Err(e) = self.parts.account.persist().await {
             tracing::warn!("{}", errors::view("The sign-in was not kept", &e).message);
         }

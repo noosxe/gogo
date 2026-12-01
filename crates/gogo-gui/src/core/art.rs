@@ -287,6 +287,18 @@ impl ArtStore {
         }
     }
 
+    /// Drops the pictures held in memory: a sign-out deleted the ones on disk.
+    pub(crate) fn forget(&self) {
+        {
+            let mut inner = lock(&self.shared.inner);
+            inner.images.clear();
+            inner.order.clear();
+            inner.bytes = 0;
+            inner.failed.clear();
+        }
+        self.shared.arrive();
+    }
+
     fn request(&self, key: Key) {
         {
             let mut inner = lock(&self.shared.inner);
@@ -298,8 +310,9 @@ impl ArtStore {
             }
         }
         let shared = Arc::clone(&self.shared);
+        let asked = shared.engine.purge_count();
         self.runtime.spawn(async move {
-            let read = shared.load(key).await;
+            let read = shared.load(key, asked).await;
             let mut inner = lock(&shared.inner);
             inner.pending.remove(&key);
             match read {
@@ -345,7 +358,8 @@ impl Shared {
         }
     }
 
-    async fn load(&self, key: Key) -> Result<Image, ArtError> {
+    /// `asked`: [`Engine::purge_count`] when the picture was asked for.
+    async fn load(&self, key: Key, asked: u64) -> Result<Image, ArtError> {
         let _slot = self.gate.acquire().await.map_err(|_| ArtError::Fetch)?;
         let (id, kind) = key;
         let page = self.engine.overview(id).await;
@@ -375,10 +389,15 @@ impl Shared {
             return Ok(image);
         }
         let bytes = self.fetch(&address.ok_or(ArtError::None)?).await?;
+        let purges = self.engine.purges();
         tokio::task::spawn_blocking(move || {
             let image = decode(&bytes, kind.bounds())?;
             if let Some(file) = &file {
-                keep(file, &prefix, &image);
+                let count = lock(&purges);
+                // A purge since then deleted the cache: it stays deleted.
+                if *count == asked {
+                    keep(file, &prefix, &image);
+                }
             }
             pixels(image).ok_or(ArtError::Decode)
         })

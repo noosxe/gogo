@@ -37,6 +37,12 @@ pub trait Backend {
     /// The settings that gate actions, as they are now.
     fn gates(&self) -> Gates;
 
+    /// Why no stopped job may start again just now: `job.resume` and `job.retry` reach
+    /// the job itself, so [`run`](Self::run) never sees them.
+    fn restart_refused(&self) -> Option<ErrorView> {
+        None
+    }
+
     /// The download rate limit in bytes per second, for `queue.summary`.
     fn rate_limit(&self) -> Option<u64>;
 
