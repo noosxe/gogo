@@ -76,6 +76,23 @@ pub enum Lookup {
     Unknown(String),
 }
 
+/// The build-file list `lookup` leads to: as found, fetched with `fetch`
+/// when only the build's depot manifests have it, or why there is none. A
+/// fetch that fails or gives an empty list is no list.
+pub async fn build_list(
+    lookup: Lookup,
+    fetch: impl AsyncFnOnce(FetchWant) -> Option<BuildFiles>,
+) -> Result<BuildFiles, String> {
+    match lookup {
+        Lookup::Known(l) => Ok(l),
+        Lookup::Unknown(why) => Err(why),
+        Lookup::Fetch(want) => fetch(want)
+            .await
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| NOT_FETCHED.to_string()),
+    }
+}
+
 /// The game's build-file list, offline: the installer lane's Inno logs (the
 /// main installer's and every DLC's), or the depot cache when it holds the
 /// installed build in the installed language with every DLC the game has;

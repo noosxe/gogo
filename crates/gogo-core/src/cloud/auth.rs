@@ -318,15 +318,23 @@ pub struct CloudAuth<'a> {
 impl<'a> CloudAuth<'a> {
     /// The live one: `session` restored from `store`, which it is persisted back to.
     pub fn new(session: &'a Session, store: &'a dyn TokenStore) -> Self {
-        let core = session
-            .gog_warp_core()
-            .expect("a live session has a gog-warp core");
-        Self {
+        Self::over(session, move || session.persist_if_changed(store))
+            .expect("a live session has a gog-warp core")
+    }
+
+    /// The live one over any provider of the main session's token, which
+    /// `persist` keeps: for a frontend that shares one session between its
+    /// jobs. `None` when the provider has no gog-warp core.
+    pub fn over(
+        session: &'a dyn TokenProvider,
+        persist: impl Fn() -> Result<(), AuthError> + Send + Sync + 'a,
+    ) -> Option<Self> {
+        Some(Self {
             session,
-            persist: Box::new(move || session.persist_if_changed(store)),
-            manifests: Box::new(WarpManifests(core)),
+            persist: Box::new(persist),
+            manifests: Box::new(WarpManifests(session.gog_warp_core()?)),
             exchange: Box::new(WarpExchange),
-        }
+        })
     }
 
     /// With test doubles (here and in other crates' tests).
