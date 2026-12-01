@@ -447,6 +447,9 @@ pub struct MoveOptions {
     /// compared, between files, and the move then ends in [`stopped`]'s error with
     /// the game where it was. Once the data is at the target it is not heeded.
     pub stop: CancellationToken,
+    /// The user agreed to a rename. Without a copy being agreed too, one that turns
+    /// out to need it (a bind mount, say) is refused with nothing moved.
+    pub no_copy: bool,
     /// The user's yes to deleting the game's snapshots, which can't cross
     /// filesystems (design 20 §9.1, decision D5). Without it, such a move is
     /// refused.
@@ -1414,6 +1417,13 @@ fn move_data(
             }
             Err(e) => return Err(e.into()),
         }
+    }
+    if opts.no_copy {
+        return Err(Failure::Plain(MacAppError::Apps(format!(
+            "{} can't be renamed to its new place after all: it needs a copy, which \
+             deletes the old place; nothing was moved",
+            plan.gogid
+        ))));
     }
     copy_verified(plan, from, to, lane, opts, emit)
 }

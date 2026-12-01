@@ -20,7 +20,7 @@ use gogo_gui_model::{ErrorView, Plan, PromptAnswer, PromptSpec, StepKind};
 use tokio_util::sync::CancellationToken;
 
 use super::super::errors;
-use super::snapshots::{failed, said, step};
+use super::snapshots::{failed, job_line, job_path, step};
 
 pub(super) const ACTIONS: &[&str] = &["game.move"];
 
@@ -30,6 +30,9 @@ const CANT_PLAN: &str = "Can't be moved";
 #[derive(Debug, Clone)]
 pub(super) struct Move {
     target: Target,
+    /// Where the card said the game is, and how it said it would go.
+    from: PathBuf,
+    method: Method,
     /// The snapshots the card said would be deleted.
     drop: Option<Vec<u32>>,
 }
@@ -76,7 +79,11 @@ pub(super) fn plan(
     backends: &Backends,
     faults: Faults,
 ) -> Result<Computed, ErrorView> {
-    let title = errors::path(title);
+    // The title is typed to confirm across filesystems: one with nothing to type
+    // would leave a hold.
+    let title = Some(errors::path(title))
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| format!("game {gogid}"));
     let target = if chosen {
         let Some(PromptAnswer::Text(folder)) = answers.last() else {
             return Ok(Computed::Ask(PromptSpec::Folder {
@@ -161,7 +168,12 @@ pub(super) fn plan(
         gogo::engine::FreeSpace::available_bytes(&gogo::engine::Fs4FreeSpace, d).ok()
     });
     Ok(Computed::Card {
-        agreed: Move { target, drop },
+        agreed: Move {
+            target,
+            from: planned.from.clone(),
+            method: planned.method,
+            drop,
+        },
         plan: Box::new(Plan {
             verb: "Move".to_string(),
             title: format!("Move {title}?"),
@@ -200,8 +212,16 @@ pub(super) fn run(
         drop_snapshots: agreed.drop.is_some(),
         // Only what the card listed: none listed, none dropped.
         confirmed: Some(agreed.drop.clone().unwrap_or_default()),
+        no_copy: agreed.method == Method::Rename,
         faults,
     };
+    // The card's yes was to this move: one that would go another way is not it.
+    let now = linux::plan_with(gogid, &agreed.target, &options, backends)?;
+    if now.from != agreed.from || now.method != agreed.method {
+        return Err(MacAppError::Apps(
+            "the move is not as the card showed it any more: try again".to_string(),
+        ));
+    }
     let moved = linux::move_game_with(gogid, &agreed.target, &options, backends, &mut |event| {
         let (done, total, half, last) = match *event {
             MoveEvent::Copying { done, total } => (done, total, 0.0, false),
@@ -219,9 +239,9 @@ pub(super) fn run(
             for warning in &done.warnings {
                 tracing::warn!("{}", errors::clean(warning));
             }
-            let mut lines: Vec<String> = done.recovered.iter().map(|l| said(l)).collect();
-            lines.extend(done.warnings.iter().map(|l| said(l)));
-            lines.push(format!("Moved to {}", shown(&done.plan.to)));
+            let mut lines: Vec<String> = done.recovered.iter().map(|l| job_line(l)).collect();
+            lines.extend(done.warnings.iter().map(|l| job_line(l)));
+            lines.push(format!("Moved to {}", job_path(&done.plan.to)));
             Ok(Some(lines))
         }
         Err(e) if gogo::macapp::relocate::stopped(&e) => Ok(None),
@@ -252,19 +272,61 @@ mod tests {
         let library = Library::resolve(&library, None)
             .expect("a usable folder")
             .expect("not the default");
+        let across = Faults {
+            across_filesystems: true,
+            ..Faults::default()
+        };
+        // A copy or a reflink, as this disk has it.
+        let target = Target::Library(library);
+        let options = MoveOptions {
+            faults: across,
+            ..MoveOptions::default()
+        };
+        let planned = linux::plan_with("10", &target, &options, &Backends::real()).expect("a plan");
         let agreed = Move {
-            target: Target::Library(library),
+            target,
+            from: planned.from,
+            method: planned.method,
             drop: None,
         };
         let stop = CancellationToken::new();
         stop.cancel();
         let before = tree(&root().join("games"));
-        let across = Faults {
-            across_filesystems: true,
-            ..Faults::default()
-        };
         let done = run(&agreed, "10", &Backends::real(), across, &stop, &mut |_| {});
         assert!(matches!(done, Ok(None)), "{done:?}");
         assert_eq!(tree(&root().join("games")), before);
+
+        // A card that said rename, or another place to move from, covers no copy.
+        let go = CancellationToken::new();
+        for other in [
+            Move {
+                method: Method::Rename,
+                ..agreed.clone()
+            },
+            Move {
+                from: root().join("elsewhere/10"),
+                ..agreed.clone()
+            },
+        ] {
+            let done = run(&other, "10", &Backends::real(), across, &go, &mut |_| {});
+            assert!(done.is_err(), "{done:?}");
+            assert_eq!(tree(&root().join("games")), before);
+        }
+
+        // A title with nothing to type: the game's number is typed.
+        let library = root().parent().expect("the home").join("library");
+        let planned = plan(
+            "10",
+            "",
+            true,
+            &[PromptAnswer::Text(library.display().to_string())],
+            &root().join("downloads"),
+            &Backends::real(),
+            across,
+        );
+        let Ok(Computed::Card { plan, .. }) = planned else {
+            panic!("no card");
+        };
+        assert_eq!(plan.subject, "game 10");
     }
 }

@@ -165,6 +165,7 @@ fn chosen(code: u32, uris: &[String]) -> Chosen {
 mod portal {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
     use std::time::Duration;
 
     use gogo_skin::Mode;
@@ -186,14 +187,26 @@ mod portal {
     /// How long a call to the portal may take.
     const TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// Asks for a folder and waits for the user, however long they take.
+    /// How long the user may take to pick before the app gives the chooser up.
+    const PICKING: Duration = Duration::from_secs(10 * 60);
+
+    /// Asks for a folder over the session bus and waits for the user.
     pub(super) fn choose_folder(title: &str) -> zbus::Result<super::Chosen> {
+        choose_on(&session()?, title, PICKING)
+    }
+
+    /// [`choose_folder`] over `bus`, waiting at most `patience` for the answer.
+    pub(super) fn choose_on(
+        bus: &Connection,
+        title: &str,
+        patience: Duration,
+    ) -> zbus::Result<super::Chosen> {
         static ASKED: AtomicU32 = AtomicU32::new(0);
-        let bus = session()?;
-        let sender = bus
-            .unique_name()
-            .map(|name| name.trim_start_matches(':').replace('.', "_"))
-            .unwrap_or_default();
+        // A connection with no bus (a test's) has no name.
+        let sender = bus.unique_name().map_or_else(
+            || "peer".to_owned(),
+            |name| name.trim_start_matches(':').replace('.', "_"),
+        );
         let token = format!(
             "gogo_{}_{}",
             std::process::id(),
@@ -201,15 +214,32 @@ mod portal {
         );
         // Listened to before asking: the answer can't slip past.
         let path = format!("{PATH}/request/{sender}/{token}");
-        let request = Proxy::new(&bus, DESTINATION, path, REQUEST)?;
+        let mut request = Proxy::new(bus, DESTINATION, path.clone(), REQUEST)?;
         let mut responses = request.receive_signal("Response")?;
-        let files = Proxy::new(&bus, DESTINATION, PATH, FILE_CHOOSER)?;
+        let files = Proxy::new(bus, DESTINATION, PATH, FILE_CHOOSER)?;
         let options: HashMap<&str, Value<'_>> = HashMap::from([
             ("handle_token", Value::from(token.as_str())),
             ("directory", Value::from(true)),
         ]);
-        let _: OwnedObjectPath = files.call("OpenFile", &("", title, options))?;
-        let Some(response) = responses.next() else {
+        let handle: OwnedObjectPath = files.call("OpenFile", &("", title, options))?;
+        // An older portal names the request itself: listen where it says.
+        if handle.as_str() != path {
+            request = Proxy::new(bus, DESTINATION, handle.as_str().to_owned(), REQUEST)?;
+            responses = request.receive_signal("Response")?;
+        }
+        let (tell, told) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("folder-response".to_owned())
+            .spawn(move || {
+                let _ = tell.send(responses.next());
+            })?;
+        let Ok(response) = told.recv_timeout(patience) else {
+            // Closes the dialog, and the connection ends the thread that listens.
+            let _: zbus::Result<()> = request.call("Close", &());
+            let _ = bus.clone().close();
+            return Ok(super::Chosen::Unavailable);
+        };
+        let Some(response) = response else {
             return Ok(super::Chosen::Unavailable);
         };
         let (code, results): (u32, HashMap<String, OwnedValue>) = response.body().deserialize()?;
@@ -410,6 +440,14 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod chooser_tests {
+    use std::collections::HashMap;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    use zbus::blocking::Connection;
+    use zbus::blocking::connection::Builder;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
     use super::*;
 
     #[test]
@@ -426,5 +464,74 @@ mod chooser_tests {
             chosen(0, &uri("https://example.com/x")),
             Chosen::Unavailable
         );
+    }
+
+    /// Where this portal puts its request, which is not where the token says.
+    const ELSEWHERE: &str = "/org/freedesktop/portal/desktop/request/old/one";
+
+    struct Files;
+
+    #[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
+    impl Files {
+        fn open_file(
+            &self,
+            _parent: &str,
+            _title: &str,
+            _options: HashMap<String, OwnedValue>,
+        ) -> OwnedObjectPath {
+            OwnedObjectPath::try_from(ELSEWHERE).expect("a path")
+        }
+    }
+
+    /// The app's end and the portal's, with no bus between them.
+    fn portal() -> (Connection, Connection) {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let serving = std::thread::spawn(move || {
+            Builder::async_io_unix_stream(theirs)
+                .server(zbus::Guid::generate())?
+                .p2p()
+                .serve_at(super::portal::PATH, Files)?
+                .build()
+        });
+        let bus = Builder::async_io_unix_stream(ours)
+            .p2p()
+            .build()
+            .expect("a connection");
+        let server = serving.join().expect("no panic").expect("the other end");
+        (bus, server)
+    }
+
+    #[test]
+    fn the_answer_is_heard_where_the_portal_says_it_will_be() {
+        let (bus, server) = portal();
+        let answering = std::thread::spawn(move || {
+            // Until the app listens there.
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(20));
+                let results: HashMap<&str, Value<'_>> =
+                    HashMap::from([("uris", Value::from(vec!["file:///games"]))]);
+                let sent = server.emit_signal(
+                    None::<&str>,
+                    ELSEWHERE,
+                    "org.freedesktop.portal.Request",
+                    "Response",
+                    &(0_u32, results),
+                );
+                if sent.is_err() {
+                    return;
+                }
+            }
+        });
+        let chosen = super::portal::choose_on(&bus, "Pick", Duration::from_secs(10));
+        assert_eq!(chosen.expect("asked"), Chosen::Picked("/games".to_owned()));
+        let _ = bus.close();
+        let _ = answering.join();
+    }
+
+    #[test]
+    fn a_portal_that_never_answers_is_given_up() {
+        let (bus, _server) = portal();
+        let chosen = super::portal::choose_on(&bus, "Pick", Duration::from_millis(200));
+        assert_eq!(chosen.expect("asked"), Chosen::Unavailable);
     }
 }

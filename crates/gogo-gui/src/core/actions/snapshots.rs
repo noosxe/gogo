@@ -493,3 +493,20 @@ mod tests {
         assert!(view.message.contains("custom path"), "{view:?}");
     }
 }
+
+#[cfg(test)]
+mod job_line_tests {
+    use super::{job_line, job_path};
+
+    #[test]
+    fn a_jobs_line_names_no_folder_outside_home() {
+        let outside = std::path::Path::new("/mnt/made up/My Games/10");
+        assert_eq!(job_path(outside), "custom path");
+        let line = job_line(&format!("removed the copy at {}", outside.display()));
+        assert!(!line.contains("made") && !line.contains("Games"), "{line}");
+        assert_eq!(
+            job_line("an earlier move was finished"),
+            "an earlier move was finished"
+        );
+    }
+}

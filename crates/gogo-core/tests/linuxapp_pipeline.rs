@@ -6142,6 +6142,53 @@ mod moving {
     }
 
     #[test]
+    fn a_move_agreed_as_a_rename_never_becomes_a_copy() {
+        let w = built("move-no-copy");
+        let home = w.game();
+        let target = Target::Library(w.library());
+        let opts = MoveOptions {
+            faults: across(),
+            no_copy: true,
+            ..MoveOptions::default()
+        };
+        let err = gogo::linuxapp::relocate::move_game(ID, &target, &opts, &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("needs a copy"), "{err}");
+        assert_eq!(GameDirs::for_game(ID).unwrap().root, home);
+        assert!(!target.root(ID).exists());
+    }
+
+    #[test]
+    fn a_move_stopped_while_comparing_leaves_the_game_where_it_was() {
+        let w = built("move-stopped-comparing");
+        let home = w.game();
+        let target = Target::Library(w.library());
+        let opts = MoveOptions {
+            faults: across(),
+            ..MoveOptions::default()
+        };
+        let stop = opts.stop.clone();
+        let mut compared = 0;
+        let err = gogo::linuxapp::relocate::move_game(ID, &target, &opts, &mut |event| {
+            if matches!(event, MoveEvent::Verifying { .. }) {
+                compared += 1;
+                stop.cancel();
+            }
+        })
+        .unwrap_err();
+        assert!(gogo::macapp::relocate::stopped(&err), "{err}");
+        assert_eq!(compared, 1, "no more is compared after the stop");
+        assert_eq!(GameDirs::for_game(ID).unwrap().root, home);
+        assert!(home.join("launch.conf").is_file());
+        assert!(!target.root(ID).exists());
+        assert!(
+            !target
+                .root(ID)
+                .with_file_name(format!(".moving-{ID}"))
+                .exists()
+        );
+    }
+
+    #[test]
     fn a_stopped_copy_leaves_the_game_where_it_was() {
         let w = built("move-stopped");
         let home = w.game();
