@@ -1041,6 +1041,12 @@ has written to the real cloud** (D2 below).
   file done, an empty file, or a download's business, the kept copies of a `both` counted); a
   pull never touches it.
   `rolled_back` is cleared when every planned file was done, as for a pull.
+- **Review (#805).** A run plans again under its locks, so a frontend that showed a dry
+  run needs a last look: `Decide::review` gets the plan and each file's operation, answer
+  and what the plan saw of both sides (`Seen`: the local file's size, mtime, inode and MD5
+  where hashed, the listed cloud hash, the mapped path). It is called before the question,
+  the snapshot, any backup or any write, and `false` stops the run with nothing changed.
+  The CLI keeps the default (go on).
 - **Dry run:** a real or dry run of `push`/`sync` plans with the same code; `--dry-run` takes
   no lock and sends only `GET`s (the tests assert that no `PUT`, `POST` or `DELETE` reaches
   the server, with and without the gate).
