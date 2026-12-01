@@ -279,7 +279,7 @@ on any other element.
 |---|---|---|---|
 | `game.build` | `id, platform, runtime?, renderer?, dlc?, lang?, build?` | plan → job / confirm | An omitted `runtime`, `renderer`, `lang` or `build` takes `linux-app`'s default, shown on the card (no picker yet). `runtime` takes a catalog id only: a `path:` runtime is refused and stays a CLI feature. An omitted `dlc` takes every owned DLC of the build; a rebuild keeps its recorded set. D3DMetal consent, Galaxy `ask` and the other asked-once choices are app prompts, all asked before the plan card |
 | `game.setup` | `id` | plan → job / confirm | It can download a runtime and create a prefix. Its questions are asked before the plan card |
-| `game.move` | `id, target: default\|chosen` | plan → job / confirm; **destructive** across filesystems (snapshots are deleted) | The folder is chosen in the app's native dialog |
+| `game.move` | `id, target: default\|chosen` | plan → job / confirm; **destructive** across filesystems (snapshots are deleted) | The folder is chosen in the desktop's own dialog, else typed in the app's. Across filesystems the title is typed and the card names the snapshots deleted. The job can be cancelled while it copies. `default` for a game already there → `Refused` |
 | `game.remove` | `id, keep_override` | plan / **destructive** | Deletes prefix and saves; refused while running. The title is typed. Saves set aside by rollbacks are kept. Runs as a `remove` job that can't be stopped once started |
 | `apps.prune_orphaned` | `keep_override` | plan / **destructive** | The games whose menu entry is gone, listed on the card, after a hold; a `remove` job each. None → says so |
 | `runner.set_renderer` | `id, renderer` | immediate / safe | Applies on next launch |

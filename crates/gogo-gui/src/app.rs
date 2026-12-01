@@ -45,10 +45,13 @@ use std::borrow::Cow;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gogo_contract::{Value, actions};
-use gogo_gui_model::{Effect, ErrorView, GuiFlag, InputEvent, Invocation, Outcome, Ticket};
+use gogo_gui_model::{
+    Effect, ErrorView, GuiFlag, InputEvent, Invocation, Modal, Outcome, PromptSpec, Ticket,
+};
 use gogo_skin::{ActionCall, Mode};
 use gogo_ui_a11y::A11yTree;
 use gogo_ui_interact::{Config, Frame as Layers, Intent, Interaction, Layer, PopupStack, Primary};
@@ -65,7 +68,7 @@ use gogo_ui_text::MonoAlphabet;
 use crate::check;
 use crate::colors;
 use crate::data::{Data, FlagSetting, Images, ModeSetting, SkinSetting};
-use crate::desktop::Desktop;
+use crate::desktop::{Chosen, Desktop, FolderChooser};
 use crate::dialog::{self, Dialog};
 use crate::inspector::{self, Inspector};
 use crate::page::{DrawError, Page, Screen};
@@ -80,6 +83,9 @@ use crate::{act, render};
 const SHELL_ROUTE: &str = "shell";
 
 const TITLE: &str = "gogo";
+
+/// Wakes the window from any thread.
+type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// The Wayland app id and X11 class, and the name of the Linux desktop entry and icon.
 const APP_ID: &str = "gogo-gui";
@@ -241,6 +247,11 @@ pub(crate) struct App {
     prefs: Prefs,
     /// What the desktop prefers, for the settings the user has not chosen.
     desktop: Desktop,
+    /// The desktop's folder chooser, the question it was last opened for, and what
+    /// came of it, with what wakes the window for that.
+    chooser: Option<(Box<dyn FolderChooser>, Waker)>,
+    chose: Option<Ticket>,
+    picked: Arc<Mutex<Option<(Ticket, Chosen)>>>,
     /// Where a skin import is, and the question it waits on.
     importing: Option<(Ticket, import::Step)>,
 }
@@ -290,6 +301,9 @@ impl App {
             on_screen: DEFAULT.to_owned(),
             prefs: Prefs::default(),
             desktop: Desktop::default(),
+            chooser: None,
+            chose: None,
+            picked: Arc::default(),
             importing: None,
         };
         app.offer_prefs();
@@ -311,6 +325,67 @@ impl App {
         self.desktop = desktop;
         self.offer_prefs();
         self
+    }
+
+    /// Answers folder questions with the desktop's chooser; `wake` is called, from any
+    /// thread, once it has something. Without it the path is typed.
+    pub(crate) fn with_chooser(
+        mut self,
+        chooser: impl FolderChooser + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> App {
+        self.chooser = Some((Box::new(chooser), Arc::new(wake)));
+        self
+    }
+
+    /// Opens the folder chooser for the question of `ticket`, if that is one.
+    fn choose_folder(&mut self, ticket: Ticket) {
+        let Some(Modal::Prompt {
+            spec: PromptSpec::Folder { label },
+            ..
+        }) = self.data.modal()
+        else {
+            return;
+        };
+        let title = label.clone();
+        let Some((chooser, wake)) = &self.chooser else {
+            return;
+        };
+        if self.chose == Some(ticket) {
+            return;
+        }
+        self.chose = Some(ticket);
+        let (picked, wake) = (Arc::clone(&self.picked), Arc::clone(wake));
+        chooser.choose(
+            title,
+            Box::new(move |chosen| {
+                *picked.lock().unwrap_or_else(PoisonError::into_inner) = Some((ticket, chosen));
+                wake();
+            }),
+        );
+    }
+
+    /// Takes what the folder chooser came to, if its question is still up.
+    fn take_folder(&mut self) {
+        let taken = self
+            .picked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some((ticket, chosen)) = taken else {
+            return;
+        };
+        if self.data.modal_ticket() != Some(ticket) {
+            return;
+        }
+        match chosen {
+            Chosen::Picked(path) => {
+                self.data.folder_chosen(ticket, path);
+            }
+            Chosen::Cancelled => self.close(ticket),
+            // The field is there to type into.
+            Chosen::Unavailable => {}
+        }
     }
 
     /// Takes the skin folder and draws a skin from it: `once` for this run only, else
@@ -1264,6 +1339,7 @@ impl ShellApp for App {
         self.data.pump();
         self.mask_if_read_again();
         self.take_revealed();
+        self.take_folder();
         // A question or an error covers a value even before a frame shows it.
         if self.data.modal_ticket().is_some() {
             self.mask();

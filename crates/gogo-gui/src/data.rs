@@ -484,6 +484,11 @@ impl Data {
         self.pumped(|m| m.answer(ticket, answer, press))
     }
 
+    /// [`Model::folder_chosen`](gogo_gui_model::Model::folder_chosen).
+    pub(crate) fn folder_chosen(&mut self, ticket: Ticket, path: String) -> Outcome {
+        self.pumped(|m| m.folder_chosen(ticket, path))
+    }
+
     /// A question of the app's own.
     pub(crate) fn ask(&mut self, spec: PromptSpec) -> Option<Ticket> {
         self.pumped(|m| m.ask(spec))

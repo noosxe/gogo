@@ -1,4 +1,5 @@
-//! The desktop's preferences (design 25 §9): on Linux the XDG settings portal's
+//! The desktop's portals: its folder chooser ([`FolderChooser`]) and its preferences
+//! (design 25 §9). The preferences: on Linux the XDG settings portal's
 //! `org.freedesktop.appearance` `reduced-motion` and `color-scheme`, read at start and
 //! followed while the window is open. Elsewhere there are none yet.
 //!
@@ -98,14 +99,78 @@ impl Desktop {
     }
 }
 
+/// What a folder chooser came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) enum Chosen {
+    /// The folder's absolute path.
+    Picked(String),
+    /// The user closed the chooser without picking.
+    Cancelled,
+    /// There is no chooser to show: the path is typed instead.
+    Unavailable,
+}
+
+pub(crate) type Done = Box<dyn FnOnce(Chosen) + Send>;
+
+/// The desktop's own dialog for picking a folder, behind a trait so that tests open
+/// none.
+pub(crate) trait FolderChooser: Send {
+    /// Returns at once; `done` hears what came of it, from any thread.
+    fn choose(&self, title: String, done: Done);
+}
+
+/// The XDG FileChooser portal. Off Linux there is none yet.
+pub(crate) struct PortalChooser;
+
+impl FolderChooser for PortalChooser {
+    fn choose(&self, title: String, done: Done) {
+        let asking = std::thread::Builder::new()
+            .name("folder-chooser".to_owned())
+            .spawn(move || {
+                #[cfg(target_os = "linux")]
+                let chosen = portal::choose_folder(&title).unwrap_or_else(|_| {
+                    tracing::debug!("the desktop shows no folder chooser");
+                    Chosen::Unavailable
+                });
+                #[cfg(not(target_os = "linux"))]
+                let chosen = {
+                    let _ = title;
+                    Chosen::Unavailable
+                };
+                done(chosen);
+            });
+        if let Err(e) = asking {
+            tracing::warn!("no folder chooser: {e}");
+        }
+    }
+}
+
+/// What the portal's answer (`code`, and the picked `uris`) comes to.
+#[cfg(target_os = "linux")]
+fn chosen(code: u32, uris: &[String]) -> Chosen {
+    match code {
+        0 => uris
+            .first()
+            .and_then(|uri| reqwest::Url::parse(uri).ok())
+            .and_then(|url| url.to_file_path().ok())
+            .and_then(|path| path.into_os_string().into_string().ok())
+            .map_or(Chosen::Unavailable, Chosen::Picked),
+        1 => Chosen::Cancelled,
+        _ => Chosen::Unavailable,
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod portal {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     use gogo_skin::Mode;
     use zbus::blocking::connection::Builder;
     use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
     use super::{DARK, LIGHT, Preference};
 
@@ -115,9 +180,46 @@ mod portal {
     pub(super) const NAMESPACE: &str = "org.freedesktop.appearance";
     pub(super) const MOTION: &str = "reduced-motion";
     pub(super) const SCHEME: &str = "color-scheme";
+    const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
+    const REQUEST: &str = "org.freedesktop.portal.Request";
 
     /// How long a call to the portal may take.
     const TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// Asks for a folder and waits for the user, however long they take.
+    pub(super) fn choose_folder(title: &str) -> zbus::Result<super::Chosen> {
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        let bus = session()?;
+        let sender = bus
+            .unique_name()
+            .map(|name| name.trim_start_matches(':').replace('.', "_"))
+            .unwrap_or_default();
+        let token = format!(
+            "gogo_{}_{}",
+            std::process::id(),
+            ASKED.fetch_add(1, Ordering::Relaxed)
+        );
+        // Listened to before asking: the answer can't slip past.
+        let path = format!("{PATH}/request/{sender}/{token}");
+        let request = Proxy::new(&bus, DESTINATION, path, REQUEST)?;
+        let mut responses = request.receive_signal("Response")?;
+        let files = Proxy::new(&bus, DESTINATION, PATH, FILE_CHOOSER)?;
+        let options: HashMap<&str, Value<'_>> = HashMap::from([
+            ("handle_token", Value::from(token.as_str())),
+            ("directory", Value::from(true)),
+        ]);
+        let _: OwnedObjectPath = files.call("OpenFile", &("", title, options))?;
+        let Some(response) = responses.next() else {
+            return Ok(super::Chosen::Unavailable);
+        };
+        let (code, results): (u32, HashMap<String, OwnedValue>) = response.body().deserialize()?;
+        let uris = results
+            .get("uris")
+            .and_then(|uris| uris.try_clone().ok())
+            .and_then(|uris| Vec::<String>::try_from(uris).ok())
+            .unwrap_or_default();
+        Ok(super::chosen(code, &uris))
+    }
 
     /// The session bus, with calls that don't wait for ever.
     pub(super) fn session() -> zbus::Result<Connection> {
@@ -303,5 +405,26 @@ mod tests {
 
         assert_eq!(heard(), ReducedMotion(true), "as changed");
         assert_eq!(heard(), Scheme(Some(Mode::Light)), "as changed");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod chooser_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_picked_local_folder_counts_as_chosen() {
+        let uri = |uri: &str| vec![uri.to_owned()];
+        assert_eq!(
+            chosen(0, &uri("file:///games/My%20Library")),
+            Chosen::Picked("/games/My Library".to_owned())
+        );
+        assert_eq!(chosen(1, &[]), Chosen::Cancelled);
+        assert_eq!(chosen(2, &[]), Chosen::Unavailable);
+        assert_eq!(chosen(0, &[]), Chosen::Unavailable);
+        assert_eq!(
+            chosen(0, &uri("https://example.com/x")),
+            Chosen::Unavailable
+        );
     }
 }

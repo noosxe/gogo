@@ -7,6 +7,7 @@
 
 mod job;
 mod prompts;
+mod relocate;
 mod remove;
 mod runner;
 mod snapshots;
@@ -46,6 +47,10 @@ enum Agreed {
     Remove {
         targets: Vec<remove::Target>,
         keep_override: bool,
+    },
+    Move {
+        agreed: Box<relocate::Move>,
+        title: String,
     },
 }
 
@@ -148,6 +153,7 @@ impl Actions {
             prompts::ACTIONS,
             snapshots::ACTIONS,
             remove::ACTIONS,
+            relocate::ACTIONS,
         ]
         .iter()
         .any(|actions| actions.contains(&action))
@@ -217,6 +223,9 @@ impl Actions {
     ) {
         if remove::ACTIONS.contains(&call.name()) {
             return self.plan_removal(call, reply);
+        }
+        if relocate::ACTIONS.contains(&call.name()) {
+            return self.plan_move(call, answer, reply);
         }
         let planned = self.game(call).and_then(|id| {
             let edit = if runner::ACTIONS.contains(&call.name()) {
@@ -345,6 +354,68 @@ impl Actions {
         });
     }
 
+    fn plan_move(self: &Arc<Self>, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply) {
+        let id = match self.game(call) {
+            Ok(id) => id,
+            Err(e) => return reply.send(Err(e)),
+        };
+        let chosen = call.text("target") == Some("chosen");
+        let answers: Vec<PromptAnswer> = answer
+            .cloned()
+            .into_iter()
+            .chain(reply.answers().to_vec())
+            .collect();
+        let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
+        self.runtime.spawn(async move {
+            let planned = async {
+                built(&engine, id).await?;
+                let title = installs.title(id).await;
+                let (pipelines, named) = (engine.pipelines(), title.clone());
+                let downloads = engine.download_dir().to_path_buf();
+                tokio::task::spawn_blocking(move || {
+                    let (backends, _) = pipelines.snapshots();
+                    relocate::plan(
+                        &id.to_string(),
+                        &named,
+                        chosen,
+                        &answers,
+                        &downloads,
+                        &backends,
+                        pipelines.move_faults(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| Err(ErrorView::failed("Can't be moved", "it stopped")))
+                .map(|computed| (computed, title))
+            }
+            .await;
+            if reply.is_abandoned() {
+                return;
+            }
+            match planned {
+                Ok((relocate::Computed::Ask(question), _)) => reply.ask(question),
+                Ok((
+                    relocate::Computed::Card {
+                        agreed,
+                        plan,
+                        facts,
+                        inputs,
+                    },
+                    title,
+                )) => reply.send(Ok(Planned {
+                    plan: *plan,
+                    facts,
+                    inputs,
+                    handle: PlanHandle::new(Agreed::Move {
+                        agreed: Box::new(agreed),
+                        title,
+                    }),
+                })),
+                Err(e) => reply.send(Err(e)),
+            }
+        });
+    }
+
     /// `Backend::run`: queue the write or the job.
     pub(super) fn run(self: &Arc<Self>, run: Run, jobs: &mut Jobs<'_>) -> Result<(), ErrorView> {
         if remove::ACTIONS.contains(&run.call().name()) {
@@ -375,6 +446,9 @@ impl Actions {
                 Some(Agreed::Write(edit)) => edit,
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
+                }
+                Some(Agreed::Move { agreed, title }) => {
+                    return self.queue_job(id, &title, snapshots::Op::Move(agreed), jobs);
                 }
                 // Taken above, before there is a single game to speak of.
                 Some(Agreed::Remove { .. }) => {

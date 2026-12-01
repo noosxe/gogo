@@ -1151,6 +1151,39 @@ impl SafetyFlow {
     }
 
     /// Answer the prompt on screen.
+    /// The desktop's folder chooser picked `path` for the folder question of
+    /// `ticket`. The user's choice was made in that window, so no press comes with
+    /// it; it only leads to a plan, which is shown and confirmed as any other (S5).
+    pub(crate) fn folder_chosen<B: Backend>(
+        &mut self,
+        engine: &mut Engine<'_, B>,
+        ticket: Ticket,
+        path: String,
+    ) -> Outcome {
+        match self.dialog.take() {
+            Some(Dialog {
+                ticket: top,
+                stage:
+                    Stage::Prompt {
+                        spec: PromptSpec::Folder { .. },
+                        asking: Asking::Planning(mut request),
+                    },
+                ..
+            }) if top == ticket => {
+                if let Some(gate) = closed_gate(request.call.spec(), engine.backend.gates()) {
+                    return self.refuse(gate_error(gate));
+                }
+                request.asked.push(PromptAnswer::Text(path));
+                self.plan(engine, request, None);
+                Outcome::Accepted
+            }
+            other => {
+                self.dialog = other;
+                Outcome::Ignored
+            }
+        }
+    }
+
     pub(crate) fn answer<B: Backend>(
         &mut self,
         engine: &mut Engine<'_, B>,
@@ -1388,6 +1421,7 @@ impl SafetyFlow {
             PromptSpec::Choice { .. }
                 | PromptSpec::Confirm { .. }
                 | PromptSpec::Text { .. }
+                | PromptSpec::Folder { .. }
                 | PromptSpec::Secret { .. }
         ) {
             return self.fail(ErrorView::failed(

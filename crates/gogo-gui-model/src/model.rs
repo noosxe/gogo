@@ -361,6 +361,13 @@ impl<B: Backend> Model<B> {
         flow.answer(&mut engine, ticket, answer, press)
     }
 
+    /// The desktop's folder chooser answered the folder question of `ticket`. No skin
+    /// can call this.
+    pub fn folder_chosen(&mut self, ticket: Ticket, path: String) -> Outcome {
+        let (flow, mut engine) = self.split();
+        flow.folder_chosen(&mut engine, ticket, path)
+    }
+
     /// Ask a question of the app's own, such as which file to read. No skin can call
     /// this. Its answer arrives as [`Effect::Answered`] with the ticket given here;
     /// `None` while another screen is up.

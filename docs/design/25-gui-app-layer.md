@@ -561,7 +561,9 @@ open.
     passes it to `depot::fetch_into`.
   - A cancel interrupts network waits, the rate limiter and backoff sleeps, and files not
     yet started leave nothing behind.
-  - Builds, setup, rollback, move, runtime installs and cloud saves take no token yet (#652).
+  - **Move** takes a token in `MoveOptions::stop`, heeded while the data is copied and
+    compared (between files); a stopped move leaves the game where it was.
+  - Builds, setup, rollback, runtime installs and cloud saves take no token yet (#652).
   - The CLI calls `execute`, which uses `ctx.cancel` and `ctx.events` as before.
 - **What `CoreBackend` must do.**
   - Build one `AppContext` and share it: two would each save their own copy of the install
@@ -907,6 +909,20 @@ As built: play and file actions (#802):
   - A title with nothing in it is asked as `game <id>`, so it is still typed.
   - Lines a job shows, which a skin reads, name no folder outside home.
   - Saves set aside by rollbacks are always kept, and the card says where (#834).
+- **Move** (`core/actions/relocate.rs`, Linux only). `linuxapp::relocate` of gogo-core,
+  as `linux-app move`; `--adopt` stays with the CLI.
+  - `chosen` asks `PromptSpec::Folder`. The app opens the desktop's folder chooser for
+    it (the XDG FileChooser portal) and answers with the pick through
+    `Model::folder_chosen`, which no skin can call and which only leads to the plan
+    card (S5); closing the chooser cancels. The same screen has a field to type the
+    path into, for a desktop with no chooser. The folder is a game library: the game
+    goes to `<folder>/<gogid>`, and core's library rules apply.
+  - Across filesystems the plan is destructive. The card's yes covers exactly the
+    snapshots it listed.
+  - A `move` job with progress for copying and comparing. A cancel while it runs is
+    only asked: the job shows `cancelled` if core stopped, `done` if the data was
+    already in place. It is never resumed or retried.
+  - The built-in skins' installed apps page offers "Move…" and "Move to default".
 
 ## 8. Skin dev mode
 

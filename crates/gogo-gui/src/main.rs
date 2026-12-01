@@ -335,11 +335,13 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
     // Not for fictional data, which looks the same on every machine.
     let waker = shell.waker();
     let desktop = desktop::Desktop::watch(move || waker.wake());
+    let chosen = shell.waker();
     let ran = app::App::new(cli.dev.as_deref(), data)
         .map(|app| {
             app.with_skins(skins::Skins::resolve(false), cli.skin.as_deref())
                 .with_prefs(prefs(cli, false))
                 .with_desktop(desktop)
+                .with_chooser(desktop::PortalChooser, move || chosen.wake())
         })
         .map_err(Failure::from)
         .and_then(|app| shell.run(app, choice).map_err(Failure::from));
