@@ -1865,7 +1865,13 @@ fn the_default_menu_keeps_its_items_and_their_calls() {
         ("Open prefix", "prefix"),
         ("Open logs", "logs"),
     ];
-    assert_eq!(items.len(), wanted.len());
+    // And the store page after them, as the fixture's game has a slug.
+    assert_eq!(items.len(), wanted.len() + 1);
+    let store = b.actions.get(items[3].action.unwrap()).unwrap();
+    assert_eq!(
+        (items[3].label.as_str(), store.spec.name),
+        ("Store page", "app.open_url")
+    );
     for (item, (label, which)) in items.iter().zip(wanted) {
         assert_eq!((item.label.as_str(), item.name.as_str()), (label, label));
         let call = b.actions.get(item.action.unwrap()).unwrap();
@@ -2009,5 +2015,20 @@ fn the_setup_tab_offers_the_other_programs_in_every_built_in_skin() {
         // One button: the primary program is what Play starts.
         assert_eq!(runs.len(), 1, "{}: {runs:?}", built_in.name);
         assert!(runs[0].contains("Num(2.0)"), "{}: {runs:?}", built_in.name);
+    }
+}
+
+#[test]
+fn a_game_with_no_slug_offers_no_store_page() {
+    let pkg = default_skin();
+    for slug in [Value::Null, Value::str("")] {
+        let mut scope = FixtureScope::new();
+        scope.set_in_call("game", GAME_ID, "slug", slug.clone());
+        let b = bind(&pkg, "game", &scope);
+        let PopupContent::Menu(items) = popup_of(&b, "More") else {
+            panic!("not a menu")
+        };
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(!labels.contains(&"Store page"), "{slug:?}: {labels:?}");
     }
 }

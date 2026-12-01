@@ -992,6 +992,11 @@ As built, the machine and settings actions (#804):
 - **`settings.open_file`.** Opens the settings file (`GOGO_CONFIG`, else the platform's)
   with `xdg-open`, or the text editor (`open -t`) on macOS. A missing file is first
   made, holding one comment.
+- **`app.open_url`.** The app makes every address: `login` is the sign-in page, `docs` the
+  project's README, `support` its issues page, and `store_page` the game's page in the GOG
+  store, `https://www.gog.com/en/game/<slug>`, from the slug the account or the catalogue
+  gave, and only if it is a plain word. Without a game or a slug, an error. The built-in
+  skins offer "Store page" in the game page's More menu.
 
 ## 8. Skin dev mode
 

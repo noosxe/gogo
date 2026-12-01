@@ -51,7 +51,7 @@ fn the_menu_opens_alone_and_esc_closes_it_before_going_back() {
     assert_eq!(heard(&mut app, Role::Menu), ["More"]);
     assert_eq!(
         heard(&mut app, Role::MenuItem),
-        ["Open game folder", "Open prefix", "Open logs"]
+        ["Open game folder", "Open prefix", "Open logs", "Store page"]
     );
     // Nothing of the page is exposed under it.
     assert!(!heard(&mut app, Role::Button).contains(&"Verify files".to_owned()));

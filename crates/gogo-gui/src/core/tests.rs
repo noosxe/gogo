@@ -97,11 +97,15 @@ impl Started for Pretend {
     }
 }
 
+/// The addresses [`NoBrowser`] was asked to open, as [`OPENED`].
+pub(crate) static VISITED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Opens nothing.
 pub(crate) struct NoBrowser;
 
 impl Browser for NoBrowser {
-    fn open(&self, _: &str) -> bool {
+    fn open(&self, url: &str) -> bool {
+        VISITED.lock().expect("visited").push(url.to_string());
         true
     }
 

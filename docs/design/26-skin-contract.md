@@ -333,7 +333,7 @@ on any other element.
 | `doctor.stop_leftovers` | `id` (mac) | plan / confirm |
 | `settings.set` | `key, value` | immediate / safe, **only for the skin-settable keys below**; validated like `config set` |
 | `settings.open_file` | — | immediate / safe |
-| `app.open_url` | `kind: store_page\|support\|login\|docs, id?` | immediate / safe |
+| `app.open_url` | `kind: store_page\|support\|login\|docs, id?` | immediate / safe (the app makes the address; `store_page` needs `id`, the others take none) |
 
 **Skin-settable settings.** `settings.set` from a skin accepts only an allow-list of keys
 that change looks or comfort, never safety. In contract 1.0 these are:

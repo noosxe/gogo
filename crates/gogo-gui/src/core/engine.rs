@@ -22,6 +22,7 @@ use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
 use super::account::Account;
+use super::browser;
 use super::browser::Browser;
 use super::download::Verdict;
 use super::errors;
@@ -244,6 +245,29 @@ impl Engine {
 
     pub(crate) fn cannot_sign_in(&self) -> Option<ErrorView> {
         lock(&self.cannot_sign_in).clone()
+    }
+
+    /// The store address of the game `id`, if its slug is known.
+    pub(super) async fn store_page(&self, id: u64) -> Option<String> {
+        let snapshot = self.snapshot().await;
+        let owned = snapshot.library.products.iter().find(|p| p.id == id);
+        let slug = match owned.and_then(|p| p.slug.clone()) {
+            Some(slug) => Some(slug),
+            None => self.overview(id).await.as_ref().as_ref()?.slug.clone(),
+        };
+        browser::store_page(&slug?)
+    }
+
+    /// Open one of the app's own pages, at an address the app made.
+    pub(super) fn open_page(&self, url: &str) -> Result<(), ErrorView> {
+        if self.parts.browser.open(url) {
+            Ok(())
+        } else {
+            Err(ErrorView::failed(
+                "The page could not be opened",
+                "No browser could be started.",
+            ))
+        }
     }
 
     /// Opens the sign-in page. `false` when no browser could be started.
