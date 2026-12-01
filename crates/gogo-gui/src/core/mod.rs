@@ -25,6 +25,7 @@ mod machine_tests;
 mod pages;
 pub(crate) mod play;
 mod reads;
+mod saves;
 pub(crate) mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -106,6 +107,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
     });
     Ok(Parts {
         pipelines,
+        cloud: Arc::new(saves::Gog),
         account: Arc::new(account::StoredAccount::new(store)),
         local: Arc::new(local::ThisMachine {
             download_dir: download_dir.clone(),
@@ -231,6 +233,7 @@ impl Shared {
     fn refresh_setup(self: &Arc<Self>, id: u64) {
         self.engine.forget_installed();
         self.engine.forget_checks(id);
+        self.engine.forget_saves(id);
         let id = id.to_string();
         self.refresh_where(|key| {
             key.name() == "apps"
@@ -334,6 +337,7 @@ impl CoreBackend {
             writing.clone(),
             move |id| {
                 installed.engine.forget_checks(id);
+                installed.engine.forget_saves(id);
                 installed.refresh();
             },
         );
@@ -351,6 +355,7 @@ impl CoreBackend {
                 reshaped: move |id| {
                     reshaped.engine.forget_checks(id);
                     reshaped.engine.forget_verdict(id);
+                    reshaped.engine.forget_saves(id);
                     reshaped.refresh();
                 },
                 shelved: move || {
@@ -448,6 +453,36 @@ impl CoreBackend {
             if let Err(error) = done {
                 tracing::warn!("{}: {}", error.title, error.message);
                 shared.report(error);
+            }
+        });
+        Ok(())
+    }
+
+    /// `saves.check`: compare one game's saves with the cloud, off the UI thread.
+    fn start_saves_check(&mut self, call: &Call) -> Result<(), ErrorView> {
+        if !cfg!(target_os = "linux") {
+            return Err(errors::unavailable());
+        }
+        let id = call
+            .text("id")
+            .and_then(|id| id.parse::<u64>().ok())
+            .ok_or_else(|| ErrorView::usage("This action can't run", "the game is unknown"))?;
+        self.actions.refuse_busy(id)?;
+        let Some(check) = self.shared.engine.start_saves_check(id) else {
+            return Err(ErrorView::usage(
+                "The saves are already being checked",
+                "The result shows when it is done.",
+            ));
+        };
+        let shared = Arc::clone(&self.shared);
+        self.shared.runtime.spawn_blocking(move || {
+            let done = shared.engine.compare_saves(&shared.runtime, &check);
+            drop(check);
+            let id = id.to_string();
+            shared
+                .refresh_where(|key| key.name() == "game.saves" && key.args().first() == Some(&id));
+            if let Err(error) = done {
+                shared.report(saves::view("The saves could not be checked", &error));
             }
         });
         Ok(())
@@ -684,6 +719,7 @@ impl Backend for CoreBackend {
             }
             "account.sign_in" => self.start_sign_in(run.answer()),
             "updates.check" => self.start_update_check(),
+            "saves.check" => self.start_saves_check(run.call()),
             "doctor.run" => {
                 let only = run.call().text("id").and_then(|id| id.parse().ok());
                 self.start_doctor(only)

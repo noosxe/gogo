@@ -247,10 +247,13 @@ pub(super) fn saves(id: u64) -> Result<Option<Saves>, Unread> {
     };
     let record = record::load(&record::default_dir(), id).map_err(|_| Unread)?;
     // A game with no client id, or no configuration cached yet, isn't known to be off.
-    let disabled = game.client_id().ok().is_some_and(|client| {
-        remote_config::load_cached(&client)
-            .is_some_and(|c| !locations::resolve(&c, &client, &game.layout).enabled)
+    let client = game.client_id().ok();
+    let disabled = client.as_ref().is_some_and(|client| {
+        remote_config::load_cached(client)
+            .is_some_and(|c| !locations::resolve(&c, client, &game.layout).enabled)
     });
+    // Another client's record is no record, as for `saves status`.
+    let record = record.filter(|r| client.as_ref().is_none_or(|c| *c == r.client_id));
     Ok(Some(Saves {
         disabled,
         last_sync: record

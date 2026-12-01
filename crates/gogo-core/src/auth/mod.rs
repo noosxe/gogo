@@ -31,6 +31,47 @@ pub trait TokenProvider: Send + Sync {
     }
 }
 
+/// Keeps a session's tokens in its store.
+#[async_trait::async_trait]
+pub trait Keep: Send + Sync {
+    /// Store them if they changed. A failure is the keeper's to report.
+    async fn keep(&self);
+}
+
+/// `inner`, refreshing one at a time under `lock`: gog-warp has no lock of its own,
+/// so a frontend that shares one session between its jobs hands this to whatever
+/// takes a provider. A refresh may rotate the refresh token, so what it gives is
+/// kept at once, before it is used.
+///
+/// The raw core ([`TokenProvider::gog_warp_core`]) is not guarded: its calls refresh
+/// the Galaxy token by themselves when they find it expired, outside the lock and
+/// without keeping it. Refresh through [`TokenProvider::bearer`] just before using
+/// it, and keep the session afterwards.
+pub struct OneRefresh<'a> {
+    pub inner: &'a dyn TokenProvider,
+    pub lock: &'a tokio::sync::Mutex<()>,
+    pub keeper: &'a dyn Keep,
+}
+
+#[async_trait::async_trait]
+impl TokenProvider for OneRefresh<'_> {
+    async fn bearer(&self) -> Result<String, AuthError> {
+        let _one = self.lock.lock().await;
+        let bearer = self.inner.bearer().await;
+        // A refresh that failed may still have rotated the token.
+        self.keeper.keep().await;
+        bearer
+    }
+
+    fn user_id(&self) -> Option<u64> {
+        self.inner.user_id()
+    }
+
+    fn gog_warp_core(&self) -> Option<&gog_warp::Core> {
+        self.inner.gog_warp_core()
+    }
+}
+
 /// Live impl wrapping `gog_warp::Core` (scope per docs/design/01 §2: token exchange,
 /// refresh, user data — the owned-ids endpoint is out of the library path entirely,
 /// review A1).
@@ -191,5 +232,53 @@ mod tests {
         // Unauthorized/Upstream on first use, not as a crash here.
         let result = Session::restore(std::sync::Arc::new(store)).await;
         assert!(result.is_ok() || matches!(result, Err(AuthError::Deserialize(_))));
+    }
+}
+
+#[cfg(test)]
+mod one_refresh_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    struct Fails(bool);
+
+    #[async_trait::async_trait]
+    impl TokenProvider for Fails {
+        async fn bearer(&self) -> Result<String, AuthError> {
+            if self.0 {
+                Err(AuthError::InvalidSession)
+            } else {
+                Ok("made-up".into())
+            }
+        }
+        fn user_id(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Keep for Count {
+        async fn keep(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn every_refresh_is_kept_a_failed_one_too() {
+        let (lock, keeper) = (tokio::sync::Mutex::new(()), Count::default());
+        for (n, fails) in [(1, false), (2, true)] {
+            let inner = Fails(fails);
+            let one = OneRefresh {
+                inner: &inner,
+                lock: &lock,
+                keeper: &keeper,
+            };
+            assert_eq!(one.bearer().await.is_err(), fails);
+            assert_eq!(keeper.0.load(Ordering::SeqCst), n);
+        }
     }
 }

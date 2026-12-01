@@ -434,6 +434,7 @@ pub static SAVES: Shape = shape(
         f("files", T::List(&T::Record(&SAVE_FILE))),
         f("quota", OPT_BYTES),
         f("checked_at", OPT_TIME),
+        f("notes", T::List(&T::Text)),
     ],
 );
 

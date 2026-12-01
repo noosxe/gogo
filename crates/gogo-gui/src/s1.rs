@@ -450,6 +450,7 @@ async fn the_default_skins_sign_in_route_opens_the_dialog() {
         settings: gogo_contract::Value::List(Vec::new()),
         config_path: dir.path().join("config.toml"),
         pipelines: Arc::new(crate::core::NoPipelines),
+        cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(engine, tokio::runtime::Handle::current(), None);
@@ -497,6 +498,7 @@ async fn a_press_begun_before_the_dialog_cannot_paste() {
         settings: gogo_contract::Value::List(Vec::new()),
         config_path: dir.path().join("config.toml"),
         pipelines: Arc::new(crate::core::NoPipelines),
+        cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(engine, tokio::runtime::Handle::current(), None);
@@ -564,6 +566,7 @@ async fn s1_no_credential_reaches_anything() {
         settings: gogo_contract::Value::List(Vec::new()),
         config_path: dir.path().join("config.toml"),
         pipelines: Arc::new(crate::core::NoPipelines),
+        cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     };
     let engine = Arc::new(Engine::new(parts(account.clone())));
