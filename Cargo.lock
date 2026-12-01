@@ -2063,7 +2063,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "toml_edit",
  "tracing",
  "tracing-log",
  "tracing-subscriber",

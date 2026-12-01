@@ -2391,7 +2391,7 @@ fn entry_metadata(
     (None, None, None)
 }
 
-// — config (D7: toml_edit round-trip preserves comments) —
+// — config —
 
 fn config_cmd(sub: cli::ConfigSub) -> Result<i32, AppError> {
     let path = CONFIG_PATH
@@ -2436,15 +2436,12 @@ fn config_cmd(sub: cli::ConfigSub) -> Result<i32, AppError> {
                 key: key.clone(),
                 reason: "expected `section.key`".into(),
             })?;
-            let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(&path)
-                .unwrap_or_default()
-                .parse()
-                .map_err(|e: toml_edit::TomlError| ConfigError::Parse(e.to_string()))?;
-            doc[section][field] = toml_edit::value(toml_value(&value));
+            let raw = std::fs::read_to_string(&path).unwrap_or_default();
+            let edited = gogo::config::set_in_text(&raw, section, field, &value)?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&path, doc.to_string())?;
+            std::fs::write(&path, edited)?;
             println!("{} = {} ({})", key, value, path.display());
             Ok(cli::exit::OK)
         }
@@ -2457,21 +2454,6 @@ fn config_cmd(sub: cli::ConfigSub) -> Result<i32, AppError> {
             Ok(cli::exit::OK)
         }
     }
-}
-
-/// `config set` writes typed TOML values: integers, floats, and booleans stay
-/// unquoted; everything else is a string (05 §4 "same parse rules as TOML").
-fn toml_value(raw: &str) -> toml_edit::Value {
-    if let Ok(int) = raw.parse::<i64>() {
-        return int.into();
-    }
-    if let Ok(float) = raw.parse::<f64>() {
-        return float.into();
-    }
-    if let Ok(bool) = raw.parse::<bool>() {
-        return bool.into();
-    }
-    raw.into()
 }
 
 // — completions (clap_complete → stdout; 03 §1) —
