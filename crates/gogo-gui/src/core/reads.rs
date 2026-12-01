@@ -2,6 +2,8 @@
 //! writes, takes a lock or asks the network. What a skin may not see (secrets, folders
 //! outside home) is taken out here (design 26 §3.7).
 
+use std::collections::BTreeSet;
+
 use gogo::cloud::error::CloudError;
 use gogo::cloud::locations::{self, Game, Lane};
 use gogo::cloud::{record, remote_config};
@@ -11,7 +13,7 @@ use gogo::linuxapp::game::ConfValues;
 use gogo::linuxapp::snapshots::Backends;
 use gogo::linuxapp::{exes as play, game, manage, setup};
 use gogo::macapp::catalog;
-use gogo::macapp::compat::{self, DisplayMode, Hdr, Layer, Os};
+use gogo::macapp::compat::{DisplayMode, Hdr, Layer, Os};
 use gogo::macapp::launch::GameDirs;
 use gogo::macapp::renderer::Renderer;
 use gogo::snapshot::{Kind, Presence, State, Store};
@@ -99,8 +101,8 @@ pub(super) fn runner(id: u64) -> Result<Option<Runner>, Unread> {
 pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
     // Never revealed: a secret's value is not even read into the app.
     let report = envargs::env_report(&id.to_string(), false).map_err(|_| Unread)?;
-    // What the user set for this game: only that can be unset.
-    let own = compat::load_user_for(&id.to_string(), Os::Linux).map_err(|_| Unread)?;
+    // What the user's own layer sets, as the report says: only that can be unset.
+    let own: BTreeSet<String> = report.user_lines().map(|l| l.key.clone()).collect();
     let home = errors::home();
     let mut vars: Vec<EnvVar> = Vec::new();
     // By key, the one that applies first, then the ones it beats.
@@ -119,7 +121,7 @@ pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
             (!envargs::is_secret(&entry.key)).then(|| text::shown(&entry.value, home.as_deref()));
         vars.push(EnvVar {
             locked: matches!(envargs::policy(&entry.key), Policy::Refuse(_)),
-            own: own.entry.env.contains_key(&entry.key),
+            own: own.contains(&entry.key),
             name: entry.key,
             value,
             source,

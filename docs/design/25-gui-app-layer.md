@@ -435,7 +435,7 @@ cancels none of them: only the user does. Fixed colours (#640).
   one line, cut with `…`.
 - With no rows it says "No variables set"; with no list to read, "Nothing to show".
 - Its controls are the app's own: Edit on every row gogo doesn't set itself, Unset on a
-  row the per-game override sets (`own`), and Add in the header (`env.edit` without a
+  row the user's own layer sets (`own`, from the report's lines of that layer), and Add in the header (`env.edit` without a
   name; not shown off Linux or for a Mac build). With `row-actions="menu"` a row's two are
   behind one button that opens the app's menu. The binder enters each call in the action
   table beside the skin's own, so a press is checked and identified the same way.
