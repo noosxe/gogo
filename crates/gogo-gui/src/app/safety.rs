@@ -332,10 +332,13 @@ fn click_field(app: &mut App, name: &str, ms: u64) {
 #[test]
 fn conflicts_apply_only_once_every_file_is_decided() {
     let mut app = app();
+    use Side::{Both, Cloud, Local, Skip};
     let file = |name: &str| ConflictFile {
+        id: format!("saves/{name}"),
         name: name.to_owned(),
         local: "yesterday".to_owned(),
         cloud: "today".to_owned(),
+        choices: vec![Cloud, Local, Both, Skip],
     };
     let answered = job_asks(
         &mut app,
@@ -359,7 +362,53 @@ fn conflicts_apply_only_once_every_file_is_decided() {
     click(&mut app, "Apply", 1800);
     assert_eq!(
         answers(&answered),
-        [Some(PromptAnswer::Sides(vec![Side::Local, Side::Cloud]))]
+        [Some(PromptAnswer::Sides(vec![
+            ("saves/a.sav".to_owned(), Local),
+            ("saves/b.sav".to_owned(), Cloud),
+        ]))]
+    );
+}
+
+#[test]
+fn one_press_picks_a_side_for_every_file_that_offers_it() {
+    use Side::{Local, Skip};
+    let mut app = app();
+    // A push offers no cloud side: there is no "all cloud" to press.
+    let file = |name: &str, choices: Vec<Side>| ConflictFile {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        local: "yesterday".to_owned(),
+        cloud: "today".to_owned(),
+        choices,
+    };
+    let answered = job_asks(
+        &mut app,
+        PromptSpec::Conflicts {
+            files: vec![file("a.sav", vec![Local, Skip]), file("b.sav", vec![Skip])],
+        },
+    );
+    app.wake();
+    see(&mut app, 1000);
+    let names: Vec<String> = app
+        .accessibility_tree()
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label().map(str::to_owned))
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.contains("keep the cloud's")),
+        "{names:?}"
+    );
+    click(&mut app, "All: keep this computer's", 1600);
+    assert!(disabled(&mut app, "Apply"), "b.sav has no such side");
+    click(&mut app, "Skip b.sav", 1700);
+    click(&mut app, "Apply", 1800);
+    assert_eq!(
+        answers(&answered),
+        [Some(PromptAnswer::Sides(vec![
+            ("a.sav".to_owned(), Local),
+            ("b.sav".to_owned(), Skip),
+        ]))]
     );
 }
 
@@ -1097,9 +1146,11 @@ fn esc_and_cancel_leave_every_screen_and_run_nothing() {
         },
         PromptSpec::Conflicts {
             files: vec![ConflictFile {
+                id: "a.sav".to_owned(),
                 name: "a.sav".to_owned(),
                 local: "l".to_owned(),
                 cloud: "c".to_owned(),
+                choices: vec![Side::Local, Side::Cloud],
             }],
         },
     ];

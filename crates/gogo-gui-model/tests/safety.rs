@@ -647,6 +647,48 @@ fn s6_game_move_across_filesystems() {
     s6_typed("game.move", FakePlan::with(across));
 }
 
+/// A saves plan that loses files here, in the cloud, or both.
+fn saves(here: bool, cloud: bool) -> FakePlan {
+    FakePlan::with(PlanFacts {
+        overwrites_saves: here,
+        replaces_cloud_saves: cloud,
+        ..PlanFacts::changes()
+    })
+}
+
+/// Saves overwritten on this machine can be had back: a hold.
+#[test]
+fn s6_saves_that_overwrite_files_here_ask_for_a_hold() {
+    for name in ["saves.pull", "saves.sync"] {
+        s6_hold(name, saves(true, false));
+    }
+}
+
+/// Nothing restores a cloud save: the title is typed, files here or not.
+#[test]
+fn s6_saves_that_replace_cloud_saves_ask_for_the_title() {
+    for name in ["saves.push", "saves.sync"] {
+        s6_typed(name, saves(false, true));
+        s6_typed(name, saves(true, true));
+    }
+}
+
+/// A run that only adds files is confirmed on the plan card alone.
+#[test]
+fn saves_that_only_add_files_take_the_plain_card() {
+    for name in ["saves.pull", "saves.push", "saves.sync"] {
+        let mut app = App::new();
+        app.fake()
+            .set_plan(actions::action(name).unwrap().name, saves(false, false));
+        app.invoke(&call(name));
+        let ticket = app.draw();
+        let press = app.press();
+        assert_eq!(app.model.confirm(ticket, press), Outcome::Accepted);
+        app.model.pump();
+        assert_eq!(app.ran(), [name], "{name}");
+    }
+}
+
 #[test]
 fn s6_apps_prune_orphaned() {
     s6_hold("apps.prune_orphaned", FakePlan::default());
@@ -673,10 +715,30 @@ fn s6_apply_all_that_downgrades() {
 }
 
 #[test]
-fn s6_without_a_title_it_asks_for_a_hold() {
-    let mut plan = FakePlan::default();
-    plan.plan.subject = "  ".into();
-    s6_hold("game.remove", plan);
+fn s6_without_a_title_it_asks_for_the_games_id() {
+    let blank = |mut plan: FakePlan| {
+        plan.plan.subject = "  ".into();
+        plan
+    };
+    for (name, plan) in [
+        ("game.remove", blank(FakePlan::default())),
+        ("saves.push", blank(saves(false, true))),
+        ("saves.sync", blank(saves(true, true))),
+    ] {
+        let mut app = to_strong(name, plan);
+        // `call` names the game "1".
+        assert_eq!(app.strength(), Strength::Typed("1".into()), "{name}");
+        let ticket = app.draw();
+        let press = app.press();
+        app.model.hold_start(ticket, press);
+        app.model.tick(press.at + HOLD);
+        app.model.pump();
+        assert_eq!(app.runs(), 0, "{name}: a hold is not enough");
+        let press = app.press();
+        assert_eq!(app.model.type_name(ticket, "1", press), Outcome::Accepted);
+        app.model.pump();
+        assert_eq!(app.ran(), [name]);
+    }
 }
 
 /// Every action that is always destructive has a test above.

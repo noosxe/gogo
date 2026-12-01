@@ -96,6 +96,9 @@ pub enum Escalation {
     PlanIfDownload,
     /// Immediate and safe when turning it off (`snapshot.set_auto`).
     ImmediateWhenOff,
+    /// Destructive when the plan overwrites or deletes saves, here or in the cloud
+    /// (`saves.pull`, `saves.push`, `saves.sync`). A gated action keeps its gate.
+    DestructiveIfReplacesSaves,
 }
 
 /// What the computed plan contains, as far as kind and tier depend on it.
@@ -117,6 +120,11 @@ pub struct PlanFacts {
     pub purge_state: bool,
     /// The action turns something off (`on` is false). Not a change by itself.
     pub turning_off: bool,
+    /// Save files on this machine are overwritten or deleted. They are backed up
+    /// first.
+    pub overwrites_saves: bool,
+    /// Saves in the cloud are overwritten or deleted, which nothing in the app undoes.
+    pub replaces_cloud_saves: bool,
 }
 
 impl PlanFacts {
@@ -130,6 +138,8 @@ impl PlanFacts {
             crosses_filesystems: false,
             purge_state: false,
             turning_off: false,
+            overwrites_saves: false,
+            replaces_cloud_saves: false,
         }
     }
 
@@ -149,6 +159,8 @@ impl PlanFacts {
             || self.needs_download
             || self.crosses_filesystems
             || self.purge_state
+            || self.overwrites_saves
+            || self.replaces_cloud_saves
     }
 }
 
@@ -315,6 +327,11 @@ impl ActionSpec {
             Some(Escalation::DestructiveWithPurgeState) if facts.purge_state => {
                 tier = Tier::Destructive
             }
+            Some(Escalation::DestructiveIfReplacesSaves)
+                if facts.overwrites_saves || facts.replaces_cloud_saves =>
+            {
+                tier = Tier::Destructive
+            }
             Some(Escalation::PlanThenJobIfDownload) if facts.needs_download => {
                 (kind, tier) = (Kind::PlanThenJob, Tier::Confirm);
             }
@@ -369,6 +386,9 @@ impl ActionSpec {
                 format!("{}; plan if Comet must be downloaded", self.kind.doc())
             }
             Some(Escalation::ImmediateWhenOff) => format!("{base} (on), immediate (off)"),
+            Some(Escalation::DestructiveIfReplacesSaves) => {
+                format!("{base}; destructive if it replaces or deletes saves")
+            }
         }
     }
 }
@@ -666,13 +686,14 @@ pub const ACTIONS: &[ActionSpec] = &[
     ),
     // §4.8 Cloud saves
     act("saves.check", ID, Immediate, Safe),
-    act(
+    esc(
         "saves.pull",
         &[p("id", T::GameId), o("prefer", PREFER)],
         PlanThenJob,
         Confirm,
+        Escalation::DestructiveIfReplacesSaves,
     ),
-    act(
+    esc(
         "saves.push",
         &[
             p("id", T::GameId),
@@ -681,8 +702,9 @@ pub const ACTIONS: &[ActionSpec] = &[
         ],
         PlanThenJob,
         Gated,
+        Escalation::DestructiveIfReplacesSaves,
     ),
-    act(
+    esc(
         "saves.sync",
         &[
             p("id", T::GameId),
@@ -691,6 +713,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         ],
         PlanThenJob,
         Gated,
+        Escalation::DestructiveIfReplacesSaves,
     ),
     // §4.9 Queue and machine
     act("job.pause", JOB, Immediate, Safe),
@@ -788,7 +811,7 @@ mod tests {
 
     /// Every combination of the facts.
     fn all_facts() -> Vec<PlanFacts> {
-        (0u8..128)
+        (0u16..512)
             .map(|bits| PlanFacts {
                 changes: bits & 1 != 0,
                 removes_dlc: bits & 2 != 0,
@@ -797,6 +820,8 @@ mod tests {
                 crosses_filesystems: bits & 16 != 0,
                 purge_state: bits & 32 != 0,
                 turning_off: bits & 64 != 0,
+                overwrites_saves: bits & 128 != 0,
+                replaces_cloud_saves: bits & 256 != 0,
             })
             .collect()
     }
@@ -1014,8 +1039,16 @@ mod tests {
                                 tier >= a.tier || (off && !facts.any_change()),
                                 "{ctx}: weaker than usual"
                             );
+                            // A gated action stays at its tier unless saves are lost,
+                            // when it asks as strongly as anything destructive.
                             if a.tier == Tier::Gated {
-                                assert_eq!(tier, Tier::Gated, "{ctx}");
+                                let loses = facts.overwrites_saves || facts.replaces_cloud_saves;
+                                let want = if loses {
+                                    Tier::Destructive
+                                } else {
+                                    Tier::Gated
+                                };
+                                assert_eq!(tier, want, "{ctx}");
                             }
                         }
                     }

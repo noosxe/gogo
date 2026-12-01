@@ -60,6 +60,14 @@ pub(crate) const OPTION: &str = "dialog/option/";
 pub(crate) const LOCAL: &str = "dialog/local/";
 /// Followed by a conflicting file's index.
 pub(crate) const CLOUD: &str = "dialog/cloud/";
+/// Keeps both copies of conflicting file `n`.
+pub(crate) const BOTH: &str = "dialog/both/";
+/// Leaves conflicting file `n` as it is.
+pub(crate) const SKIP: &str = "dialog/skip/";
+/// Picks the copy on this machine for every file that offers it.
+pub(crate) const ALL_LOCAL: &str = "dialog/all-local";
+/// Picks the cloud's copy for every file that offers it.
+pub(crate) const ALL_CLOUD: &str = "dialog/all-cloud";
 
 const HOLDS: &[&str] = &[HOLD_BUTTON];
 
@@ -721,7 +729,7 @@ fn heading(content: &Content) -> (String, LayerKind, Option<&'static str>) {
             Some(CANCEL),
         ),
         Content::Conflicts { .. } => (
-            "Saves changed on both sides".to_owned(),
+            "Choose for each save".to_owned(),
             LayerKind::Dialog,
             Some(CANCEL),
         ),
@@ -759,7 +767,8 @@ fn above(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
         Content::Conflicts { .. } => b.text(
             card,
             "dialog/label",
-            "Pick which copy of each file to keep. Nothing changes until all are picked.",
+            "These saves differ between this computer and the cloud. Nothing changes until \
+             all are picked.",
             b.colors.text,
         )?,
         Content::Planning { .. } | Content::Error(_) => {}
@@ -793,7 +802,12 @@ fn item(b: &mut Builder, list: NodeId, content: &Content, i: usize) -> Result<()
                 for (prefix, side, label) in [
                     (LOCAL, Side::Local, "Keep this computer's"),
                     (CLOUD, Side::Cloud, "Keep the cloud's"),
-                ] {
+                    (BOTH, Side::Both, "Keep both"),
+                    (SKIP, Side::Skip, "Skip"),
+                ]
+                .into_iter()
+                .filter(|(_, side, _)| file.choices.contains(side))
+                {
                     let look = Look {
                         checked: Some(pick == Some(side)),
                         ..PLAIN
@@ -820,6 +834,17 @@ fn item(b: &mut Builder, list: NodeId, content: &Content, i: usize) -> Result<()
 /// What is below the list, down to the buttons.
 fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelError> {
     match content {
+        Content::Conflicts { files, .. } if files.len() > 1 => {
+            let at = b.add(card, "dialog/all", row(Justify::Start))?;
+            for (key, side, label) in [
+                (ALL_LOCAL, Side::Local, "All: keep this computer's"),
+                (ALL_CLOUD, Side::Cloud, "All: keep the cloud's"),
+            ] {
+                if files.iter().any(|f| f.choices.contains(&side)) {
+                    b.button(at, key, label, PLAIN)?;
+                }
+            }
+        }
         Content::Plan { plan, ask, .. } => {
             if let Some(totals) = totals(plan) {
                 b.text(card, "dialog/totals", &totals, b.colors.text)?;
