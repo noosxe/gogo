@@ -6,11 +6,10 @@
 //! launch, its dialog about a game that ended early. A one-off has no dialog, so the
 //! app says when one ends with an error.
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gogo::linuxapp::{dlc, exes, game, rollback};
@@ -21,8 +20,8 @@ use tokio::runtime::Handle;
 
 use super::actions::{self, Actions};
 use super::engine::Engine;
+use super::errors;
 use super::install::Installs;
-use super::{errors, lock};
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -35,26 +34,68 @@ pub(crate) trait Launcher: Send + Sync {
 /// A launcher that was started.
 pub(crate) trait Started: Send {
     fn pid(&self) -> u32;
-    /// Once it has ended, whether it succeeded.
-    fn ended(&mut self) -> Option<bool>;
+    /// How it ended, once it has.
+    fn ended(&mut self) -> Option<Ended>;
+}
+
+/// How a launcher ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Well,
+    /// With a code that says something went wrong.
+    Failed,
+    /// By a signal: someone closed or stopped it, which is no error.
+    Signalled,
+}
+
+impl Ended {
+    /// `code` is `None` for a process a signal killed. `launch.sh` traps HUP, INT and
+    /// TERM and exits with 128 plus the signal's number, as a shell does for a KILL.
+    fn of(code: Option<i32>) -> Ended {
+        match code {
+            Some(0) => Ended::Well,
+            None | Some(129 | 130 | 137 | 143) => Ended::Signalled,
+            Some(_) => Ended::Failed,
+        }
+    }
 }
 
 pub(crate) struct SystemLauncher;
 
 impl Launcher for SystemLauncher {
     fn start(&self, program: &Path, args: &[OsString]) -> std::io::Result<Box<dyn Started>> {
-        let mut command = Command::new(program);
-        // No pipe the app could close under it.
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // A group of its own: a signal to the app's terminal doesn't end the game.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        Ok(Box::new(command.spawn()?))
+        let inherited = std::env::vars_os().map(|(name, _)| name);
+        Ok(Box::new(command(program, args, inherited).spawn()?))
     }
+}
+
+/// The launcher's command. It inherits the app's environment, which is the user's
+/// session (the display, `HOME`, `PATH`, `XDG_*`, `GOGO_HOME` and so on), as from the
+/// menu entry, but for what is the app's own: its `GOGO_GUI_*` settings, and
+/// `LD_LIBRARY_PATH`, with which a packaged or development build finds the app's
+/// libraries, not the game's.
+fn command(
+    program: &Path,
+    args: &[OsString],
+    inherited: impl Iterator<Item = OsString>,
+) -> Command {
+    let mut command = Command::new(program);
+    // No pipe the app could close under it.
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("LD_LIBRARY_PATH");
+    for name in inherited {
+        if name.to_string_lossy().starts_with("GOGO_GUI_") {
+            command.env_remove(name);
+        }
+    }
+    // A group of its own: a signal to the app's terminal doesn't end the game.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
 }
 
 impl Started for Child {
@@ -62,10 +103,10 @@ impl Started for Child {
         self.id()
     }
 
-    fn ended(&mut self) -> Option<bool> {
+    fn ended(&mut self) -> Option<Ended> {
         match self.try_wait() {
-            Ok(status) => status.map(|s| s.success()),
-            Err(_) => Some(false),
+            Ok(status) => status.map(|s| Ended::of(s.code())),
+            Err(_) => Some(Ended::Failed),
         }
     }
 }
@@ -82,8 +123,6 @@ pub(crate) struct Player {
     runtime: Handle,
     installs: Arc<Installs>,
     actions: Arc<Actions>,
-    /// Games asked to start whose launcher hasn't registered yet.
-    starting: Mutex<HashSet<u64>>,
     changed: Box<Changed>,
     failed: Box<Failed>,
 }
@@ -102,7 +141,6 @@ impl Player {
             runtime,
             installs,
             actions,
-            starting: Mutex::default(),
             changed: Box::new(changed),
             failed: Box::new(failed),
         })
@@ -127,10 +165,19 @@ impl Player {
         } else {
             number("exe")
         };
-        if !lock(&self.starting).insert(id) {
+        // Marked before the jobs are looked at, on the thread that queues them: from
+        // here on none is queued for this game, and none that waits begins.
+        if !self.engine.begin_start(id) {
             return Err(ErrorView::usage(
                 "The game is already starting",
                 "Wait for it to show.",
+            ));
+        }
+        if self.installs.live(id) || self.actions.working_on(id) {
+            self.engine.end_start(id);
+            return Err(ErrorView::usage(
+                "The game is busy",
+                "Start it once the queue has finished with it.",
             ));
         }
         let player = Arc::clone(self);
@@ -144,29 +191,28 @@ impl Player {
         let (mut child, root) = match started {
             Ok(started) => started,
             Err(error) => {
-                lock(&self.starting).remove(&id);
+                self.engine.end_start(id);
                 return (self.failed)(error);
             }
         };
         // The launcher registers itself once its checks and set-up are done; until
         // then only this knows the game is on its way.
-        let record = root.join(".launchers").join(child.pid().to_string());
         let mut registered = false;
-        let succeeded = loop {
-            if let Some(succeeded) = child.ended() {
-                break succeeded;
+        let ended = loop {
+            if let Some(ended) = child.ended() {
+                break ended;
             }
-            if !registered && record.exists() {
+            if !registered && game::registered(&root, child.pid()) {
                 registered = true;
                 self.started(id);
             }
             tokio::time::sleep(if registered { RUNNING } else { STARTING }).await;
         };
         if !registered {
-            lock(&self.starting).remove(&id);
+            self.engine.end_start(id);
         }
         (self.changed)(id);
-        if exe.is_some() && !succeeded {
+        if exe.is_some() && ended == Ended::Failed {
             (self.failed)(ErrorView::failed(
                 "The program ended with an error",
                 "The game's logs say why.",
@@ -175,7 +221,7 @@ impl Player {
     }
 
     fn started(&self, id: u64) {
-        lock(&self.starting).remove(&id);
+        self.engine.end_start(id);
         (self.changed)(id);
     }
 
@@ -185,12 +231,6 @@ impl Player {
         exe: Option<u64>,
     ) -> Result<(Box<dyn Started>, PathBuf), ErrorView> {
         actions::built(&self.engine, id).await?;
-        if self.installs.live(id) || self.actions.working_on(id) {
-            return Err(ErrorView::usage(
-                "The game is busy",
-                "Start it once the queue has finished with it.",
-            ));
-        }
         let launcher = self.engine.launcher();
         tokio::task::spawn_blocking(move || {
             let (program, args, root) = ready(id, exe)?;

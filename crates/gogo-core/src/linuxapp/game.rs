@@ -111,6 +111,14 @@ pub fn live_launcher(game_root: &Path) -> Option<u32> {
         })
 }
 
+/// Has the launcher with process id `pid` registered, and is it still that process?
+/// A record a killed launcher left behind, whose pid another process has since been
+/// given, doesn't count.
+pub fn registered(game_root: &Path, pid: u32) -> bool {
+    std::fs::read_to_string(game_root.join(".launchers").join(pid.to_string()))
+        .is_ok_and(|start| alive_since(pid, start.trim()))
+}
+
 /// Is process `pid` alive, not a zombie, and started at `start` (field 22 of
 /// `/proc/<pid>/stat`)? A reused pid isn't.
 fn alive_since(pid: u32, start: &str) -> bool {

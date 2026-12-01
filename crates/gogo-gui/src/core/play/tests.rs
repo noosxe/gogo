@@ -1,9 +1,10 @@
 use gogo_contract::Value;
-use gogo_gui_model::Modal;
+use gogo_gui_model::{Modal, PromptAnswer};
 
 use crate::core::actions::tests::Driven;
 use crate::core::local_tests::{build_game, isolated_in, root, tree};
-use crate::core::tests::{EXITS, LAUNCHED, PID};
+use crate::core::play::{Ended, command};
+use crate::core::tests::{EXITS, LAUNCHED};
 
 fn isolated(test: &str) -> bool {
     isolated_in("core::play::tests", test, false)
@@ -32,6 +33,16 @@ fn set_up() {
     );
     write("game/game.exe", "");
     write("game/editor.exe", "");
+}
+
+/// When this process started, as a launcher's record says it.
+fn started_at() -> String {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("a stat");
+    let (_, rest) = stat.rsplit_once(") ").expect("the fields");
+    rest.split_whitespace()
+        .nth(19)
+        .expect("a start time")
+        .to_string()
 }
 
 fn launched() -> usize {
@@ -66,13 +77,22 @@ fn play_starts_the_launcher_once_until_it_has_registered() {
         assert!(said.starts_with("The game is already starting"), "{said}");
         assert_eq!(launched(), 1);
 
-        // Once it has registered (and, here, gone again) it can be started anew.
-        write(&format!(".launchers/{PID}"), "1");
+        // A record left by a launcher that had this pid before says nothing.
+        let pid = std::process::id();
+        write(&format!(".launchers/{pid}"), "1");
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        d.invoke("game.play", &[]);
+        let said = d.error().await;
+        assert!(said.starts_with("The game is already starting"), "{said}");
+
+        // Once it has registered (and, here, gone again) it can be started anew.
+        write(&format!(".launchers/{pid}"), &started_at());
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        std::fs::remove_dir_all(game(".launchers")).expect("removed");
         d.invoke("game.play", &[]);
         d.until("a second launch", |_| launched() == 2).await;
         // A normal launch has the launcher's own dialog.
-        *EXITS.lock().expect("exits") = Some(false);
+        *EXITS.lock().expect("exits") = Some(Ended::Failed);
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         d.model.pump();
         assert!(d.model.modal().is_none(), "{:?}", d.model.modal());
@@ -85,7 +105,7 @@ fn another_program_runs_once_through_the_launcher_and_a_failure_is_said() {
         return;
     }
     set_up();
-    *EXITS.lock().expect("exits") = Some(false);
+    *EXITS.lock().expect("exits") = Some(Ended::Failed);
     run(async {
         let mut d = Driven::new().await;
         d.invoke("exe.run", &[("n", Value::Num(2.0))]);
@@ -111,10 +131,17 @@ fn another_program_runs_once_through_the_launcher_and_a_failure_is_said() {
         let said = d.error().await;
         assert!(said.starts_with("That program can't be run"), "{said}");
         assert_eq!(launched(), 1);
-        *EXITS.lock().expect("exits") = Some(true);
-        d.invoke("game.play", &[("exe", Value::Num(2.0))]);
+        // A run someone closed is no error.
+        *EXITS.lock().expect("exits") = Some(Ended::Signalled);
+        d.invoke("exe.run", &[("n", Value::Num(2.0))]);
         d.until("a launch", |_| launched() == 2).await;
-        assert_eq!(LAUNCHED.lock().expect("launched")[1].1[0], "--gogo-one-off");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        d.model.pump();
+        assert!(d.model.modal().is_none(), "{:?}", d.model.modal());
+        *EXITS.lock().expect("exits") = Some(Ended::Well);
+        d.invoke("game.play", &[("exe", Value::Num(2.0))]);
+        d.until("a launch", |_| launched() == 3).await;
+        assert_eq!(LAUNCHED.lock().expect("launched")[2].1[0], "--gogo-one-off");
     });
 }
 
@@ -142,11 +169,7 @@ fn nothing_is_started_while_it_must_not_be() {
         std::fs::remove_file(game("dlc-journal.json")).expect("removed");
 
         // This test's own process stands in for a running launcher.
-        let pid = std::process::id();
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("a stat");
-        let (_, rest) = stat.rsplit_once(") ").expect("the fields");
-        let start = rest.split_whitespace().nth(19).expect("a start time");
-        write(&format!(".launchers/{pid}"), start);
+        write(&format!(".launchers/{}", std::process::id()), &started_at());
         for (action, args) in [
             ("game.play", vec![]),
             ("exe.run", vec![("n", Value::Num(2.0))]),
@@ -155,4 +178,65 @@ fn nothing_is_started_while_it_must_not_be() {
             refused(d.error().await, "The game is running");
         }
     });
+}
+
+#[test]
+fn play_and_the_games_jobs_keep_out_of_each_others_way() {
+    if !isolated("play_and_the_games_jobs_keep_out_of_each_others_way") {
+        return;
+    }
+    set_up();
+    run(async {
+        let mut d = Driven::new().await;
+        // A snapshot waits in the queue, behind whatever holds the game.
+        let mut held = d.model.backend().downloads().lease(10);
+        held.turn().await;
+        d.invoke("snapshot.create", &[]);
+        d.answer(|_| PromptAnswer::Text("mine".to_string())).await;
+        d.confirm().await;
+        d.until("the job", |d| d.model.jobs().ids().count() == 1)
+            .await;
+        d.invoke("game.play", &[]);
+        let said = d.error().await;
+        assert!(said.starts_with("The game is busy"), "{said}");
+        assert_eq!(launched(), 0);
+        let job = d.model.jobs().ids().next().expect("a job").clone();
+        d.model.cancel_job(&job);
+        drop(held);
+
+        // And while the game is starting, nothing of it is changed.
+        d.invoke("game.play", &[]);
+        d.until("a launch", |_| launched() == 1).await;
+        for (action, args) in [
+            ("snapshot.create", vec![]),
+            ("game.setup", vec![]),
+            (
+                "runner.set_renderer",
+                vec![("renderer", Value::str("dxvk"))],
+            ),
+        ] {
+            d.invoke(action, &args);
+            let said = d.error().await;
+            assert!(said.starts_with("The game is starting"), "{action}: {said}");
+        }
+    });
+}
+
+#[test]
+fn the_launcher_gets_the_session_and_not_the_apps_own_settings() {
+    let vars = ["PATH", "GOGO_HOME", "GOGO_GUI_RENDERER", "GOGO_GUI_X"];
+    let built = command(
+        std::path::Path::new("/made/up/launch.sh"),
+        &[],
+        vars.iter().map(Into::into),
+    );
+    let removed: Vec<String> = built
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        removed,
+        ["GOGO_GUI_RENDERER", "GOGO_GUI_X", "LD_LIBRARY_PATH"]
+    );
 }

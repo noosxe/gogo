@@ -66,6 +66,7 @@ impl Actions {
         if self.closing.load(Ordering::Acquire) {
             return Ok(());
         }
+        self.engine.refuse_starting(id)?;
         let mut status = JobStatus::queued(match op {
             Op::Rollback(_) | Op::Settle => JobKind::Rollback,
             _ => JobKind::Snapshot,
@@ -117,6 +118,15 @@ impl Actions {
             let mut state = lock(&job.state);
             // The last moment a cancel or a closing app is heeded.
             if cancel.is_cancelled() || self.closing.load(Ordering::Acquire) {
+                return;
+            }
+            // A job taken up again may have been overtaken by a start.
+            if let Err(error) = self.engine.refuse_starting(job.game) {
+                state.status.state = JobState::Failed;
+                state.status.error = Some(error);
+                if let Some(sink) = &state.sink {
+                    sink.report(state.status.clone());
+                }
                 return;
             }
             state.status.state = JobState::Running;

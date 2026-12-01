@@ -1,7 +1,7 @@
 //! Reading gogo-core and shaping what it says into sources (design 25 §2). Every method
 //! here runs on the runtime, never on the UI thread.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -87,6 +87,10 @@ pub(crate) struct Engine {
     installed: Mutex<InstalledCell>,
     /// What the last doctor run found, per game.
     pub(super) checks: Mutex<BTreeMap<u64, Checks>>,
+    /// Games asked to start whose launcher hasn't registered yet. Until it has,
+    /// nothing but this says the game is on its way, so whatever would change the
+    /// game's files or settings asks here too.
+    starting: Mutex<HashSet<u64>>,
     /// The games' sources that failed and were said to: nothing more is said about a
     /// game until all of them read again.
     pub(super) unread: Mutex<BTreeSet<(u64, &'static str)>>,
@@ -115,6 +119,7 @@ impl Engine {
             snapshot: Mutex::default(),
             installed: Mutex::default(),
             checks: Mutex::default(),
+            starting: Mutex::default(),
             unread: Mutex::default(),
             checking: AtomicBool::new(false),
             overviews: Mutex::default(),
@@ -144,6 +149,26 @@ impl Engine {
 
     pub(super) fn download_dir(&self) -> &std::path::Path {
         &self.parts.download_dir
+    }
+
+    /// Mark `id` as starting; `false` if it is already.
+    pub(super) fn begin_start(&self, id: u64) -> bool {
+        lock(&self.starting).insert(id)
+    }
+
+    pub(super) fn end_start(&self, id: u64) {
+        lock(&self.starting).remove(&id);
+    }
+
+    /// Why nothing of `id` can be changed while it is starting.
+    pub(super) fn refuse_starting(&self, id: u64) -> Result<(), ErrorView> {
+        if lock(&self.starting).contains(&id) {
+            return Err(ErrorView::usage(
+                "The game is starting",
+                "Try again once it has ended.",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn launcher(&self) -> Arc<dyn Launcher> {

@@ -259,7 +259,7 @@ on any other element.
 
 | Action | Params | Kind / tier | Notes |
 |---|---|---|---|
-| `game.play` | `id, exe?` | immediate / safe | Refused while running (the launcher, or anything in its prefix), while the app is setting the game up or rolling it back, and after a DLC change or rollback that stopped part way. Set-up that is due runs in the launcher, as from the menu entry. With `exe`, as `exe.run` |
+| `game.play` | `id, exe?` | immediate / safe | Refused while running (the launcher, or anything in its prefix), while the app is setting the game up or rolling it back, and after a DLC change or rollback that stopped part way. Set-up that is due runs in the launcher, as from the menu entry. With `exe`, as `exe.run`. While a game is starting, actions that change it are refused |
 | `game.download` | `id, selection: {os, lang, kinds, dlc}?` | plan → job / confirm | Without a selection: installers for this system (Windows ones, with a warning, when the game has none) in the configured language, no extras and no DLC. The plan shows size and the disk check. Too little space → `Refused` (class Disk) |
 | `game.verify` | `id` | job / safe | Corrupt files end the job `failed` (class CORRUPT) and offer `game.verify_fix` |
 | `game.verify_fix` | `id` | plan → job / confirm | The plan lists files to re-download |
