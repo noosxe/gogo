@@ -641,7 +641,9 @@ impl Backend for CoreBackend {
     }
 
     fn gates(&self) -> Gates {
-        Gates::default()
+        Gates {
+            cloud_writes: self.shared.engine.cloud().writes(),
+        }
     }
 
     fn rate_limit(&self) -> Option<u64> {

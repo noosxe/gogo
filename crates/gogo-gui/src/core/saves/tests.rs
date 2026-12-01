@@ -3,7 +3,7 @@
 //! here can reach GOG: the storage client and the remote config both point at the mock,
 //! and the sign-in and token exchange are made up.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -43,11 +43,17 @@ fn isolated(test: &str) -> bool {
 /// The cloud as a mock server.
 pub(super) struct MockCloud {
     pub server: MockServer,
+    /// The cloud-writes gate.
+    writes: bool,
     session: MainSession,
     exchange: FixedExchange,
 }
 
 impl Cloud for MockCloud {
+    fn writes(&self) -> bool {
+        self.writes
+    }
+
     fn config_base(&self) -> String {
         self.server.uri()
     }
@@ -72,7 +78,17 @@ impl Cloud for MockCloud {
 
 impl MockCloud {
     pub async fn new() -> Arc<MockCloud> {
+        Self::gated(false).await
+    }
+
+    /// With cloud writes on: to the mock.
+    pub async fn writable() -> Arc<MockCloud> {
+        Self::gated(true).await
+    }
+
+    async fn gated(writes: bool) -> Arc<MockCloud> {
         let cloud = MockCloud {
+            writes,
             server: MockServer::start().await,
             session: MainSession::new(),
             exchange: FixedExchange::default(),
@@ -164,7 +180,7 @@ impl MockCloud {
     }
 
     /// The requests that would have changed the cloud.
-    pub async fn writes(&self) -> Vec<String> {
+    pub async fn changes(&self) -> Vec<String> {
         self.server
             .received_requests()
             .await
@@ -295,7 +311,7 @@ fn a_check_compares_with_the_cloud_and_reading_stays_local() {
         );
         assert!(matches!(field(&checked, "checked_at"), Value::Num(n) if *n > 0.0));
         private(&format!("{checked:?}"));
-        assert_eq!(cloud.writes().await, Vec::<String>::new());
+        assert_eq!(cloud.changes().await, Vec::<String>::new());
         assert_eq!(tree(&root().join("games")), disk, "the game is untouched");
         assert!(!root().join("cloud-saves").exists(), "no record, no lock");
 
@@ -424,7 +440,7 @@ async fn job(app: &mut Driven, n: usize) -> (JobState, String) {
     (status.state, said.join("\n"))
 }
 
-/// The pull's backup folders.
+/// A run's backup folders.
 fn backups() -> Vec<PathBuf> {
     let dir = root().join("cloud-saves/backups").join(ID);
     std::fs::read_dir(dir)
@@ -462,30 +478,39 @@ fn a_pull_that_only_adds_files_takes_the_plain_card() {
             b"only there"
         );
         assert!(backups().is_empty(), "nothing was replaced");
-        assert_eq!(cloud.writes().await, Vec::<String>::new());
+        assert_eq!(cloud.changes().await, Vec::<String>::new());
     });
+}
+
+/// Record `name` as synced with `body` on both sides, as on disk now.
+fn synced(record: &mut Record, saves: &Path, name: &str, body: &[u8]) {
+    let file = saves.join(name);
+    std::fs::write(&file, body).expect("a save");
+    let meta = std::fs::metadata(&file).expect("its metadata");
+    record.files.insert(
+        format!("saves/{name}"),
+        FileRecord {
+            cloud_hash: md5_hex(&gzip(body)),
+            local_md5: md5_hex(body),
+            size: meta.len(),
+            mtime: record::datetime(meta.modified().expect("a time")),
+        },
+    );
+}
+
+fn keep(record: &Record) {
+    SyncLock::acquire(&root().join("cloud-saves"), 10)
+        .expect("the lock")
+        .save(record)
+        .expect("a record");
 }
 
 /// A save changed in the cloud since the last sync, which a pull overwrites.
 fn newer_in_the_cloud() -> PathBuf {
     let saves = game();
-    let file = saves.join("slot.sav");
-    std::fs::write(&file, b"old").expect("a save");
-    let meta = std::fs::metadata(&file).expect("its metadata");
-    let mut synced = Record::new(CLIENT);
-    synced.files.insert(
-        "saves/slot.sav".into(),
-        FileRecord {
-            cloud_hash: md5_hex(&gzip(b"old")),
-            local_md5: md5_hex(b"old"),
-            size: meta.len(),
-            mtime: record::datetime(meta.modified().expect("a time")),
-        },
-    );
-    SyncLock::acquire(&root().join("cloud-saves"), 10)
-        .expect("the lock")
-        .save(&synced)
-        .expect("a record");
+    let mut record = Record::new(CLIENT);
+    synced(&mut record, &saves, "slot.sav", b"old");
+    keep(&record);
     saves
 }
 
@@ -541,7 +566,7 @@ fn a_pull_that_overwrites_asks_for_a_hold_and_copies_and_snapshots_first() {
             std::fs::read(dir.join("local/saves/slot.sav")).expect("the copy"),
             b"old"
         );
-        assert_eq!(cloud.writes().await, Vec::<String>::new());
+        assert_eq!(cloud.changes().await, Vec::<String>::new());
     });
 }
 
@@ -653,6 +678,235 @@ fn a_cloud_that_changed_after_the_confirm_stops_the_job() {
             b"old"
         );
         assert!(backups().is_empty());
+    });
+}
+
+/// Type the game's title into the strong confirmation on screen.
+async fn type_title(app: &mut Driven) {
+    app.until("a typed confirmation", |d| {
+        matches!(
+            d.model.modal(),
+            Some(Modal::Strong {
+                strength: Strength::Typed(_),
+                ..
+            })
+        )
+    })
+    .await;
+    let Some(Modal::Strong {
+        ticket,
+        strength: Strength::Typed(title),
+        ..
+    }) = app.model.modal()
+    else {
+        unreachable!("just seen");
+    };
+    let title = title.clone();
+    let press = app.press(ticket);
+    app.model.type_name(ticket, &title, press);
+    app.model.pump();
+}
+
+/// `slot.sav` changed here since the last sync, `gone.sav` deleted here, and one
+/// file that stays, so the folder isn't taken for emptied.
+fn changed_here() -> PathBuf {
+    let saves = game();
+    let mut record = Record::new(CLIENT);
+    synced(&mut record, &saves, "slot.sav", b"old");
+    synced(&mut record, &saves, "gone.sav", b"gone");
+    synced(&mut record, &saves, "same.sav", b"same");
+    keep(&record);
+    std::fs::write(saves.join("slot.sav"), b"newer here").expect("a save");
+    std::fs::remove_file(saves.join("gone.sav")).expect("a save");
+    saves
+}
+
+const AS_SYNCED: [(&str, &[u8]); 3] = [
+    ("saves/slot.sav", b"old"),
+    ("saves/gone.sav", b"gone"),
+    ("saves/same.sav", b"same"),
+];
+
+#[test]
+fn push_and_sync_are_refused_while_cloud_writes_are_off() {
+    if !isolated("push_and_sync_are_refused_while_cloud_writes_are_off") {
+        return;
+    }
+    changed_here();
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&AS_SYNCED).await;
+        let mut app = app(&cloud).await;
+        for action in ["saves.push", "saves.sync"] {
+            app.invoke(action, &[]);
+            let said = app.error().await;
+            assert!(said.starts_with("Cloud writes are off"), "{said}");
+        }
+        assert_eq!(cloud.asked().await, 0, "nothing is even read");
+        assert_eq!(app.model.jobs().ids().count(), 0);
+    });
+}
+
+#[test]
+fn a_push_that_replaces_cloud_saves_asks_for_the_title_and_copies_them_first() {
+    if !isolated("a_push_that_replaces_cloud_saves_asks_for_the_title_and_copies_them_first") {
+        return;
+    }
+    changed_here();
+    run(async {
+        let cloud = MockCloud::writable().await;
+        cloud.serve(&AS_SYNCED).await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.push", &[]);
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Destructive, "{text}");
+        assert!(
+            text.contains("Overwrite in the cloud: saves/slot.sav ("),
+            "{text}"
+        );
+        assert!(
+            text.contains("Delete in the cloud: saves/gone.sav ("),
+            "{text}"
+        );
+        assert!(!text.contains("snapshot"), "{text}");
+        private(&text);
+        app.confirm().await;
+        assert_eq!(cloud.changes().await, Vec::<String>::new());
+        type_title(&mut app).await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert!(
+            said.contains("1 file uploaded") && said.contains("1 file deleted in the cloud"),
+            "{said}"
+        );
+        private(&said);
+        let mut changes = cloud.changes().await;
+        changes.sort();
+        assert_eq!(
+            changes,
+            [
+                format!("DELETE /v1/7/{CLIENT}/saves/gone.sav"),
+                format!("PUT /v1/7/{CLIENT}/saves/slot.sav"),
+            ]
+        );
+        let kept = backups();
+        let [dir] = kept.as_slice() else {
+            panic!("one backup: {kept:?}");
+        };
+        for (name, body) in [("slot.sav", &b"old"[..]), ("gone.sav", b"gone")] {
+            assert_eq!(
+                std::fs::read(dir.join("cloud/saves").join(name)).expect("the copy"),
+                gzip(body)
+            );
+        }
+    });
+}
+
+#[test]
+fn a_push_of_new_files_takes_the_plain_card_and_conflicts_offer_no_cloud_side() {
+    if !isolated("a_push_of_new_files_takes_the_plain_card_and_conflicts_offer_no_cloud_side") {
+        return;
+    }
+    let saves = game();
+    std::fs::write(saves.join("new.sav"), b"only here").expect("a save");
+    std::fs::write(saves.join("both.sav"), b"mine").expect("a save");
+    run(async {
+        let cloud = MockCloud::writable().await;
+        cloud.serve(&[("saves/both.sav", b"theirs")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.push", &[]);
+        let asked = app
+            .answer(|spec| {
+                let PromptSpec::Conflicts { files } = spec else {
+                    panic!("conflicts: {spec:?}");
+                };
+                PromptAnswer::Sides(vec![(files[0].id.clone(), Side::Skip)])
+            })
+            .await;
+        let PromptSpec::Conflicts { files } = asked else {
+            unreachable!("just seen");
+        };
+        assert_eq!(files[0].choices, [Side::Local, Side::Skip]);
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Gated, "{text}");
+        assert!(
+            text.contains("Upload 1 file not in the cloud yet"),
+            "{text}"
+        );
+        // Nothing in the app takes a cloud write back, an added file included.
+        assert!(!reversible(&app));
+        app.confirm().await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(
+            cloud.changes().await,
+            [format!("PUT /v1/7/{CLIENT}/saves/new.sav")]
+        );
+    });
+}
+
+#[test]
+fn a_sync_asks_as_strongly_as_what_it_loses() {
+    if !isolated("a_sync_asks_as_strongly_as_what_it_loses") {
+        return;
+    }
+    newer_in_the_cloud();
+    run(async {
+        let cloud = MockCloud::writable().await;
+        cloud.serve(&[("saves/slot.sav", b"newer")]).await;
+        let mut app = app(&cloud).await;
+        // Only this computer's save is replaced: a hold.
+        app.invoke("saves.sync", &[]);
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Destructive, "{text}");
+        app.confirm().await;
+        hold(&mut app).await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(cloud.changes().await, Vec::<String>::new());
+
+        // A conflict settled for this computer replaces the cloud's: the title.
+        let saves = root()
+            .join("games")
+            .join(ID)
+            .join("prefix/drive_c/users/steamuser/Documents/G");
+        std::fs::write(saves.join("slot.sav"), b"played on").expect("a save");
+        cloud.serve(&[("saves/slot.sav", b"elsewhere")]).await;
+        app.invoke("saves.sync", &[("prefer", Value::str("local"))]);
+        let (text, _) = card(&mut app).await;
+        assert!(text.contains("Overwrite in the cloud"), "{text}");
+        assert!(text.contains("settled by the skin's choice"), "{text}");
+        app.confirm().await;
+        type_title(&mut app).await;
+        let (state, said) = job(&mut app, 2).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(
+            cloud.changes().await,
+            [format!("PUT /v1/7/{CLIENT}/saves/slot.sav")]
+        );
+    });
+}
+
+#[test]
+fn a_side_an_action_cant_take_is_refused() {
+    if !isolated("a_side_an_action_cant_take_is_refused") {
+        return;
+    }
+    game();
+    run(async {
+        let cloud = MockCloud::writable().await;
+        let mut app = app(&cloud).await;
+        for (action, prefer) in [
+            ("saves.pull", "local"),
+            ("saves.pull", "newer"),
+            ("saves.push", "cloud"),
+            ("saves.push", "newer"),
+        ] {
+            app.invoke(action, &[("prefer", Value::str(prefer))]);
+            let said = app.error().await;
+            assert!(said.contains("can't be preferred"), "{action}: {said}");
+        }
+        assert_eq!(cloud.asked().await, 0);
     });
 }
 
@@ -1077,4 +1331,110 @@ fn a_queued_pull_can_be_cancelled() {
         );
         assert!(backups().is_empty());
     });
+}
+
+/// What the card on screen says of undoing it.
+fn reversible(app: &Driven) -> bool {
+    let Some(Modal::PlanCard { plan, .. }) = app.model.modal() else {
+        panic!("a card: {:?}", app.model.modal());
+    };
+    plan.reversible
+}
+
+/// `slot.sav` on both sides with no record, so a conflict; the cloud's copy says it
+/// was written in 2024.
+fn conflicting(modified: Option<&str>) -> PathBuf {
+    let saves = game();
+    let file = saves.join("slot.sav");
+    std::fs::write(&file, b"mine").expect("a save");
+    if let Some(at) = modified {
+        let at: jiff::Timestamp = at.parse().expect("a time");
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(at.as_second().unsigned_abs());
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .expect("the save")
+            .set_modified(at)
+            .expect("its time");
+    }
+    saves
+}
+
+/// Ask for `action` preferring `prefer`: the card says the choice settled it, and
+/// the run leaves `here` on this computer after `writes` to the cloud.
+fn preferred(test: &str, action: &str, prefer: &str, modified: Option<&str>, here: &[u8]) {
+    if !isolated(test) {
+        return;
+    }
+    let saves = conflicting(modified);
+    let cloud_wins = here == b"theirs";
+    run(async {
+        let cloud = MockCloud::writable().await;
+        cloud.serve(&[("saves/slot.sav", b"theirs")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke(action, &[("prefer", Value::str(prefer))]);
+        let (text, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Destructive, "{text}");
+        assert!(text.contains("settled by the skin's choice"), "{text}");
+        assert_eq!(reversible(&app), cloud_wins);
+        app.confirm().await;
+        if cloud_wins {
+            hold(&mut app).await;
+        } else {
+            type_title(&mut app).await;
+        }
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(std::fs::read(saves.join("slot.sav")).expect("there"), here);
+        let want = if cloud_wins {
+            Vec::new()
+        } else {
+            vec![format!("PUT /v1/7/{CLIENT}/saves/slot.sav")]
+        };
+        assert_eq!(cloud.changes().await, want);
+    });
+}
+
+#[test]
+fn a_push_preferring_this_computer_replaces_the_cloud_save() {
+    preferred(
+        "a_push_preferring_this_computer_replaces_the_cloud_save",
+        "saves.push",
+        "local",
+        None,
+        b"mine",
+    );
+}
+
+#[test]
+fn a_sync_preferring_the_cloud_replaces_the_save_here() {
+    preferred(
+        "a_sync_preferring_the_cloud_replaces_the_save_here",
+        "saves.sync",
+        "cloud",
+        None,
+        b"theirs",
+    );
+}
+
+#[test]
+fn a_sync_preferring_the_newer_takes_this_computers_when_it_is() {
+    preferred(
+        "a_sync_preferring_the_newer_takes_this_computers_when_it_is",
+        "saves.sync",
+        "newer",
+        None,
+        b"mine",
+    );
+}
+
+#[test]
+fn a_sync_preferring_the_newer_takes_the_clouds_when_it_is() {
+    preferred(
+        "a_sync_preferring_the_newer_takes_the_clouds_when_it_is",
+        "saves.sync",
+        "newer",
+        Some("2001-02-03T04:05:06Z"),
+        b"theirs",
+    );
 }

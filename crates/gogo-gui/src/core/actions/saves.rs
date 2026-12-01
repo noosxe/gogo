@@ -1,4 +1,4 @@
-//! `saves.pull` (design 22): the CLI's run, planned as a dry run of it. The card names
+//! `saves.pull`, `saves.push` and `saves.sync` (design 22): the CLI's runs, planned as a dry run of it. The card names
 //! every save that is replaced or deleted, on either side. On confirm it is planned
 //! again, and the job holds the run to what the card showed: core's last look
 //! ([`Decide::review`]) refuses anything else with nothing changed.
@@ -29,7 +29,7 @@ use super::super::saves::{self as cloud, Setup};
 use super::super::{errors, text};
 use super::{Actions, Agreed, built, snapshots};
 
-pub(super) const ACTIONS: &[&str] = &["saves.pull"];
+pub(super) const ACTIONS: &[&str] = &["saves.pull", "saves.push", "saves.sync"];
 
 /// What the call and the user's answers ask of a run.
 #[derive(Debug, Clone)]
@@ -166,12 +166,13 @@ impl Asked {
             .or_else(|| (choices == [Choice::Skip]).then_some(Choice::Skip))
     }
 
-    fn options(&self, _engine: &Engine, dry_run: bool) -> PullOptions {
+    fn options(&self, engine: &Engine, dry_run: bool) -> PullOptions {
         PullOptions {
             mode: self.mode,
             dry_run,
             no_delete: self.no_delete,
-            cloud_writes: false,
+            // The model refuses a closed gate before this; core refuses it again.
+            cloud_writes: engine.cloud().writes(),
             newer: self.newer,
             keep_backups: self.keep_backups,
             now: jiff::Timestamp::now(),

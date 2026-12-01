@@ -253,6 +253,10 @@ pub(crate) fn rig_with(
 pub(crate) struct NoCloud;
 
 impl super::saves::Cloud for NoCloud {
+    fn writes(&self) -> bool {
+        false
+    }
+
     fn config_base(&self) -> String {
         "http://127.0.0.1:1".to_string()
     }

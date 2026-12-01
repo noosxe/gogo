@@ -1046,7 +1046,8 @@ has written to the real cloud** (D2 below).
   and what the plan saw of both sides (`Seen`: the local file's size, mtime, inode and MD5
   where hashed, the listed cloud hash, the mapped path). It is called before the question,
   the snapshot, any backup or any write, and `false` stops the run with nothing changed.
-  The CLI keeps the default (go on).
+  The CLI keeps the default (go on). The desktop app uses it (design 25, "As built"), and
+  reads the same `GOGO_CLOUD_WRITES=1` gate.
 - **Dry run:** a real or dry run of `push`/`sync` plans with the same code; `--dry-run` takes
   no lock and sends only `GET`s (the tests assert that no `PUT`, `POST` or `DELETE` reaches
   the server, with and without the gate).

@@ -266,7 +266,9 @@ impl Actions {
             return self.plan_move(call, answer, reply);
         }
         match call.name() {
-            "saves.pull" => return self.plan_saves(call, answer, reply),
+            "saves.pull" | "saves.push" | "saves.sync" => {
+                return self.plan_saves(call, answer, reply);
+            }
             "runtimes.install" | "renderers.install" => {
                 return self.plan_install(call, answer, reply);
             }
