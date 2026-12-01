@@ -402,7 +402,12 @@ impl Data {
         self.model.location()
     }
 
-    /// An action a control invoked.
+    /// The `account` source as it stands, once it was read.
+    pub(crate) fn account(&self) -> Option<Value> {
+        let key = SourceKey::new("account", &[])?;
+        self.model.value(&key).cloned()
+    }
+
     /// How many times `game.env` of the game `id` has been read.
     pub(crate) fn env_reads(&self, id: &str) -> u64 {
         SourceKey::new("game.env", &[id]).map_or(0, |key| self.model.generation(&key))
@@ -415,6 +420,7 @@ impl Data {
         wait
     }
 
+    /// An action a control invoked.
     pub(crate) fn invoke(&mut self, invocation: &Invocation, event: InputEvent) -> Outcome {
         let outcome = self.model.invoke(invocation, event);
         // What the model answers itself (the route on screen, the jobs) is only current

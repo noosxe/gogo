@@ -16,9 +16,12 @@
 //! With `--dev`, F12 opens the inspector ([`crate::inspector`]) beside the page.
 //!
 //! A skin's menus and selects open the app's popup ([`crate::popup`]) over the page, and
-//! Ctrl K the app's command palette ([`crate::palette`]). A safety screen or a panel
-//! always wins: it closes the popup, which does not come back.
+//! Ctrl K the app's command palette ([`crate::palette`]). `account.menu` opens the app's
+//! account menu on the same layer. A safety screen or a panel always wins: it closes the
+//! popup, which does not come back.
 
+#[cfg(test)]
+mod account;
 mod answer;
 #[cfg(test)]
 mod choosing;
@@ -50,11 +53,14 @@ use std::time::{Duration, Instant};
 
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
-    Effect, ErrorView, GuiFlag, InputEvent, Invocation, Modal, Outcome, PromptSpec, Ticket,
+    Effect, ErrorView, GuiFlag, InputEvent, Invocation, Modal, Outcome, PromptSpec, SourceKey,
+    Ticket,
 };
 use gogo_skin::{ActionCall, Mode};
 use gogo_ui_a11y::A11yTree;
-use gogo_ui_interact::{Config, Frame as Layers, Intent, Interaction, Layer, PopupStack, Primary};
+use gogo_ui_interact::{
+    Config, Frame as Layers, Intent, Interaction, Layer, LayerId, PopupStack, Primary,
+};
 use gogo_ui_layout::Viewport;
 use gogo_ui_scene::DisplayList;
 use gogo_ui_shell::accesskit::{ActionRequest, TreeUpdate};
@@ -133,7 +139,7 @@ struct Built {
 
 /// What is open over the page.
 enum Over {
-    /// A menu or a select's list, by its control.
+    /// A menu or a select's list, by its control, or the account menu.
     Anchored(popup::Open),
     Palette(Box<palette::Open>),
 }
@@ -197,6 +203,9 @@ pub(crate) struct App {
     interaction: Interaction,
     /// What is open over the page.
     popups: PopupStack<Over>,
+    /// The control of the page whose press is being acted on: where the account menu
+    /// it asks for hangs.
+    asked_from: Option<(LayerId, String)>,
     a11y: A11yTree,
     entry: Entry,
     /// Since when a dialog has been on the display.
@@ -275,6 +284,7 @@ impl App {
             unpresented: false,
             interaction: Interaction::new(Config::new(PRIMARY)),
             popups: PopupStack::default(),
+            asked_from: None,
             a11y: A11yTree::new(TITLE),
             entry: Entry::default(),
             since: None,
@@ -307,6 +317,9 @@ impl App {
             importing: None,
         };
         app.offer_prefs();
+        // The account menu lists it, whether or not the skin shows an account.
+        app.data
+            .watch(SourceKey::new("account", &[]).into_iter().collect());
         if app.dev.is_some() {
             app.reload("loaded");
         }
@@ -665,6 +678,7 @@ impl App {
             }
         }
         self.effects();
+        self.asked_from = None;
         if self.data.location().route != route {
             say(format_args!("gui: route {}", self.data.location().route));
         }
@@ -758,10 +772,10 @@ impl App {
     fn act_on_page(&mut self, intent: Intent) {
         match intent {
             Intent::Invoke {
+                target,
                 action,
                 input,
                 provenance,
-                ..
             } => {
                 // Resolved against the screen the press was on, before anything rebinds.
                 let screen = self.shown.screen.clone();
@@ -771,6 +785,7 @@ impl App {
                     on: input.on,
                     value: None,
                 };
+                self.asked_from = Some((target.layer, target.key));
                 self.invoke_call(call, &input, act::number(provenance.event()));
             }
             Intent::Open { target, .. } => {
@@ -779,7 +794,11 @@ impl App {
                     && page == target.layer
                 {
                     self.popups.clear();
-                    let open = popup::Open::new(page, target.key, self.shown.viewport());
+                    let open = popup::Open::new(
+                        page,
+                        popup::Hangs::Control(target.key),
+                        self.shown.viewport(),
+                    );
                     self.popups.open(Over::Anchored(open));
                 }
             }
@@ -800,13 +819,18 @@ impl App {
                 }
                 if screen.popups.iter().any(|p| p.node == target.node) {
                     self.popups.clear();
-                    let open = popup::Open::new(target.layer, target.key, self.shown.viewport());
+                    let open = popup::Open::new(
+                        target.layer,
+                        popup::Hangs::Control(target.key),
+                        self.shown.viewport(),
+                    );
                     self.popups.open(Over::Anchored(open));
                     return;
                 }
                 let action = screen.tree.get(target.node).and_then(|n| n.action);
                 if let Some(call) = action.and_then(|a| screen.actions.get(a)) {
                     let input = gogo_skin::Input::default();
+                    self.asked_from = Some((target.layer, target.key));
                     self.invoke_call(call, &input, act::number(provenance.event()));
                 }
             }
@@ -962,13 +986,29 @@ impl App {
                     self.popups.open(Over::Palette(Box::new(open)));
                     say(format_args!("gui: palette opened"));
                 }
-                Effect::AccountMenu => say(format_args!("gui: the account menu is not built yet")),
+                Effect::AccountMenu => self.open_account_menu(),
                 Effect::Copy(_) => say(format_args!("gui: the clipboard is not wired in yet")),
                 // The new card is on top.
                 Effect::PlanChanged { .. } => self.changed = self.data.modal_ticket(),
                 _ => {}
             }
         }
+    }
+
+    /// Opens the account menu over the page on screen, by the control that asked for it
+    /// when one did.
+    fn open_account_menu(&mut self) {
+        let asked = self.asked_from.take();
+        let Some(page) = self.shown.screen.as_ref().map(|s| s.layer().id) else {
+            return;
+        };
+        let by = asked
+            .filter(|(layer, _)| *layer == page)
+            .map(|(_, key)| key);
+        self.popups.clear();
+        let open = popup::Open::new(page, popup::Hangs::Account(by), self.shown.viewport());
+        self.popups.open(Over::Anchored(open));
+        say(format_args!("gui: account menu opened"));
     }
 
     fn set_ui(&mut self, var: &str, value: Value) {
@@ -1170,6 +1210,7 @@ impl App {
             Over::Anchored(_) => Vec::new(),
         };
         let screen = self.pending.screen.clone();
+        let account = self.data.account();
         let focus = self
             .interaction
             .focus()
@@ -1179,7 +1220,9 @@ impl App {
         let fonts = &mut self.page.fonts;
         let drawn = match (self.popups.top_mut(), screen) {
             (Some(Over::Anchored(open)), Some(screen)) if open.size == view => {
-                popup::Drawn::new(fonts, open, id, &screen, focus.as_deref(), colors)
+                let account = account.as_ref();
+                let focused = focus.as_deref();
+                popup::Drawn::new(fonts, open, id, &screen, account, focused, colors)
             }
             (Some(Over::Palette(open)), screen) => {
                 let page = screen.map(|s| s.layer().id);

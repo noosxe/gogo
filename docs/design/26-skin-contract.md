@@ -243,7 +243,7 @@ on any other element.
 | `nav.go` | `route, params` | immediate / safe |
 | `nav.back` | — | immediate / safe |
 | `palette.open` | `scope?` | immediate / safe (the app-owned palette; `scope` is not used yet) |
-| `account.menu` | — | immediate / safe: opens the app-owned account menu (who is signed in, sign in or out, which lead to the `account.*` actions below) |
+| `account.menu` | — | immediate / safe: opens the app-owned account menu (who is signed in, sign in or out, which lead to the `account.*` actions below), by the control that asked or at the window's top right (design 25 §4) |
 | `ui.set` | `var, value` (skin-local state only) | immediate / safe |
 | `clipboard.copy` | a bound non-secret field | immediate / safe |
 

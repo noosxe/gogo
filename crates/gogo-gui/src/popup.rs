@@ -1,6 +1,6 @@
 //! The app's popups (design 25 §4): the menus and select lists a skin's controls open,
-//! drawn from the binder's [`PopupSlot`]s as a popup layer by the control, and the
-//! parts the command palette ([`crate::palette`]) is drawn with.
+//! drawn from the binder's [`PopupSlot`]s as a popup layer by the control, the app's own
+//! account menu, and the parts the command palette ([`crate::palette`]) is drawn with.
 //!
 //! A popup is built again for every frame from the screen under it, and what it holds is
 //! what was shown: choosing an entry runs that call, through the same
@@ -13,6 +13,7 @@
 
 use std::hash::{DefaultHasher, Hasher as _};
 
+use gogo_contract::actions;
 use gogo_gui_model::Invocation;
 use gogo_skin::{ActionCall, PopupContent, PopupSlot, Value};
 use gogo_ui_interact::{Layer, LayerId, LayerKind, Placement, place};
@@ -29,6 +30,7 @@ use crate::dialog::FieldAt;
 use crate::page::Screen;
 use crate::palette;
 use crate::panel::PanelError;
+use crate::plain;
 
 /// Followed by an entry's index in the whole list.
 pub(crate) const ITEM: &str = "popup/item/";
@@ -44,18 +46,31 @@ pub(crate) const ROW: f32 = 36.0;
 pub(crate) const PADDING: f32 = 6.0;
 const NARROWEST: f64 = 220.0;
 const WIDEST: f64 = 360.0;
+/// The account menu's least width: its longest entry in one line.
+const ACCOUNT_WIDTH: f64 = 280.0;
+/// The most of an account's name the menu shows, in characters.
+const NAME: usize = 40;
 /// Between the control and its popup.
 const GAP: f64 = 4.0;
 /// Left free at the window's edges.
 const MARGIN: f64 = 8.0;
 
+/// What a popup lists, and the control it hangs from.
+#[derive(Debug, Clone)]
+pub(crate) enum Hangs {
+    /// The menu or select of the control with this tree key.
+    Control(String),
+    /// The app's account menu, by the control that asked for it; with none, at the
+    /// window's top right.
+    Account(Option<String>),
+}
+
 /// A popup that is open: which control of which screen it hangs from.
 #[derive(Debug, Clone)]
 pub(crate) struct Open {
-    /// The page layer the control is on.
+    /// The page layer it was opened over.
     pub(crate) page: LayerId,
-    /// The control's tree key.
-    pub(crate) opener: String,
+    pub(crate) hangs: Hangs,
     /// The window it was opened in: a popup does not follow a resize.
     pub(crate) size: Viewport,
     /// What it listed when it opened; one that came to list something else closes.
@@ -67,10 +82,10 @@ pub(crate) struct Open {
 }
 
 impl Open {
-    pub(crate) fn new(page: LayerId, opener: String, size: Viewport) -> Open {
+    pub(crate) fn new(page: LayerId, hangs: Hangs, size: Viewport) -> Open {
         Open {
             page,
-            opener,
+            hangs,
             size,
             listed: None,
             first: 0,
@@ -154,6 +169,64 @@ fn entries(screen: &Screen, slot: &PopupSlot) -> Vec<Entry> {
         }
         _ => Vec::new(),
     }
+}
+
+/// What the account menu lists for the `account` source's value, and whether that is
+/// the account as read.
+fn account_entries(account: Option<&Value>) -> (Vec<Entry>, bool) {
+    let entry = |label: String, choice: Option<Invocation>| Entry {
+        name: label.clone(),
+        label,
+        icon: None,
+        hint: None,
+        current: None,
+        choice: choice.map(Choice::Command),
+    };
+    let call = |name, purge: Option<bool>| {
+        let invocation = Invocation::new(actions::action(name)?);
+        Some(match purge {
+            Some(purge) => invocation.arg("purge_state", Value::Bool(purge)),
+            None => invocation,
+        })
+    };
+    let Some(Value::Map(fields)) = account else {
+        return (
+            vec![entry("Reading the account\u{2026}".to_owned(), None)],
+            false,
+        );
+    };
+    if fields.get("signed_in") != Some(&Value::Bool(true)) {
+        let sign_in = entry("Sign in".to_owned(), call("account.sign_in", None));
+        return (vec![sign_in], true);
+    }
+    let name = match fields.get("username") {
+        Some(Value::Str(name)) => plain::name(name, NAME),
+        _ => String::new(),
+    };
+    let who = if name.is_empty() {
+        "Signed in".to_owned()
+    } else {
+        format!("Signed in as {name}")
+    };
+    let entries = vec![
+        entry(who, None),
+        entry(
+            "Sign out\u{2026}".to_owned(),
+            call("account.sign_out", Some(false)),
+        ),
+        entry(
+            "Sign out and delete local data\u{2026}".to_owned(),
+            call("account.sign_out", Some(true)),
+        ),
+    ];
+    (entries, true)
+}
+
+/// Where a menu no control asked for hangs: the window's top right.
+fn top_right(view: Viewport) -> Rect {
+    let x = f64::from(view.width - view.safe_x) - MARGIN;
+    let y = f64::from(view.safe_y) + MARGIN - GAP;
+    Rect::new(x, y, x, y)
 }
 
 pub(crate) fn hash(value: impl std::hash::Hash) -> u64 {
@@ -426,30 +499,55 @@ pub(crate) fn index_of(key: &str) -> Option<usize> {
 }
 
 impl Drawn {
-    /// `open` over `screen`, with `focused` the key focus is on in this popup. `None`
-    /// when the control is gone, lists nothing or came to list something else: the popup
-    /// closes.
+    /// `open` over `screen`, with `focused` the key focus is on in this popup and
+    /// `account` the `account` source. `None` when the control is gone, lists nothing or
+    /// came to list something else: the popup closes.
     pub(crate) fn new(
         fonts: &mut FontSet,
         open: &mut Open,
         id: LayerId,
         screen: &Screen,
+        account: Option<&Value>,
         focused: Option<&str>,
         colors: &'static Colors,
     ) -> Result<Option<Drawn>, PanelError> {
         if screen.layer().id != open.page {
             return Ok(None);
         }
-        let Some(node) = screen.tree.by_key(&open.opener) else {
-            return Ok(None);
+        let by_key = |key: &str| {
+            let node = screen.tree.by_key(key)?;
+            Some((node, screen.laid.rect(node)?))
         };
-        let (Some(slot), Some(anchor)) = (
-            screen.popups.iter().find(|p| p.node == node),
-            screen.laid.rect(node),
-        ) else {
-            return Ok(None);
+        // The entries, where they hang, the list's name, whether it is a select, and
+        // whether what is listed is to be held to.
+        let (entries, anchor, name, select, settled) = match &open.hangs {
+            Hangs::Control(key) => {
+                let Some((node, anchor)) = by_key(key) else {
+                    return Ok(None);
+                };
+                let Some(slot) = screen.popups.iter().find(|p| p.node == node) else {
+                    return Ok(None);
+                };
+                let name = screen
+                    .tree
+                    .get(node)
+                    .and_then(|n| n.a11y.name.clone())
+                    .unwrap_or_default();
+                let select = matches!(slot.content, PopupContent::Select(_));
+                (entries(screen, slot), anchor, name, select, true)
+            }
+            Hangs::Account(key) => {
+                let anchor = match key {
+                    Some(key) => match by_key(key) {
+                        Some((_, anchor)) => anchor,
+                        None => return Ok(None),
+                    },
+                    None => top_right(open.size),
+                };
+                let (entries, read) = account_entries(account);
+                (entries, anchor, "Account".to_owned(), false, read)
+            }
         };
-        let entries = entries(screen, slot);
         let listed = hash(entries.iter().map(identity).collect::<Vec<_>>());
         if entries.is_empty() || open.listed.is_some_and(|was| was != listed) {
             return Ok(None);
@@ -461,18 +559,17 @@ impl Drawn {
         });
         let shown = window_of(open, entries.len(), anchor, focus_at);
         let Shown {
-            width, rows, first, ..
+            mut width,
+            rows,
+            first,
+            ..
         } = shown;
-        open.listed = Some(listed);
+        if matches!(open.hangs, Hangs::Account(_)) {
+            width = width.max(ACCOUNT_WIDTH);
+        }
+        open.listed = settled.then_some(listed);
         open.first = first;
         open.rows = rows;
-
-        let name = screen
-            .tree
-            .get(node)
-            .and_then(|n| n.a11y.name.clone())
-            .unwrap_or_default();
-        let select = matches!(slot.content, PopupContent::Select(_));
 
         let mut b = Builder::new(id, open.size, Node::new(Kind::Box), colors);
 
@@ -621,7 +718,11 @@ mod tests {
 
     #[test]
     fn a_long_list_shows_a_window_that_follows_focus() {
-        let mut open = Open::new(LayerId(1), "more".to_owned(), (800.0, 400.0).into());
+        let mut open = Open::new(
+            LayerId(1),
+            Hangs::Control("more".to_owned()),
+            (800.0, 400.0).into(),
+        );
         let few = window_of(&open, 3, anchor(40.0), None);
         assert_eq!((few.width, few.rows, few.first), (NARROWEST, 3, 0));
         let Shown { rows, first, .. } = window_of(&open, 40, anchor(40.0), None);
@@ -656,7 +757,11 @@ mod tests {
     fn a_small_window_keeps_the_popup_inside_it() {
         // No room by the control for even one row and the two buttons.
         for height in [100.0, 160.0, 240.0] {
-            let open = Open::new(LayerId(1), "more".to_owned(), (800.0, height).into());
+            let open = Open::new(
+                LayerId(1),
+                Hangs::Control("more".to_owned()),
+                (800.0, height).into(),
+            );
             let shown = window_of(&open, 40, anchor(20.0), Some(5));
             // One entry on either side of the focused one, for Up and Down.
             assert!(shown.rows >= FEWEST, "{height}: {shown:?}");

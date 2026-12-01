@@ -37,6 +37,7 @@ mod inspector;
 mod page;
 mod palette;
 mod panel;
+mod plain;
 mod popup;
 mod prefs;
 mod render;
