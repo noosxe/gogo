@@ -14550,6 +14550,135 @@ mod update {
         t
     }
 
+    /// GOG with two builds, no network: B1 installed, B2 newer. Depot lists fail,
+    /// as a CDN that is down.
+    struct Offline;
+
+    impl gogo::linuxapp::update_fetch::Source for Offline {
+        async fn builds(&self, _: u64) -> Result<gogo::gog::builds::Listing, DepotError> {
+            let b = |id: &str, version: &str, date: &str| {
+                serde_json::from_value(serde_json::json!({
+                    "build_id": id, "product_id": ID, "os": "windows", "branch": null,
+                    "version_name": version, "tags": [], "public": true,
+                    "date_published": date, "generation": 2, "urls": []
+                }))
+                .unwrap()
+            };
+            Ok(gogo::gog::builds::Listing {
+                total_count: 2,
+                builds: vec![
+                    b("B2", "1.1", "2026-02-01T00:00:00Z"),
+                    b("B1", "1.0", "2026-01-01T00:00:00Z"),
+                ],
+                with_password: false,
+            })
+        }
+
+        async fn target_manifest(
+            &self,
+            _: &gog_warp::content_system::types::Build,
+        ) -> Result<gog_warp::content_system::types::Manifest, DepotError> {
+            Ok(manifest())
+        }
+
+        async fn installed_manifest(
+            &self,
+            _: &gog_warp::content_system::types::Build,
+        ) -> Result<gog_warp::content_system::types::Manifest, DepotError> {
+            Ok(manifest())
+        }
+
+        async fn depots(
+            &self,
+            _: (&gog_warp::content_system::types::Manifest, &[String]),
+            _: (&gog_warp::content_system::types::Manifest, &[String]),
+            _: &[String],
+        ) -> (
+            Result<Vec<gogo::gog::dlc_filter::DepotList>, DepotError>,
+            Result<Vec<gogo::gog::dlc_filter::DepotList>, DepotError>,
+        ) {
+            (Err(DepotError::Library("down".into())), Ok(Vec::new()))
+        }
+    }
+
+    fn prepare(
+        g: &dlc::Game,
+        build: Option<&str>,
+    ) -> Result<gogo::linuxapp::update_fetch::Prepared, gogo::linuxapp::update_fetch::PrepareError>
+    {
+        let wanted = gogo::linuxapp::update_fetch::Wanted {
+            title: "Test Game",
+            build,
+            discard_stale: false,
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(gogo::linuxapp::update_fetch::prepare(
+                &Offline,
+                g,
+                &wanted,
+                &mut |_| {},
+            ))
+    }
+
+    #[test]
+    fn a_target_that_may_be_older_than_an_unlisted_build_counts_as_a_downgrade() {
+        use gogo::linuxapp::update_fetch::Prepared;
+        let w = built("update-unlisted", false, None);
+        // The installed build is one GOG doesn't list.
+        let mut c = content::load(&w.game()).unwrap().unwrap();
+        c.build_id = Some("PULLED".into());
+        content::write(&w.game(), &c).unwrap();
+        depot::write_record(&cache_root(&w), "PULLED", "en-US", &[]).unwrap();
+        let downgrade = |build: &str| match prepare(&game(&w), Some(build)) {
+            Ok(Prepared::Update(p)) => p.downgrade,
+            other => panic!("{other:?}"),
+        };
+        // Its manifest was fetched now, after both builds were published.
+        build_manifest::write(&w.game(), "PULLED", 2, &manifest()).unwrap();
+        assert!(downgrade("B2"));
+        assert!(downgrade("B1"));
+        // Fetched before B2 was published: B2 is newer for certain.
+        let path = build_manifest::path(&w.game());
+        let kept = std::fs::read_to_string(&path).unwrap();
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        kept["fetched"] = "2026-01-15T00:00:00Z".into();
+        std::fs::write(&path, kept.to_string()).unwrap();
+        assert!(!downgrade("B2"));
+        assert!(downgrade("B1"));
+    }
+
+    #[test]
+    fn planning_picks_the_newest_build_and_writes_nothing_in_the_game() {
+        use gogo::linuxapp::update_fetch::{PrepareError, Prepared, depot_options};
+        let w = built("update-prepare", false, None);
+        let before = tree(&w.game());
+        let g = game(&w);
+        let Ok(Prepared::Update(p)) = prepare(&g, None) else {
+            panic!("no plan")
+        };
+        assert_eq!(
+            (p.from.build_id.as_str(), p.to.build_id.as_str()),
+            ("B1", "B2")
+        );
+        assert!(!p.downgrade && !p.picked && !p.resume);
+        // A depot listing that fails is a note, not a refusal.
+        assert!(p.notes[0].starts_with("couldn't list the files build B2 dropped"));
+        let opts = depot_options(&p, Default::default(), None, true);
+        assert_eq!(opts.build.as_deref(), Some("B2"));
+        assert!(opts.dropping.is_empty() && !opts.dry_run && opts.disk_check);
+        assert!(matches!(prepare(&g, Some("B1")), Ok(Prepared::UpToDate(_))));
+        match prepare(&g, Some("9.9")) {
+            Err(PrepareError::Refused(r)) => {
+                assert_eq!(r.kind, update::RefusalKind::UnknownBuild);
+                assert!(r.usage);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(tree(&w.game()), before);
+    }
+
     #[test]
     fn an_update_lays_changed_and_new_files_removes_dropped_ones_and_records_b2() {
         let w = built("update-lay", false, None);

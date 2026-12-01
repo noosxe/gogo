@@ -36,6 +36,7 @@ pub mod source;
 pub mod umu;
 pub mod umu_id;
 pub mod update;
+pub mod update_fetch;
 pub mod vdf;
 
 /// A `[linux] <key>` string in the config at `path`, if set. An unreadable
