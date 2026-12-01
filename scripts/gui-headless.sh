@@ -91,9 +91,10 @@
 #
 # saves [options] -- GOGO_GUI
 #   the cloud-save check: starts GOGO_GUI on fictional data, goes to the cloud
-#   saves route, presses Pull, answers the conflict it asks about, confirms the
-#   card and holds its strong confirmation. A screenshot of each (1-start,
-#   2-saves, 3-conflict, 4-card, 5-hold, 6-queued). Takes run's options; the
+#   saves route, presses Back up cloud saves and closes its card, then presses
+#   Pull, answers the conflict it asks about, confirms the card and holds its
+#   strong confirmation. A screenshot of each (1-start, 2-saves, 3-backup,
+#   4-closed, 5-conflict, 6-card, 7-hold, 8-queued). Takes run's options; the
 #   points assume the default size.
 #
 # self-test
@@ -465,7 +466,8 @@ scenario_input() {
     grep -F "gui: route" "$OUT/app.log" >&2
 }
 
-# A cloud-save pull on the fictional data: the conflict question, the card, the hold.
+# On the fictional data: a cloud-save backup's card, then a pull with its conflict
+# question, card and hold.
 scenario_saves() {
     start_pointer || return 1
     start_keyboard
@@ -480,21 +482,28 @@ scenario_saves() {
     wait_log "gui: route saves" || return 1
     shot_changed 2-saves 1-start || return 1
 
+    click 490 327 # Back up cloud saves, on the first game
+    wait_log "gui: dialog plan card" || return 1
+    shot_changed 3-backup 2-saves || return 1
+    key Escape
+    shot_changed 4-closed 3-backup || return 1
+
+    sleep 0.3
     click 389 327 # Pull, on the first game
     wait_log "gui: dialog prompt" || return 1
-    shot_changed 3-conflict 2-saves || return 1
+    shot_changed 5-conflict 4-closed || return 1
 
     sleep 0.7     # a press counts once the dialog has been up
     click 512 447 # keep the cloud's
     sleep 0.3
     click 869 543 # Apply
-    wait_log "gui: dialog plan card" || return 1
-    shot_changed 4-card 3-conflict || return 1
+    wait_log "gui: dialog plan card" 2 || return 1
+    shot_changed 6-card 5-conflict || return 1
 
     sleep 0.7
     key Return # nothing is focused: the card's confirm
     wait_log "gui: dialog destructive confirmation" || return 1
-    shot_changed 5-hold 4-card || return 1
+    shot_changed 7-hold 6-card || return 1
 
     sleep 0.7
     swaymsg -q seat - cursor set 850 523 # Hold to Pull
@@ -502,7 +511,7 @@ scenario_saves() {
     swaymsg -q seat - cursor press button1
     sleep 1.5 # longer than the hold
     swaymsg -q seat - cursor release button1
-    shot_changed 6-queued 5-hold || return 1
+    shot_changed 8-queued 7-hold || return 1
     stop_app
     grep -F "gui: dialog" "$OUT/app.log" >&2
 }

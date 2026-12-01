@@ -812,7 +812,10 @@ As built (PR F1, `CoreBackend`, read-only):
 - **The built-in skins** offer Check now for every game, Pull once it has been checked,
   and Push and Sync only while `game.saves(id).cloud_writes` is true (#634). The conflicts
   are decided in the app's dialog; the inline `saves-conflicts` widget is not drawn yet.
-  `scripts/gui-headless.sh saves` walks a pull on fictional data.
+  Back up cloud saves is on the saves page too, before any check, and hidden for a game
+  whose state is `disabled` or `no_remote_config`. The game page's saves tab and games
+  not set up here don't offer it. `scripts/gui-headless.sh saves` walks a backup's card
+  and a pull on fictional data.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer
