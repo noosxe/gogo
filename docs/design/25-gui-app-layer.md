@@ -794,6 +794,10 @@ As built (PR F1, `CoreBackend`, read-only):
     can't be undone, though copies are kept on this computer. A sync that only overwrites
     files here asks for the hold.
   - `no_delete` is the CLI's `--no-delete`.
+- **The built-in skins** offer Check now for every game, Pull once it has been checked,
+  and Push and Sync only while `game.saves(id).cloud_writes` is true (#634). The conflicts
+  are decided in the app's dialog; the inline `saves-conflicts` widget is not drawn yet.
+  `scripts/gui-headless.sh saves` walks a pull on fictional data.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

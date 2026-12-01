@@ -14,7 +14,7 @@ use crate::error::ErrorView;
 use crate::fixture::Fixture;
 use crate::jobs::{JobControl, JobKind, JobSink, JobStatus, Jobs};
 use crate::plan::{Plan, PlanHandle, PlanReply, PlanStep, Planned, StepKind};
-use crate::prompt::{PromptAnswer, PromptSpec, Secret};
+use crate::prompt::{ConflictFile, PromptAnswer, PromptSpec, Secret, Side};
 use crate::reveal::{RevealReply, Revealed};
 use crate::source::{Slot, SourceKey, lock};
 
@@ -150,10 +150,46 @@ impl FakeBackend {
     /// The model answers `route`, `queue`, `queue.summary` and `job` itself and never
     /// subscribes to them, so the fixture's values for those don't reach it.
     pub fn with_fixture() -> Self {
-        FakeBackend {
+        let mut backend = FakeBackend {
             fixture: Some(Fixture::new()),
             ..FakeBackend::default()
-        }
+        };
+        // A pull that asks about one conflict and then replaces a save, so the
+        // fictional window shows the whole of that flow.
+        backend.plan_questions.insert(
+            "saves.pull",
+            vec![PromptSpec::Conflicts {
+                files: vec![ConflictFile {
+                    id: "saves/campaign.sav".to_string(),
+                    name: "saves/campaign.sav".to_string(),
+                    local: "4096 bytes, changed yesterday".to_string(),
+                    cloud: "2048 bytes stored, uploaded today".to_string(),
+                    choices: vec![Side::Cloud, Side::Local, Side::Both, Side::Skip],
+                }],
+            }],
+        );
+        let mut pull = FakePlan::with(PlanFacts {
+            overwrites_saves: true,
+            ..PlanFacts::changes()
+        });
+        pull.plan.verb = "Pull".to_string();
+        pull.plan.title = "Pull the saves".to_string();
+        pull.plan.subject = "Example Quest".to_string();
+        pull.plan.steps = [
+            (StepKind::Snapshot, "Take a snapshot first"),
+            (
+                StepKind::Replace,
+                "Overwrite on this computer: saves/campaign.sav",
+            ),
+        ]
+        .map(|(kind, text)| PlanStep {
+            kind,
+            text: text.to_string(),
+            bytes: None,
+        })
+        .to_vec();
+        backend.set_plan("saves.pull", pull);
+        backend
     }
 
     /// Script the plan of an action.

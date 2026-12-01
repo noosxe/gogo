@@ -141,11 +141,21 @@ impl Engine {
             // What a check of this session found, else what this machine knows.
             Ok(Some(saves)) => {
                 let checked = self.checked_saves(id, saves.last_sync);
-                (checked.unwrap_or_else(|| saves_value(&saves)), Vec::new())
+                let value = checked.unwrap_or_else(|| saves_value(&saves));
+                (self.with_gate(value), Vec::new())
             }
-            Ok(None) => (values::nothing(name), Vec::new()),
-            Err(errors) => (values::nothing(name), errors),
+            Ok(None) => (self.with_gate(values::nothing(name)), Vec::new()),
+            Err(errors) => (self.with_gate(values::nothing(name)), errors),
         }
+    }
+
+    /// A `game.saves` value with whether cloud writes are on (#634).
+    fn with_gate(&self, mut value: Value) -> Value {
+        if let Value::Map(fields) = &mut value {
+            let writes = self.cloud().writes();
+            fields.insert("cloud_writes".to_string(), Value::Bool(writes));
+        }
+        value
     }
 
     pub(super) async fn runner(&self, id: u64) -> Read {

@@ -223,19 +223,52 @@ fn saves_shows_each_installed_games_state_and_offers_what_it_allows() {
             "No cloud saves for this game",
             "Saves/campaign.sav",
             "cloud writes",
-            "Push saves of Example Quest",
+            "Pull saves of Example Quest",
             "Check saves of Stub Valley",
         ],
     );
-    // Off or unsupported: nothing to move.
+    // Off or unsupported: nothing to move. And while cloud writes are off, nothing
+    // that would write is offered.
     hides(
         &w,
-        &["Push saves of Mock Harbor", "Pull saves of Stub Valley"],
+        &[
+            "Push saves of Mock Harbor",
+            "Pull saves of Stub Valley",
+            "Push saves of Example Quest",
+            "Sync saves of Example Quest",
+        ],
     );
+
+    let mut scope = on("saves");
+    scope.set_call("game.saves", "9", writable("to_push"));
+    let w = words(&bind("saves", &scope, &[]));
+    for button in ["Push saves of ", "Sync saves of "] {
+        assert!(w.iter().any(|w| w.starts_with(button)), "{button}: {w:?}");
+    }
 
     let mut scope = on("saves");
     scope.set_var("apps", list(Vec::new()));
     shows(&words(&bind("saves", &scope, &[])), &["No installed games"]);
+}
+
+/// A game's saves while cloud writes are on.
+fn writable(state: &str) -> Value {
+    let count = record([
+        ("pull", Value::Num(0.0)),
+        ("push", Value::Num(1.0)),
+        ("delete", Value::Num(0.0)),
+        ("conflict", Value::Num(0.0)),
+    ]);
+    record([
+        ("state", Value::str(state)),
+        ("last_sync", Value::Null),
+        ("counts", count),
+        ("files", list(Vec::new())),
+        ("quota", Value::Null),
+        ("checked_at", Value::Null),
+        ("notes", list(Vec::new())),
+        ("cloud_writes", Value::Bool(true)),
+    ])
 }
 
 #[test]
