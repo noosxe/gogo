@@ -15,7 +15,6 @@ gogo-core.workspace = true
 gogo-shims.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-toml_edit.workspace = true
 serde_json.workspace = true
 gog-warp.workspace = true
 jiff.workspace = true

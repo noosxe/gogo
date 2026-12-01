@@ -505,6 +505,35 @@ pub fn parse_rate(input: &str) -> Result<u64, ConfigError> {
     Ok(bytes)
 }
 
+/// `config set`'s edit of the file's text (D7: comments are kept):
+/// `[section] field = value`. Integers, floats and booleans stay unquoted,
+/// everything else is a string (05 §4 "same parse rules as TOML").
+pub fn set_in_text(
+    raw: &str,
+    section: &str,
+    field: &str,
+    value: &str,
+) -> Result<String, ConfigError> {
+    let mut doc: toml_edit::DocumentMut = raw
+        .parse()
+        .map_err(|e: toml_edit::TomlError| ConfigError::Parse(e.to_string()))?;
+    doc[section][field] = toml_edit::value(typed(value));
+    Ok(doc.to_string())
+}
+
+fn typed(raw: &str) -> toml_edit::Value {
+    if let Ok(int) = raw.parse::<i64>() {
+        return int.into();
+    }
+    if let Ok(float) = raw.parse::<f64>() {
+        return float.into();
+    }
+    if let Ok(bool) = raw.parse::<bool>() {
+        return bool.into();
+    }
+    raw.into()
+}
+
 impl Config {
     /// defaults < file < env, from the real environment (05 §1, §4).
     pub fn load() -> Result<Loaded, ConfigError> {
@@ -995,6 +1024,17 @@ mod tests {
         .unwrap();
         let listed = ENV_KEYS.iter().map(|(_, var)| var.to_string()).collect();
         assert_eq!(asked.into_inner(), listed);
+    }
+
+    #[test]
+    fn set_in_text_keeps_comments_and_types_the_value() {
+        let raw = "# mine\n[download]\nworkers = 2 # few\n";
+        let out = set_in_text(raw, "download", "limit", "1048576").unwrap();
+        assert!(out.contains("# mine") && out.contains("# few"), "{out}");
+        assert!(out.contains("limit = 1048576"), "{out}");
+        let out = set_in_text(raw, "download", "dir", "games").unwrap();
+        assert!(out.contains("dir = \"games\""), "{out}");
+        assert!(set_in_text("[", "a", "b", "1").is_err());
     }
 
     #[test]
