@@ -69,6 +69,11 @@ gogo artifacts (GPTK: consent-download conduit only, D9).
 > per-game `games/<gogid>/`. `prune` never removes anything a game references and keeps
 > N-1. The flat layout below stays readable.
 
+> **Amended 2026-12-01 (#804):** a `prune` target is `<id>` or `<id>/<ver>`, each a plain
+> name. Anything else (empty, `.`, `..`, a leading dot, a path) is refused, because the
+> target is joined to a store root and that directory is deleted. Core also plans a prune
+> without deleting (`store::plan_prune`), for a frontend that shows it first.
+
 ```
 <data_root>/runtimes/                  # ~/Library/Application Support/gogo/runtimes/ on macOS, ~/.local/share/gogo/runtimes/ on Linux (06 §1)
   wine-staging/11.18/…                 # extracted + probed runtime tree

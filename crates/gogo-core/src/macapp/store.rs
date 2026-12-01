@@ -1230,12 +1230,109 @@ pub struct SharedBuild {
     pub bytes: u64,
 }
 
-/// Remove `targets` from the store (runtimes, derived runtimes and renderers
+/// Which of the two listings a catalogue entry is on: `gogo runtimes` or
+/// `gogo renderers`, and the GUI's lists of the same names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shelf {
+    /// Wine runtimes and Proton builds, with the tools provisioned for them.
+    Runtimes,
+    Renderers,
+}
+
+impl Shelf {
+    pub fn command(self) -> &'static str {
+        match self {
+            Shelf::Runtimes => "runtimes",
+            Shelf::Renderers => "renderers",
+        }
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            Shelf::Runtimes => "runtime",
+            Shelf::Renderers => "renderer",
+        }
+    }
+
+    pub fn holds(self, entry: &CatalogEntry) -> bool {
+        matches!(entry.kind, catalog::Kind::Renderer { .. }) == (self == Shelf::Renderers)
+    }
+
+    /// The shelf an id (`<id>[/<ver>]`) belongs on; ids the catalog no
+    /// longer has are runtimes (the store only kept those).
+    pub fn of(target: &str) -> Shelf {
+        let id = target.split_once('/').map_or(target, |(i, _)| i);
+        match catalog::find(id) {
+            Some(e) if Shelf::Renderers.holds(e) => Shelf::Renderers,
+            _ => Shelf::Runtimes,
+        }
+    }
+}
+
+/// [`sweep`], limited to one shelf's entries.
+pub fn sweep_shelf(shelf: Shelf) -> Sweep {
+    let mut out = sweep();
+    out.targets.retain(|t| Shelf::of(t) == shelf);
+    out.kept.retain(|(t, _)| Shelf::of(t) == shelf);
+    out
+}
+
+/// One directory [`prune`] deletes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PruneTree {
+    /// `<id>/<ver>`, or `<id>` when every version goes at once.
+    pub target: String,
+    /// The versions the manifest has under it.
+    pub versions: Vec<String>,
+    pub path: PathBuf,
+}
+
+impl PruneTree {
+    /// Bytes on disk. A walk of the tree, so only on request.
+    pub fn bytes(&self) -> u64 {
+        dir_size(&self.path).unwrap_or(0)
+    }
+}
+
+/// What [`prune`] of some targets would do. Reads only.
+#[derive(Debug, Default, Clone)]
+pub struct PrunePlan {
+    /// The directories it deletes, sorted by path.
+    pub remove: Vec<PruneTree>,
+    /// Targets it keeps, with the references that keep them.
+    pub kept: Vec<(String, Vec<Reference>)>,
+    /// gogo's builds in a shared tools dir that a target names: never
+    /// deleted (design 18 §2.2, R26), listed for the user to delete.
+    pub shared: Vec<SharedBuild>,
+    /// Each manifest that changes, with what stays in it.
+    manifests: Vec<(PathBuf, Vec<ManifestEntry>)>,
+}
+
+/// A target is `<id>` or `<id>/<ver>`, each one plain name: it is joined to a
+/// store root and that directory is deleted, so nothing that names a root, a
+/// parent or the store's own dot entries gets through.
+pub fn check_target(target: &str) -> Result<(), MacAppError> {
+    let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', '\0']);
+    let (id, version) = target
+        .split_once('/')
+        .map_or((target, None), |(i, v)| (i, Some(v)));
+    if plain(id) && version.is_none_or(plain) {
+        return Ok(());
+    }
+    Err(MacAppError::Apps(format!(
+        "'{target}' is not something in the store: give an id, or id/version"
+    )))
+}
+
+/// Plan the removal of `targets` (runtimes, derived runtimes and renderers
 /// alike): `<id>` takes every version, `<id>/<ver>` one version and the
 /// derived runtimes built on it, from either side: a renderer takes the
 /// derived runtimes made with it too. A target any game still references
 /// ([`references`]) is kept and reported instead (design 16 decision 6).
-pub fn prune(targets: &[String]) -> Result<PruneOutcome, MacAppError> {
+pub fn plan_prune(targets: &[String]) -> Result<PrunePlan, MacAppError> {
+    for target in targets {
+        check_target(target)?;
+    }
     // A game whose drive isn't mounted can't say what it uses: nothing here
     // can be called unused until it can.
     let away = super::launch::unreachable_games();
@@ -1251,7 +1348,7 @@ pub fn prune(targets: &[String]) -> Result<PruneOutcome, MacAppError> {
         )));
     }
     let refs = references();
-    let mut out = PruneOutcome::default();
+    let mut out = PrunePlan::default();
     let mut targets = targets.to_vec();
     targets.extend(derived_with_renderers(&targets));
     targets.sort();
@@ -1313,13 +1410,69 @@ pub fn prune(targets: &[String]) -> Result<PruneOutcome, MacAppError> {
                     .collect(),
             };
             for dir in dirs.into_iter().filter(|d| d.is_dir()) {
-                std::fs::remove_dir_all(&dir)?;
-                out.removed.push(dir);
+                let name = (dir != root.join(id))
+                    .then(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .flatten();
+                let versions = all
+                    .iter()
+                    .filter(|m| m.id == *id && m.path.is_none())
+                    .filter(|m| name.as_ref().is_none_or(|n| *n == m.version))
+                    .map(|m| m.version.clone())
+                    .collect();
+                out.remove.push(PruneTree {
+                    target: name.map_or_else(|| (*id).to_string(), |n| format!("{id}/{n}")),
+                    versions,
+                    path: dir,
+                });
             }
         }
         if keep.len() != all.len() {
-            save_manifest_at(&path, &keep)?;
+            out.manifests.push((path, keep));
         }
+    }
+    // A tree inside another that goes is gone with it.
+    out.remove.sort_by(|a, b| a.path.cmp(&b.path));
+    out.remove
+        .dedup_by(|later, first| later.path.starts_with(&first.path));
+    Ok(out)
+}
+
+/// Remove `targets` from the store, as [`plan_prune`] says.
+pub fn prune(targets: &[String]) -> Result<PruneOutcome, MacAppError> {
+    apply_prune(plan_prune(targets)?)
+}
+
+/// Carry out a plan [`plan_prune`] has just made. Each store's manifest is saved as
+/// soon as its own directories are gone, and after a failure it still drops what did
+/// go: it never goes on listing a version that was removed.
+pub fn apply_prune(plan: PrunePlan) -> Result<PruneOutcome, MacAppError> {
+    let mut out = PruneOutcome {
+        removed: Vec::new(),
+        kept: plan.kept,
+        shared: plan.shared,
+    };
+    for (manifest, root) in [
+        (manifest_path(), runtimes_dir()),
+        (renderer_manifest_path(), renderers_dir()),
+    ] {
+        let mut failed = Ok(());
+        for tree in plan.remove.iter().filter(|t| t.path.starts_with(&root)) {
+            if let Err(e) = std::fs::remove_dir_all(&tree.path) {
+                failed = Err(e);
+                break;
+            }
+            out.removed.push(tree.path.clone());
+        }
+        if let Some((_, keep)) = plan.manifests.iter().find(|(path, _)| *path == manifest) {
+            if failed.is_ok() {
+                save_manifest_at(&manifest, keep)?;
+            } else {
+                let mut left = load_manifest_at(&manifest);
+                left.retain(|m| keep.contains(m) || root.join(&m.id).join(&m.version).is_dir());
+                save_manifest_at(&manifest, &left)?;
+            }
+        }
+        failed?;
     }
     out.removed.sort();
     Ok(out)
@@ -1617,6 +1770,94 @@ mod archive_tests {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&run).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o755);
+        }
+    }
+}
+
+#[cfg(test)]
+mod prune_target_tests {
+    use super::*;
+
+    #[test]
+    fn a_target_that_is_not_a_plain_name_deletes_nothing() {
+        let _g = crate::test_util::env_lock();
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        // One level down, so even a hole reaches no further than `dir`.
+        let home = dir.path().join("home");
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", &home) };
+        let cached = runtimes_dir().join("ge-proton/GE-Proton9-27");
+        std::fs::create_dir_all(&cached).unwrap();
+        std::fs::create_dir_all(tmp_dir()).unwrap();
+        let refused: Vec<bool> = [
+            "",
+            ".",
+            "..",
+            "/",
+            "/ge-proton",
+            "ge-proton/",
+            "ge-proton/..",
+            "ge-proton/.",
+            "ge-proton/a/b",
+            "../runtimes",
+            ".tmp",
+        ]
+        .iter()
+        .map(|t| prune(&[t.to_string()]).is_err())
+        .collect();
+        let (kept, tmp) = (cached.is_dir(), tmp_dir().is_dir());
+        let planned = plan_prune(&["ge-proton/GE-Proton9-27".into(), "ge-proton".into()]);
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        assert!(refused.iter().all(|r| *r), "{refused:?}");
+        assert!(kept && tmp);
+        let planned = planned.unwrap();
+        let targets: Vec<&str> = planned.remove.iter().map(|t| t.target.as_str()).collect();
+        assert_eq!(targets, ["ge-proton"]);
+        assert!(cached.is_dir(), "a plan deletes nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_prune_leaves_no_manifest_naming_what_is_gone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _g = crate::test_util::env_lock();
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+        let entry = |id: &str, version: &str| ManifestEntry {
+            id: id.into(),
+            version: version.into(),
+            sha256: String::new(),
+            fetched_at: String::new(),
+            upstream_url: String::new(),
+            entry_rel: String::new(),
+            bytes: 0,
+            path: None,
+        };
+        let runtime = runtimes_dir().join("ge-proton/V1");
+        let renderer = renderers_dir().join("cnc-ddraw/v1");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::create_dir_all(renderer.join("x86")).unwrap();
+        save_manifest(&[entry("ge-proton", "V1")]).unwrap();
+        save_renderer_manifest(&[entry("cnc-ddraw", "v1")]).unwrap();
+        // The renderer's tree can't be removed.
+        let held = renderers_dir().join("cnc-ddraw");
+        let mode = |m| std::fs::set_permissions(&held, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let planned = plan_prune(&["ge-proton".into(), "cnc-ddraw".into()]).unwrap();
+        let done = apply_prune(planned);
+        mode(0o700).unwrap();
+        let (runtimes, renderers) = (load_manifest(), load_renderer_manifest());
+        let (gone, kept) = (!runtime.exists(), renderer.exists());
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        // Root can remove it anyway; then there is no failure to look at.
+        if done.is_err() {
+            assert!(gone && runtimes.is_empty(), "{runtimes:?}");
+            assert!(kept && renderers.len() == 1, "{renderers:?}");
         }
     }
 }
