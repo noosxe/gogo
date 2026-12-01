@@ -469,7 +469,22 @@ pub fn add(
     emit: &mut dyn FnMut(&ProgressEvent),
     stop: &dyn Fn() -> bool,
 ) -> Result<AddOutcome, AddError> {
+    add_reporting(game, plan, runner, opts, emit, stop, &mut |_| {})
+}
+
+/// [`add`] that tells `starting`, as each installer starts, how many are still to
+/// start after it: while that isn't 0, `stop` is asked again.
+pub fn add_reporting(
+    game: &mut Game,
+    plan: &AddPlan,
+    runner: &mut Runner,
+    opts: &AddOptions,
+    emit: &mut dyn FnMut(&ProgressEvent),
+    stop: &dyn Fn() -> bool,
+    starting: &mut dyn FnMut(usize),
+) -> Result<AddOutcome, AddError> {
     let root = game.dirs.root.clone();
+    let over = super::dlc::Identity::of(game);
     for message in
         super::rollback::settle_pending(&game.gogid, &super::snapshots::Backends::real())?
     {
@@ -477,8 +492,10 @@ pub fn add(
     }
     let lock = crate::macapp::relocate::lock_game(&game.gogid)?;
     game::refuse_running(&game.gogid, &root, &game.dirs.prefix)?;
-    // The dir as it is now, under the lock.
+    // The dir as it is now, under the lock: the installers were chosen for the game
+    // the caller read.
     *game = game.reload()?;
+    over.still(game)?;
     let prior = lay::read_journal(&root)?;
     if let Some(j) = &prior
         && j.lane != LANE
@@ -538,6 +555,15 @@ pub fn add(
         log: logs.join(installer::WINE_LOG),
     };
     umu.check()?;
+    // A stop asked while the runtime was got ready: nothing has run, so nothing is
+    // left to settle. A rerun already has its journal.
+    let stopped_early = || {
+        (!resumed && stop())
+            .then(|| AddError::Interrupted("DLC installers' preparation", "nothing was run".into()))
+    };
+    if let Some(stopped) = stopped_early() {
+        return Err(stopped);
+    }
     // The `auto` snapshot (design 20 §7.1, §9.4): after the refusals, before the
     // journal. A rerun after a stop took it on its first try, and no snapshot
     // operation runs while a journal is pending (§5.1).
@@ -559,6 +585,10 @@ pub fn add(
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
+    // Again: the snapshot takes its time too.
+    if let Some(stopped) = stopped_early() {
+        return Err(stopped);
+    }
     lay::write_json_durably(&lay::journal_path(&root), &journal(game, &adding, &source))?;
     if resumed {
         emit(&ProgressEvent::Warn {
@@ -574,13 +604,14 @@ pub fn add(
     }
 
     let mut installed = Vec::new();
-    for d in &runs {
+    for (index, d) in runs.iter().enumerate() {
         if stop() {
             return Err(AddError::Interrupted(
                 "DLC installers",
                 rerun_note(&game.gogid),
             ));
         }
+        starting(runs.len() - index - 1);
         match run_one(&umu, d, &win_target, &install_dir, &logs, emit) {
             Ok(i) => installed.push(i),
             Err(_) if stop() => {

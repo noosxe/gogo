@@ -914,6 +914,7 @@ where
 {
     let root = game.dirs.root.clone();
     let gogid = game.gogid.clone();
+    let over = dlc::Identity::of(game);
     // A snapshot rollback that stopped is settled first (design 20 §5.3.1).
     for message in super::rollback::settle_pending(&gogid, &opts.snapshots.backends)? {
         emit(&ProgressEvent::Warn { message });
@@ -977,6 +978,8 @@ where
             &format!("it is at {} now", game.dirs.root.display()),
         ));
     }
+    // The version too, which the plan holds as the build's.
+    over.still(game)?;
     // The depot cache the plan restores from must still be what it was then: the
     // same build, language and DLC set (another command may have moved it).
     if plan.restored.iter().any(|r| r.from == RestoreFrom::Cache) {

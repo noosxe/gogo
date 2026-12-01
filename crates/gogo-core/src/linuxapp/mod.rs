@@ -12,6 +12,7 @@ pub mod comet;
 pub mod convert;
 pub mod display;
 pub mod dlc;
+pub mod dlc_change;
 pub mod dlc_installer;
 pub mod dlc_remove;
 pub mod dlc_uninstall;

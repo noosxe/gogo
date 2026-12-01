@@ -120,6 +120,42 @@ impl Game {
     }
 }
 
+/// Which game a change was made over: its lane, build, version, language and folder.
+/// The DLC it has are left out; each change settles those itself.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    lane: content::Lane,
+    build_id: Option<String>,
+    version: Option<String>,
+    language: Option<String>,
+    root: PathBuf,
+    game: PathBuf,
+}
+
+impl Identity {
+    pub(crate) fn of(game: &Game) -> Identity {
+        Identity {
+            lane: game.content.lane,
+            build_id: game.content.build_id.clone(),
+            version: game.content.version.clone(),
+            language: game.content.language.clone(),
+            root: game.dirs.root.clone(),
+            game: game.dirs.game.clone(),
+        }
+    }
+
+    /// Refuse `now`, the game as read under its lock, if another process updated,
+    /// rebuilt or moved it meanwhile: files and installers of the old one must not
+    /// be laid over it.
+    pub(crate) fn still(&self, now: &Game) -> Result<(), AddError> {
+        if *self == Identity::of(now) {
+            Ok(())
+        } else {
+            Err(AddError::changed_game(&now.gogid))
+        }
+    }
+}
+
 // — list (§1.3) —
 
 /// One row of `dlc list`.
@@ -894,6 +930,16 @@ pub enum AddError {
     Changed(String),
 }
 
+impl AddError {
+    /// A DLC change whose game is another one now.
+    fn changed_game(gogid: &str) -> AddError {
+        AddError::Changed(format!(
+            "{gogid} changed since the plan (its build, version, language or folder): run \
+             the DLC change again"
+        ))
+    }
+}
+
 impl From<lay::LayError> for AddError {
     fn from(e: lay::LayError) -> Self {
         match e {
@@ -965,6 +1011,13 @@ struct DownloadRecord {
     before: Snapshot,
     /// The downloader finished: a rerun lays without fetching again.
     fetched: bool,
+    /// The game tree's dir in the source root, where the downloader keeps its
+    /// `!Temp` (design 19 §8.1). Absent in a record from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<String>,
+    /// A `!Temp` was there before this download's first try: not its own.
+    #[serde(default)]
+    scratch_before: bool,
 }
 
 fn read_download(root: &Path) -> Option<DownloadRecord> {
@@ -1189,6 +1242,7 @@ where
     F: AsyncFnOnce(DownloadInputs, PathBuf) -> Result<(), DepotError>,
 {
     let root = game.dirs.root.clone();
+    let over = Identity::of(game);
     // A snapshot rollback that stopped is settled first (design 20 §5.3.1).
     for message in
         super::rollback::settle_pending(&game.gogid, &super::snapshots::Backends::real())?
@@ -1198,6 +1252,15 @@ where
     let lock = crate::macapp::relocate::lock_game(&game.gogid)?;
     game::refuse_running(&game.gogid, &root, &game.dirs.prefix)?;
     let recovered = recover_locked(game, opts.reflink, emit)?;
+    // The plan was made before the lock: the game is read again.
+    *game = game.reload()?;
+    over.still(game)?;
+    if game.content.build_id.as_deref().unwrap_or_default() != plan.build_id
+        || super::update::language_of(game) != plan.language
+        || game.dirs.game != plan.game_dir
+    {
+        return Err(AddError::changed_game(&game.gogid));
+    }
     let mut warnings = Vec::new();
     // What a recovery already recorded isn't added again.
     let have = game.installed();
@@ -1290,6 +1353,12 @@ where
                         adding: ids.clone(),
                         before: Snapshot::take(&src),
                         fetched: false,
+                        tree: Some(plan.tree_name.clone()),
+                        scratch_before: src
+                            .join(&plan.tree_name)
+                            .join(depot::WARP_TEMP)
+                            .symlink_metadata()
+                            .is_ok(),
                     };
                     lay::write_json_durably(&root.join(DOWNLOAD), &r)?;
                     r
