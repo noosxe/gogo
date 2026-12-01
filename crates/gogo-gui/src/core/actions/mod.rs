@@ -23,7 +23,7 @@ use gogo::gog::lay::Direction;
 use gogo::linuxapp::{envargs, rollback};
 use gogo::snapshot::saves::BuildFiles;
 
-use gogo_contract::PlanFacts;
+use gogo_contract::{PlanFacts, Value};
 use gogo_gui_model::{
     Call, ErrorView, Jobs, Plan, PlanHandle, PlanReply, Planned, PromptAnswer, PromptSpec,
     RevealReply, Revealed, Run, Secret,
@@ -55,6 +55,7 @@ enum Agreed {
         title: String,
     },
     Update(Box<update::Update>),
+    Updates(Vec<(u64, Box<update::Update>)>),
     SettleUpdate {
         agreed: Box<update::Settle>,
         title: String,
@@ -240,6 +241,7 @@ impl Actions {
         }
         match call.name() {
             "game.update" => return self.plan_update(call, reply),
+            "updates.apply_all" => return self.plan_updates(call, reply),
             "game.update_finish" => return self.plan_settle(call, Direction::Forward, reply),
             "game.update_undo" => return self.plan_settle(call, Direction::Back, reply),
             _ => {}
@@ -355,6 +357,159 @@ impl Actions {
                 }),
             }));
         });
+    }
+
+    /// One card for every game `ids` names, else every one known to have a newer
+    /// build. Planned one after another.
+    fn plan_updates(self: &Arc<Self>, call: &Call, reply: PlanReply) {
+        if !cfg!(target_os = "linux") {
+            return reply.send(Err(errors::unavailable()));
+        }
+        let ids = match call.arg("ids") {
+            Some(Value::List(ids)) => {
+                let mut seen = Vec::new();
+                for id in ids.iter().filter_map(|id| id.as_str()?.parse::<u64>().ok()) {
+                    // A game named twice is updated once.
+                    if !seen.contains(&id) {
+                        seen.push(id);
+                    }
+                }
+                Some(seen)
+            }
+            _ => None,
+        };
+        let this = Arc::clone(self);
+        self.runtime.spawn(async move {
+            let planned = this.updates_card(ids, &reply).await;
+            this.engine.persist().await;
+            if reply.is_abandoned() {
+                return;
+            }
+            reply.send(planned);
+        });
+    }
+
+    async fn updates_card(
+        &self,
+        ids: Option<Vec<u64>>,
+        reply: &PlanReply,
+    ) -> Result<Planned, ErrorView> {
+        let games = installed(&self.engine).await?;
+        let by_title = self.engine.by_title(&games);
+        let mut unchecked = 0;
+        let targets: Vec<(u64, String)> = match &ids {
+            Some(ids) => ids
+                .iter()
+                .map(|id| {
+                    let named = by_title.iter().find(|g| g.id == *id);
+                    (
+                        *id,
+                        named.map_or_else(|| id.to_string(), |g| g.title.clone()),
+                    )
+                })
+                .collect(),
+            None => {
+                let linux = |id: &u64| games.get(id).filter(|g| g.linux);
+                unchecked = games
+                    .values()
+                    .filter(|g| g.linux && !g.installer && g.unchecked.is_some())
+                    .count();
+                by_title
+                    .iter()
+                    // An offline-installer game is not updated in place.
+                    .filter(|g| linux(&g.id).is_some_and(|b| b.update.is_some() && !b.installer))
+                    .map(|g| (g.id, g.title.clone()))
+                    .collect()
+            }
+        };
+        let (mut cards, mut skipped) = (Vec::new(), Vec::new());
+        for (id, title) in targets {
+            if reply.is_abandoned() {
+                break;
+            }
+            let card = async {
+                self.refuse_busy(id)?;
+                built(&self.engine, id).await?;
+                update::plan(&self.engine, id, title.clone(), None).await
+            }
+            .await;
+            match card {
+                Ok(update::Computed::UpToDate) => {}
+                Ok(update::Computed::Card {
+                    agreed,
+                    plan,
+                    facts,
+                    inputs,
+                }) => cards.push(update::One {
+                    id,
+                    agreed,
+                    plan,
+                    facts,
+                    inputs,
+                }),
+                Err(e) => skipped.push((title, e)),
+            }
+        }
+        if cards.is_empty() {
+            // Said, not silently nothing: why each game is left out.
+            return match skipped.first() {
+                None => Ok(Planned {
+                    plan: Plan::default(),
+                    facts: PlanFacts::nothing_to_do(),
+                    inputs: 0,
+                    handle: PlanHandle::new(()),
+                }),
+                Some(_) => Err(ErrorView::usage(
+                    "Nothing can be updated",
+                    skipped
+                        .iter()
+                        .map(|(title, e)| format!("{}: {}", errors::clean(title), e.message))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )),
+            };
+        }
+        let skipped: Vec<String> = skipped
+            .iter()
+            .map(|(title, e)| format!("Not included: {}. {}", errors::clean(title), e.message))
+            .collect();
+        let (agreed, plan, facts, inputs) = update::combined(cards, &skipped, unchecked);
+        Ok(Planned {
+            plan,
+            facts,
+            inputs,
+            handle: PlanHandle::new(Agreed::Updates(agreed)),
+        })
+    }
+
+    /// A job for every agreed game. Once one is queued nothing is returned as the
+    /// run's failure, which would drop the jobs: it is raised on its own.
+    fn queue_updates(
+        self: &Arc<Self>,
+        games: Vec<(u64, Box<update::Update>)>,
+        jobs: &mut Jobs<'_>,
+    ) -> Result<(), ErrorView> {
+        let (mut queued, mut failed) = (0, None);
+        for (id, agreed) in games {
+            let title = agreed.title.clone();
+            let one = self
+                .refuse_busy(id)
+                .and_then(|()| self.queue_job(id, &title, snapshots::Op::Update(agreed), jobs));
+            match one {
+                Ok(()) => queued += 1,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        match failed {
+            Some(e) if queued == 0 => Err(e),
+            Some(e) => {
+                (self.failed)(e);
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     fn plan_settle(self: &Arc<Self>, call: &Call, way: Direction, reply: PlanReply) {
@@ -527,6 +682,13 @@ impl Actions {
                 self.queue_job(id, &title, op, jobs)
             });
         }
+        if run.call().name() == "updates.apply_all" {
+            let Some(Agreed::Updates(games)) = run.into_plan().and_then(PlanHandle::take::<Agreed>)
+            else {
+                return Err(ErrorView::failed("This action can't run", "it has no plan"));
+            };
+            return self.queue_updates(games, jobs);
+        }
         let id = self.game(run.call())?;
         let name = run.call().name();
         // A planned action runs what was planned.
@@ -549,7 +711,7 @@ impl Actions {
                     return self.queue_job(id, &title, snapshots::Op::Move(agreed), jobs);
                 }
                 // Taken above, before there is a single game to speak of.
-                Some(Agreed::Remove { .. }) => {
+                Some(Agreed::Remove { .. } | Agreed::Updates(_)) => {
                     return Err(ErrorView::failed("This action can't run", "it has no plan"));
                 }
                 // Turning it off waits for nothing but the writes before it.

@@ -271,7 +271,7 @@ on any other element.
 | Action | Params | Kind / tier | Notes |
 |---|---|---|---|
 | `game.update` | `id, build?` | plan → job / confirm; **destructive** if the plan removes DLC or downgrades | The plan shows size, files changed or removed, a snapshot first, and DLC removed. With DLC removal the default answer is no, as in the CLI |
-| `updates.apply_all` | `ids?` | plan → jobs / confirm; **destructive** if the plan removes DLC or downgrades | One combined plan card. One game that loses DLC or downgrades makes the whole batch destructive |
+| `updates.apply_all` | `ids?` | plan → jobs / confirm; **destructive** if the plan removes DLC or downgrades | One combined plan card. One game that loses DLC or downgrades makes the whole batch destructive. Without `ids`, the games known to have a newer build; the card says how many were never checked and why any other is left out. A destructive batch asks for a hold. Offline-installer games are not taken without `ids`. One job per game, one at a time |
 | `game.update_finish` | `id` | plan / confirm; **destructive** if the plan removes DLC or downgrades | For half-laid updates (`game(id).update_state == half_laid`). Refused when files it needs are gone. Finishing an update that takes DLC out is destructive: the title is typed |
 | `game.update_undo` | `id` | plan / confirm | Refused once the new build is recorded. After an undo the game can't be updated in place until it is set up again, and the card says so. A stopped download (`download_stopped`) is continued by `game.update` |
 
