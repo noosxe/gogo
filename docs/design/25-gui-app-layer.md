@@ -511,6 +511,22 @@ cancels none of them: only the user does. Fixed colours (#640).
   button at an end that has more. It stays in the window: where there is no room beside
   the control it covers it.
 
+**The account menu** (#700). `account.menu` opens it on the popup layer; it is the app's
+own, and a skin can't style it or add to it.
+
+- **Entries.** Signed in: a row that can't be chosen, "Signed in as <name>" ("Signed in"
+  without a name), then "Sign out…" and "Sign out and delete local data…"
+  (`account.sign_out` with `purge_state` false and true). Signed out: "Sign in"
+  (`account.sign_in`). The name is shown on one line, without control or direction
+  characters, cut at 40 characters.
+- **Choosing** closes it and calls `Model::invoke` with that press, so sign-out shows its
+  plan card, with the hold when it deletes local data (S4, S5).
+- **Place.** By the control of the page that asked. Asked from anywhere else, as from an
+  entry of a skin's menu, it is at the window's top right.
+- It opens, takes input, reads out and closes as the other popups do. The app watches the
+  `account` source from the start, so the menu has it in a skin that shows no account;
+  a change of what it lists closes it.
+
 **The command palette.** Ctrl K (Cmd K on macOS) or a `palette.open` control opens it
 over any route; Ctrl K or Esc closes it. Under a safety screen or a panel it does not
 open.
@@ -1183,8 +1199,8 @@ As built (input and AccessKit wiring):
 - The error panel is an alert layer: while it is up only Esc does anything, nothing under
   it can be pressed, and assistive technology reads its lines. A route that no skin draws
   leaves the last screen in sight under it.
-- Touch and the account menu are not wired in; the clipboard is read only by a paste (in a
-  dialog or the palette's field) and written only by copy or cut in a text field.
+- Touch is not wired in; the clipboard is read only by a paste (in a dialog or the
+  palette's field) and written only by copy or cut in a text field.
 
 As built: the inspector and the problems list (G5, #548):
 
