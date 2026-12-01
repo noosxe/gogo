@@ -783,6 +783,17 @@ As built (PR F1, `CoreBackend`, read-only):
     runs (#652). It fails when a file ends otherwise than the card said: what the card
     already listed as left alone (a skip, a damaged or unreadable file) doesn't. The
     sign-in is kept when planning or the run ends, however it ends.
+- **`saves.push` and `saves.sync`** are the same flow over core's push and sync (design
+  22 §12f).
+  - **The gate** is `GOGO_CLOUD_WRITES=1` in the app's environment, as for the CLI,
+    until the live write test has run (design 22 D2). Nothing in the app or a skin changes
+    it. Off, both actions are refused before anything is read, a sync that would only
+    download included (use pull); core refuses a write again at run time.
+  - **The card** also names every cloud save that is overwritten or deleted. That makes
+    the run destructive with the game's title typed (design 26 §4.8), and the card says it
+    can't be undone, though copies are kept on this computer. A sync that only overwrites
+    files here asks for the hold.
+  - `no_delete` is the CLI's `--no-delete`.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.
 - **Loading.** While a source the route reads has no value, an app-owned "Loading" layer

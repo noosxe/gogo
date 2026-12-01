@@ -16,6 +16,7 @@ use gogo::cloud::classify::Action;
 use gogo::cloud::error::CloudError;
 use gogo::cloud::http::StorageClient;
 use gogo::cloud::locations::{Game, Lane, Resolved};
+use gogo::cloud::pull;
 use gogo::cloud::record;
 use gogo::cloud::remote_config::{self, Source};
 use gogo::cloud::status::{self, Located, Plan};
@@ -33,6 +34,9 @@ pub(crate) trait Cloud: Send + Sync {
     fn config_base(&self) -> String;
     /// The storage host's client.
     fn storage(&self) -> Result<StorageClient, CloudError>;
+    /// Whether saves may be written to the cloud: the gate on push and sync (design 22
+    /// D2, design 26 §4.9). Nothing in the app or a skin can change it.
+    fn writes(&self) -> bool;
     /// Credentials and per-game tokens over the app's `session`.
     fn auth<'a>(&'a self, session: &'a dyn TokenProvider) -> Result<CloudAuth<'a>, CloudError>;
 }
@@ -47,6 +51,10 @@ impl Cloud for Gog {
 
     fn storage(&self) -> Result<StorageClient, CloudError> {
         StorageClient::new()
+    }
+
+    fn writes(&self) -> bool {
+        pull::cloud_writes_enabled(std::env::var(pull::CLOUD_WRITES_ENV).ok().as_deref())
     }
 
     fn auth<'a>(&'a self, session: &'a dyn TokenProvider) -> Result<CloudAuth<'a>, CloudError> {
