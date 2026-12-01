@@ -81,9 +81,37 @@ pub struct DroppedFile {
     pub md5: Option<String>,
 }
 
+/// Which refusal it is, for a caller that words it itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalKind {
+    InstallerLane,
+    UnknownInstalledBuild,
+    /// A DLC add or removal stopped during its download.
+    DlcPending,
+    /// An update to another build stopped during its download.
+    OtherUpdatePending,
+    /// The DLC a stopped update takes out changed since.
+    RemovingChanged,
+    NoManifest,
+    Generation1,
+    OtherInstallDir,
+    Language,
+    /// The files of a DLC the target lacks couldn't be listed.
+    DlcUnlisted,
+    NoCache,
+    BadManifest,
+    /// The build asked for names no single listed build.
+    UnknownBuild,
+    /// A stopped update's target is no longer listed.
+    PendingTargetUnlisted,
+    /// No public build on the game's branch.
+    NoBuild,
+}
+
 /// Why an update is refused before anything is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
+    pub kind: RefusalKind,
     pub message: String,
     /// A usage error (exit 2): a DLC or the language the target lacks. Else exit 7.
     pub usage: bool,
@@ -97,8 +125,9 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-fn refuse(message: String) -> Refusal {
+fn refuse(kind: RefusalKind, message: String) -> Refusal {
     Refusal {
+        kind,
         message,
         usage: false,
     }
@@ -112,12 +141,15 @@ pub fn rebuild_hint(gogid: &str, build: &str) -> String {
 
 /// An installer-lane game is updated by a re-download and a rebuild (§6, §11 Q5).
 pub fn installer_refusal(gogid: &str) -> Refusal {
-    refuse(format!(
-        "{gogid} was built from GOG's offline installer, which comes in the newest version \
+    refuse(
+        RefusalKind::InstallerLane,
+        format!(
+            "{gogid} was built from GOG's offline installer, which comes in the newest version \
          only and isn't patched in place: update it with a re-download and a rebuild \
          (keeps the prefix, saves and L4): `gogo update {gogid}`, then `gogo linux-app \
          {gogid} --yes`"
-    ))
+        ),
+    )
 }
 
 /// Both builds' depot lists in the game's language (`dlc_filter::fetch_depots`):
@@ -319,11 +351,14 @@ pub fn cache_problem(
 }
 
 fn no_cache(gogid: &str, to: &str, why: &str) -> Refusal {
-    refuse(format!(
-        "no usable depot cache for the update: {why}. gogo doesn't rebuild the cache from \
+    refuse(
+        RefusalKind::NoCache,
+        format!(
+            "no usable depot cache for the update: {why}. gogo doesn't rebuild the cache from \
          the game's files; update with a rebuild instead: {}",
-        rebuild_hint(gogid, to)
-    ))
+            rebuild_hint(gogid, to)
+        ),
+    )
 }
 
 /// Pure: the plan, or why the update is refused (§11g "Refusals"), or that the
@@ -335,12 +370,15 @@ pub fn plan_update(input: PlanInput<'_>) -> Result<Planned, Refusal> {
         return Err(installer_refusal(gogid));
     }
     let Some(from_id) = installed(game) else {
-        return Err(refuse(format!(
-            "the game's build isn't known (no build in {}), so there is nothing to update \
+        return Err(refuse(
+            RefusalKind::UnknownInstalledBuild,
+            format!(
+                "the game's build isn't known (no build in {}), so there is nothing to update \
              from; update with a rebuild instead: {}",
-            content::FILE,
-            rebuild_hint(gogid, &input.to.build_id)
-        )));
+                content::FILE,
+                rebuild_hint(gogid, &input.to.build_id)
+            ),
+        ));
     };
     let from = BuildSide {
         build_id: from_id.clone(),
@@ -357,10 +395,13 @@ pub fn plan_update(input: PlanInput<'_>) -> Result<Planned, Refusal> {
     let root = &game.dirs.root;
     if dlc::download_pending(root) || root.join(lay::STAGING).exists() {
         let (what, cmd) = dlc::pending_kind(root);
-        return Err(refuse(format!(
-            "a DLC {what} of {gogid} stopped during its download: finish it first with `gogo \
+        return Err(refuse(
+            RefusalKind::DlcPending,
+            format!(
+                "a DLC {what} of {gogid} stopped during its download: finish it first with `gogo \
              linux-app dlc {gogid} {cmd}`"
-        )));
+            ),
+        ));
     }
     let mut notes = input.notes;
     // A record from another installed build (a snapshot rollback since) is stale:
@@ -375,11 +416,14 @@ pub fn plan_update(input: PlanInput<'_>) -> Result<Planned, Refusal> {
     if let Some(p) = &pending
         && p.to.build_id != input.to.build_id
     {
-        return Err(refuse(format!(
-            "an update of {gogid} from build {} to {} stopped during its download; finish it \
+        return Err(refuse(
+            RefusalKind::OtherUpdatePending,
+            format!(
+                "an update of {gogid} from build {} to {} stopped during its download; finish it \
              first: `gogo linux-app update {gogid} --build {}`",
-            p.from, p.to.build_id, p.to.build_id
-        )));
+                p.from, p.to.build_id, p.to.build_id
+            ),
+        ));
     }
     if let Some(p) = &pending {
         let lacking: Vec<u64> = game
@@ -388,38 +432,50 @@ pub fn plan_update(input: PlanInput<'_>) -> Result<Planned, Refusal> {
             .filter(|d| !input.target_dlcs.contains(d))
             .collect();
         if let Some(why) = removing_changed(p, &lacking) {
-            return Err(refuse(format!(
-                "an update of {gogid} to build {} stopped during its download, and {why}, so \
+            return Err(refuse(
+                RefusalKind::RemovingChanged,
+                format!(
+                    "an update of {gogid} to build {} stopped during its download, and {why}, so \
                  it can't be resumed: the depot cache may be part-way to that build without \
                  the DLC it was taking out. Update with a rebuild instead: {}",
-                p.to.build_id,
-                rebuild_hint(gogid, &p.to.build_id)
-            )));
+                    p.to.build_id,
+                    rebuild_hint(gogid, &p.to.build_id)
+                ),
+            ));
         }
     }
     let to = &input.to.build_id;
     let Some(from_generation) = input.from_generation else {
-        return Err(refuse(format!(
-            "GOG no longer lists the installed build {from_id} and the game has no {}, so \
+        return Err(refuse(
+            RefusalKind::NoManifest,
+            format!(
+                "GOG no longer lists the installed build {from_id} and the game has no {}, so \
              there is no manifest to update from; update with a rebuild instead: {}",
-            build_manifest::FILE,
-            rebuild_hint(gogid, to)
-        )));
+                build_manifest::FILE,
+                rebuild_hint(gogid, to)
+            ),
+        ));
     };
     let to_generation = input.to.generation.unwrap_or(2);
     if from_generation != 2 || to_generation != 2 {
-        return Err(refuse(format!(
-            "build {} is a generation 1 build, which gogo updates only with a rebuild: {}",
-            if from_generation != 2 { &from_id } else { to },
-            rebuild_hint(gogid, to)
-        )));
+        return Err(refuse(
+            RefusalKind::Generation1,
+            format!(
+                "build {} is a generation 1 build, which gogo updates only with a rebuild: {}",
+                if from_generation != 2 { &from_id } else { to },
+                rebuild_hint(gogid, to)
+            ),
+        ));
     }
     if !input.same_install_dir {
-        return Err(refuse(format!(
-            "build {to} installs into another directory than the installed build, so it \
+        return Err(refuse(
+            RefusalKind::OtherInstallDir,
+            format!(
+                "build {to} installs into another directory than the installed build, so it \
              can't be laid over it; update with a rebuild instead: {}",
-            rebuild_hint(gogid, to)
-        )));
+                rebuild_hint(gogid, to)
+            ),
+        ));
     }
     let removing: Vec<DlcRef> = game
         .content
@@ -431,6 +487,7 @@ pub fn plan_update(input: PlanInput<'_>) -> Result<Planned, Refusal> {
     let language = language_of(game);
     if let Some(langs) = &input.language_missing {
         return Err(Refusal {
+            kind: RefusalKind::Language,
             message: format!(
                 "build {to} has no {language}, the game's language (it has {langs}); gogo \
                  never switches a game's language on an update"
@@ -439,18 +496,21 @@ pub fn plan_update(input: PlanInput<'_>) -> Result<Planned, Refusal> {
         });
     }
     if !removing.is_empty() && input.depots.is_none() {
-        return Err(refuse(format!(
-            "build {to} doesn't have the installed DLC {}, and the files to take out with \
+        return Err(refuse(
+            RefusalKind::DlcUnlisted,
+            format!(
+                "build {to} doesn't have the installed DLC {}, and the files to take out with \
              it couldn't be listed (both builds' depot manifests are needed to check them \
              before they go), so nothing was changed; remove it first: gogo linux-app dlc \
              {gogid} remove{}, then the update; or a rebuild without it: {}",
-            named(&removing),
-            removing_ids
-                .iter()
-                .map(|d| format!(" {d}"))
-                .collect::<String>(),
-            rebuild_without(game, to, &removing_ids)
-        )));
+                named(&removing),
+                removing_ids
+                    .iter()
+                    .map(|d| format!(" {d}"))
+                    .collect::<String>(),
+                rebuild_without(game, to, &removing_ids)
+            ),
+        ));
     }
     let resume = pending.is_some();
     if !resume && let Some(why) = cache_problem(game, &from_id, &language, &input.tree_name) {
@@ -565,22 +625,28 @@ fn plan_drop(
     for e in diff.shared {
         let rel = dlc_remove::game_path(tree_name, &e.path);
         let Some(rel) = rel.filter(|r| lay::plain(&e.path) && lay::plain(r)) else {
-            return Err(refuse(format!(
-                "build {to}'s manifest names {}, which isn't a plain path inside the game, so \
+            return Err(refuse(
+                RefusalKind::BadManifest,
+                format!(
+                    "build {to}'s manifest names {}, which isn't a plain path inside the game, so \
                  nothing was changed; a rebuild without the DLC: {}",
-                e.path,
-                rebuild_without(game, to, removing)
-            )));
+                    e.path,
+                    rebuild_without(game, to, removing)
+                ),
+            ));
         };
         // Nothing to check the switched cache's copy by: refused before the switch.
         if e.md5.is_none() && e.size.is_none() {
-            return Err(refuse(format!(
-                "build {to}'s manifest gives no MD5 or size for {}, which the DLC replaced, \
+            return Err(refuse(
+                RefusalKind::BadManifest,
+                format!(
+                    "build {to}'s manifest gives no MD5 or size for {}, which the DLC replaced, \
                  so its version can't be checked before it is laid again; nothing was \
                  changed. A rebuild without the DLC: {}",
-                e.path,
-                rebuild_without(game, to, removing)
-            )));
+                    e.path,
+                    rebuild_without(game, to, removing)
+                ),
+            ));
         }
         if dlc_remove::find_ci(&game.dirs.game, &rel).is_some_and(|at| dlc_remove::holds(&at, &e)) {
             continue;

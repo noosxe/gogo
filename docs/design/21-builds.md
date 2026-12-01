@@ -781,7 +781,9 @@ gogo linux-app update <gogid> [--build <id|version>] [--dry-run] [--yes]
 ```
 
 - **Target**: `--build` resolves as §3.2 (exit 2 on an unknown or ambiguous value), and an
-  older build is allowed (a downgrade, said in the plan). Without it, the newest public
+  older build is allowed (a downgrade, said in the plan). When GOG doesn't list the
+  installed build, a target not published after the installed manifest was fetched is
+  called a downgrade too, as the order can't be known. Without it, the newest public
   build on the game's branch (§11 Q2): `content.toml`'s `branch`, else the installed
   build's branch in the listing, else the default branch.
 - **Same build as installed**: `<title> is up to date (build <id>, <version>)`, exit 0,
