@@ -5,6 +5,7 @@
 //! order it was asked, and none runs while the game's set-up or build is in the
 //! queue. A write lands in the game's override file; the next launch applies it.
 
+mod cloud_backup;
 mod job;
 mod leftovers;
 mod prompts;
@@ -60,6 +61,11 @@ enum Agreed {
     Update(Box<update::Update>),
     Updates(Vec<(u64, Box<update::Update>)>),
     Saves(Box<saves::Run>),
+    /// A full backup of the cloud saves of the game titled so.
+    Backup {
+        title: String,
+        held: cloud_backup::Held,
+    },
     Install(Box<shelf::Install>),
     Prune(Box<shelf::Prune>),
     /// The processes the card named.
@@ -192,6 +198,7 @@ impl Actions {
             shelf::ACTIONS,
             leftovers::ACTIONS,
             saves::ACTIONS,
+            cloud_backup::ACTIONS,
         ]
         .iter()
         .any(|actions| actions.contains(&action))
@@ -269,6 +276,7 @@ impl Actions {
             "saves.pull" | "saves.push" | "saves.sync" => {
                 return self.plan_saves(call, answer, reply);
             }
+            "saves.backup" => return self.plan_backup(call, reply),
             "runtimes.install" | "renderers.install" => {
                 return self.plan_install(call, answer, reply);
             }
@@ -730,6 +738,16 @@ impl Actions {
             };
             return self.queue_updates(games, jobs);
         }
+        // It only reads, so a running game doesn't refuse it.
+        if cloud_backup::ACTIONS.contains(&run.call().name()) {
+            let id = self.free_game(run.call())?;
+            let Some(Agreed::Backup { title, held }) =
+                run.into_plan().and_then(PlanHandle::take::<Agreed>)
+            else {
+                return Err(ErrorView::failed("This action can't run", "it has no plan"));
+            };
+            return self.queue_job(id, &title, snapshots::Op::Backup(held), jobs);
+        }
         let id = self.game(run.call())?;
         let name = run.call().name();
         // A planned action runs what was planned.
@@ -758,7 +776,8 @@ impl Actions {
                 }
                 // Taken above, before there is a single game to speak of.
                 Some(
-                    Agreed::Remove { .. }
+                    Agreed::Backup { .. }
+                    | Agreed::Remove { .. }
                     | Agreed::Updates(_)
                     | Agreed::Install(_)
                     | Agreed::Prune(_),
@@ -795,6 +814,14 @@ impl Actions {
 
     /// The game `call` is about, where its settings can be changed now.
     fn game(&self, call: &Call) -> Result<u64, ErrorView> {
+        let id = self.free_game(call)?;
+        self.engine.refuse_starting(id)?;
+        Ok(id)
+    }
+
+    /// The game `call` is about, where nothing else is working on it; it may be
+    /// running.
+    fn free_game(&self, call: &Call) -> Result<u64, ErrorView> {
         if !cfg!(target_os = "linux") {
             return Err(errors::unavailable());
         }
@@ -802,7 +829,6 @@ impl Actions {
             .text("id")
             .and_then(|id| id.parse::<u64>().ok())
             .ok_or_else(|| refused("the game is unknown"))?;
-        self.engine.refuse_starting(id)?;
         if self.installs.live(id) {
             return Err(ErrorView::usage(
                 "The game is being set up",

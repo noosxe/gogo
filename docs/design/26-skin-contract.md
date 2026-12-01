@@ -319,6 +319,7 @@ on any other element.
 | `saves.check` | `id` | immediate / safe | Refreshes `game.saves` |
 | `saves.pull` | `id, prefer?` | plan → job / confirm; destructive if it replaces or deletes saves (a 1 s hold) | Conflicts open the app-owned resolver; refused while the game runs |
 | `saves.push`, `saves.sync` | `id, prefer?, no_delete?` | plan → job / **gated** + confirm; destructive if it replaces or deletes saves | Gated by the cloud-writes setting (the GUI's `GOGO_CLOUD_WRITES=1`). The game's title is typed when a cloud save is replaced or deleted, else a 1 s hold |
+| `saves.backup` | `id` | plan → job / safe | A full copy of the game's cloud saves in a new folder (design 22 §7.5); the plain card with the file count and download size. Only reads, so not gated by cloud writes and not refused while the game runs; the job can be cancelled |
 
 `game.saves(id).cloud_writes` says whether the gate is open, the same for every game, so
 a skin can leave Push and Sync out and say why (#634).
