@@ -395,7 +395,8 @@ env-table game="{$id}" row-actions="menu" title="Environment"
 
 - **A part's own style.** `env-table` also takes the style named `<widget>.<part>` (`style
   "env-table.row"`) for each part, with or without a `part` element; the `part`'s styles
-  and properties come after it.
+  and properties come after it. Its `reveal`, `value` and `masked` parts take only
+  paint and font (design 26 §5).
 - **Checked against the contract.** Part names and variant values are checked, and an
   unknown one is a load error.
 - **Variant names belong to their widget.** `layout` on `plan-card` (`stacked`, `side`)

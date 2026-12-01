@@ -929,6 +929,78 @@ fn glyphs_of(value: &str) -> Vec<u32> {
         .collect()
 }
 
+/// The one value read for a reveal is the one its row shows: the line that applies,
+/// not one it beats, from the source the row names.
+#[test]
+fn env_value_reads_the_line_each_row_shows() {
+    if !isolated("env_value_reads_the_line_each_row_shows", false) {
+        return;
+    }
+    build_game();
+    let rows = || crate::core::reads::env(ID.parse().expect("an id")).expect("rows");
+    // A key a lower layer sets already, set again by the user over it.
+    let beaten = envargs::env_report(ID, true)
+        .expect("a report")
+        .lines
+        .first()
+        .map(|l| l.key.clone())
+        .expect("gogo sets something");
+    envargs::set_env(ID, &[(beaten.clone(), "mine-9d2".to_string())]).expect("env");
+    let report = envargs::env_report(ID, true).expect("a report");
+    let overridden = report
+        .lines
+        .iter()
+        .filter(|l| matches!(l.state, envargs::EnvState::Overridden { .. }))
+        .count();
+    assert!(overridden > 0, "no line is beaten: {:?}", report.lines);
+    for row in rows() {
+        let (value, source) = envargs::env_value(ID, &row.name)
+            .expect("read")
+            .unwrap_or_else(|| panic!("{}", row.name));
+        assert_eq!(
+            crate::core::reads::env_source(&source),
+            row.source,
+            "{}",
+            row.name
+        );
+        let applies = report
+            .lines
+            .iter()
+            .find(|l| l.key == row.name && !matches!(l.state, envargs::EnvState::Overridden { .. }))
+            .expect("a line");
+        assert_eq!(*value, applies.value, "{}", row.name);
+    }
+    let (value, _) = envargs::env_value(ID, &beaten).expect("read").expect("set");
+    assert_eq!(*value, "mine-9d2");
+    assert!(
+        envargs::env_value(ID, "NOT_SET_ANYWHERE")
+            .expect("read")
+            .is_none()
+    );
+}
+
+/// Scans the whole display list for each canary's glyphs: only `shown`'s are there,
+/// once, where the app drew the value.
+#[track_caller]
+fn only_drawn(app: &App, canaries: &[Vec<u32>], shown: Option<usize>) {
+    let stream = app.list_glyphs();
+    assert!(!stream.is_empty(), "nothing drawn at all");
+    for (n, canary) in canaries.iter().enumerate() {
+        let found: Vec<usize> = stream
+            .windows(canary.len())
+            .enumerate()
+            .filter(|(_, w)| w == canary)
+            .map(|(at, _)| at)
+            .collect();
+        let expected: Vec<usize> = (shown == Some(n))
+            .then(|| app.secret_start().expect("the value's place"))
+            .into_iter()
+            .collect();
+        assert_eq!(found, expected, "canary {n}");
+    }
+    assert_eq!(app.secret_start().is_some(), shown.is_some());
+}
+
 /// A revealed value is on its cell and nowhere else, S2's canaries with it.
 #[test]
 fn a_revealed_value_is_on_its_cell_and_nowhere_else() {
@@ -974,40 +1046,57 @@ fn a_revealed_value_is_on_its_cell_and_nowhere_else() {
         window.until("Made Up").await;
         window.press("Details of Made Up");
         window.until("Reveal MADE_UP_TOKEN").await;
-        assert!(window.app.shown_glyphs().is_empty());
-        let mut drawn = window.app.drawn_debug();
-        let [token, key] = canaries.map(glyphs_of);
+        let glyphs = canaries.map(glyphs_of);
+        let (token, key) = (0, 1);
+        only_drawn(&window.app, &glyphs, None);
+        let mut drawn = window.app.laid_debug();
 
         window.press("Reveal MADE_UP_TOKEN");
         window.until("Hide MADE_UP_TOKEN").await;
         window.until("value shown on screen").await;
-        assert_eq!(window.app.shown_glyphs(), token);
+        only_drawn(&window.app, &glyphs, Some(token));
         assert!(
             ShellApp::copied(&mut window.app).is_none(),
             "nothing for the clipboard"
         );
-        drawn += &window.app.drawn_debug();
+        drawn += &window.app.laid_debug();
 
-        // One at a time.
+        // Another Reveal while one shows: one at a time.
         window.press("Reveal MADE_UP_KEY");
         window.until("Hide MADE_UP_KEY").await;
         window.step();
-        assert_eq!(window.app.shown_glyphs(), key);
+        only_drawn(&window.app, &glyphs, Some(key));
         assert!(window.seen.contains("Reveal MADE_UP_TOKEN"));
 
         window.press("Hide MADE_UP_KEY");
+        // Gone from the list at once, and from the next frame.
+        only_drawn(&window.app, &glyphs, None);
         window.step();
-        assert!(window.app.shown_glyphs().is_empty());
-        drawn += &window.app.drawn_debug();
+        only_drawn(&window.app, &glyphs, None);
+        drawn += &window.app.laid_debug();
+
+        // Its time runs out.
+        window.press("Reveal MADE_UP_TOKEN");
+        window.until("Hide MADE_UP_TOKEN").await;
+        window.step();
+        only_drawn(&window.app, &glyphs, Some(token));
+        window.now += Duration::from_secs(31);
+        assert!(window.app.timer(window.now), "not masked on time");
+        only_drawn(&window.app, &glyphs, None);
+        window.step();
+        only_drawn(&window.app, &glyphs, None);
 
         // A row that is unset is gone, and the value with it.
         window.press("Reveal MADE_UP_KEY");
         window.until("Hide MADE_UP_KEY").await;
+        window.step();
+        only_drawn(&window.app, &glyphs, Some(key));
         window.press("Actions for MADE_UP_KEY");
         window.step();
-        assert!(window.app.shown_glyphs().is_empty());
+        only_drawn(&window.app, &glyphs, None);
         window.press("Unset MADE_UP_KEY");
         window.until("Unset MADE_UP_KEY for Made Up?").await;
+        only_drawn(&window.app, &glyphs, None);
         window.press("Unset");
         let started = Instant::now();
         while settings().contains("MADE_UP_KEY") {
@@ -1018,13 +1107,14 @@ fn a_revealed_value_is_on_its_cell_and_nowhere_else() {
 
         // A settings file that can't be read: fixed words, and no line of it.
         window.until("Reveal MADE_UP_TOKEN").await;
+        only_drawn(&window.app, &glyphs, None);
         let broken = format!("{}\nMADE_UP_TOKEN = \"{}\n", settings(), canaries[0]);
         std::fs::write(overrides(), broken).expect("a broken file");
         window.press("Reveal MADE_UP_TOKEN");
         window.until("The value could not be read").await;
         window.step();
-        assert!(window.app.shown_glyphs().is_empty());
-        drawn += &window.app.drawn_debug();
+        only_drawn(&window.app, &glyphs, None);
+        drawn += &window.app.laid_debug();
 
         let sources = format!(
             "{:?}",
@@ -1040,7 +1130,7 @@ fn a_revealed_value_is_on_its_cell_and_nowhere_else() {
         for (what, text) in [
             ("a source", &sources),
             ("the screen or the accessibility tree", &window.seen),
-            ("the display list or the layout", &drawn),
+            ("the layout", &drawn),
             ("the log", &log),
             ("standard output", &said),
         ] {

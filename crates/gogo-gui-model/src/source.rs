@@ -158,6 +158,12 @@ impl SourceStore {
         self.entries.contains_key(key)
     }
 
+    /// How many writes of `key` have been taken, the same value again included; 0 for
+    /// one never opened or written.
+    pub fn generation(&self, key: &SourceKey) -> u64 {
+        self.entries.get(key).map_or(0, |entry| entry.seen)
+    }
+
     /// Forget `key`. A writer that still holds its slot writes into nothing.
     pub fn close(&mut self, key: &SourceKey) {
         if let Some(entry) = self.entries.remove(key) {

@@ -44,6 +44,13 @@ pub struct MonoText {
     pub runs: Vec<GlyphRun>,
 }
 
+/// The glyph ids map back to the text, so they are wiped when it is dropped.
+impl Drop for MonoText {
+    fn drop(&mut self) {
+        self.runs.iter_mut().for_each(GlyphRun::wipe);
+    }
+}
+
 /// The mono face's glyph for each character of the alphabet.
 pub struct MonoAlphabet {
     font: FontData,
@@ -130,8 +137,10 @@ impl MonoAlphabet {
         out.extend(word.filter_map(|c| self.glyphs.get(&c).copied()));
     }
 
-    /// `text` in lines `width` wide at `size` px, each `line_height` px high: at most
-    /// `max_lines` of it, then how many characters were left out. A line breaks anywhere.
+    /// `text` in lines `width` wide at `size` px, each `line_height` px high, in at
+    /// most `max_lines` lines (at least 2). A text too long for them ends in how many
+    /// characters were left out, which takes lines of the same count. A line breaks
+    /// anywhere.
     pub fn set(
         &self,
         text: &str,
@@ -143,17 +152,18 @@ impl MonoAlphabet {
         let advance = self.advance * size;
         // Truncation is meant: a part of a column holds no glyph.
         let columns = ((width / advance).floor() as usize).max(1);
-        let most = columns.saturating_mul(usize::from(max_lines.max(1)));
-        let mut cells = Vec::new();
-        let mut left = 0;
+        let max = usize::from(max_lines.max(2));
+        // Room for one line past the cap is enough to know the text does not fit.
+        let most = columns.saturating_mul(max);
+        let mut cells = Vec::with_capacity(most.saturating_add(16));
+        // Where each character that is in `cells` ends.
+        let mut ends = Vec::new();
+        let mut total = 0;
         for c in text.chars() {
-            let before = cells.len();
-            if left == 0 {
+            total += 1;
+            if cells.len() <= most {
                 self.spell(c, &mut cells);
-            }
-            if left > 0 || cells.len() > most {
-                cells.truncate(before);
-                left += 1;
+                ends.push(cells.len());
             }
         }
         let spelt = |word: &str| {
@@ -164,13 +174,28 @@ impl MonoAlphabet {
         if text.is_empty() {
             cells = spelt("(empty)");
         }
-        let mut lines: Vec<&[u32]> = cells.chunks(columns).collect();
-        let note = match left {
-            0 => Vec::new(),
-            n => spelt(&format!("{n} more characters not shown")),
-        };
+        let mut note = Vec::new();
+        let mut shown = cells.len();
+        if shown > most {
+            // The note's lines are part of the cap: take from the text until both fit,
+            // and keep a line of the text however narrow the column is.
+            let mut kept = 1;
+            loop {
+                let room = columns.saturating_mul(max - kept);
+                let fits = ends.partition_point(|&end| end <= room);
+                shown = fits.checked_sub(1).map_or(0, |last| ends[last]);
+                note = spelt(&format!("{} more characters not shown", total - fits));
+                let needed = note.len().div_ceil(columns).min(max - 1);
+                if needed <= kept {
+                    break;
+                }
+                kept = needed;
+            }
+            note.truncate(columns.saturating_mul(kept));
+        }
+        let mut lines: Vec<&[u32]> = cells[..shown].chunks(columns).collect();
         lines.extend(note.chunks(columns));
-        let runs = lines
+        let runs: Vec<GlyphRun> = lines
             .iter()
             .enumerate()
             .map(|(row, line)| {
@@ -191,10 +216,11 @@ impl MonoAlphabet {
                 }
             })
             .collect();
-        MonoText {
-            lines: u16::try_from(lines.len()).unwrap_or(u16::MAX),
-            runs,
-        }
+        let count = u16::try_from(runs.len()).unwrap_or(u16::MAX);
+        // Wiped before it is freed: the ids say what the text was.
+        cells.fill(0);
+        std::hint::black_box(&mut cells);
+        MonoText { lines: count, runs }
     }
 }
 
@@ -252,14 +278,27 @@ mod tests {
         let a = alphabet();
         let width = a.advance * 10.0 * 40.0 + 0.5;
         let set = a.set(&"x".repeat(100), 10.0, 14.0, width, 2);
+        // The note is one of the two lines.
         assert_eq!(
             read(&a, &set),
-            [
-                "x".repeat(40),
-                "x".repeat(40),
-                "20 more characters not shown".to_owned()
-            ]
+            ["x".repeat(40), "60 more characters not shown".to_owned()]
         );
-        assert_eq!(set.lines, 3);
+        assert_eq!(set.lines, 2);
+    }
+
+    #[test]
+    fn the_note_counts_toward_the_cap_however_narrow_the_column() {
+        let a = alphabet();
+        for columns in [1, 3, 7, 10, 27, 28, 80] {
+            let width = a.advance * 10.0 * columns as f32 + 0.5;
+            let long = format!("{}\u{202e}{}", "x".repeat(500), "y".repeat(500));
+            let set = a.set(&long, 10.0, 14.0, width, 8);
+            assert!(set.lines <= 8, "{columns}: {}", set.lines);
+            assert_eq!(usize::from(set.lines), set.runs.len(), "{columns}");
+        }
+        // Eight lines that fit exactly say nothing was left out.
+        let width = a.advance * 10.0 * 10.0 + 0.5;
+        let set = a.set(&"x".repeat(80), 10.0, 14.0, width, 8);
+        assert_eq!(read(&a, &set), vec!["x".repeat(10); 8]);
     }
 }

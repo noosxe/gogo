@@ -614,9 +614,12 @@ pub fn env_report_with(
 }
 
 /// The value `key` has at the next launch, in the clear, and where it comes from;
-/// `None` when nothing sets it. For showing one value a user asked to see: the
-/// report's other values are wiped here, and this one when it is dropped. What the
-/// settings files held while they were read is not wiped.
+/// `None` when nothing sets it. For showing one value a user asked to see.
+///
+/// Wiped: the value returned, when it is dropped, and the value of each other line of
+/// the report, here. Not wiped, only freed: every other copy made while the report was
+/// built (the parsed settings files, the merged compat entry, the candidates for each
+/// key and what `launch.conf` applied), each of which can hold any variable's value.
 pub fn env_value(
     gogid: &str,
     key: &str,

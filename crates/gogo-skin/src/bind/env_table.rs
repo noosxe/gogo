@@ -11,8 +11,8 @@ use gogo_contract::Value;
 use gogo_contract::actions::action;
 use gogo_contract::widgets::AppWidget;
 use gogo_ui_ir::{
-    ActionRef, Align, AppPart, Color, Dim, DrawnBy, Justify, Node, NodeId, PartId, Role, Sides,
-    Stroke, WidgetId,
+    ActionRef, Align, AppPart, Color, Dim, DrawnBy, Effect, Justify, Node, NodeId, Paint, PartId,
+    Role, Sides, Stroke, WidgetId,
 };
 
 use super::style::Computed;
@@ -183,6 +183,58 @@ fn defaults(part: &str, c: &mut Computed) {
         }
         _ => {}
     }
+}
+
+/// The parts a skin may only paint: the control that shows a secret and the cells it
+/// shows in. Otherwise a skin could make an unseen Reveal control the size of the page,
+/// so that any click shows a secret, or put the value somewhere else.
+fn pinned(part: &str) -> bool {
+    matches!(part, "reveal" | "value" | "masked")
+}
+
+/// The most a border or a ring of a pinned part may be, in px.
+const MOST_LINE: f32 = 4.0;
+
+/// The app's own look of a pinned part, with what of the skin's `look` is only paint:
+/// colours, border, radius, box shadows and the font, its size bounded.
+fn only_paint(name: &str, look: &Computed, cx: &Cx) -> Computed {
+    let mut own = Computed {
+        text: cx.text.clone(),
+        ..Computed::default()
+    };
+    defaults(name, &mut own);
+    own.paint = plain_paint(own.paint, &look.paint);
+    let (text, skin) = (&mut own.text, &look.text);
+    text.family = skin.family.clone();
+    text.size = skin.size.clamp(8.0, 24.0);
+    text.weight = skin.weight;
+    text.width = skin.width.clamp(75.0, 125.0);
+    text.tracking = skin.tracking.clamp(-0.05, 0.3);
+    text.color = skin.color;
+    text.upper = skin.upper;
+    own
+}
+
+/// `own` with the colours, border, radius, ring and box shadows of `skin`. Opacity,
+/// offset, shape and every other effect stay `own`'s.
+fn plain_paint(mut own: Paint, skin: &Paint) -> Paint {
+    let line = |stroke: Option<Stroke>| {
+        stroke.map(|s| Stroke {
+            width: s.width.min(MOST_LINE),
+            ..s
+        })
+    };
+    own.fill = skin.fill.clone();
+    own.border = skin.border.map(line);
+    own.radius = skin.radius;
+    own.ring = line(skin.ring);
+    own.effects = skin
+        .effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Shadow { .. } | Effect::InnerShadow { .. }))
+        .cloned()
+        .collect();
+    own
 }
 
 /// One line, cut with `…` when its column is narrower.
@@ -575,6 +627,11 @@ impl<'a> Binder<'a> {
                 });
                 paint
             });
+        let focus = if pinned(name) {
+            plain_paint(look.paint.clone(), &focus)
+        } else {
+            focus
+        };
         if let Some(node) = self.tree.node_mut(id) {
             node.a11y.role = Role::Button;
             node.a11y.name = Some(control.name);
@@ -604,8 +661,11 @@ impl<'a> Binder<'a> {
     fn part_look(&self, table: &Table<'a>, name: &'static str, cx: &Cx) -> R<Part> {
         let styled = styled_part(table, name);
         let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
-        let look =
+        let mut look =
             self.compute_with(&layers, styled, true, &[], &cx.text, |c| defaults(name, c))?;
+        if pinned(name) {
+            look = only_paint(name, &look, cx);
+        }
         let index = table.widget.parts.iter().position(|p| p.name == name);
         let id = PartId::new(
             index

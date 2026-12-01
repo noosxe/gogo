@@ -399,6 +399,11 @@ impl Data {
     }
 
     /// An action a control invoked.
+    /// How many times `game.env` of the game `id` has been read.
+    pub(crate) fn env_reads(&self, id: &str) -> u64 {
+        SourceKey::new("game.env", &[id]).map_or(0, |key| self.model.generation(&key))
+    }
+
     /// `env.reveal`, which only the app's env widget asks.
     pub(crate) fn reveal(&mut self, id: &str, name: &str, event: InputEvent) -> Option<RevealWait> {
         let wait = self.model.reveal(id, name, event);

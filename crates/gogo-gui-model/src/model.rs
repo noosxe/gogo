@@ -368,6 +368,13 @@ impl<B: Backend> Model<B> {
         self.flow.ask(spec)
     }
 
+    /// How many times the source `key` has been read, a read that found the same
+    /// included. For what must notice a re-read that [`pump`](Self::pump) does not
+    /// name, such as a secret written again, which reads as the same mask.
+    pub fn generation(&self, key: &SourceKey) -> u64 {
+        self.sources.generation(key)
+    }
+
     /// The value of the variable `name` of the game `id`, in the clear, for the app's
     /// own env widget, from one real input (S4). No skin can ask for it. `None`: the
     /// input was used already, or a screen of the safety flow is up.
