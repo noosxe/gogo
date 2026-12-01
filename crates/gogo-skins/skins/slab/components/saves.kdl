@@ -37,6 +37,7 @@ component "game-cloud-saves" params="entry" {
             button "Pull" style="small" action="saves.pull" args="{entry.id}" label="Pull saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
             button "Push" style="small" action="saves.push" args="{entry.id}" label="Push saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
             button "Sync" style="small" action="saves.sync" args="{entry.id}" label="Sync saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
+            button "Back up cloud saves" style="small" action="saves.backup" args="{entry.id}" label="Back up saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config}"
             button "Open folder" style="small" action="game.open_folder" args="{entry.id} saves" label="Open the save folder of {entry.title}" when="{app.os == linux}"
         }
     }

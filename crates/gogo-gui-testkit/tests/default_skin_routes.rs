@@ -224,6 +224,7 @@ fn saves_shows_each_installed_games_state_and_offers_what_it_allows() {
             "Saves/campaign.sav",
             "cloud writes",
             "Pull saves of Example Quest",
+            "Back up saves of Example Quest",
             "Check saves of Stub Valley",
         ],
     );
@@ -234,6 +235,8 @@ fn saves_shows_each_installed_games_state_and_offers_what_it_allows() {
         &[
             "Push saves of Mock Harbor",
             "Pull saves of Stub Valley",
+            "Back up saves of Mock Harbor",
+            "Back up saves of Stub Valley",
             "Push saves of Example Quest",
             "Sync saves of Example Quest",
         ],
