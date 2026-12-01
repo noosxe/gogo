@@ -521,6 +521,104 @@ pub fn set_in_text(
     Ok(doc.to_string())
 }
 
+/// What [`ensure_file`] puts in a settings file that wasn't there.
+const NEW_FILE: &str = "# gogo settings. `gogo config set <section.key> <value>` writes them.\n";
+
+/// Create the settings file, holding one comment, unless something is there.
+pub fn ensure_file(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path);
+    match made {
+        Ok(mut file) => std::io::Write::write_all(&mut file, NEW_FILE.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Held over each read and rewrite of the settings file by this process, so that two
+/// writers don't undo each other.
+pub fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Write `[download] limit`, in bytes per second, into the file at `path`: `rate`
+/// is read by [`parse_rate`], comments are kept, a symlink is followed and the
+/// file is replaced in one step. Nothing is written if the result wouldn't load.
+pub fn store_download_limit(path: &Path, rate: &str) -> Result<u64, ConfigError> {
+    let bytes = parse_rate(rate)?;
+    let _writing = write_lock();
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let parse = |e: toml_edit::TomlError| ConfigError::Parse(e.to_string());
+    let mut doc: toml_edit::DocumentMut = raw.parse().map_err(parse)?;
+    if !doc.contains_key("download") {
+        doc["download"] = toml_edit::table();
+    }
+    let too_big = || ConfigError::Invalid {
+        key: "download.limit".into(),
+        reason: "too large".into(),
+    };
+    let whole = i64::try_from(bytes).map_err(|_| too_big())?;
+    let Some(download) = doc["download"].as_table_like_mut() else {
+        return Err(ConfigError::Parse("`download` is not a table".into()));
+    };
+    download.insert("limit", toml_edit::value(whole));
+    let edited = doc.to_string();
+    let table: toml::Table = edited
+        .parse()
+        .map_err(|e: toml::de::Error| ConfigError::Parse(e.to_string()))?;
+    let mut loaded = Config::deserialize(table).map_err(|e| ConfigError::Parse(e.to_string()))?;
+    validate(&mut loaded)?;
+    replace_file(path, &edited)?;
+    Ok(bytes)
+}
+
+/// Replace what `path` leads to with `contents`, keeping its permissions. The new
+/// file is on disk before it takes the old one's name, and the name before this
+/// returns: a power cut leaves one of the two, never an empty file.
+fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+    let mut tmp = target.clone().into_os_string();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    // One a killed run left behind.
+    let _ = std::fs::remove_file(&tmp);
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        // Before the contents: they can be private.
+        if let Ok(meta) = std::fs::metadata(&target) {
+            file.set_permissions(meta.permissions())?;
+        }
+        std::io::Write::write_all(&mut file, contents.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &target)?;
+        std::fs::File::open(parent)?.sync_all()
+    };
+    let written = write();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 fn typed(raw: &str) -> toml_edit::Value {
     if let Ok(int) = raw.parse::<i64>() {
         return int.into();
@@ -1035,6 +1133,100 @@ mod tests {
         let out = set_in_text(raw, "download", "dir", "games").unwrap();
         assert!(out.contains("dir = \"games\""), "{out}");
         assert!(set_in_text("[", "a", "b", "1").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_download_limit_is_written_through_a_symlink_keeping_the_rest() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "# mine\n[download]\nworkers = 2\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(store_download_limit(&link, "5MiB").unwrap(), 5 << 20);
+        let text = std::fs::read_to_string(&real).unwrap();
+        assert!(
+            text.contains("# mine") && text.contains("limit = 5242880"),
+            "{text}"
+        );
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(
+            store_download_limit(&link, "1000").is_err(),
+            "below the floor"
+        );
+        std::fs::write(&real, "[download]\nworkers = 99\n").unwrap();
+        assert!(
+            store_download_limit(&link, "0").is_err(),
+            "it wouldn't load"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            "[download]\nworkers = 99\n"
+        );
+    }
+
+    #[test]
+    fn a_leftover_temporary_file_is_no_obstacle_and_none_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let stale = dir
+            .path()
+            .join(format!("config.toml.{}.tmp", std::process::id()));
+        std::fs::write(&stale, "half").unwrap();
+        store_download_limit(&path, "0").unwrap();
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["config.toml"]);
+    }
+
+    #[test]
+    fn the_settings_writers_take_turns() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let answers = crate::linuxapp::preview::Answers {
+            proton_dir: Some(ProtonDir::Store),
+            ..Default::default()
+        };
+        let held = write_lock();
+        std::thread::scope(|s| {
+            let limit = s.spawn(|| store_download_limit(&path, "0").unwrap());
+            let stored = s.spawn(|| answers.store(&path).unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!limit.is_finished() && !stored.is_finished());
+            assert!(!path.exists());
+            drop(held);
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("limit = 0"), "{text}");
+        assert!(text.contains("proton_dir = \"store\""), "{text}");
+    }
+
+    #[test]
+    fn ensure_file_never_overwrites_and_a_new_file_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new/config.toml");
+        ensure_file(&path).unwrap();
+        assert!(
+            Config::load_from(&path, |_| None)
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
+        std::fs::write(&path, "kept").unwrap();
+        ensure_file(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+        assert_eq!(
+            store_download_limit(&dir.path().join("other.toml"), "0").unwrap(),
+            0
+        );
     }
 
     #[test]

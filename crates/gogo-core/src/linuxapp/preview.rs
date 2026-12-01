@@ -121,6 +121,7 @@ impl Answers {
     /// Store the `[linux] umu` and `proton_dir` answers, so the pipeline doesn't
     /// ask them. Only after the user confirmed.
     pub fn store(&self, config: &Path) -> Result<(), MacAppError> {
+        let _writing = crate::config::write_lock();
         if let Some(mode) = self.umu {
             umu::store_at(config, mode)?;
         }

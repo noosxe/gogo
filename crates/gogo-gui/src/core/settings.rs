@@ -7,9 +7,11 @@
 
 use std::path::{Component, Path};
 
-use gogo::config::{Config, Origin, Origins, Platform};
+use gogo::config::{Config, ConfigError, Origin, Origins, Platform};
 use gogo_contract::Value;
+use gogo_gui_model::ErrorView;
 
+use super::engine::{Engine, lock};
 use super::errors;
 use super::local::is_path;
 use super::values::{line, list, map, num, opt, str};
@@ -17,6 +19,8 @@ use super::values::{line, list, map, num, opt, str};
 /// What a value that names a file or folder of the user's own is shown as: a path
 /// can hold a user or machine name.
 const CUSTOM_PATH: &str = "custom path";
+
+const LIMIT: &str = "download.limit";
 
 struct Setting {
     key: &'static str,
@@ -108,12 +112,9 @@ const SETTINGS: &[Setting] = &[
     setting("download.parallel_files", "number", "Files at once", |c| {
         int(c.download.parallel_files)
     }),
-    setting(
-        "download.limit",
-        "bytes",
-        "Download rate limit; 0 is unlimited",
-        |c| num(c.download.limit),
-    ),
+    setting(LIMIT, "bytes", "Download rate limit; 0 is unlimited", |c| {
+        num(c.download.limit)
+    }),
     setting("library.dir", "text", "Where new games are built", |c| {
         folder(c.library.dir.as_deref())
     }),
@@ -234,6 +235,72 @@ pub(crate) fn rows(config: &Config, origins: &Origins) -> Value {
     }))
 }
 
+impl Engine {
+    /// `settings.set download.limit`: into the settings file, as `config set`
+    /// would, and into the `settings` source. Returns the rate in bytes per second.
+    /// Called on the UI thread, so writes land in the order they were asked for.
+    pub(super) fn store_download_limit(&self, value: &str) -> Result<u64, ErrorView> {
+        let env = |name: &str| std::env::var(name).ok();
+        let path = &self.parts.config_path;
+        let rate = store_limit(path, value, env)?;
+        let loaded = Config::load_from(path, env).map_err(unwritten)?;
+        *lock(&self.settings) = rows(&loaded.config, &Origins::read(path, env));
+        Ok(rate)
+    }
+
+    /// `settings.open_file`, creating the file first if there is none.
+    pub(super) fn open_settings_file(&self) -> Result<(), ErrorView> {
+        let path = &self.parts.config_path;
+        let failed = |why| ErrorView::failed("The settings file could not be opened", why);
+        if gogo::config::ensure_file(path).is_err() || !path.is_file() {
+            return Err(failed("It could not be created."));
+        }
+        if self.parts.browser.open_file(path) {
+            Ok(())
+        } else {
+            Err(failed("No program could be started."))
+        }
+    }
+}
+
+/// Write the limit to the file at `path`, unless `env` sets it for this run.
+fn store_limit(
+    path: &Path,
+    value: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<u64, ErrorView> {
+    if Origins::read(path, env).of(LIMIT) == Origin::Env {
+        return Err(ErrorView::usage(
+            "The limit was not changed",
+            "GOGO_LIMIT sets it for this run.",
+        ));
+    }
+    gogo::config::store_download_limit(path, value).map_err(unwritten)
+}
+
+/// The settings file would not take the change. The error can quote a line of the
+/// file, so neither the screen nor the log gets its text.
+fn unwritten(error: ConfigError) -> ErrorView {
+    let (kind, message) = match error {
+        ConfigError::Io(e) => (
+            e.kind().to_string(),
+            "The settings file could not be written.",
+        ),
+        ConfigError::Parse(_) => (
+            "parse".to_string(),
+            "The settings file has a mistake. `gogo config` shows what is wrong.",
+        ),
+        ConfigError::Invalid { key, .. } if key == LIMIT => (key, "That value is not allowed."),
+        // Another key of the file is what would not load.
+        ConfigError::Invalid { key, .. } => (
+            key,
+            "The settings file has a mistake. `gogo config` shows what is wrong.",
+        ),
+    };
+    tracing::warn!("the settings file was not changed: {kind}");
+    ErrorView::failed("The setting was not saved", message)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -263,6 +330,21 @@ mod tests {
                 (key.to_string(), row)
             })
             .collect()
+    }
+
+    #[test]
+    fn the_limit_is_not_written_while_the_environment_sets_it() {
+        let dir = crate::core::tests::scratch();
+        let path = dir.path().join("config.toml");
+        let env = |k: &str| (k == "GOGO_LIMIT").then(|| "1MiB".to_string());
+        let refused = store_limit(&path, "0", env).expect_err("refused");
+        assert!(
+            refused.message.contains("GOGO_LIMIT"),
+            "{}",
+            refused.message
+        );
+        assert!(!path.exists());
+        assert_eq!(store_limit(&path, "0", |_| None).expect("written"), 0);
     }
 
     #[test]

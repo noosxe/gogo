@@ -422,6 +422,10 @@ impl Browser for Recorded {
         true
     }
 
+    fn open_file(&self, _: &std::path::Path) -> bool {
+        true
+    }
+
     fn open_dir(&self, _: &Path) -> bool {
         true
     }
@@ -444,6 +448,7 @@ async fn the_default_skins_sign_in_route_opens_the_dialog() {
         launcher: Arc::new(crate::core::tests::NoLauncher),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
+        config_path: dir.path().join("config.toml"),
         pipelines: Arc::new(crate::core::NoPipelines),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
@@ -490,6 +495,7 @@ async fn a_press_begun_before_the_dialog_cannot_paste() {
         launcher: Arc::new(crate::core::tests::NoLauncher),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
+        config_path: dir.path().join("config.toml"),
         pipelines: Arc::new(crate::core::NoPipelines),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
@@ -556,6 +562,7 @@ async fn s1_no_credential_reaches_anything() {
         launcher: Arc::new(crate::core::tests::NoLauncher),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
+        config_path: dir.path().join("config.toml"),
         pipelines: Arc::new(crate::core::NoPipelines),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     };

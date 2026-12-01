@@ -48,6 +48,8 @@ pub(crate) struct Parts {
     pub config: Config,
     /// The `settings` source, as [`super::settings::rows`] makes it of `config`.
     pub settings: Value,
+    /// The settings file, `settings.set` writes it and `settings.open_file` opens it.
+    pub config_path: PathBuf,
     pub free_space: Arc<dyn FreeSpace>,
     /// The install pipelines.
     pub pipelines: Arc<dyn Pipelines>,
@@ -80,7 +82,9 @@ type Cell<T> = Arc<OnceCell<Arc<T>>>;
 type InstalledCell = Arc<OnceCell<Arc<Installed>>>;
 
 pub(crate) struct Engine {
-    parts: Parts,
+    pub(super) parts: Parts,
+    /// The `settings` source as it stands.
+    pub(super) settings: Mutex<Value>,
     /// Replaced by [`Engine::forget`].
     snapshot: Mutex<Cell<Snapshot>>,
     /// The games set up here, read once for the library and the lists of them.
@@ -122,6 +126,7 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Engine {
     pub(crate) fn new(parts: Parts) -> Self {
         Engine {
+            settings: Mutex::new(parts.settings.clone()),
             parts,
             snapshot: Mutex::default(),
             installed: Mutex::default(),
@@ -517,7 +522,7 @@ impl Engine {
             ("updates", _) => or_nothing(name, APPS_UNREAD, self.updates().await),
             ("runtimes", _) => (self.catalog(false).await, Vec::new()),
             ("renderers", _) => (self.catalog(true).await, Vec::new()),
-            ("settings", _) => (self.parts.settings.clone(), Vec::new()),
+            ("settings", _) => (lock(&self.settings).clone(), Vec::new()),
             ("doctor.all", _) => or_nothing(name, APPS_UNREAD, self.doctor_all().await),
             ("game", Some(id)) => self.game(id).await,
             ("game.doctor", Some(id)) => (self.game_doctor(id).await, Vec::new()),

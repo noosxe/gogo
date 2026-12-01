@@ -20,6 +20,8 @@ mod installed;
 mod local;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod local_tests;
+#[cfg(test)]
+mod machine_tests;
 mod pages;
 pub(crate) mod play;
 mod reads;
@@ -87,6 +89,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
     let origins = Origins::read(&loaded.path, |k| std::env::var(k).ok());
     let cfg = loaded.config;
     let settings = settings::rows(&cfg, &origins);
+    let config_path = std::path::absolute(&loaded.path).unwrap_or(loaded.path);
     let store = gogo::auth::store::open(cfg.auth.token_store);
     let download_dir = PathBuf::from(cfg.download.dir.clone().unwrap_or_default());
     let http = reqwest::Client::builder()
@@ -115,6 +118,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
         launcher: Arc::new(play::SystemLauncher),
         config: cfg,
         settings,
+        config_path,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     })
 }
@@ -452,6 +456,21 @@ impl CoreBackend {
         Ok(())
     }
 
+    /// `settings.set` of a key the window doesn't keep itself. The model passes only
+    /// skin-settable keys (S21), so this is `download.limit`.
+    fn set_setting(&self, call: &Call) -> Result<(), ErrorView> {
+        let value = call.arg("value").map(gogo_contract::Value::display);
+        match (call.text("key"), value) {
+            (Some("download.limit"), Some(value)) => {
+                let rate = self.shared.engine.store_download_limit(&value)?;
+                self.downloads.set_rate_limit(Some(rate));
+                self.shared.refresh_where(|key| key.name() == "settings");
+                Ok(())
+            }
+            _ => Err(errors::unavailable()),
+        }
+    }
+
     fn refuse_sign_in(&self) -> Option<ErrorView> {
         let busy = |title: &str| Some(ErrorView::usage(title, "There is nothing to do."));
         if self.shared.signing_in.load(Ordering::Acquire) {
@@ -599,6 +618,8 @@ impl Backend for CoreBackend {
                 Ok(())
             }
             "game.open_folder" => self.open_folder(run.call()),
+            "settings.set" => self.set_setting(run.call()),
+            "settings.open_file" => self.shared.engine.open_settings_file(),
             "game.play" | "exe.run" => self.player.run(run.call()),
             "library.refresh" => {
                 self.shared.refresh();

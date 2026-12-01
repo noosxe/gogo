@@ -979,6 +979,20 @@ As built: updates (#803, #782):
 - The built-in skins' Builds tab offers "Switch" on the other builds of an installed
   game (`game.update(id, build)`).
 
+As built, the machine and settings actions (#804):
+
+- **`settings.set`.** The window keeps `gui.*`; the only other skin-settable key is
+  `download.limit`. The value is read as `GOGO_LIMIT` is (bytes per second, units
+  allowed, 0 unlimited, at least 32 KiB/s otherwise) and written as an integer into the
+  settings file: comments kept, a symlink followed, the file synced and then replaced in
+  one step, and nothing written if the result would not load. The app's writes of the
+  file, this one and the answers a set-up or install stores, take turns. The queue takes the new rate at once and
+  `settings` shows it. While `GOGO_LIMIT` is set the change is refused. The error says
+  what is wrong in fixed words, never the file's text.
+- **`settings.open_file`.** Opens the settings file (`GOGO_CONFIG`, else the platform's)
+  with `xdg-open`, or the text editor (`open -t`) on macOS. A missing file is first
+  made, holding one comment.
+
 ## 8. Skin dev mode
 
 - **`gogo-gui --dev <skin dir>`:**
