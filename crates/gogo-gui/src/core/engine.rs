@@ -27,6 +27,7 @@ use super::errors;
 use super::folders;
 use super::install::Pipelines;
 use super::local::{Checks, Installed, Local, Machine, Shelved, Unreadable};
+use super::play::Launcher;
 use super::text;
 use super::values;
 use super::values::{art, line, list, map, num, opt, os_word, str};
@@ -41,6 +42,7 @@ pub(crate) struct Parts {
     pub language: String,
     pub download_dir: PathBuf,
     pub browser: Arc<dyn Browser>,
+    pub launcher: Arc<dyn Launcher>,
     /// The configuration downloads run with; `download.dir` is [`Parts::download_dir`].
     pub config: Config,
     /// The `settings` source, as [`super::settings::rows`] makes it of `config`.
@@ -142,6 +144,10 @@ impl Engine {
 
     pub(super) fn download_dir(&self) -> &std::path::Path {
         &self.parts.download_dir
+    }
+
+    pub(super) fn launcher(&self) -> Arc<dyn Launcher> {
+        Arc::clone(&self.parts.launcher)
     }
 
     pub(super) fn pipelines(&self) -> Arc<dyn Pipelines> {

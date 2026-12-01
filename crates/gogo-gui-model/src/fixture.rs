@@ -126,6 +126,17 @@ fn build(version: &str, age_days: f64, size: f64, newest: bool, here: bool) -> V
     ])
 }
 
+fn exe(n: f64, name: &str, category: &str, primary: bool) -> Value {
+    map(vec![
+        ("n", num(n)),
+        ("name", text(name)),
+        ("category", text(category)),
+        ("primary", Value::Bool(primary)),
+        ("launched", Value::Bool(false)),
+        ("bits", num(64.0)),
+    ])
+}
+
 fn snapshot(n: f64, age_days: f64, kind: &str, label: &str) -> Value {
     map(vec![
         ("n", num(n)),
@@ -271,6 +282,13 @@ fn game_calls() -> Vec<(&'static str, Value)> {
                 ),
                 ("quota", Value::Null),
                 ("checked_at", num(NOW - 60.0)),
+            ]),
+        ),
+        (
+            "game.exes",
+            list(vec![
+                exe(1.0, "Example Quest", "game", true),
+                exe(2.0, "Settings tool", "tool", false),
             ]),
         ),
         (

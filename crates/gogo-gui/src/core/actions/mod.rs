@@ -443,7 +443,7 @@ async fn installed(engine: &Engine) -> Result<Arc<Installed>, ErrorView> {
 }
 
 /// Only a game set up for Linux here has these settings.
-async fn built(engine: &Engine, id: u64) -> Result<(), ErrorView> {
+pub(super) async fn built(engine: &Engine, id: u64) -> Result<(), ErrorView> {
     if installed(engine)
         .await?
         .get(&id)
