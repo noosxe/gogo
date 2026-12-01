@@ -135,6 +135,8 @@ pub enum DepotError {
     Filter(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("insufficient space: need {required} bytes, have {free}")]
+    Space { required: u64, free: u64 },
 }
 
 impl DepotError {
@@ -947,9 +949,7 @@ pub async fn fetch_into(
             .available_bytes(spec.install_root)
             .map_err(DepotError::Io)?;
         if required > free {
-            return Err(DepotError::Library(format!(
-                "insufficient space: need {required} bytes, have {free}"
-            )));
+            return Err(DepotError::Space { required, free });
         }
     }
 

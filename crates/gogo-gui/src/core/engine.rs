@@ -689,6 +689,23 @@ fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read
 
 /// The `GameSummary` fields of an owned product.
 pub(super) fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 11] {
+    let mut fields = plain_summary(id, title, machine);
+    if let Some((from, to)) = machine.built.get(&id).and_then(|b| b.update.as_ref()) {
+        let hint = record([
+            ("game", record(fields.clone())),
+            ("from", line(from)),
+            ("to", line(to)),
+            // Neither is cached: 0 and no, until a check finds them.
+            ("size", num(0)),
+            ("removes_dlc", Value::Bool(false)),
+        ]);
+        fields[10] = ("update", hint);
+    }
+    fields
+}
+
+/// [`summary`] without its update hint, which names the game itself.
+fn plain_summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 11] {
     let built = machine.built.get(&id);
     let status = match built {
         Some(b) if b.running => "running",

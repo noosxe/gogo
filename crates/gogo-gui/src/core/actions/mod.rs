@@ -13,6 +13,7 @@ mod runner;
 mod snapshots;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) mod tests;
+mod update;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -30,7 +31,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
 use self::runner::{Computed, Edit};
-use super::download::Downloads;
+use super::download::{Downloads, Schedule};
 use super::engine::Engine;
 use super::install::{self, Installs};
 use super::local::Installed;
@@ -52,6 +53,7 @@ enum Agreed {
         agreed: Box<relocate::Move>,
         title: String,
     },
+    Update(Box<update::Update>),
 }
 
 /// One write, waiting its turn.
@@ -93,6 +95,8 @@ pub(crate) struct Actions {
     jobs: Mutex<Vec<job::Held>>,
     /// Snapshot jobs that haven't ended their run.
     going: watch::Sender<usize>,
+    /// Update jobs run one at a time.
+    updates: Schedule,
     closing: AtomicBool,
     /// Hears that something of a game changed.
     changed: Arc<Changed>,
@@ -139,6 +143,7 @@ impl Actions {
             writing,
             jobs: Mutex::default(),
             going: watch::Sender::new(0),
+            updates: Schedule::with_slots(1),
             closing: AtomicBool::new(false),
             changed,
             reshaped: Box::new(tells.reshaped),
@@ -154,6 +159,7 @@ impl Actions {
             snapshots::ACTIONS,
             remove::ACTIONS,
             relocate::ACTIONS,
+            update::ACTIONS,
         ]
         .iter()
         .any(|actions| actions.contains(&action))
@@ -227,6 +233,9 @@ impl Actions {
         if relocate::ACTIONS.contains(&call.name()) {
             return self.plan_move(call, answer, reply);
         }
+        if update::ACTIONS.contains(&call.name()) {
+            return self.plan_update(call, reply);
+        }
         let planned = self.game(call).and_then(|id| {
             let edit = if runner::ACTIONS.contains(&call.name()) {
                 Some(runner::edit(call)?)
@@ -298,6 +307,45 @@ impl Actions {
                 })),
                 Err(e) => reply.send(Err(e)),
             }
+        });
+    }
+
+    fn plan_update(self: &Arc<Self>, call: &Call, reply: PlanReply) {
+        let id = match self.game(call) {
+            Ok(id) => id,
+            Err(e) => return reply.send(Err(e)),
+        };
+        let build = call.text("build").map(str::to_string);
+        let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
+        self.runtime.spawn(async move {
+            let planned = async {
+                built(&engine, id).await?;
+                let title = installs.title(id).await;
+                update::plan(&engine, id, title, build).await
+            }
+            .await;
+            engine.persist().await;
+            if reply.is_abandoned() {
+                return;
+            }
+            reply.send(planned.and_then(|computed| match computed {
+                // Said: a press that did nothing would look broken.
+                update::Computed::UpToDate => Err(ErrorView::usage(
+                    "Already up to date",
+                    "There is nothing to update.",
+                )),
+                update::Computed::Card {
+                    agreed,
+                    plan,
+                    facts,
+                    inputs,
+                } => Ok(Planned {
+                    plan: *plan,
+                    facts,
+                    inputs,
+                    handle: PlanHandle::new(Agreed::Update(agreed)),
+                }),
+            }));
         });
     }
 
@@ -446,6 +494,10 @@ impl Actions {
                 Some(Agreed::Write(edit)) => edit,
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
+                }
+                Some(Agreed::Update(agreed)) => {
+                    let title = agreed.title.clone();
+                    return self.queue_job(id, &title, snapshots::Op::Update(agreed), jobs);
                 }
                 Some(Agreed::Move { agreed, title }) => {
                     return self.queue_job(id, &title, snapshots::Op::Move(agreed), jobs);

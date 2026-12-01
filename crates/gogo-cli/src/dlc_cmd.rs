@@ -701,6 +701,10 @@ pub(crate) fn report(e: AddError) -> i32 {
             eprintln!("gogo: {e}");
             cli::exit::MACAPP
         }
+        AddError::Changed(e) => {
+            eprintln!("gogo: {e}");
+            cli::exit::MACAPP
+        }
         AddError::Io(e) => {
             eprintln!("gogo: {e}");
             cli::exit::FAILED

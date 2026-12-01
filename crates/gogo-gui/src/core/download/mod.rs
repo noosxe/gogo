@@ -203,6 +203,11 @@ impl Downloads {
         self.schedule.lease(product)
     }
 
+    /// A place among the downloads, which also holds `product` against them.
+    pub(super) fn join(&self, product: u64) -> Place {
+        self.schedule.join(product)
+    }
+
     pub(crate) fn rate_limit(&self) -> Option<u64> {
         Some(self.rate.load(Ordering::Acquire)).filter(|&r| r > 0)
     }
