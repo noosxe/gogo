@@ -2,8 +2,7 @@ route "saves" {
     let installed="{apps}"
 
     text "Saves" style="page-title"
-    // No source says whether cloud writes are on (design 26 §4): the app refuses and explains.
-    text "Push and sync need cloud writes turned on in the app's own settings." style="hint"
+    text "Push and Sync show only while cloud writes are on. They are off until tested live; Pull works." style="hint"
     text "No installed games." style="hint" id="empty" when="{(installed | len) == 0}"
     each "a" in="{installed}" { use "game-cloud-saves" entry="{a.game}" }
 }

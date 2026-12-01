@@ -35,8 +35,8 @@ component "game-cloud-saves" params="entry" {
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
             button "Check now" style="small" action="saves.check" args="{entry.id}" label="Check saves of {entry.title}"
             button "Pull" style="small" action="saves.pull" args="{entry.id}" label="Pull saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
-            button "Push" style="small" action="saves.push" args="{entry.id}" label="Push saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
-            button "Sync" style="small" action="saves.sync" args="{entry.id}" label="Sync saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
+            button "Push" style="small" action="saves.push" args="{entry.id}" label="Push saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
+            button "Sync" style="small" action="saves.sync" args="{entry.id}" label="Sync saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
             button "Open folder" style="small" action="game.open_folder" args="{entry.id} saves" label="Open the save folder of {entry.title}" when="{app.os == linux}"
         }
     }

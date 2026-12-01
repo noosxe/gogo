@@ -89,6 +89,13 @@
 #   7-revealed, 8-hidden, 9-revealed, 10-expired). Takes run's options; the points
 #   assume an output of 1600x1000 (--size).
 #
+# saves [options] -- GOGO_GUI
+#   the cloud-save check: starts GOGO_GUI on fictional data, goes to the cloud
+#   saves route, presses Pull, answers the conflict it asks about, confirms the
+#   card and holds its strong confirmation. A screenshot of each (1-start,
+#   2-saves, 3-conflict, 4-card, 5-hold, 6-queued). Takes run's options; the
+#   points assume the default size.
+#
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
@@ -456,6 +463,48 @@ scenario_input() {
     shot_changed 15-closed 14-again || return 1
     stop_app
     grep -F "gui: route" "$OUT/app.log" >&2
+}
+
+# A cloud-save pull on the fictional data: the conflict question, the card, the hold.
+scenario_saves() {
+    start_pointer || return 1
+    start_keyboard
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    wait_shown 1-start || return 1
+
+    ctrl_k
+    wait_log "gui: palette opened" || return 1
+    wtype -s 200 "cloud saves" -s 200
+    key Return
+    wait_log "gui: route saves" || return 1
+    shot_changed 2-saves 1-start || return 1
+
+    click 389 327 # Pull, on the first game
+    wait_log "gui: dialog prompt" || return 1
+    shot_changed 3-conflict 2-saves || return 1
+
+    sleep 0.7     # a press counts once the dialog has been up
+    click 512 447 # keep the cloud's
+    sleep 0.3
+    click 869 543 # Apply
+    wait_log "gui: dialog plan card" || return 1
+    shot_changed 4-card 3-conflict || return 1
+
+    sleep 0.7
+    key Return # nothing is focused: the card's confirm
+    wait_log "gui: dialog destructive confirmation" || return 1
+    shot_changed 5-hold 4-card || return 1
+
+    sleep 0.7
+    swaymsg -q seat - cursor set 850 523 # Hold to Pull
+    sleep 0.2
+    swaymsg -q seat - cursor press button1
+    sleep 1.5 # longer than the hold
+    swaymsg -q seat - cursor release button1
+    shot_changed 6-queued 5-hold || return 1
+    stop_app
+    grep -F "gui: dialog" "$OUT/app.log" >&2
 }
 
 scenario_env() {
@@ -1112,7 +1161,7 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 ci_checks() { # shard
     case "$1" in
     1) echo self-test reload input inspect env ;;
-    2) echo idle import scale mode fallback ;;
+    2) echo idle import scale mode saves fallback ;;
     esac
 }
 
@@ -1138,7 +1187,7 @@ ci_check() { # check gogo-gui
                 --name "$check-$renderer" -- "$gui" || return
         done
         ;;
-    input | import | scale | mode) "$SELF" "$check" -- "$gui" ;;
+    input | import | scale | mode | saves) "$SELF" "$check" -- "$gui" ;;
     # It waits out a 30 s reveal: leave it room on a slow runner.
     env) "$SELF" env --size 1600x1000 --timeout 180 -- "$gui" ;;
     # Without a Vulkan driver the CPU renderer takes over.
@@ -1202,7 +1251,7 @@ cmd_ci() {
 cmd="$1"
 shift
 case "$cmd" in
-run | reload | input | idle | inspect | import | scale | mode | env) cmd_run "$cmd" "$@" ;;
+run | reload | input | idle | inspect | import | scale | mode | env | saves) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 ci) cmd_ci "$@" ;;
 __inside) inside "$@" ;;

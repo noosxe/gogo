@@ -351,6 +351,7 @@ fn saves(state: &str, pull: f64, push: f64, conflict: f64, files: Vec<Value>) ->
         ("quota", Value::Null),
         ("checked_at", num(NOW - 300.0)),
         ("notes", list(Vec::new())),
+        ("cloud_writes", Value::Bool(false)),
     ])
 }
 
