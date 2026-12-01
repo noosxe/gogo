@@ -151,9 +151,7 @@ impl FontSet {
             StyleProperty::FontWidth(FontWidth::from_percentage(style.width)),
             StyleProperty::LetterSpacing(style.tracking * style.size),
         ];
-        // A word wider than its box would run past it where lines are capped: break it,
-        // so the cut and its `…` stay inside.
-        if style.wrap && style.max_lines > 0 {
+        if style.break_words && style.wrap && style.max_lines > 0 {
             out.push(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
         }
         if let Some(lh) = style.line_height {

@@ -816,6 +816,25 @@ fn the_env_table_draws_a_row_a_variable_with_secrets_masked() {
 }
 
 #[test]
+fn a_variable_named_like_a_part_of_the_table_has_its_own_row() {
+    let row = |name: &str| {
+        let fields = [
+            ("name", Value::str(name)),
+            ("value", Value::str("1")),
+            ("source", Value::str("override")),
+        ];
+        Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into())
+    };
+    let mut scope = FixtureScope::new();
+    let rows = Value::List(vec![row("header"), row("note")]);
+    scope.set_call("game.env", GAME_ID, rows);
+    let b = bind(&default_skin(), "game", &scope);
+    let texts = table_texts(&b);
+    assert!(texts.contains(&"header".to_owned()), "{texts:?}");
+    assert!(texts.contains(&"note".to_owned()), "{texts:?}");
+}
+
+#[test]
 fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
     let mut f = base();
     append(

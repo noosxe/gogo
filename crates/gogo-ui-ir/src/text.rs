@@ -58,6 +58,10 @@ pub struct TextStyle {
     pub max_lines: u16,
     /// Glow of the glyphs. `None`: none.
     pub bloom: Option<Bloom>,
+    /// With `wrap` and `max_lines`, a word wider than the box breaks, so the cut and
+    /// its ellipsis stay inside it. `false`: such a word runs past the box. For text an
+    /// application draws itself; skins have no property for it.
+    pub break_words: bool,
 }
 
 impl Default for TextStyle {
@@ -74,6 +78,7 @@ impl Default for TextStyle {
             wrap: false,
             max_lines: 0,
             bloom: None,
+            break_words: false,
         }
     }
 }
