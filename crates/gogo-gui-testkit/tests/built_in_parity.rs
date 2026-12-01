@@ -80,6 +80,12 @@ fn scopes() -> Vec<(String, FixtureScope)> {
     let mut not_installed = FixtureScope::new();
     not_installed.set_in_call("game", GAME_ID, "status", Value::str("not_installed"));
     scopes.push(("not installed".to_owned(), not_installed));
+    for (state, abandonable) in [("add_stopped", true), ("remove_stopped", false)] {
+        let mut scope = FixtureScope::new();
+        scope.set_in_call("game", GAME_ID, "dlc_state", Value::str(state));
+        scope.set_in_call("game", GAME_ID, "dlc_abandonable", Value::Bool(abandonable));
+        scopes.push((format!("dlc {state}"), scope));
+    }
     let mut mac = FixtureScope::new();
     mac.set_field("app", "os", Value::str("mac"));
     scopes.push(("mac".to_owned(), mac));
@@ -183,4 +189,69 @@ fn every_built_in_skin_offers_every_action_of_the_default_skin() {
         }
     }
     assert!(missing.is_empty(), "not offered:\n{missing:#?}");
+}
+
+/// What the DLC tab and the overview offer in `scope`: each DLC call, in every skin.
+#[track_caller]
+fn dlc_calls_are(scope: &FixtureScope, expected: &[&str]) {
+    for listed in gogo_skins::builtin() {
+        let pkg = built_in(*listed);
+        let mode = pkg.manifest.drawn_mode(None);
+        let found: Vec<String> = calls((&pkg, mode), "game", "game", scope)
+            .into_iter()
+            .filter(|c| c.starts_with("dlc."))
+            // The id of the game is every call's first argument.
+            .map(|c| {
+                let mut words = c.split(' ');
+                let name = words.next().unwrap_or_default();
+                let rest: Vec<&str> = words.filter(|w| !w.starts_with("id=")).collect();
+                format!("{name} {}", rest.join(" ")).trim_end().to_owned()
+            })
+            .collect();
+        assert_eq!(found, expected, "{}", listed.name);
+    }
+}
+
+#[test]
+fn the_dlc_controls_follow_what_the_game_can_take() {
+    let game = |field: &str, value: Value| {
+        let mut scope = FixtureScope::new();
+        scope.set_in_call("game", GAME_ID, field, value);
+        scope
+    };
+    // One DLC installed, one to add, which the overview offers as `all` too.
+    dlc_calls_are(
+        &FixtureScope::new(),
+        &[
+            r#"dlc.add dlc=Str("3")"#,
+            r#"dlc.add dlc=Str("all")"#,
+            r#"dlc.remove dlc=Str("2")"#,
+        ],
+    );
+    // A stopped change is finished first.
+    let stopped = game("dlc_state", Value::str("remove_stopped"));
+    dlc_calls_are(&stopped, &["dlc.finish"]);
+    let mut abandonable = game("dlc_state", Value::str("add_stopped"));
+    abandonable.set_in_call("game", GAME_ID, "dlc_abandonable", Value::Bool(true));
+    dlc_calls_are(&abandonable, &["dlc.abandon", "dlc.finish"]);
+    // Nothing off Linux, or for a game that isn't set up.
+    dlc_calls_are(&game("lane", Value::str("depot")), &[]);
+    let mut mac = FixtureScope::new();
+    mac.set_field("app", "os", Value::str("mac"));
+    dlc_calls_are(&mac, &[]);
+}
+
+#[test]
+fn the_account_row_opens_the_menu_when_signed_in() {
+    let mut signed_out = FixtureScope::new();
+    signed_out.set_field("account", "signed_in", Value::Bool(false));
+    for listed in gogo_skins::builtin() {
+        let pkg = built_in(*listed);
+        let mode = pkg.manifest.drawn_mode(None);
+        for (scope, offered) in [(&FixtureScope::new(), true), (&signed_out, false)] {
+            let found = calls((&pkg, mode), "shell", "library", scope);
+            let menu = found.iter().any(|c| c.trim_end() == "account.menu");
+            assert_eq!(menu, offered, "{}", listed.name);
+        }
+    }
 }

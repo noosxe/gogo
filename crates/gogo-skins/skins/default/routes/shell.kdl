@@ -39,10 +39,12 @@ route "shell" {
                 }
                 text "+{q.queued} queued · rate limit {q.rate_limit ? fmt.rate(q.rate_limit) : 'off'}" style="mini-foot"
             }
-            row style="account" when="{account.signed_in}" {
+            button style="account" label="Account: {account.username else 'signed in'}" action="account.menu" when="{account.signed_in}" id="account" {
                 dot tone="ready" style="dot-ok"
-                text "{account.username}" when="{account.username}"
+                text "{account.username}" lines=1 min-w=0 when="{account.username}"
                 text "Signed in" when="{not account.username}"
+                spacer
+                icon "chevron-down"
             }
             button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}"
         }

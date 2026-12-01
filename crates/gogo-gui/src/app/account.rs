@@ -21,7 +21,7 @@ fn with_button() -> App {
         assert!(text.contains(from), "{name}: {from}");
         *data = text.replace(from, &to).into_bytes();
     };
-    let row = "row style=\"account\" when=\"{account.signed_in}\" {";
+    let row = "button style=\"account\"";
     edit(
         "routes/shell.kdl",
         row,
