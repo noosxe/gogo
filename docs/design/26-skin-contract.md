@@ -261,8 +261,8 @@ on any other element.
 |---|---|---|---|
 | `game.play` | `id, exe?` | immediate / safe | Refused while running (the launcher, or anything in its prefix), while the app is setting the game up or rolling it back, and after a DLC change or rollback that stopped part way. Set-up that is due runs in the launcher, as from the menu entry. With `exe`, as `exe.run`. While a game is starting, actions that change it are refused |
 | `game.download` | `id, selection: {os, lang, kinds, dlc}?` | plan → job / confirm | Without a selection: installers for this system (Windows ones, with a warning, when the game has none) in the configured language, no extras and no DLC. The plan shows size and the disk check. Too little space → `Refused` (class Disk) |
-| `game.verify` | `id` | job / safe | Corrupt files end the job `failed` (class CORRUPT) and offer `game.verify_fix` |
-| `game.verify_fix` | `id` | plan → job / confirm | The plan lists files to re-download |
+| `game.verify` | `id` | job / safe | Checks the downloaded installer files, as `gogo verify` does; not a built game's. Corrupt files end the job `failed` (class CORRUPT) and offer `game.verify_fix`. Nothing downloaded → `Refused`. `game.files.verified` says what this session's check found |
+| `game.verify_fix` | `id` | plan → job / confirm | The plan lists files to re-download, whole, from what the last check of this session found; without one → `Refused` |
 | `game.open_folder` | `id, which: game\|prefix\|logs\|saves` | immediate / safe | The app resolves the path; the skin never sees it. A folder that isn't there is refused. `game` is the built game's files, else its downloads; the other three are Linux only |
 
 ### 4.4 Builds and updates

@@ -733,3 +733,111 @@ async fn a_file_that_appeared_in_the_folder_shows_the_card_again() {
     assert_eq!(asked(&server, "/dl/aaa").await, 0, "not before the answer");
     rig.downloads.shutdown().await;
 }
+
+fn invocation(action: &str, id: u64) -> Invocation {
+    Invocation::new(actions::action(action).expect("an action"))
+        .arg("id", Value::str(id.to_string()))
+}
+
+impl Rig {
+    /// Press `action` on product `id`, and close the error screen it raises.
+    async fn refused(&mut self, action: &str, id: u64) -> String {
+        self.invoke(&invocation(action, id));
+        let error = self.error().await;
+        self.close();
+        format!("{}: {}", error.title, error.message)
+    }
+
+    fn close(&mut self) {
+        let ticket = self.model.modal().expect("a screen").ticket();
+        self.model.cancel(ticket);
+        self.model.pump();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_file_is_found_and_only_it_is_downloaded_again() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa", "bbb"], "1.0").await;
+    serve(&server, "aaa", [Duration::ZERO; 3]).await;
+    serve(&server, "bbb", [Duration::ZERO; 3]).await;
+    let mut rig = Rig::new(&server);
+
+    let said = rig.refused("game.verify", 1).await;
+    assert!(said.starts_with("Nothing downloaded to check"), "{said}");
+    rig.start(1).await;
+    rig.job_is(0, JobState::Done).await;
+
+    let said = rig.refused("game.verify_fix", 1).await;
+    assert!(said.starts_with("Verify the files first"), "{said}");
+    let before = downloads_asked(&server).await;
+    rig.invoke(&invocation("game.verify", 1));
+    rig.job_is(1, JobState::Done).await;
+    assert_eq!(rig.status(1).kind, gogo_gui_model::JobKind::Verify);
+    assert_eq!(rig.status(1).bytes, 2 * SIZE as u64);
+    assert_eq!(downloads_asked(&server).await, before, "checked offline");
+    let said = rig.refused("game.verify_fix", 1).await;
+    assert!(said.starts_with("Nothing to repair"), "{said}");
+
+    let damaged = rig.scratch.game(1).join("bbb.bin");
+    std::fs::write(&damaged, vec![0u8; SIZE]).expect("damage");
+    rig.invoke(&invocation("game.verify", 1));
+    rig.job_is(2, JobState::Failed).await;
+    let error = rig.status(2).error.expect("why");
+    assert_eq!(error.class, "CORRUPT", "{error:?}");
+    if rig.model.modal().is_some() {
+        rig.close();
+    }
+
+    let asked_a = asked(&server, "/cdn/aaa").await;
+    rig.invoke(&invocation("game.verify_fix", 1));
+    let card = rig.card().await;
+    assert!(card.contains("Download again"), "{card}");
+    assert!(
+        card.contains("bbb") || card.contains("Setup · part 2"),
+        "{card}"
+    );
+    assert_eq!(
+        std::fs::read(&damaged).expect("the file"),
+        vec![0u8; SIZE],
+        "a plan changes nothing"
+    );
+    rig.confirm();
+    rig.until("the repair", |m| m.jobs().ids().count() == 4)
+        .await;
+    rig.job_is(3, JobState::Done).await;
+    assert_complete(&rig.scratch.game(1), "bbb");
+    assert_eq!(
+        asked(&server, "/cdn/aaa").await,
+        asked_a,
+        "only the damaged one"
+    );
+    // What was found no longer holds.
+    let said = rig.refused("game.verify_fix", 1).await;
+    assert!(said.starts_with("Verify the files first"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_waits_for_the_download_and_can_be_cancelled() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa"], "1.0").await;
+    serve(&server, "aaa", [Duration::ZERO; 3]).await;
+    let mut rig = Rig::new(&server);
+    rig.start(1).await;
+    rig.job_is(0, JobState::Done).await;
+    // Something else holds the game.
+    let mut held = rig.downloads.lease(1);
+    held.turn().await;
+    rig.invoke(&invocation("game.verify", 1));
+    rig.until("the check", |m| m.jobs().ids().count() == 2)
+        .await;
+    assert_eq!(rig.status(1).state, JobState::Queued);
+    let said = rig.refused("game.verify", 1).await;
+    assert!(said.starts_with("Already in the queue"), "{said}");
+    rig.job("job.cancel", 1);
+    rig.job_is(1, JobState::Cancelled).await;
+    drop(held);
+    // A check changes nothing, so it is simply run again.
+    rig.job("job.resume", 1);
+    rig.job_is(1, JobState::Done).await;
+}

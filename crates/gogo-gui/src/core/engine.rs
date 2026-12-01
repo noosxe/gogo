@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use super::account::Account;
 use super::browser::Browser;
+use super::download::Verdict;
 use super::errors;
 use super::folders;
 use super::install::Pipelines;
@@ -91,6 +92,8 @@ pub(crate) struct Engine {
     /// nothing but this says the game is on its way, so whatever would change the
     /// game's files or settings asks here too.
     starting: Mutex<HashSet<u64>>,
+    /// What the last check of each game's downloads found, for this session.
+    verified: Mutex<HashMap<u64, Verdict>>,
     /// The games' sources that failed and were said to: nothing more is said about a
     /// game until all of them read again.
     pub(super) unread: Mutex<BTreeSet<(u64, &'static str)>>,
@@ -120,6 +123,7 @@ impl Engine {
             installed: Mutex::default(),
             checks: Mutex::default(),
             starting: Mutex::default(),
+            verified: Mutex::default(),
             unread: Mutex::default(),
             checking: AtomicBool::new(false),
             overviews: Mutex::default(),
@@ -236,6 +240,31 @@ impl Engine {
         self.parts
             .browser
             .open(&gogo::auth::browser::authorize_url())
+    }
+
+    pub(super) fn verdict(&self, id: u64) -> Option<Verdict> {
+        lock(&self.verified).get(&id).cloned()
+    }
+
+    pub(super) fn set_verdict(&self, id: u64, verdict: Verdict) {
+        lock(&self.verified).insert(id, verdict);
+    }
+
+    /// Drop what was found of `id`'s files: they may have changed.
+    pub(super) fn forget_verdict(&self, id: u64) {
+        lock(&self.verified).remove(&id);
+    }
+
+    pub(super) fn http(&self) -> reqwest::Client {
+        self.parts.http.clone()
+    }
+
+    /// [`job_game`](Self::job_game) with the status the game really has.
+    pub(super) fn plain_game(&self, id: u64, title: &str) -> Value {
+        let cell = Arc::clone(&lock(&self.snapshot));
+        let none = Machine::default();
+        let machine = cell.get().map_or(&none, |s| &s.library.machine);
+        record(summary(id, title, machine))
     }
 
     /// Open `which` folder of the game `id`. Call it off the runtime's workers.
@@ -606,6 +635,7 @@ impl Engine {
         };
         let tasks = select::for_product(&product, &filters, &self.parts.download_dir);
         let machine = self.machine(vec![id]).await;
+        let verdict = self.verdict(id);
         Ok(list(tasks.iter().map(|t| {
             let kind = match t.kind {
                 Kind::Installer => "installer",
@@ -628,8 +658,14 @@ impl Engine {
                 ("name", line(t.entry.name.as_deref().unwrap_or(&t.file.id))),
                 ("size", num(t.file.size)),
                 ("downloaded", Value::Bool(downloaded)),
-                // Nothing records a check: only hashing the file again would tell.
-                ("verified", Value::Null),
+                // Only a check of this session says: nothing records one.
+                (
+                    "verified",
+                    verdict
+                        .as_ref()
+                        .and_then(|v| v.of(t.dlc_id, &t.file.id))
+                        .map_or(Value::Null, Value::Bool),
+                ),
             ])
         })))
     }

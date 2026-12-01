@@ -10,6 +10,7 @@ use gogo::config::Platform;
 use gogo::engine::select::Filters;
 use gogo::engine::task::{FileTask, Kind, Status};
 use gogo::gog::catalog::{Os, Product};
+use gogo::state::records::InstallRecord;
 use gogo_contract::{PlanFacts, Value};
 use gogo_gui_model::{Call, ErrorView, Plan, PlanStep, StepKind};
 
@@ -26,6 +27,8 @@ pub(super) struct Request {
     language: Option<String>,
     kinds: Vec<Kind>,
     dlc: Dlc,
+    /// A repair: these files, fetched again whatever is on disk.
+    pub(super) repair: Option<Vec<InstallRecord>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +49,7 @@ impl Request {
             language: None,
             kinds: Vec::new(),
             dlc: Dlc::None,
+            repair: None,
         };
         let Some(Value::Map(selection)) = call.arg("selection") else {
             return Ok(request);
@@ -85,6 +89,18 @@ impl Request {
             }
         }
         Ok(request)
+    }
+
+    /// Download again the `failed` files of `product`.
+    pub(super) fn repair(product: u64, failed: Vec<InstallRecord>) -> Request {
+        Request {
+            product,
+            os: None,
+            language: None,
+            kinds: Vec::new(),
+            dlc: Dlc::None,
+            repair: Some(failed),
+        }
     }
 }
 
@@ -192,6 +208,115 @@ fn owned_dlcs(product: &Product, owned: &[u64]) -> Vec<u64> {
         .collect()
 }
 
+/// Refuse what the disk can't hold beside what is queued.
+fn fits(ctx: &AppContext, left: u64, queued: u64, free: Option<u64>) -> Result<(), ErrorView> {
+    if ctx.disk_check
+        && let Some(free) = free
+        && left > 0
+        && left.saturating_add(queued) > free
+    {
+        let size = gogo::fmt::human_size;
+        let mut message = format!("{} needed, {} free", size(left), size(free));
+        if queued > 0 {
+            message.push_str(&format!(", {} for other downloads", size(queued)));
+        }
+        return Err(ErrorView::new(
+            "Disk",
+            "Not enough free space",
+            message,
+            "Free some space or change the download folder.",
+            "6",
+        ));
+    }
+    Ok(())
+}
+
+/// The card of a repair: the damaged files, fetched whole (as `verify --fix` does).
+async fn compute_repair(
+    ctx: &Arc<AppContext>,
+    request: Request,
+    product: &Product,
+    failed: &[InstallRecord],
+    queued: u64,
+) -> Result<Computed, ErrorView> {
+    match gogo::state::State::load() {
+        Ok(state) => *ctx.state.lock().expect("state lock") = state,
+        Err(_) => tracing::warn!("the record of downloads could not be read again"),
+    }
+    let tasks =
+        gogo::engine::verify::repair_tasks(ctx, std::slice::from_ref(product), failed).await;
+    if tasks.is_empty() {
+        return Err(ErrorView::failed(
+            "Nothing can be repaired",
+            "GOG lists no replacement for the damaged files in your language.",
+        ));
+    }
+    let title = text::line(product.title.as_deref().unwrap_or("this game"));
+    let unlisted = failed
+        .iter()
+        .filter(|r| !tasks.iter().any(|t| gogo::engine::verify::is_task_of(t, r)))
+        .count();
+    let files: Vec<Wanted> = tasks
+        .into_iter()
+        .map(|task| {
+            let done = gogo::engine::partial(&task).map_or(0, |p| p.done);
+            Wanted { task, done }
+        })
+        .collect();
+    let root = PathBuf::from(ctx.cfg.download.dir.clone().unwrap_or_default());
+    let left: u64 = files.iter().map(Wanted::left).sum();
+    let free = free_space(ctx, &root);
+    fits(ctx, left, queued, free)?;
+    let steps = files
+        .iter()
+        .map(|f| {
+            let t = &f.task;
+            let name = t.entry.name.as_deref().unwrap_or(&t.file.id);
+            let part = t.entry.files.iter().position(|p| p.id == t.file.id);
+            let mut line = format!("Download again: {name}");
+            if t.entry.files.len() > 1
+                && let Some(at) = part
+            {
+                line.push_str(&format!(" · part {} of {}", at + 1, t.entry.files.len()));
+            }
+            PlanStep {
+                kind: StepKind::Download,
+                text: text::line(&line),
+                bytes: Some(f.left()),
+            }
+        })
+        .collect();
+    let mut warnings = vec!["The damaged files are replaced.".to_string()];
+    if unlisted > 0 {
+        warnings.push(format!(
+            "GOG lists no replacement for {unlisted} of the damaged files: they stay."
+        ));
+    }
+    let plan = Plan {
+        verb: "Repair".into(),
+        title: format!("Repair {title}?"),
+        subject: title.clone(),
+        steps,
+        download: Some(left),
+        disk_delta: None,
+        free,
+        warnings,
+        reversible: false,
+    };
+    let mut digest = DefaultHasher::new();
+    for f in &files {
+        f.identity().hash(&mut digest);
+        f.done.hash(&mut digest);
+    }
+    Ok(Computed {
+        request,
+        title,
+        files,
+        plan,
+        inputs: digest.finish(),
+    })
+}
+
 /// Plan `request`. `queued` is what other downloads still have to write.
 pub(super) async fn compute(
     engine: &Engine,
@@ -206,6 +331,9 @@ pub(super) async fn compute(
     else {
         return Err(errors::signed_out());
     };
+    if let Some(failed) = request.repair.clone() {
+        return compute_repair(ctx, request, &product, &failed, queued).await;
+    }
     let owned = if product.expanded_dlcs.is_empty() {
         Vec::new()
     } else {
@@ -283,24 +411,7 @@ pub(super) async fn compute(
     let folder = files.first().map_or(&root, |f| &f.task.dir);
     let left: u64 = files.iter().map(Wanted::left).sum();
     let free = free_space(ctx, &root);
-    if ctx.disk_check
-        && let Some(free) = free
-        && left > 0
-        && left.saturating_add(queued) > free
-    {
-        let size = gogo::fmt::human_size;
-        let mut message = format!("{} needed, {} free", size(left), size(free));
-        if queued > 0 {
-            message.push_str(&format!(", {} for other downloads", size(queued)));
-        }
-        return Err(ErrorView::new(
-            "Disk",
-            "Not enough free space",
-            message,
-            "Free some space or change the download folder.",
-            "6",
-        ));
-    }
+    fits(ctx, left, queued, free)?;
 
     let info = |text: String| PlanStep {
         kind: StepKind::Info,

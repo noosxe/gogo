@@ -7,6 +7,7 @@ mod progress;
 mod schedule;
 #[cfg(test)]
 pub(super) mod tests;
+mod verify;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -33,6 +34,7 @@ use self::plan::{Computed, Request, Wanted};
 use self::progress::Progress;
 use self::schedule::Place;
 pub(crate) use self::schedule::Schedule;
+pub(crate) use self::verify::Verdict;
 use super::engine::Engine;
 use super::{errors, lock};
 
@@ -139,6 +141,8 @@ pub(crate) struct Downloads {
     rate: AtomicU64,
     schedule: Schedule,
     jobs: Mutex<Vec<Weak<Job>>>,
+    /// The checks of downloaded files, queued and running.
+    checks: Mutex<Vec<Weak<verify::Check>>>,
     going: watch::Sender<usize>,
     /// What the progress ticks of every job count from.
     epoch: tokio::time::Instant,
@@ -161,6 +165,7 @@ impl Downloads {
             rate: AtomicU64::new(rate),
             schedule: Schedule::default(),
             jobs: Mutex::default(),
+            checks: Mutex::default(),
             going: watch::Sender::new(0),
             epoch: tokio::time::Instant::now(),
             closing: AtomicBool::new(false),
@@ -253,10 +258,13 @@ impl Downloads {
 
     /// `Backend::plan` for `game.download`: returns at once.
     pub(crate) fn plan(self: &Arc<Self>, call: &Call, reply: PlanReply) {
-        let request = match Request::of(call) {
-            Ok(request) => request,
-            Err(e) => return reply.send(Err(e)),
-        };
+        match Request::of(call) {
+            Ok(request) => self.plan_request(request, reply),
+            Err(e) => reply.send(Err(e)),
+        }
+    }
+
+    fn plan_request(self: &Arc<Self>, request: Request, reply: PlanReply) {
         let this = Arc::clone(self);
         self.runtime.spawn(async move {
             let planned = async {
@@ -361,6 +369,8 @@ impl Downloads {
         self.execute(&ctx, &job, &scope).await;
         drop(place);
         self.engine.persist().await;
+        // What a check found of these files may no longer hold.
+        self.engine.forget_verdict(job.request.product);
         (self.ended)(job.request.product);
     }
 
@@ -437,11 +447,13 @@ impl Downloads {
             Ok(state) => *ctx.state.lock().expect("state lock") = state,
             Err(_) => tracing::warn!("the record of downloads could not be read again"),
         }
-        // What arrived since the plan is not downloaded again. Nothing is added.
+        // What arrived since the plan is not downloaded again. Nothing is added. A
+        // repair's files are there already, and damaged.
+        let repair = job.request.repair.is_some();
         let files: Vec<Wanted> = lock(&job.state)
             .files
             .iter()
-            .filter(|f| !arrived(ctx, &f.task))
+            .filter(|f| repair || !arrived(ctx, &f.task))
             .cloned()
             .collect();
         let mut progress = Progress::new(files.iter().map(|f| {
@@ -502,6 +514,7 @@ impl Downloads {
         for job in self.jobs() {
             lock(&job.state).cancel.cancel();
         }
+        self.stop_checks();
         let mut going = self.going.subscribe();
         if tokio::time::timeout(STOPPING, going.wait_for(|&n| n == 0))
             .await

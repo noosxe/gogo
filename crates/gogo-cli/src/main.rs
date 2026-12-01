@@ -2037,10 +2037,7 @@ async fn verify(
     let mut missing: Vec<gogo::state::records::InstallRecord> = Vec::new();
     let mut ok = 0;
     for record in &records {
-        let doc =
-            gogo::state::cache::load_checksum(record.product_id, record.dlc_id, &record.file_id)
-                .and_then(|xml| gogo::gog::checksum::parse(&xml).ok());
-        let Some(doc) = doc else {
+        let Some(doc) = gogo::engine::verify::cached_checksum(record) else {
             missing.push(record.clone());
             continue;
         };
@@ -2061,7 +2058,9 @@ async fn verify(
             && let Ok(token) = bearer(&ctx).await
         {
             for record in &missing {
-                if let Some(doc) = re_resolve_doc(&ctx, &token, record).await {
+                if let Some(doc) =
+                    gogo::engine::verify::fetch_checksum(&ctx.http, &token, record).await
+                {
                     let dest = root.join(&record.path);
                     if verify_live(&act, &dest, &doc) {
                         println!("  ok {} (re-resolved)", record.path.display());
@@ -2111,28 +2110,12 @@ async fn verify(
             }
         }
         act.done();
-        let filters = Filters {
-            os: None,
-            language: Some(ctx.cfg.gog.language.clone()),
-            kinds: Vec::new(),
-            // Corrupt DLC files need their DLC planned too (A1: DLCs via parent).
-            with_dlcs: true,
-            only_dlcs: None,
-        };
-        // force=true: bypass the present-skip so the corrupt file is replaced.
-        let tasks: Vec<_> = act
+        let tasks = act
             .spin_async(
                 "planning the repair",
-                engine::plan(&ctx, &products, &filters, true),
+                gogo::engine::verify::repair_tasks(&ctx, &products, &failed_paths),
             )
-            .await
-            .into_iter()
-            .filter(|t| {
-                failed_paths.iter().any(|r| {
-                    r.product_id == t.product_id && r.dlc_id == t.dlc_id && r.file_id == t.file.id
-                })
-            })
-            .collect();
+            .await;
         drop(act);
         if tasks.is_empty() {
             eprintln!("gogo: --fix found no downloadable replacement for the corrupt files");
@@ -2196,51 +2179,6 @@ fn verify_paths(paths: &[std::path::PathBuf]) -> Result<i32, AppError> {
     } else {
         cli::exit::OK
     })
-}
-
-/// Fetch a record's checksum doc from the API (via the cached product's
-/// downlink), refreshing the A5 verify-cache. `None` = not resolvable now.
-async fn re_resolve_doc(
-    ctx: &Arc<AppContext>,
-    token: &str,
-    record: &gogo::state::records::InstallRecord,
-) -> Option<gogo::gog::checksum::ChecksumDoc> {
-    let product = gogo::state::cache::load_product(record.product_id)
-        .ok()
-        .flatten()?;
-    let scopes: Vec<&gogo::gog::catalog::Downloads> = match record.dlc_id {
-        None => product.downloads.iter().collect(),
-        Some(dlc) => product
-            .expanded_dlcs
-            .iter()
-            .find(|d| d.id == dlc)
-            .map(|d| d.downloads.iter())
-            .into_iter()
-            .flatten()
-            .collect(),
-    };
-    let downlink = scopes.iter().find_map(|downloads| {
-        downloads
-            .installers
-            .iter()
-            .chain(&downloads.patches)
-            .chain(&downloads.bonus_content)
-            .chain(&downloads.language_packs)
-            .find(|e| e.id == record.file_id || e.files.iter().any(|f| f.id == record.file_id))?
-            .files
-            .iter()
-            .find(|f| f.id == record.file_id)
-            .map(|f| f.downlink.clone())
-    })?;
-    let dl = gogo::gog::downlink::resolve(&ctx.http, token, &downlink)
-        .await
-        .ok()?;
-    let raw = gogo::gog::checksum::fetch_raw(&ctx.http, &dl.checksum)
-        .await
-        .ok()?;
-    let _ =
-        gogo::state::cache::save_checksum(record.product_id, record.dlc_id, &record.file_id, &raw);
-    gogo::gog::checksum::parse(&raw).ok()
 }
 
 /// Index the verify-cache by the checksum doc's `name` attribute:

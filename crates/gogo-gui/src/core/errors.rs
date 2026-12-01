@@ -111,6 +111,22 @@ pub(crate) fn download(exit_class: u8, file: Option<&str>) -> ErrorView {
     ErrorView::new(class, "Download failed", clean(&message), hint, exit)
 }
 
+/// A check of downloaded files that found `damaged` of them wrong.
+pub(crate) fn corrupt(damaged: usize) -> ErrorView {
+    let files = if damaged == 1 {
+        "file does not match its checksum."
+    } else {
+        "files do not match their checksums."
+    };
+    ErrorView::new(
+        "CORRUPT",
+        "Verification failed",
+        format!("{damaged} {files}"),
+        "Repair downloads only the damaged files.",
+        "5",
+    )
+}
+
 /// Another run of gogo holds a file of this download.
 pub(crate) fn locked() -> ErrorView {
     ErrorView::new(
