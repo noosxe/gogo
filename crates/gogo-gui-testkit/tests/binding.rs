@@ -1971,3 +1971,23 @@ fn a_menu_item_reads_when_as_any_element_does() {
         assert_eq!(!items.is_empty(), shown, "{condition}");
     }
 }
+
+#[test]
+fn the_save_folder_is_offered_on_linux_alone() {
+    for built_in in gogo_skins::builtin() {
+        let files: Files = built_in.to_files().into_iter().collect();
+        let pkg = SkinPackage::from_files(built_in.name, files).unwrap();
+        let opens = |os: &str| {
+            let mut scope = FixtureScope::new();
+            scope.set_field("app", "os", Value::str(os));
+            let bound = bind(&pkg, "saves", &scope);
+            bound
+                .actions
+                .iter()
+                .filter(|(_, c)| c.spec.name == "game.open_folder")
+                .count()
+        };
+        assert!(opens("linux") > 0, "{}", built_in.name);
+        assert_eq!(opens("mac"), 0, "{}", built_in.name);
+    }
+}
