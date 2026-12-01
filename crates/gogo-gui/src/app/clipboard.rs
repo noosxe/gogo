@@ -17,7 +17,7 @@ fn with_button() -> App {
         .find(|(p, _)| p == "routes/shell.kdl")
         .expect("a file");
     let text = String::from_utf8(std::mem::take(data)).expect("utf-8");
-    let row = "row style=\"account\" when=\"{account.signed_in}\" {";
+    let row = "button style=\"account\"";
     assert!(text.contains(row));
     let button = "button \"Copy name\" action=\"clipboard.copy\" args=\"{account.username}\" \
                   when=\"{account.username != null}\"";

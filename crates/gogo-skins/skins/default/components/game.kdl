@@ -19,16 +19,30 @@ component "game.builds" {
 }
 
 component "game.dlc" {
+    let g="{game($id)}" rows="{game.dlc($id)}"
+    // Changes are Linux only, for a game that is set up; an offline-installer one is `linux_app` too.
+    let can="{app.os == linux and g.lane == linux_app}"
+    let stopped="{g.dlc_state != none}"
+    let addable="{rows | where owned == true and installed == false and in_this_build == true}"
     card title="DLC" {
-        data-table label="DLC" rows="{game.dlc($id)}" {
+        row gap=@space.3 padding="0 16 8 16" when="{can and stopped}" id="dlc-stopped" {
+            text "{g.dlc_state == add_stopped ? 'Adding DLC stopped part way.' : 'Removing DLC stopped part way.'}" grow=1
+            button "Finish" style="small primary" action="dlc.finish" args="{$id}" label="Finish the DLC change"
+            button "Abandon" style="small" action="dlc.abandon" args="{$id}" label="Abandon the DLC change" when="{g.dlc_abandonable}"
+        }
+        data-table label="DLC" rows="{rows}" {
             col "Title" "{row.title}" grow=1
             col "Size" "{fmt.bytes(row.download_size)}" mono=#true w=122
-            col "" {
+            col "" w=200 {
                 badge "Installed" tone="success" when="{row.installed}"
                 badge "Owned" tone="neutral" when="{row.owned and not row.installed}"
+                button "Add" style="small" action="dlc.add" args="{$id} {row.id}" label="Add {row.title}" when="{can and not stopped and row.owned and not row.installed and row.in_this_build}"
+                button "Remove" style="small" action="dlc.remove" args="{$id} {row.id}" label="Remove {row.title}" when="{can and not stopped and row.installed}"
             }
         }
-        button "Add…" style="ghost link" action="dlc.add" args="{$id} all"
+        row padding="10 16" when="{can and not stopped and (addable | len) > 0}" {
+            button "Add all…" style="small" action="dlc.add" args="{$id} all"
+        }
     }
 }
 

@@ -9,7 +9,7 @@ style "brand-sub" { font "@font.label"; tracking 0.12; upper #true; color @text-
 style "strip" { shrink 0; h 28; fill @bg1; border-top 1 @border; padding 0 20; gap 16; font "@font.label"; tracking 0.12; upper #true; color @text-lo }
 style "mode" { align "center"; gap 5 }
 style "nav-row" { gap 6; wrap #true; align "end" }
-style "account" { gap 8; shrink 0; font "@font.label"; tracking 0.12; upper #true; color @text-md }
+style "account" { gap 8; shrink 0; color @text-md }
 
 style "outlet" { padding 18 24 24 24; gap 14 }
 

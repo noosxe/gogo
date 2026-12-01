@@ -11,10 +11,11 @@ route "shell" {
                     text "{fmt.rate(q.rate)}"
                     text "{fmt.eta(q.current.eta)}" when="{q.current.eta != null}"
                 }
-                row style="account" when="{account.signed_in}" {
+                button style="account" label="Account: {account.username else 'signed in'}" action="account.menu" when="{account.signed_in}" id="account" {
                     box style="account-mark"
-                    text "{account.username}" when="{account.username}"
+                    text "{account.username}" lines=1 max-w=150 when="{account.username}"
                     text "Signed in" when="{not account.username}"
+                    icon "chevron-down"
                 }
                 button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}"
             }

@@ -97,6 +97,14 @@
 #   4-closed, 5-conflict, 6-card, 7-hold, 8-queued). Takes run's options; the
 #   points assume the default size.
 #
+# account [options] -- GOGO_GUI
+#   the account menu and DLC check: starts GOGO_GUI on fictional data, opens the
+#   account menu from the shell's row with the pointer, chooses Sign out and closes
+#   its card, then goes to the game's DLC tab, presses Add on a DLC and closes that
+#   card. A screenshot of each (1-start, 2-menu, 3-card, 4-closed, 5-dlc,
+#   6-dlc-card, 7-dlc-closed). Takes run's options; the points assume the default
+#   size.
+#
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
@@ -514,6 +522,37 @@ scenario_saves() {
     shot_changed 8-queued 7-hold || return 1
     stop_app
     grep -F "gui: dialog" "$OUT/app.log" >&2
+}
+
+# On the fictional data: the account menu's sign-out card, then a DLC card.
+scenario_account() {
+    start_pointer || return 1
+    start_keyboard
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    wait_shown 1-start || return 1
+
+    click 100 764 # the account row, at the foot of the navigation
+    wait_log "gui: account menu opened" || return 1
+    shot_changed 2-menu 1-start || return 1
+    sleep 0.3
+    click 100 684 # Sign out…
+    wait_log "gui: dialog plan card" || return 1
+    shot_changed 3-card 2-menu || return 1
+    key Escape
+    shot_changed 4-closed 3-card || return 1
+
+    sleep 0.3
+    click 453 276 # the DLC tab
+    shot_changed 5-dlc 4-closed || return 1
+    sleep 0.3
+    click 1140 459 # Add, on the DLC that isn't installed
+    wait_log "gui: dialog plan card" 2 || return 1
+    shot_changed 6-dlc-card 5-dlc || return 1
+    key Escape
+    shot_changed 7-dlc-closed 6-dlc-card || return 1
+    stop_app
+    grep -E "gui: (account|dialog)" "$OUT/app.log" >&2
 }
 
 scenario_env() {
@@ -1170,7 +1209,7 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 ci_checks() { # shard
     case "$1" in
     1) echo self-test reload input inspect env ;;
-    2) echo idle import scale mode saves fallback ;;
+    2) echo idle import scale mode saves account fallback ;;
     esac
 }
 
@@ -1196,7 +1235,7 @@ ci_check() { # check gogo-gui
                 --name "$check-$renderer" -- "$gui" || return
         done
         ;;
-    input | import | scale | mode | saves) "$SELF" "$check" -- "$gui" ;;
+    input | import | scale | mode | saves | account) "$SELF" "$check" -- "$gui" ;;
     # It waits out a 30 s reveal: leave it room on a slow runner.
     env) "$SELF" env --size 1600x1000 --timeout 180 -- "$gui" ;;
     # Without a Vulkan driver the CPU renderer takes over.
@@ -1260,7 +1299,7 @@ cmd_ci() {
 cmd="$1"
 shift
 case "$cmd" in
-run | reload | input | idle | inspect | import | scale | mode | env | saves) cmd_run "$cmd" "$@" ;;
+run | reload | input | idle | inspect | import | scale | mode | env | saves | account) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 ci) cmd_ci "$@" ;;
 __inside) inside "$@" ;;

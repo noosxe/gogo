@@ -526,6 +526,8 @@ own, and a skin can't style it or add to it.
 - It opens, takes input, reads out and closes as the other popups do. The app watches the
   `account` source from the start, so the menu has it in a skin that shows no account;
   a change of what it lists closes it.
+- **The built-in skins' account row** in the shell is the control that opens it; signed
+  out they offer "Sign in" there. Their other sign-out buttons stay.
 
 **The command palette.** Ctrl K (Cmd K on macOS) or a `palette.open` control opens it
 over any route; Ctrl K or Esc closes it. Under a safety screen or a panel it does not
@@ -1152,6 +1154,13 @@ As built: DLC actions (#806, `core/actions/dlc.rs`, Linux only):
   nothing, and a refresh that fails keeps the rows, which then count as not read: the
   next time the page is opened GOG is asked again. `dlc.finish` of
   a removal asks for the title; `dlc.abandon` asks for a hold.
+- **The built-in skins' DLC tab** has, on Linux and for a built game (`lane`
+  `linux_app`, which an offline-installer game reports too): "Add" on an owned DLC that
+  isn't installed and is in the build, "Remove" on an installed one, and "Add all…"
+  while one can be added. While a change is stopped they say so and offer "Finish", and
+  "Abandon" while `dlc_abandonable`, in place of those. The overview's "Add…" shows
+  under the same conditions as "Add all…". `scripts/gui-headless.sh account` walks the
+  account menu's sign-out card and a DLC card on fictional data.
 
 As built, the machine and settings actions (#804):
 

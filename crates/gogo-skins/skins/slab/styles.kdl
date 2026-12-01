@@ -19,7 +19,7 @@ style "count" { fill @paper; border 2 @ink; padding 0 5; font-size 11; weight 80
 style "count.queue" { fill @cobalt; color @on-solid }
 style "count.update" { fill @yellow; color @on-bright }
 style "transfer" { shrink 0; fill @cobalt; border 3 @ink; padding 4 10; gap 10; color @on-solid; h 38; font-size 12; weight 800 }
-style "account" { shrink 0; gap 8; weight 800; color @ink }
+style "account" { h 38; shrink 0; gap 8; padding 0 10; weight 800; upper #false }
 style "account-mark" { size 18; fill @lime; border 2 @ink }
 style "footer" { shrink 0; h 36; fill @solid; padding 0 20; gap 20 }
 style "foot-text" { color @on-solid; font-size 12; weight 500 }
