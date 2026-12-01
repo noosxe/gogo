@@ -6,6 +6,7 @@ pub mod build_files;
 pub mod classify;
 pub mod client_id;
 pub mod error;
+pub mod full;
 pub mod http;
 pub mod locations;
 pub mod pull;

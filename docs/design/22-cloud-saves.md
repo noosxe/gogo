@@ -517,6 +517,26 @@ would be left).
   game) unless the launcher calls it after the exit.
 - The record is written only under the lock.
 
+### 7.5 A full backup on demand (#854)
+
+A read-only copy of **everything** a game has in the cloud, for the cases §7.1 doesn't
+cover: before the first live write test (D2), against loss on the server's side, and to keep
+a finished game's saves without putting them back into the game.
+
+- It lists the game's container and downloads every object, checked as a pull checks it (the
+  MD5 of the stored bytes). No save location is resolved, so every location is covered.
+- It writes to `<data_root>/cloud-saves/full/<gogid>/<UTC timestamp>/`: the plain files
+  under `files/<location>/<path>` with the uploader's mtime, and a `backup.json` naming
+  every object (state, stored MD5 and size, upload time, file mtime, MD5 and size). Deletion
+  markers (§1.3) are in `backup.json` only; a container with nothing else still gets its
+  folder and `backup.json`. An empty container writes nothing.
+- The `full/` dirs are 0700 and their files 0600.
+- Nothing is written to the cloud, a save dir, the game or the sync record. §7.1's pruning
+  never looks in `full/`.
+- Any owned game can be backed up, set up here or not: without a game dir the client
+  credentials come from a fetched manifest (§2.2).
+- It runs while the game runs: it reads and writes nothing of the game's.
+
 ## 8. Interplay
 
 - **`apps show` / `doctor`**: cloud saves on/off, last sync, `pending_push`, `rolled_back`,
@@ -1113,6 +1133,40 @@ progress mechanism: the core `ProgressEvent::WorkStarted` / `WorkProgress` / `Wo
   which clears the line around them.
 - **Snapshot line.** The report's `snapshot N taken` line is unchanged; the live
   `SnapshotCreated` event is not printed too.
+
+## 12h. As built: full backup, core (#854)
+
+`gogo::cloud::full`. Beyond §7.5:
+
+- **Which games.** `full::game` takes a set-up game as it is, else a gogid with the dirs it
+  would have; credentials then come from the fetched-manifest path, which needs a
+  generation-2 Windows build. A set-up game's client id is checked against the credentials'
+  as `status` does. That a game that isn't set up works against GOG is untested live.
+- **Games without cloud saves.** The remote config is asked first; when it has storage off
+  on every platform (or answers 404) nothing is listed. When it can't be fetched, the
+  listing is made anyway, with a warning.
+- **No lock.** The sync lock (§7.4) is not taken: a run shares nothing with a sync, and
+  holding it for a whole download would block a rollback, its recovery and a push after
+  the game exits. A cloud changed under the run shows as below.
+- **Folder.** A run writes `<timestamp>.partial/` and renames it when every file is there,
+  never over a folder already there, so a plain timestamp always means complete. `-2`,
+  `-3`… when taken. An fsync that fails after the rename is a warning.
+- **Failures.** A corrupt object, one gone since the listing (404), one that changed since
+  the listing (on a mismatch the container is listed again: another hash is "changed during
+  the backup", not damage) or one whose name can't be a file (`.`, `..`, a name the
+  filesystem rejects, a clash with another file's or its case) is skipped and the rest goes
+  on; anything else (network, auth, disk) stops the run. Both leave the `.partial` folder
+  with what was saved. Exit codes in §5.1.
+- **Disk.** The listing's sizes are compressed, so the bytes written are counted over the
+  run: it stops (exit 6) before they would leave less free than the larger of 1 GiB and 5%
+  of what was free at the start. A free space that can't be read is a warning.
+- **Cancel and limit.** A frontend can cancel a run (looked at before each batch of four;
+  the folder stays `.partial`) and give the most it may download (more is refused before
+  any download).
+- **Names** are the server's: they are written only below the run's folder, through the
+  same no-follow writes as a pull, and never over a file.
+- **Empty.** Nothing but deletion markers, or no container: no folder, exit 0.
+- Four downloads at a time within the pull's memory budget; no retries.
 
 ## 13. Implementation issues (to be filed)
 
