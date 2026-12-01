@@ -3171,6 +3171,195 @@ fn every_rule_reports_its_code_where_it_belongs() {
     );
 }
 
+/// Components that copy, in every shape a copy can pass through one.
+const COPIERS: &str = r#"
+component "copy" params="v" { button "Copy" action="clipboard.copy" args="{v}"; }
+component "copy-title" params="of" { button "Copy" action="clipboard.copy" args="{of.title}"; }
+component "copy-let" params="of" { let t="{of.title}"; button "Copy" action="clipboard.copy" args="{t}"; }
+component "copy-each" params="list" { each "b" in="{list}" { button "Copy" action="clipboard.copy" args="{b.version}"; } }
+component "act" params="action args" { button "Do" action="{action}" args="{args}"; }
+component "act-outer" params="action args" { use "act" action="{action}" args="{args}"; }
+component "copy-outer" params="of" { use "copy-title" of="{of}"; }
+"#;
+
+/// The findings of the Default skin with `body` on its game route.
+fn copying(body: &str) -> Vec<gogo_skin::Finding> {
+    let mut files = base();
+    append(&mut files, "components/stock.kdl", COPIERS);
+    rep(
+        &mut files,
+        GAME,
+        "    tabs ",
+        &format!("    {body}\n    tabs "),
+    );
+    findings(load(files))
+}
+
+fn button(field: &str) -> String {
+    format!("button \"Copy\" action=\"clipboard.copy\" args=\"{field}\"")
+}
+
+#[test]
+fn the_clipboard_takes_every_listed_field() {
+    let bodies = [
+        button("{g.id}"),
+        button("{g.title}"),
+        button("{g.slug}"),
+        button("field={g.developer}"),
+        button("{g.publisher}"),
+        button("{g.installed_build.version}"),
+        button("{g.installed_build?.build_id}"),
+        button("{g.update.game.title}"),
+        button("{account.username}"),
+        button("{queue.summary.current.game.title}"),
+        button("{queue.summary.current.error.hint}"),
+        format!("let a=\"{{account}}\"\n    {}", button("{a.username}")),
+        format!("let t=\"{{g.title}}\"\n    {}", button("{t}")),
+        "let j=\"{job($id)}\"\n    button \"C\" action=\"clipboard.copy\" args=\"{j.error.title}\"\n    \
+         button \"M\" action=\"clipboard.copy\" args=\"{j.error?.hint}\""
+            .to_owned(),
+        format!(
+            "each \"b\" in=\"{{game.builds($id) | where legacy | sort -date | take 3}}\" {{ {}; {}; }}",
+            button("{b.version}"),
+            button("{b.build_id}")
+        ),
+        format!(
+            "let newest=\"{{game.builds($id) | sort -date | first}}\"\n    {}",
+            button("{newest.build_id}")
+        ),
+        format!(
+            "each \"q\" in=\"{{queue}}\" {{ {}; }}",
+            button("{q.game.id}")
+        ),
+        "data-table rows=\"{game.builds($id)}\" { col \"V\" { button \"Copy\" action=\"clipboard.copy\" args=\"{row.version}\"; }; }"
+            .to_owned(),
+        "menu \"Copy\" { item \"Title\" action=\"clipboard.copy\" args=\"{g.title}\"; }".to_owned(),
+        "use \"copy\" v=\"{g.slug}\"".to_owned(),
+        "use \"copy-title\" of=\"{g}\"".to_owned(),
+        "use \"copy-outer\" of=\"{g}\"".to_owned(),
+        "use \"copy-let\" of=\"{g}\"".to_owned(),
+        "use \"copy-each\" list=\"{game.builds($id)}\"".to_owned(),
+        "use \"act\" action=\"clipboard.copy\" args=\"{g.title}\"".to_owned(),
+        "use \"act-outer\" action=\"clipboard.copy\" args=\"{g.title}\"".to_owned(),
+    ];
+    let mut bad = Vec::new();
+    for body in &bodies {
+        let all = copying(body);
+        if !all.is_empty() {
+            let got: Vec<_> = all.iter().map(|f| &f.message).collect();
+            bad.push(format!("{body}: {got:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn the_clipboard_takes_nothing_else() {
+    let mut bodies: Vec<String> = [
+        // The skin's own text, alone or added to a field.
+        "text",
+        "{'text'}",
+        "{g.title} and more",
+        "run: {g.slug}",
+        // Computed, even from listed fields.
+        "{g.title else 'x'}",
+        "{g.title else g.slug}",
+        "{g.running ? g.title : g.slug}",
+        "{g.title | upper}",
+        "{g.title | trim 3}",
+        "{fmt.bytes(g.size_on_disk)}",
+        "{status.word(g.status)}",
+        "{g.id == g.title}",
+        "{not g.running}",
+        // Not a path as written.
+        "{game($id).title}",
+        "{(game.builds($id) | first).version}",
+        "{$id}",
+        // Fields that are not on the list.
+        "{g.genre}",
+        "{g.description}",
+        "{g.runs_via}",
+        "{g.update.to}",
+        "{g.languages}",
+        "{app.version}",
+        "{route.current}",
+        "{ui.tab}",
+        "{queue.summary.current.error.class}",
+        // What the core's own words can fill in.
+        "{queue.summary.current.error.message}",
+        "{queue.summary.current.id}",
+    ]
+    .iter()
+    .map(|field| button(field))
+    .collect();
+    let each =
+        |list: &str, field: &str| format!("each \"x\" in=\"{{{list}}}\" {{ {}; }}", button(field));
+    let bound = |value: &str, field: &str| format!("let v=\"{value}\"\n    {}", button(field));
+    bodies.extend([
+        each("game.env($id)", "{x.name}"),
+        each("game.env($id)", "{x.value}"),
+        each("game.runner($id).args", "{x}"),
+        each("game.runner($id).wrapper", "{x}"),
+        each("settings", "{x.value}"),
+        each("game.saves($id).files", "{x.display_path}"),
+        each("game.saves($id).notes", "{x}"),
+        each("game.dlc($id)", "{x.title}"),
+        each("search('a')", "{x.title}"),
+        each("game.doctor($id).checks", "{x.name}"),
+        each("game.doctor($id).checks", "{x.message}"),
+        each("game.doctor($id).checks", "{x.hint}"),
+        each("game.builds($id) else queue", "{x.version}"),
+        each("game.builds($id) | before g.id", "{x.version}"),
+        bound("text", "{v}"),
+        bound("{'text'}", "{v}"),
+        bound("{g.title}!", "{v}"),
+        bound("{g.title else 'x'}", "{v}"),
+        bound("{g.running ? g : g}", "{v.title}"),
+        bound("{g else g}", "{v.title}"),
+        bound("{g.title | lower}", "{v}"),
+        "select value=\"{g.title}\" options=\"{g.languages}\" label=\"L\" action=\"clipboard.copy\" args=\"{value}\"".to_owned(),
+        "toggle on=\"{g.running}\" label=\"L\" action=\"clipboard.copy\" args=\"{on}\"".to_owned(),
+        // Through a component.
+        "use \"copy\" v=\"text\"".to_owned(),
+        "use \"copy\" v=\"{g.genre}\"".to_owned(),
+        "use \"copy\" v=\"{g.title else 'x'}\"".to_owned(),
+        "use \"copy\" v=\"{g.title}!\"".to_owned(),
+        "use \"copy-title\" of=\"{g else g}\"".to_owned(),
+        "use \"copy-outer\" of=\"{game.saves($id)}\"".to_owned(),
+        "use \"copy-each\" list=\"{game.files($id)}\"".to_owned(),
+        "use \"act\" action=\"clipboard.copy\" args=\"text\"".to_owned(),
+        "use \"act\" action=\"clipboard.copy\" args=\"{g.genre}\"".to_owned(),
+        "use \"act-outer\" action=\"clipboard.copy\" args=\"{g.genre}\"".to_owned(),
+        "use \"act-outer\" action=\"clipboard.copy\" args=\"text\"".to_owned(),
+    ]);
+    let mut bad = Vec::new();
+    for body in &bodies {
+        let all = copying(body);
+        let refused = all
+            .iter()
+            .any(|f| f.message.contains("clipboard") || f.message.contains("`field`"));
+        if !refused || all.iter().any(|f| !matches!(f.level, Level::Route(_))) {
+            let got: Vec<_> = all.iter().map(|f| &f.message).collect();
+            bad.push(format!("{body}: {got:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn a_component_that_copies_a_literal_of_its_own_is_refused_on_its_own() {
+    let mut files = base();
+    append(
+        &mut files,
+        "components/stock.kdl",
+        "\ncomponent \"own\" params=\"of\" { button \"Copy\" action=\"clipboard.copy\" args=\"{of}!\"; }\n\
+         component \"own-let\" { let t=\"text\"; button \"Copy\" action=\"clipboard.copy\" args=\"{t}\"; }\n",
+    );
+    let all = findings(load(files));
+    let refused = all.iter().filter(|f| f.message.starts_with("`field` of"));
+    assert_eq!(refused.count(), 2, "{all:?}");
+}
+
 #[test]
 fn every_code_has_a_case_or_a_reason() {
     // Codes no table case can reach on its own: they need a folder on disk (symlinks,

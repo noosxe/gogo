@@ -400,6 +400,10 @@ pub(crate) struct Binder<'a> {
     pub(crate) outlets: usize,
     /// Borrowed fragments already checked against this skin's manifest in this bind.
     checked: BTreeSet<String>,
+    /// Whether what is being bound is the text of a `use default` fragment, or a
+    /// component it leads to: its parameters are the borrower's, which the loader never
+    /// followed into it.
+    pub(crate) borrowed: bool,
     /// Set for a traced bind.
     pub(crate) trace: Option<Box<provenance::Trace>>,
 }
@@ -507,6 +511,7 @@ impl<'a> Binder<'a> {
             in_outlet: false,
             outlets: 0,
             checked: BTreeSet::new(),
+            borrowed: false,
             trace: None,
         })
     }
@@ -786,5 +791,6 @@ pub(crate) fn term(name: Option<String>, v: Value) -> BoundTerm {
     BoundTerm {
         name,
         val: TermVal::Value(v),
+        plain: false,
     }
 }

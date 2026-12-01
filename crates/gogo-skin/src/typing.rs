@@ -16,6 +16,45 @@ use crate::names::suggest;
 use crate::resolve::Checker;
 use crate::source::Span;
 
+/// Where a value comes from, for `clipboard.copy` (design 26 §4.1). Followed apart from
+/// the type: a computed value may have a known type and still be none of the app's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Written in the skin, computed, or unknown. Nothing under it may be copied.
+    #[default]
+    Lost,
+    /// A component's parameter, in the walk of the component on its own: decided at each
+    /// `use`.
+    Param,
+    /// A source's own value, or one reached from it by field access, `each`, `where`,
+    /// `sort`, `take` or `first`.
+    Source,
+    /// Such a value that is a field the contract lists for the clipboard.
+    Listed,
+}
+
+impl Origin {
+    /// The origin of the field `name` of a value of this origin and the type `ft`.
+    fn field(self, ft: Option<FieldType>, name: &str) -> Origin {
+        match self {
+            Origin::Lost | Origin::Param => self,
+            Origin::Source | Origin::Listed => match ft.as_ref().map(FieldType::inner) {
+                Some(FieldType::Record(s)) if shapes::copyable(s, name) => Origin::Listed,
+                Some(_) => Origin::Source,
+                None => Origin::Lost,
+            },
+        }
+    }
+
+    /// The origin of what a pipe takes out of a list of this origin, unchanged.
+    fn items(self) -> Origin {
+        match self {
+            Origin::Listed => Origin::Source,
+            other => other,
+        }
+    }
+}
+
 /// What is known of a value at one point of the walk.
 ///
 /// This is a load-time approximation, not the value's type at run time: binding (design
@@ -40,6 +79,8 @@ pub(crate) struct Ty {
     /// action parameter given a nullable value passes the load check and can still fail
     /// at bind time (design 27 §7, "Failures").
     pub nullable: bool,
+    /// Whether it is the app's own data, for the clipboard.
+    pub from: Origin,
 }
 
 impl Ty {
@@ -60,6 +101,14 @@ impl Ty {
     pub fn not_plain(self) -> Ty {
         Ty {
             plain: false,
+            ..self
+        }
+    }
+
+    /// Computed from this one: not the app's own value any more.
+    pub fn lost(self) -> Ty {
+        Ty {
+            from: Origin::Lost,
             ..self
         }
     }
@@ -287,8 +336,9 @@ impl Checker<'_> {
                     Some(t) => Ty {
                         ft: Some(*t.inner()),
                         ..ta
-                    },
-                    None => Ty { plain: false, ..tb },
+                    }
+                    .lost(),
+                    None => Ty { plain: false, ..tb }.lost(),
                 }
             }
             Expr::Pipe(..) => self.pipe(e, loc, k),
@@ -443,6 +493,7 @@ impl Checker<'_> {
                             Some(Ty {
                                 ft: Some(f.ty),
                                 plain: true,
+                                from: fr.from.field(Some(ft), name),
                                 ..*fr
                             }),
                             loose,
@@ -499,6 +550,7 @@ impl Checker<'_> {
             return Ty {
                 ft: None,
                 plain: false,
+                from: bt.from.field(None, name),
                 ..bt
             };
         };
@@ -506,6 +558,7 @@ impl Checker<'_> {
             Step::Found(t) => Ty {
                 ft: Some(t),
                 plain: true,
+                from: bt.from.field(Some(ft), name),
                 ..bt
             },
             Step::Missing(known) => {
@@ -519,6 +572,7 @@ impl Checker<'_> {
                 Ty {
                     ft: None,
                     plain: false,
+                    from: Origin::Lost,
                     ..bt
                 }
             }
@@ -529,6 +583,7 @@ impl Checker<'_> {
                 Ty {
                     ft: None,
                     plain: false,
+                    from: Origin::Lost,
                     ..bt
                 }
             }
@@ -627,15 +682,26 @@ impl Checker<'_> {
                 self.items.push(Ty {
                     ft: item,
                     plain: false,
+                    from: bt.from.items(),
                     ..bt
                 });
                 self.expr(p, loc, k);
                 self.items.pop();
-                bt.not_plain()
+                Ty {
+                    from: bt.from.items(),
+                    ..bt.not_plain()
+                }
             }
-            Stage::Take(x) | Stage::Before(x) | Stage::After(x) => {
+            Stage::Take(x) => {
                 self.expr(x, loc, k);
-                bt.not_plain()
+                Ty {
+                    from: bt.from.items(),
+                    ..bt.not_plain()
+                }
+            }
+            Stage::Before(x) | Stage::After(x) => {
+                self.expr(x, loc, k);
+                bt.not_plain().lost()
             }
             Stage::Trim(x) => {
                 self.expr(x, loc, k);
@@ -643,12 +709,16 @@ impl Checker<'_> {
             }
             Stage::Sort { key, .. } => {
                 self.sort_key(key, item, &bt, loc);
-                bt.not_plain()
+                Ty {
+                    from: bt.from.items(),
+                    ..bt.not_plain()
+                }
             }
             Stage::Len => Ty::computed(Some(FieldType::Number)),
             Stage::First => Ty {
                 ft: item_ref.map(FieldType::Option),
                 plain: false,
+                from: bt.from.items(),
                 ..bt
             },
             Stage::Upper | Stage::Lower => Ty::computed(Some(FieldType::Text)),
@@ -686,6 +756,7 @@ impl Checker<'_> {
 fn source_ty(name: &str) -> Ty {
     Ty {
         plain: true,
+        from: Origin::Source,
         ..Ty::computed(shapes::source_shape(name))
     }
 }

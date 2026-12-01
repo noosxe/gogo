@@ -726,6 +726,32 @@ pub static SETTING: Shape = shape(
     ],
 );
 
+/// The fields `clipboard.copy` may take (design 26 §4.1), by the shape that declares them.
+/// Anything not here is refused. A field belongs here only if what the app puts in it
+/// holds no secret and no path.
+pub static COPYABLE: &[(&Shape, &[&str])] = &[
+    (&GAME_SUMMARY, &["id", "title"]),
+    (&GAME_DETAIL, &["slug", "developer", "publisher"]),
+    (&BUILD_REF, &["version", "build_id"]),
+    (&BUILD, &["version", "build_id"]),
+    (&ACCOUNT, &["username"]),
+    // The `message` of an error and of a doctor check is left out: it can quote the core's
+    // own text (paths, a runner's arguments, a wrapper), which may hold a secret.
+    (&ERROR_VIEW, &["title", "hint"]),
+];
+
+/// Whether `clipboard.copy` may take the field `name` of a `shape`, its own or one of the
+/// shape it extends.
+pub fn copyable(shape: &Shape, name: &str) -> bool {
+    if shape.fields.iter().any(|f| f.name == name) {
+        COPYABLE
+            .iter()
+            .any(|(s, fields)| **s == *shape && fields.contains(&name))
+    } else {
+        shape.extends.is_some_and(|base| copyable(base, name))
+    }
+}
+
 /// Every shape, so a name finds its table entry. Names are unique.
 pub static SHAPES: &[&Shape] = &[
     &ART,
@@ -872,6 +898,26 @@ mod tests {
         }
         let all: BTreeSet<_> = SHAPES.iter().map(|s| s.name).collect();
         assert_eq!(seen, all, "a shape no source reaches");
+    }
+
+    #[test]
+    fn copyable_fields_exist_and_are_plain_values() {
+        for (shape, fields) in COPYABLE {
+            for name in *fields {
+                let field = shape.fields.iter().find(|f| f.name == *name);
+                let field = field.unwrap_or_else(|| panic!("{}.{name}", shape.name));
+                assert!(
+                    ParamType::BoundField.accepts(&field.ty),
+                    "{}.{name}",
+                    shape.name
+                );
+            }
+        }
+        // Through `extends`, by the declaring shape.
+        assert!(copyable(&GAME_DETAIL, "title"));
+        assert!(!copyable(&GAME_DETAIL, "genre"));
+        assert!(!copyable(&SEARCH_HIT, "title"));
+        assert!(!copyable(&GAME_SUMMARY, "slug"));
     }
 
     #[test]

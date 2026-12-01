@@ -268,12 +268,15 @@ impl<'a> Binder<'a> {
         // The body sees its parameters and the app's data, not the caller's variables.
         let saved_vars = std::mem::replace(&mut self.vars, params);
         let saved_code = std::mem::replace(&mut self.code, code);
+        let outer = self.borrowed;
+        self.borrowed |= borrowed;
         // The nodes the body adds under `parent` come after the ones already there, and
         // the first of them is what `id=` names.
         let before = self.tree.children(parent).len();
         let r = self.children(&comp.body, parent, key, cx);
         self.code = saved_code;
         self.vars = saved_vars;
+        self.borrowed = outer;
         self.trace_leave();
         r?;
         if let Some(name) = self.prop_text(n, "id")?
@@ -379,6 +382,7 @@ impl<'a> Binder<'a> {
             out.push(BoundTerm {
                 name: t.name.clone(),
                 val,
+                plain: matches!(&t.value, Template::Expr(e) if crate::resolve::is_path(e)),
             });
         }
         Ok(out)
@@ -431,6 +435,25 @@ impl<'a> Binder<'a> {
                 }
             }
         };
+        // The one funnel for a skin's own `action`, `link-action` and `for`. What the
+        // loader checks of a field for the clipboard (design 26 §4.1) it checks where the
+        // skin's own text is followed from a route; it never follows a `use default`, so
+        // nothing there may take such a field, however the action or its `args` arrived.
+        if self.borrowed
+            && spec
+                .params
+                .iter()
+                .any(|p| p.ty == gogo_contract::actions::ParamType::BoundField)
+        {
+            return Err(self.fail(
+                BindErrorKind::Action(format!(
+                    "`{}` is not for borrowed text: a `use default` fragment can't copy \
+                     (design 26 §4.1)",
+                    spec.name
+                )),
+                Some(p.arg.span),
+            ));
+        }
         let terms = match n.prop(args).map(|p| &p.arg.val) {
             Some(Val::Terms(ts)) => {
                 let input = gogo_contract::actions::INPUT_ELEMENTS.contains(&n.name.as_str());

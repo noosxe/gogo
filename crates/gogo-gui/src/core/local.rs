@@ -113,7 +113,14 @@ impl Checks {
     fn of<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Checks {
         let mut checks = Checks::default();
         let home = super::errors::home();
-        let shown = |text: &str| super::text::prose(&super::errors::clean(text), home.as_deref());
+        // A check's lines can be copied (design 26 §4.1).
+        let shown = |text: &str| {
+            super::text::core_line(
+                &super::errors::clean(text),
+                home.as_deref(),
+                "Something about a folder outside your home: gogo's doctor in a terminal says it",
+            )
+        };
         for finding in findings {
             let (count, result) = match finding.level {
                 Level::Ok => (&mut checks.ok, "ok"),
@@ -609,5 +616,35 @@ mod tests {
         assert!(!is_path("ge-proton/10-1"));
         assert!(local_seconds("2001-02-03 04:05").is_some());
         assert!(local_seconds("yesterday").is_none());
+    }
+}
+
+#[cfg(test)]
+mod check_line_tests {
+    use super::*;
+
+    #[test]
+    fn a_checks_lines_hold_no_part_of_a_folder_outside_home() {
+        let finding = |message: &str, hint: &str| Finding {
+            check: "runtime",
+            level: Level::Fail,
+            message: message.into(),
+            hint: Some(hint.into()),
+            detail: Vec::new(),
+        };
+        let found = [
+            finding("/mnt/made up/My Games/Proton is gone", "mount /games"),
+            finding("the runtime is not installed", "install it"),
+        ];
+        let rows = Checks::of(&found).rows;
+        for text in [&rows[0].message, &rows[0].hint] {
+            assert!(text.contains("folder outside your home"), "{text}");
+            assert!(
+                !text.contains("Games") && !text.contains("/games"),
+                "{text}"
+            );
+        }
+        assert_eq!(rows[1].message, "the runtime is not installed");
+        assert_eq!(rows[1].hint, "install it");
     }
 }

@@ -581,6 +581,7 @@ impl<'a> Binder<'a> {
                     param,
                     route_param: None,
                     value: ArgValue::Value(value),
+                    plain_field: None,
                 })
             })
             .collect();

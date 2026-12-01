@@ -189,7 +189,10 @@ warnings: [Text], reversible }`.
 4. **Paths**, except as `display_path`: home shortened to `~` and scrubbed like CLI
    output. No action takes a path from a skin.
 5. **Raw errors.** Errors arrive as `ErrorView{ class, title, message, hint, exit_class }`,
-   in gogo's own words and scrubbed (07 §4).
+   in gogo's own words and scrubbed (07 §4). Where an error's or a doctor check's text is
+   the core's own and names a folder outside home, even one of a single part, the whole
+   line is replaced: part by part a name with a space would leave its tail, and these
+   fields can be copied (§4.1).
 
 ## 4. Actions
 
@@ -245,7 +248,25 @@ on any other element.
 | `palette.open` | `scope?` | immediate / safe (the app-owned palette; `scope` is not used yet) |
 | `account.menu` | — | immediate / safe: opens the app-owned account menu (who is signed in, sign in or out, which lead to the `account.*` actions below), by the control that asked or at the window's top right (design 25 §4) |
 | `ui.set` | `var, value` (skin-local state only) | immediate / safe |
-| `clipboard.copy` | a bound non-secret field | immediate / safe |
+| `clipboard.copy` | a listed field | immediate / safe |
+
+**What `clipboard.copy` may take.** A skin can't put text of its own on the clipboard: the
+argument is a plain field path to one of these fields, named here by the shape that has
+them (a GameSummary is wherever a game appears): `GameSummary.id`, `GameSummary.title`,
+`game.slug`, `game.developer`, `game.publisher`, `BuildRef.version`, `BuildRef.build_id`,
+`Build.version`, `Build.build_id`, `account.username`, `ErrorView.title`,
+`ErrorView.hint`. Nothing else may be copied: in particular no environment value, runner
+argument or wrapper, setting, path or note, and neither the message of an error nor the
+message or hint of a doctor check, since the core's own words fill those in and can quote
+a path or a runner's arguments (the title and hint of an error are the app's own phrases).
+The list can grow in a minor version.
+
+- The loader refuses a literal, a template, an expression, `else`, `? :`, a call, a route
+  parameter and a `value` or `on` input (design 27 §7).
+- The value must be traced to a source: through `let`, `each`, `where`, `sort`, `take`,
+  `first`, component parameters and forwarded `args`. What can't be traced is refused.
+- Text borrowed with `use default` can't copy: the action is refused when the route is
+  bound, however it and its argument got there.
 
 ### 4.2 Account
 

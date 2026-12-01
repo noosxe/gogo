@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use gogo_contract::SourceParam;
 use gogo_contract::actions::{Param, ParamType};
-use gogo_contract::{ActionSpec, Value, routes, settings};
+use gogo_contract::{ActionSpec, PlainField, Value, routes, settings};
 use gogo_ui_ir::ActionRef;
 
 use super::absent_param;
@@ -77,6 +77,9 @@ pub struct CallArg {
     /// it is. `param` is then the action's `params` parameter.
     pub route_param: Option<&'static SourceParam>,
     pub value: ArgValue,
+    /// Set for the argument of a [`ParamType::BoundField`] parameter, when the skin wrote
+    /// it as a plain field path. The model refuses `clipboard.copy` without it.
+    pub plain_field: Option<PlainField>,
 }
 
 /// What an argument is.
@@ -281,6 +284,9 @@ impl Scope for Captured<'_> {
 pub(crate) struct BoundTerm {
     pub name: Option<String>,
     pub val: TermVal,
+    /// The skin wrote the term as a plain field path: names and fields, nothing computed,
+    /// no text of its own.
+    pub plain: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -365,6 +371,13 @@ pub(crate) fn assign(
             continue;
         };
         let arg = match t.val {
+            // The loader lets only a listed field through (design 26 §4.1).
+            TermVal::Pending(_) if p.ty == ParamType::BoundField => {
+                return other(format!(
+                    "`{}` of `{}` is a field of the app's data, never read from the input",
+                    p.name, spec.name
+                ));
+            }
             // A name the skin writes out is checked at bind, so it can't wait for input.
             TermVal::Pending(_) if p.ty.literal_only() => {
                 return other(format!(
@@ -384,6 +397,13 @@ pub(crate) fn assign(
                     p.name, spec.name
                 ));
             }
+            // The loader decides which field; the binder keeps the shape (design 26 §4.1).
+            TermVal::Value(_) if p.ty == ParamType::BoundField && !t.plain => {
+                return other(format!(
+                    "`{}` of `{}` takes a field path alone, with nothing computed or added",
+                    p.name, spec.name
+                ));
+            }
             TermVal::Value(v) => {
                 check_value(spec, p, &v, Some(manifest), ui_ty.as_ref())?;
                 if p.ty == ParamType::Route {
@@ -392,10 +412,12 @@ pub(crate) fn assign(
                 ArgValue::Value(v)
             }
         };
+        let plain_field = (p.ty == ParamType::BoundField).then(PlainField::from_binder);
         out.push(CallArg {
             param: p,
             route_param: None,
             value: arg,
+            plain_field,
         });
     }
 
@@ -460,6 +482,7 @@ pub(crate) fn assign(
                 param: &params[ri],
                 route_param: Some(sp),
                 value,
+                plain_field: None,
             });
         }
         for sp in route.params.iter().filter(|p| !p.optional) {
@@ -585,12 +608,38 @@ mod tests {
         BoundTerm {
             name: name.map(str::to_owned),
             val: TermVal::Value(Value::str(s)),
+            plain: false,
         }
     }
 
     fn assign_named(action: &str, terms: Vec<BoundTerm>) -> Result<Vec<CallArg>, Problem> {
         let spec = skin_action(action).expect("an action");
         assign(spec, terms, &manifest())
+    }
+
+    #[test]
+    fn the_clipboard_field_is_never_read_from_the_input() {
+        let pending = BoundTerm {
+            name: None,
+            val: TermVal::Pending(PendingArg::new(Template::Text(String::new()), Vec::new())),
+            plain: false,
+        };
+        assert!(assign_named("clipboard.copy", vec![pending]).is_err());
+    }
+
+    #[test]
+    fn the_clipboard_takes_only_a_plain_path_and_marks_it() {
+        // A value the skin computed or wrote out is refused, whatever it is.
+        assert!(assign_named("clipboard.copy", vec![v(None, "x")]).is_err());
+        let path = BoundTerm {
+            plain: true,
+            ..v(None, "x")
+        };
+        let out = assign_named("clipboard.copy", vec![path]).expect("a plain path");
+        assert!(out[0].plain_field.is_some());
+        // No other parameter is marked.
+        let out = assign_named("dlc.add", vec![v(None, "7"), v(None, "all")]).unwrap();
+        assert!(out.iter().all(|a| a.plain_field.is_none()));
     }
 
     #[test]
@@ -646,6 +695,7 @@ mod tests {
         let null = BoundTerm {
             name: None,
             val: TermVal::Value(Value::Null),
+            plain: false,
         };
         // A required parameter given null is an error at bind (design 27 §7, "Failures").
         assert!(matches!(
@@ -659,6 +709,7 @@ mod tests {
         let masked = BoundTerm {
             name: None,
             val: TermVal::Value(Value::Masked),
+            plain: false,
         };
         assert!(matches!(
             assign_named("game.play", vec![masked]),
@@ -676,6 +727,7 @@ mod tests {
         BoundTerm {
             name: None,
             val: TermVal::Pending(PendingArg::new(Template::Text(String::new()), Vec::new())),
+            plain: false,
         }
     }
 
