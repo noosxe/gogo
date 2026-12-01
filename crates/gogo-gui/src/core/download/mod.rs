@@ -301,6 +301,9 @@ impl Downloads {
         if self.live(planned.request.product) {
             return Err(Self::already(&planned.title));
         }
+        if planned.request.repair.is_some() {
+            self.engine.refuse_starting(planned.request.product)?;
+        }
         let mut status = JobStatus::queued(JobKind::Download);
         status.game = Some(
             self.engine

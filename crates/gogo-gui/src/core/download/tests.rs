@@ -841,3 +841,81 @@ async fn a_check_waits_for_the_download_and_can_be_cancelled() {
     rig.job("job.resume", 1);
     rig.job_is(1, JobState::Done).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_files_are_not_called_damaged_and_a_changed_one_voids_what_was_found() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa"], "1.0").await;
+    serve(&server, "aaa", [Duration::ZERO; 3]).await;
+    let mut rig = Rig::new(&server);
+    rig.start(1).await;
+    rig.job_is(0, JobState::Done).await;
+    let file = rig.scratch.game(1).join("aaa.bin");
+
+    // Damaged and found so; then changed again, by whatever else.
+    std::fs::write(&file, vec![0u8; SIZE]).expect("damage");
+    rig.invoke(&invocation("game.verify", 1));
+    rig.job_is(1, JobState::Failed).await;
+    if rig.model.modal().is_some() {
+        rig.close();
+    }
+    std::fs::write(&file, vec![0u8; SIZE + 1]).expect("another write");
+    let said = rig.refused("game.verify_fix", 1).await;
+    assert!(said.starts_with("Verify the files first"), "{said}");
+
+    // Removed while the check waits for its turn: read at the turn, not at the press.
+    let mut held = rig.downloads.lease(1);
+    held.turn().await;
+    rig.invoke(&invocation("game.verify", 1));
+    rig.until("the check", |m| m.jobs().ids().count() == 3)
+        .await;
+    std::fs::remove_file(&file).expect("removed");
+    drop(held);
+    rig.job_is(2, JobState::Failed).await;
+    let status = rig.status(2);
+    let error = status.error.expect("why");
+    assert_ne!(error.class, "CORRUPT", "{error:?}");
+    assert!(error.message.contains("gone"), "{error:?}");
+    assert!(status.steps[0].name.contains("not checked"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_repair_does_not_fetch_again_what_it_finished() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa", "bbb"], "1.0").await;
+    serve(&server, "aaa", [Duration::ZERO; 3]).await;
+    serve(&server, "bbb", [Duration::ZERO; 3]).await;
+    let mut rig = Rig::new(&server);
+    rig.start(1).await;
+    rig.job_is(0, JobState::Done).await;
+    for name in ["aaa.bin", "bbb.bin"] {
+        std::fs::write(rig.scratch.game(1).join(name), vec![0u8; SIZE]).expect("damage");
+    }
+    rig.invoke(&invocation("game.verify", 1));
+    rig.job_is(1, JobState::Failed).await;
+    if rig.model.modal().is_some() {
+        rig.close();
+    }
+    // The last chunk of the second file hangs, once.
+    Mock::given(path("/cdn/bbb"))
+        .and(header("range", range(2).as_str()))
+        .respond_with(chunk("bbb", 2).set_delay(NEVER))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    rig.invoke(&invocation("game.verify_fix", 1));
+    rig.card().await;
+    rig.confirm();
+    rig.until("the repair", |m| m.jobs().ids().count() == 3)
+        .await;
+    rig.job_has(2, 2 * SIZE as u64 - 5).await;
+    rig.job("job.pause", 2);
+    rig.job_is(2, JobState::Paused).await;
+    let first = asked(&server, "/cdn/aaa").await;
+    rig.job("job.resume", 2);
+    rig.job_is(2, JobState::Done).await;
+    assert_eq!(asked(&server, "/cdn/aaa").await, first);
+    assert_complete(&rig.scratch.game(1), "aaa");
+    assert_complete(&rig.scratch.game(1), "bbb");
+}
