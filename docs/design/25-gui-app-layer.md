@@ -1009,8 +1009,19 @@ As built, the machine and settings actions (#804):
   is not offered either (the built-in skins hide it, and one asked for anyway does
   nothing). A retired entry still listed for its cached copies, or one that needs consent,
   is refused.
-- **The runtime store** takes no lock of its own (#653). In the app, an install holds it
-  alone, and set-ups, builds, Comet changes and updates share it, so they wait for each
+- **`runtimes.prune`, `renderers.prune`.** Linux. Core is asked exactly as the CLI asks it:
+  `unused` is `gogo runtimes prune --unused` (or `renderers`), old versions of tools
+  included, and a listed id is `gogo runtimes prune <id>`, which removes every cached
+  version of it, unless a game, snapshot or override file uses any of them, and then none.
+  So no version a game could roll back to is removed. The card lists each directory
+  removed with its size, what is kept and why, and Steam builds left in place, and warns
+  when the newest cached version of the default runtime goes, as the next set-up downloads
+  it again. With nothing to remove, an error says why. It is refused while a set-up, build,
+  update or install is queued or running or a game is starting, and while a game's drive is
+  not there. The run plans once more, and removes nothing if that differs from the card. It
+  runs as a `remove` job that can't be stopped.
+- **The runtime store** takes no lock of its own (#653). In the app, an install or a prune
+  holds it alone, and set-ups, builds, Comet changes and updates share it, so they wait for each
   other. A `gogo` command running at the same time is not covered, nor is a set-up that
   runs inside a game's launcher.
 

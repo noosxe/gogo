@@ -58,6 +58,7 @@ enum Agreed {
     Update(Box<update::Update>),
     Updates(Vec<(u64, Box<update::Update>)>),
     Install(Box<shelf::Install>),
+    Prune(Box<shelf::Prune>),
     SettleUpdate {
         agreed: Box<update::Settle>,
         title: String,
@@ -255,6 +256,7 @@ impl Actions {
             "runtimes.install" | "renderers.install" => {
                 return self.plan_install(call, answer, reply);
             }
+            "runtimes.prune" | "renderers.prune" => return self.plan_prune(call, reply),
             "game.update" => return self.plan_update(call, reply),
             "updates.apply_all" => return self.plan_updates(call, reply),
             "game.update_finish" => return self.plan_settle(call, Direction::Forward, reply),
@@ -698,12 +700,11 @@ impl Actions {
             });
         }
         if shelf::ACTIONS.contains(&run.call().name()) {
-            let Some(Agreed::Install(agreed)) =
-                run.into_plan().and_then(PlanHandle::take::<Agreed>)
-            else {
-                return Err(ErrorView::failed("This action can't run", "it has no plan"));
+            return match run.into_plan().and_then(PlanHandle::take::<Agreed>) {
+                Some(Agreed::Install(agreed)) => self.queue_install(*agreed, jobs),
+                Some(Agreed::Prune(agreed)) => self.queue_prune(*agreed, jobs),
+                _ => Err(ErrorView::failed("This action can't run", "it has no plan")),
             };
-            return self.queue_install(*agreed, jobs);
         }
         if run.call().name() == "updates.apply_all" {
             let Some(Agreed::Updates(games)) = run.into_plan().and_then(PlanHandle::take::<Agreed>)
@@ -734,7 +735,12 @@ impl Actions {
                     return self.queue_job(id, &title, snapshots::Op::Move(agreed), jobs);
                 }
                 // Taken above, before there is a single game to speak of.
-                Some(Agreed::Remove { .. } | Agreed::Updates(_) | Agreed::Install(_)) => {
+                Some(
+                    Agreed::Remove { .. }
+                    | Agreed::Updates(_)
+                    | Agreed::Install(_)
+                    | Agreed::Prune(_),
+                ) => {
                     return Err(ErrorView::failed("This action can't run", "it has no plan"));
                 }
                 // Turning it off waits for nothing but the writes before it.

@@ -255,6 +255,13 @@ impl Installs {
         jobs.iter().filter_map(Weak::upgrade).collect()
     }
 
+    /// Whether any install is queued, running or paused.
+    pub(super) fn any_live(&self) -> bool {
+        self.jobs()
+            .iter()
+            .any(|j| !lock(&j.state).status.state.is_terminal())
+    }
+
     /// Whether an install of `product` is queued, running or paused.
     pub(super) fn live(&self, product: u64) -> bool {
         self.jobs()

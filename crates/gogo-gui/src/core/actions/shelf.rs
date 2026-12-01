@@ -1,8 +1,8 @@
-//! `runtimes.install` and `renderers.install` (design 26 §4.9): what `gogo runtimes
-//! install` and `gogo renderers install` do, planned first, then run as a job.
+//! The runtime and renderer actions (design 26 §4.9): what `gogo runtimes` and
+//! `gogo renderers` `install` and `prune` do, planned first, then run as a job.
 //!
 //! The runtime store takes no lock of its own (#653), so the app has one: an install
-//! holds it alone, and the jobs that may provision a runtime share it.
+//! or a prune holds it alone, and the jobs that may provision a runtime share it.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 
 use gogo::engine::events::ProgressEvent;
 use gogo::linuxapp::preview::{Answers, EntryPreview};
+use gogo::linuxapp::proton::{ProtonRef, default_ref};
 use gogo::macapp::MacAppError;
+use gogo::macapp::store::{self, PrunePlan, Reference, Shelf};
 use gogo_contract::PlanFacts;
 use gogo_gui_model::{
     Call, ErrorView, JobControl, JobKind, JobSink, JobState, JobStatus, Jobs, Plan, PlanHandle,
     PlanReply, PlanStep, Planned, PromptAnswer, Step, StepKind, StepState,
 };
+use tokio::sync::OwnedRwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
 
 use super::super::engine::Engine;
@@ -24,13 +27,20 @@ use super::super::install::{answered, digest, saved};
 use super::super::{errors, lock};
 use super::Actions;
 
-pub(super) const ACTIONS: &[&str] = &["runtimes.install", "renderers.install"];
+pub(super) const ACTIONS: &[&str] = &[
+    "runtimes.install",
+    "renderers.install",
+    "runtimes.prune",
+    "renderers.prune",
+];
 
 /// Progress is reported at most this often (design 25 §3).
 const PACE: Duration = Duration::from_millis(100);
 
 const CANT_PLAN: &str = "Install can't be planned";
 const FAILED: &str = "Install failed";
+const CANT_PRUNE: &str = "Prune can't be planned";
+const PRUNE_FAILED: &str = "Prune failed";
 
 /// Whether the catalogue still has `id` for the app to install.
 fn installable(id: &str) -> bool {
@@ -460,4 +470,299 @@ fn plan(
         facts,
         inputs,
     })
+}
+
+/// A prune the user agreed to.
+#[derive(Debug)]
+pub(super) struct Prune {
+    shelf: Shelf,
+    /// `unused`, or a listed id.
+    which: String,
+    /// What the card showed.
+    inputs: u64,
+}
+
+/// What a prune would do now, and its card. Reads only.
+struct Pruning {
+    plan: PrunePlan,
+    card: Plan,
+    inputs: u64,
+}
+
+/// A job that runs to its end: there is nothing to stop in it, and nothing to take
+/// up again.
+struct Unstoppable;
+
+impl JobControl for Unstoppable {
+    fn cancel(&mut self) {}
+    fn pause(&mut self) {}
+    fn resume(&mut self, _: JobSink) {}
+    fn retry(&mut self, _: JobSink) {}
+}
+
+fn in_use() -> ErrorView {
+    ErrorView::usage(
+        "The runtimes are in use",
+        "Try again once the queue has finished with them.",
+    )
+}
+
+impl Actions {
+    /// The runtime store to oneself, unless anything that may use it is queued or
+    /// running, or a game is starting.
+    fn sole_store(&self) -> Result<OwnedRwLockWriteGuard<()>, ErrorView> {
+        if self.installs.any_live()
+            || self.updating_any()
+            || self.shelf_jobs().iter().any(|j| j.live())
+            || self.engine.any_starting()
+        {
+            return Err(in_use());
+        }
+        Arc::clone(&self.engine.store)
+            .try_write_owned()
+            .map_err(|_| in_use())
+    }
+
+    pub(super) fn plan_prune(self: &Arc<Self>, call: &Call, reply: PlanReply) {
+        if !cfg!(target_os = "linux") {
+            return reply.send(Err(errors::unavailable()));
+        }
+        let shelf = if call.name() == "renderers.prune" {
+            Shelf::Renderers
+        } else {
+            Shelf::Runtimes
+        };
+        let Some(which) = call.text("which").map(str::to_string) else {
+            return reply.send(Err(super::refused("nothing was named")));
+        };
+        if let Err(busy) = self.sole_store() {
+            return reply.send(Err(busy));
+        }
+        let engine = Arc::clone(&self.engine);
+        self.runtime.spawn(async move {
+            // Only `unused` or what the matching list shows reaches core.
+            let renderers = shelf == Shelf::Renderers;
+            let listed =
+                which == "unused" || engine.shelf(renderers).await.iter().any(|e| e.id == which);
+            let planned = if listed {
+                let (engine, named) = (Arc::clone(&engine), which.clone());
+                tokio::task::spawn_blocking(move || pruning(&engine, shelf, &named))
+                    .await
+                    .unwrap_or_else(|_| Err(ErrorView::failed(CANT_PRUNE, "it stopped")))
+            } else {
+                Err(ErrorView::usage(CANT_PRUNE, "It is not in the list."))
+            };
+            if reply.is_abandoned() {
+                return;
+            }
+            reply.send(planned.map(|p| Planned {
+                plan: p.card,
+                facts: PlanFacts::changes(),
+                inputs: p.inputs,
+                handle: PlanHandle::new(super::Agreed::Prune(Box::new(Prune {
+                    shelf,
+                    which,
+                    inputs: p.inputs,
+                }))),
+            }));
+        });
+    }
+
+    /// Delete what the card showed, if that is still what a prune would delete. A
+    /// `remove` job that can't be stopped or run again.
+    pub(super) fn queue_prune(
+        self: &Arc<Self>,
+        agreed: Prune,
+        jobs: &mut Jobs<'_>,
+    ) -> Result<(), ErrorView> {
+        if self.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let store = self.sole_store()?;
+        let mut status = JobStatus::queued(JobKind::Remove);
+        status.state = JobState::Running;
+        status.stoppable = false;
+        let sink = jobs.add_listed(status.clone(), Box::new(Unstoppable));
+        self.going.send_modify(|n| *n += 1);
+        let this = Arc::clone(self);
+        self.runtime.spawn(async move {
+            let engine = Arc::clone(&this.engine);
+            let done = tokio::task::spawn_blocking(move || prune(&engine, &agreed))
+                .await
+                .unwrap_or_else(|_| Err(ErrorView::failed(PRUNE_FAILED, "it stopped")));
+            match done {
+                Ok(removed) => {
+                    status.state = JobState::Done;
+                    status.fraction = Some(1.0);
+                    status.steps = removed
+                        .into_iter()
+                        .map(|name| Step {
+                            name,
+                            state: StepState::Done,
+                            took: None,
+                        })
+                        .collect();
+                }
+                Err(e) => {
+                    status.state = JobState::Failed;
+                    status.error = Some(e);
+                }
+            }
+            status.stoppable = true;
+            sink.report(status);
+            drop(store);
+            (this.shelved)();
+            this.going.send_modify(|n| *n -= 1);
+        });
+        Ok(())
+    }
+}
+
+/// The store has been held since before the card was confirmed again, so what is
+/// planned here is what is deleted.
+fn prune(engine: &Engine, agreed: &Prune) -> Result<Vec<String>, ErrorView> {
+    let now = pruning(engine, agreed.shelf, &agreed.which)?;
+    if now.inputs != agreed.inputs {
+        return Err(ErrorView::usage(
+            PRUNE_FAILED,
+            "What it would remove changed; nothing was removed. Ask for it again.",
+        ));
+    }
+    let removed = now
+        .plan
+        .remove
+        .iter()
+        .map(|t| format!("Removed {}", t.target));
+    let removed = removed.collect();
+    store::apply_prune(now.plan).map_err(|e| {
+        tracing::warn!("{PRUNE_FAILED}: {}", errors::logged(&e));
+        ErrorView::failed(PRUNE_FAILED, "Not everything could be removed.")
+    })?;
+    Ok(removed)
+}
+
+/// Call it off the runtime's workers.
+fn pruning(engine: &Engine, shelf: Shelf, which: &str) -> Result<Pruning, ErrorView> {
+    let (targets, rules) = if which == "unused" {
+        let sweep = store::sweep_shelf(shelf);
+        (sweep.targets, sweep.kept)
+    } else {
+        // As `gogo runtimes prune <id>`: the id as one target.
+        (vec![which.to_string()], Vec::new())
+    };
+    let plan = store::plan_prune(&targets).map_err(|e| {
+        tracing::warn!("{CANT_PRUNE}: {}", errors::logged(&e));
+        let message = if gogo::macapp::launch::unreachable_games().is_empty() {
+            "The runtime store could not be read."
+        } else {
+            "A game's drive is not there, so what it uses is unknown. Mount it, or remove the game."
+        };
+        ErrorView::failed(CANT_PRUNE, message)
+    })?;
+    if plan.remove.is_empty() {
+        let message = match plan.kept.iter().find(|(target, _)| target == which) {
+            Some((_, users)) => format!(
+                "{which} is used by {}, so none of its versions is removed.",
+                used_by(engine, users)
+            ),
+            None if plan.shared.is_empty() => "Every cached version is in use or kept.".to_string(),
+            None => "What is left is in a Steam's tools folder, which the app never deletes from."
+                .to_string(),
+        };
+        return Err(ErrorView::usage("Nothing to prune", message));
+    }
+    let step = |kind, text: String, bytes| PlanStep { kind, text, bytes };
+    let mut steps = Vec::new();
+    let mut freed = 0;
+    for tree in &plan.remove {
+        let bytes = tree.bytes();
+        freed += bytes;
+        let versions = tree.versions.join(", ");
+        let what = if tree.target.contains('/') || versions.is_empty() {
+            tree.target.clone()
+        } else {
+            format!("{} ({versions})", tree.target)
+        };
+        steps.push(step(
+            StepKind::Delete,
+            format!("Remove {what}"),
+            Some(bytes),
+        ));
+    }
+    for (target, users) in &plan.kept {
+        let text = format!("Keeps {target}: used by {}", used_by(engine, users));
+        steps.push(step(StepKind::Info, text, None));
+    }
+    for (target, why) in &rules {
+        steps.push(step(StepKind::Info, format!("Keeps {target}: {why}"), None));
+    }
+    for shared in &plan.shared {
+        let text = format!(
+            "Leaves {} in {}: other launchers may use it",
+            shared.target,
+            errors::path(&shared.path.display().to_string())
+        );
+        steps.push(step(StepKind::Info, text, None));
+    }
+    let removed: Vec<_> = plan
+        .remove
+        .iter()
+        .map(|t| (&t.target, &t.versions, &t.path))
+        .collect();
+    let inputs = digest(&(shelf, which, removed, &plan.kept, &plan.shared, &rules));
+    let card = Plan {
+        verb: "Remove".to_string(),
+        title: if which == "unused" {
+            format!("Remove unused {}?", shelf.command())
+        } else {
+            format!("Remove unused versions of {which}?")
+        },
+        subject: String::new(),
+        steps,
+        download: None,
+        disk_delta: Some(-i64::try_from(freed).unwrap_or(i64::MAX)),
+        free: None,
+        warnings: default_goes(engine, &plan),
+        reversible: true,
+    };
+    Ok(Pruning { plan, card, inputs })
+}
+
+/// The games behind `users`, by title where it is known.
+fn used_by(engine: &Engine, users: &[Reference]) -> String {
+    let mut games: Vec<String> = users
+        .iter()
+        .map(|r| {
+            let known = r.gogid.parse().ok().and_then(|id| engine.known_title(id));
+            known.unwrap_or_else(|| r.gogid.clone())
+        })
+        .collect();
+    games.dedup();
+    games.join(", ")
+}
+
+/// A warning if `plan` removes the newest cached build of the default runtime.
+fn default_goes(engine: &Engine, plan: &PrunePlan) -> Vec<String> {
+    let stored = gogo::linuxapp::stored_key(engine.config_path(), "default_runtime");
+    let Ok(ProtonRef::Catalog { id, .. }) = default_ref(stored.as_deref()) else {
+        return Vec::new();
+    };
+    let mut cached = store::load_manifest();
+    cached.retain(|m| m.id == id && !store::is_derived(&m.version));
+    let Some(newest) = cached.iter().max_by_key(|m| &m.fetched_at) else {
+        return Vec::new();
+    };
+    let goes = plan
+        .remove
+        .iter()
+        .any(|t| t.versions.contains(&newest.version));
+    goes.then(|| {
+        format!(
+            "This removes {id} {}, the newest of the default runtime: the next set-up \
+             downloads it again.",
+            newest.version
+        )
+    })
+    .into_iter()
+    .collect()
 }
