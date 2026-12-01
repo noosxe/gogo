@@ -73,6 +73,10 @@ fn hides(words: &[String], unexpected: &[&str]) {
     }
 }
 
+fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into_iter().collect())
+}
+
 fn list(items: Vec<Value>) -> Value {
     Value::List(items)
 }
@@ -293,12 +297,39 @@ fn doctor_shows_one_games_checks_only_when_asked_for_it() {
         &one,
         &["Example Quest", "No Vulkan device found", "Run again"],
     );
-    // Leftover processes are a macOS matter.
+    // Stopping is offered only while the `processes` check warns.
     hides(&one, &["Stop leftover processes"]);
 
+    for (result, offered) in [("warn", true), ("ok", false)] {
+        let mut left = FixtureScope::new().on("doctor", Some(GAME_ID));
+        let check = record([
+            ("name", Value::str("processes")),
+            ("result", Value::str(result)),
+            ("message", Value::str("2 process(es) still running")),
+            ("hint", Value::str("")),
+            ("fix", Value::Null),
+        ]);
+        left.set_in_call("game.doctor", GAME_ID, "checks", list(vec![check]));
+        let said = words(&bind("doctor", &left, &[]));
+        if offered {
+            shows(&said, &["Stop leftover processes"]);
+        } else {
+            hides(&said, &["Stop leftover processes"]);
+        }
+    }
+
+    // Linux only, whatever a macOS doctor's check says.
     let mut mac = FixtureScope::new().on("doctor", Some(GAME_ID));
     mac.set_field("app", "os", Value::str("mac"));
-    shows(
+    let check = record([
+        ("name", Value::str("processes")),
+        ("result", Value::str("warn")),
+        ("message", Value::str("1 process(es) still running")),
+        ("hint", Value::str("")),
+        ("fix", Value::Null),
+    ]);
+    mac.set_in_call("game.doctor", GAME_ID, "checks", list(vec![check]));
+    hides(
         &words(&bind("doctor", &mac, &[])),
         &["Stop leftover processes"],
     );

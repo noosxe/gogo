@@ -6,6 +6,7 @@
 //! queue. A write lands in the game's override file; the next launch applies it.
 
 mod job;
+mod leftovers;
 mod prompts;
 mod relocate;
 mod remove;
@@ -59,6 +60,8 @@ enum Agreed {
     Updates(Vec<(u64, Box<update::Update>)>),
     Install(Box<shelf::Install>),
     Prune(Box<shelf::Prune>),
+    /// The processes the card named.
+    Stop(Vec<gogo::linuxapp::leftovers::Leftover>),
     SettleUpdate {
         agreed: Box<update::Settle>,
         title: String,
@@ -83,11 +86,13 @@ type Changed = dyn Fn(u64) + Send + Sync;
 
 /// What the app hears of: a game that changed, one that is gone or elsewhere, and a
 /// failure no call waits for.
-pub(super) struct Tells<C, R, S, F> {
+pub(super) struct Tells<C, R, S, P, F> {
     pub changed: C,
     pub reshaped: R,
     /// The runtime store changed.
     pub shelved: S,
+    /// A game's leftover processes were stopped.
+    pub stopped: P,
     pub failed: F,
 }
 
@@ -117,6 +122,8 @@ pub(crate) struct Actions {
     reshaped: Box<Changed>,
     /// Hears that the runtime store changed.
     shelved: Box<dyn Fn() + Send + Sync>,
+    /// Hears that a game's leftover processes were stopped.
+    stopped: Box<Changed>,
     /// Raises the error screen for what no call waits for.
     failed: Arc<Failed>,
 }
@@ -132,6 +139,7 @@ impl Actions {
             impl Fn(u64) + Send + Sync + 'static,
             impl Fn(u64) + Send + Sync + 'static,
             impl Fn() + Send + Sync + 'static,
+            impl Fn(u64) + Send + Sync + 'static,
             impl Fn(ErrorView) + Send + Sync + 'static,
         >,
     ) -> Arc<Self> {
@@ -160,6 +168,7 @@ impl Actions {
             jobs: Mutex::default(),
             installing: Mutex::default(),
             shelved: Box::new(tells.shelved),
+            stopped: Box::new(tells.stopped),
             going: watch::Sender::new(0),
             updates: Schedule::with_slots(1),
             closing: AtomicBool::new(false),
@@ -179,6 +188,7 @@ impl Actions {
             relocate::ACTIONS,
             update::ACTIONS,
             shelf::ACTIONS,
+            leftovers::ACTIONS,
         ]
         .iter()
         .any(|actions| actions.contains(&action))
@@ -257,6 +267,7 @@ impl Actions {
                 return self.plan_install(call, answer, reply);
             }
             "runtimes.prune" | "renderers.prune" => return self.plan_prune(call, reply),
+            "doctor.stop_leftovers" => return self.plan_stop(call, reply),
             "game.update" => return self.plan_update(call, reply),
             "updates.apply_all" => return self.plan_updates(call, reply),
             "game.update_finish" => return self.plan_settle(call, Direction::Forward, reply),
@@ -720,6 +731,7 @@ impl Actions {
         let edit = match run.into_plan() {
             Some(plan) => match plan.take::<Agreed>() {
                 Some(Agreed::Write(edit)) => edit,
+                Some(Agreed::Stop(agreed)) => return self.stop_leftovers(id, agreed),
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
                 }

@@ -330,10 +330,15 @@ on any other element.
 | `runtimes.install`, `renderers.install` | `id, version?` | plan → job / confirm |
 | `runtimes.prune`, `renderers.prune` | `unused\|id` | plan / confirm (never removes versions in use) |
 | `doctor.run` | `id?` | immediate / safe |
-| `doctor.stop_leftovers` | `id` (mac) | plan / confirm |
+| `doctor.stop_leftovers` | `id` | plan / confirm (Linux; the card names each process; refused while the game runs) |
 | `settings.set` | `key, value` | immediate / safe, **only for the skin-settable keys below**; validated like `config set` |
 | `settings.open_file` | — | immediate / safe |
 | `app.open_url` | `kind: store_page\|support\|login\|docs, id?` | immediate / safe (the app makes the address; `store_page` needs `id`, the others take none) |
+
+`doctor.stop_leftovers` is `confirm`, not `destructive`, though it kills processes: they
+are what a game that has exited left behind, as no launcher or one-off run of it lives,
+and nothing on disk is removed. The card names each one and warns that unsaved progress
+is lost, and it asks for the same fresh press as any plan.
 
 **Skin-settable settings.** `settings.set` from a skin accepts only an allow-list of keys
 that change looks or comfort, never safety. In contract 1.0 these are:

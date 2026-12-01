@@ -2,6 +2,8 @@
 
 component "doctor-detail" params="game_id" {
     let doc="{game.doctor(game_id)}" found="{doctor.all | where game.id == game_id | first}"
+    // Set when the doctor found processes the game left behind.
+    let left="{doc.checks | where name == 'processes' | where result == warn | first}"
     column style="block" {
         row gap=@space.3 {
             text "{found?.game?.title else 'This game'}" style="game-title" grow=1
@@ -20,7 +22,7 @@ component "doctor-detail" params="game_id" {
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
             button "Run again" style="small key-lime" action="doctor.run" args="{game_id}"
             button "Run setup" style="small" action="game.setup" args="{game_id}"
-            button "Stop leftover processes" style="small" action="doctor.stop_leftovers" args="{game_id}" when="{app.os == mac}"
+            button "Stop leftover processes" style="small" action="doctor.stop_leftovers" args="{game_id}" when="{left != null and app.os == linux}"
             button "Close" style="small" action="nav.go" args="doctor"
         }
     }

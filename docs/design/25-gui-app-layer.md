@@ -1024,6 +1024,15 @@ As built, the machine and settings actions (#804):
   holds it alone, and set-ups, builds, Comet changes and updates share it, so they wait for each
   other. A `gogo` command running at the same time is not covered, nor is a set-up that
   runs inside a game's launcher.
+- **`doctor.stop_leftovers`.** Linux, for the processes the doctor's `processes` check
+  warns about; the built-in skins show the button only then. Refused while the game's
+  launcher or a one-off run lives, and as other actions of a busy game. The card names
+  each process by name and pid, and confirming plans again. Only those are signalled,
+  each through a pidfd opened before checking that the pid still has the same start time
+  and is still in the prefix: TERM, five seconds, then KILL, unless the
+  game was started in those seconds, when nothing is killed. Until it is done the game
+  counts as starting. Processes that stay are reported by pid, and the game's doctor
+  runs again.
 
 ## 8. Skin dev mode
 
