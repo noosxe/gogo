@@ -123,9 +123,10 @@ cross-progression saves) can. gogo isn't a launcher a game is started from: the 
   exec resets, so that covers gogo only, not Comet. Order: the
   runtime dir check; the port (already listening: `reusing`, nothing else touched); the
   binary (`comet::available`, never a download); `HOME` (Comet panics without it); the
-  session (restore, refresh ≤ 2.5 s, persist; a failed or slow refresh goes on with the
-  stored tokens and says so); the username (≤ 1.5 s from GOG's user data, cached in
-  `<data root>/comet/username`, 0600; offline with no cache: the placeholder `gogo`); the
+  session (restore, refresh ≤ 2.5 s, persist, waited for until the deadline only; a failed
+  or slow refresh goes on with the stored tokens and says so); the username (≤ 1.5 s from GOG's user data, cached in
+  `<data root>/comet/username`, 0600, removed by `gogo logout --purge-state`;
+  offline with no cache: the placeholder `gogo`); the
   file; the spawn; the wait. One 5 s budget covers all of it; `launch.sh` adds `timeout -k 1
   8` as a backstop.
 - **The port is read, never connected to.** Comet's `--quit` counts clients, so a probe

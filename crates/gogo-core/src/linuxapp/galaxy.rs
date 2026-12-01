@@ -180,9 +180,9 @@ impl Account for LiveAccount {
             Ok(Err(_)) => return Err("the token store failed".into()),
             Ok(Ok(s)) => s,
         };
-        let store = self.store.clone();
-        let main = &session;
-        let persist = move || main.persist_if_changed(&*store);
+        let session = Arc::new(session);
+        let (store, main) = (self.store.clone(), Arc::clone(&session));
+        let persist = move || main.persist_if_changed(&store);
         let core = session.gog_warp_core();
         let username = async move {
             match core {
@@ -190,7 +190,7 @@ impl Account for LiveAccount {
                 None => None,
             }
         };
-        credentials_from(&session, &persist, username, &self.comet_dir, deadline).await
+        credentials_from(&*session, persist, username, &self.comet_dir, deadline).await
     }
 }
 
@@ -200,10 +200,11 @@ const NOT_SIGNED_IN: &str = "not signed in (gogo login)";
 /// §2.1 step 4), find the username, and copy out the three values Comet
 /// reads. A refresh that fails or runs out of time leaves the stored tokens,
 /// which Comet still gets. `username` asks GOG; the cache in `comet_dir`
-/// answers when it can't.
+/// answers when it can't. `persist` blocks (it reads the store back, and a keychain
+/// can wait for the user), so it runs apart and is waited for until the deadline only.
 pub async fn credentials_from(
     session: &dyn TokenProvider,
-    persist: &(dyn Fn() -> Result<(), AuthError> + Send + Sync),
+    persist: impl FnOnce() -> Result<(), AuthError> + Send + 'static,
     username: impl Future<Output = Option<String>> + Send,
     comet_dir: &Path,
     deadline: Instant,
@@ -222,7 +223,8 @@ pub async fn credentials_from(
             false
         }
     };
-    if persist().is_err() && note.is_none() {
+    let kept = tokio::time::timeout(left(deadline), tokio::task::spawn_blocking(persist)).await;
+    if !matches!(kept, Ok(Ok(Ok(())))) && note.is_none() {
         note = Some("(the refreshed session couldn't be saved)");
     }
     let Some(token) = session

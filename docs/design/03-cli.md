@@ -12,7 +12,11 @@ existing session.
 
 ### `gogo logout`
 Delete stored tokens. `--all-stores` clear keyring + file · `--purge-state` also remove
-state.json + catalog cache + verify-cache (06 §3).
+state.json + catalog cache + verify-cache (06 §3), the user name kept for Comet and the
+desktop app's cover pictures (02 §3). Every store asked for is tried, even after one
+fails; the first failure is the error. A `--purge-state` that could not delete something
+says which things (by name, never a path), still deletes the rest, and ends with exit 1
+(local I/O failure); the sign-in is gone by then.
 
 ### `gogo whoami`
 Username, user id, country, wallet balance, counts. `--json`.

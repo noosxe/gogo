@@ -31,7 +31,7 @@ async fn exchange_and_list() {
     let session = gogo::auth::Session::restore(store.clone())
         .await
         .expect("session");
-    let cloud = auth::CloudAuth::new(&session, &*store);
+    let cloud = auth::CloudAuth::new(&session, &store);
 
     // An empty dir: no kept manifest, no info file, so the fetch path runs.
     let empty = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();

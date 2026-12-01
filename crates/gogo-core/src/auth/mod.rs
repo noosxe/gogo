@@ -12,6 +12,7 @@
 //! auth files (09 §4).
 
 pub mod browser;
+pub mod sign_out;
 pub mod store;
 
 use crate::gog::error::AuthError;
@@ -72,6 +73,9 @@ impl TokenProvider for OneRefresh<'_> {
     }
 }
 
+/// An OS keychain waiting on a user must not hang the command.
+const STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Live impl wrapping `gog_warp::Core` (scope per docs/design/01 §2: token exchange,
 /// refresh, user data — the owned-ids endpoint is out of the library path entirely,
 /// review A1).
@@ -99,8 +103,7 @@ impl Session {
     /// Restore from a [`store::TokenStore`] blob (`deserialize_tokens` — 02 §4).
     /// Nothing stored → `Unauthorized` ("run gogo login").
     pub async fn restore(store: std::sync::Arc<dyn store::TokenStore>) -> Result<Self, AuthError> {
-        // 20s bound: an OS keychain waiting on a user must not hang the command.
-        let blob = store::load_guarded(store, std::time::Duration::from_secs(20))
+        let blob = store::load_guarded(store, STORE_WAIT)
             .await?
             .ok_or(AuthError::Unauthorized)?;
         let core = gog_warp::Core::new();
@@ -121,15 +124,38 @@ impl Session {
     /// After any refresh, compare `serialize_tokens()` with the stored snapshot;
     /// changed → re-save (handles rotation even though live tokens proved stable —
     /// reconfirmed 2026-10-09). The engine/CLI calls this after batch operations.
-    pub fn persist_if_changed(&self, store: &dyn store::TokenStore) -> Result<(), AuthError> {
+    ///
+    /// Only a store that still holds this account's tokens is written
+    /// ([`store::TokenStore::replace_for_user`]), so a sign-out, from this process or
+    /// another, stays one, and a stale process never overwrites the tokens of an account
+    /// signed in since. A session with no account of its own writes nothing. The store
+    /// is read again for that, with the guard of [`store::load_guarded`]; when it can't
+    /// be read nothing is written. Blocks.
+    pub fn persist_if_changed(
+        &self,
+        store: &std::sync::Arc<dyn store::TokenStore>,
+    ) -> Result<(), AuthError> {
         let blob = self.core.serialize_tokens()?;
-        let mut last = self.last_persisted.lock().expect("persist lock");
-        if last.as_deref() == Some(blob.as_str()) {
+        if self.last_persisted.lock().expect("persist lock").as_deref() == Some(blob.as_str()) {
             return Ok(());
         }
-        *last = Some(blob.clone());
-        drop(last);
-        store.save(&blob)
+        let Some(user) = self
+            .core
+            .get_token_raw(gog_warp::constants::GALAXY_CLIENT_ID)
+            .map(|t| t.user_id().clone())
+        else {
+            return Ok(());
+        };
+        let written = store::replace_guarded_blocking(
+            std::sync::Arc::clone(store),
+            blob.clone(),
+            user,
+            STORE_WAIT,
+        )?;
+        if written {
+            *self.last_persisted.lock().expect("persist lock") = Some(blob);
+        }
+        Ok(())
     }
 }
 
@@ -207,6 +233,107 @@ mod tests {
         let p = StaticToken;
         assert_eq!(p.bearer().await.unwrap(), "static");
         assert_eq!(p.user_id(), Some(42));
+    }
+
+    /// The tokens of the account `user`, as gog-warp writes them.
+    fn blob(user: &str) -> String {
+        format!(
+            r#"{{"{}":{{"access_token":"made-up","refresh_token":"made-up","user_id":"{user}","expires_in":3600,"token_type":"bearer","session_id":"made-up","login_time":0}}}}"#,
+            gog_warp::constants::GALAXY_CLIENT_ID
+        )
+    }
+
+    fn counting(held: Option<String>) -> std::sync::Arc<CountingStore> {
+        std::sync::Arc::new(CountingStore {
+            saves: AtomicUsize::new(0),
+            blob: std::sync::Mutex::new(held),
+        })
+    }
+
+    /// A restored session whose tokens differ from what it last kept.
+    async fn refreshed(store: &std::sync::Arc<CountingStore>) -> Session {
+        let session = Session::restore(store.clone()).await.unwrap();
+        *session.last_persisted.lock().unwrap() = Some("before the refresh".into());
+        session
+    }
+
+    #[tokio::test]
+    async fn a_refresh_is_written_only_while_the_store_holds_a_token() {
+        let counting = counting(Some(blob("7")));
+        let store: std::sync::Arc<dyn store::TokenStore> = counting.clone();
+        let session = refreshed(&counting).await;
+        session.persist_if_changed(&store).unwrap();
+        assert_eq!(counting.saves.load(Ordering::SeqCst), 1);
+
+        // Signed out meanwhile: it stays so, however often it is asked.
+        let session = refreshed(&counting).await;
+        store.clear().unwrap();
+        session.persist_if_changed(&store).unwrap();
+        session.persist_if_changed(&store).unwrap();
+        assert_eq!(counting.saves.load(Ordering::SeqCst), 1);
+        assert_eq!(*counting.blob.lock().unwrap(), None);
+    }
+
+    /// A stale process, signed in as account 7, must not put its tokens over those of
+    /// another account, nor over a blob it can't tell the account of.
+    #[tokio::test]
+    async fn another_accounts_tokens_are_never_overwritten() {
+        for held in [
+            blob("8"),
+            "{}".to_owned(),
+            "not json".to_owned(),
+            String::new(),
+        ] {
+            let counting = counting(Some(blob("7")));
+            let store: std::sync::Arc<dyn store::TokenStore> = counting.clone();
+            let session = refreshed(&counting).await;
+            *counting.blob.lock().unwrap() = Some(held.clone());
+            session.persist_if_changed(&store).unwrap();
+            assert_eq!(counting.saves.load(Ordering::SeqCst), 0);
+            assert_eq!(*counting.blob.lock().unwrap(), Some(held));
+        }
+        // The same account's tokens are replaced, and the session remembers it.
+        let counting = counting(Some(blob("7")));
+        let store: std::sync::Arc<dyn store::TokenStore> = counting.clone();
+        let session = refreshed(&counting).await;
+        session.persist_if_changed(&store).unwrap();
+        session.persist_if_changed(&store).unwrap();
+        assert_eq!(counting.saves.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_without_an_account_writes_nothing() {
+        let counting = counting(Some("{}".into()));
+        let store: std::sync::Arc<dyn store::TokenStore> = counting.clone();
+        let session = refreshed(&counting).await;
+        *counting.blob.lock().unwrap() = Some(blob("7"));
+        session.persist_if_changed(&store).unwrap();
+        assert_eq!(counting.saves.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_is_not_written() {
+        struct Locked(std::sync::Arc<CountingStore>);
+        impl store::TokenStore for Locked {
+            fn load(&self) -> Result<Option<String>, AuthError> {
+                Err(AuthError::Store("made-up".into()))
+            }
+            fn save(&self, blob: &str) -> Result<(), AuthError> {
+                self.0.save(blob)
+            }
+            fn clear(&self) -> Result<(), AuthError> {
+                Ok(())
+            }
+        }
+        let counting = counting(Some(blob("7")));
+        let session = refreshed(&counting).await;
+        let locked: std::sync::Arc<dyn store::TokenStore> =
+            std::sync::Arc::new(Locked(counting.clone()));
+        assert!(matches!(
+            session.persist_if_changed(&locked),
+            Err(AuthError::Store(_))
+        ));
+        assert_eq!(counting.saves.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

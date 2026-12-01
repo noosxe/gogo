@@ -92,8 +92,21 @@ In-memory handling: the blob and extracted tokens are kept in zeroize-on-drop ne
 structs that never include token fields.
 
 `gogo logout` → `TokenStore::clear()` on the **configured** backend; `--all-stores` clears
-both (defensive, e.g. after switching backends); `--purge-state` also deletes `state.json`,
-the catalog cache, and `verify-cache/` (06 §3).
+both (defensive, e.g. after switching backends): a store that fails does not stop the
+other, and the first failure is returned once both were tried. `--purge-state` also deletes
+what gogo recorded and cached:
+
+- `state.json`, the product cache (`products/`) and `verify-cache/` (06 §3);
+- the user name kept for Comet, `<data root>/comet/username` (23 §2.1);
+- the desktop app's cover pictures (25 §9). Only the pictures: whatever else is in that
+  folder stays, as do the app's state and skins.
+
+No symlink in the place of one of these is followed. Games, downloads, saves, prefixes and
+settings stay. Nothing is revoked at GOG. One that could not be deleted does not stop the
+rest; the CLI names each (not its path) and exits 1, the exit class of a failed local
+write (03 §5), and the desktop app reports it too.
+
+As built, both halves are in `gogo-core` (`auth::sign_out`), shared with the desktop app.
 
 ## 4. Session lifecycle
 
@@ -107,6 +120,19 @@ the catalog cache, and `verify-cache/` (06 §3).
 - After any refresh, compare `serialize_tokens()` with the stored snapshot; changed → re-save.
   Live finding: the refresh_token does **not** rotate (docs/11), but this handles rotation
   should GOG change it.
+- A refreshed token is written only while the store still holds **this account's** tokens:
+  the stored blob is read again first (with the same 20 s bound as a restore) and its user
+  id, the one of its Galaxy token, must be this session's; nothing is written if the store
+  is empty, cannot be read, cannot be read as tokens, has no user id, or has another
+  account's. A process that was signed in before a sign-out, or before another account
+  signed in (a running game's helper, another command, the desktop app), so does not bring
+  its tokens back. The ids are compared and never logged. A sign-in always writes.
+- For the file store the read, the comparison and the write happen under an exclusive
+  `flock` on `tokens.json.lock`, a file next to the tokens file (which is replaced by
+  renaming, so it can't carry the lock itself); saving and clearing take the same lock, in
+  the store, so the CLI and the desktop app both get it. The keyring has no such lock: its
+  read, comparison and write are three steps, and another process can still get in between
+  them. That stays best effort.
 - 401 during an API call: refresh once, retry the call. Second 401 → `AuthError::Unauthorized`,
   exit 3, hint to re-login. No retry loops.
 - Clock skew: gog-warp tracks expiry locally (`login_time + expires_in`); if the system clock

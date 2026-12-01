@@ -317,7 +317,7 @@ pub struct CloudAuth<'a> {
 
 impl<'a> CloudAuth<'a> {
     /// The live one: `session` restored from `store`, which it is persisted back to.
-    pub fn new(session: &'a Session, store: &'a dyn TokenStore) -> Self {
+    pub fn new(session: &'a Session, store: &'a std::sync::Arc<dyn TokenStore>) -> Self {
         Self::over(session, move || session.persist_if_changed(store))
             .expect("a live session has a gog-warp core")
     }
