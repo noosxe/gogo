@@ -83,9 +83,11 @@
 # env [options] -- GOGO_GUI
 #   the env table check: starts GOGO_GUI on fictional data, opens a row's menu on
 #   the game page and edits from it, then adds a variable from the table's header.
-#   Each opens the app's prompt, closed with Esc. A screenshot of each (1-start,
-#   2-menu, 3-edit, 4-closed, 5-add). Takes run's options; the points assume an
-#   output of 1600x1000 (--size).
+#   Each opens the app's prompt, closed with Esc. Then it reveals the secret row
+#   and hides it, reveals it again and waits for it to mask itself after 30 s. A
+#   screenshot of each (1-start, 2-menu, 3-edit, 4-closed, 5-add, 6-closed,
+#   7-revealed, 8-hidden, 9-revealed, 10-expired). Takes run's options; the points
+#   assume an output of 1600x1000 (--size).
 #
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
@@ -475,6 +477,20 @@ scenario_env() {
     wait_log "gui: dialog prompt" 2 || return 1
     shot_changed 5-add 4-closed || return 1
     key Escape
+    shot_changed 6-closed 5-add || return 1
+
+    click 1480 786 # Reveal, on the secret row
+    shot_changed 7-revealed 6-closed || return 1
+    click 1480 786 # now Hide
+    shot_changed 8-hidden 7-revealed || return 1
+
+    click 1480 786
+    shot_changed 9-revealed 8-hidden || return 1
+    local shown=$SECONDS
+    # Nothing is touched: the shell's own wake-up masks it.
+    shot_changed 10-expired 9-revealed || return 1
+    check "the value was masked before its time" test $((SECONDS - shown)) -ge 27 ||
+        return 1
     stop_app
 }
 

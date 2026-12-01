@@ -28,6 +28,7 @@ pub mod jobs;
 pub mod model;
 pub mod plan;
 pub mod prompt;
+pub mod reveal;
 pub mod safety;
 pub mod source;
 
@@ -42,6 +43,7 @@ pub use jobs::{
 pub use model::{Location, Model};
 pub use plan::{Plan, PlanHandle, PlanReply, PlanStep, Planned, StepKind};
 pub use prompt::{ConflictFile, PromptAnswer, PromptReply, PromptSpec, Secret, Side};
+pub use reveal::{RevealReply, RevealWait, Revealed};
 pub use safety::{
     DWELL, Effect, GuiFlag, HOLD, InputEvent, Modal, Outcome, Press, Preview, Route, SafetyFlow,
     Strength, Ticket, Toast,

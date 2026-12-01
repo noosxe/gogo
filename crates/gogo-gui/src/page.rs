@@ -8,7 +8,8 @@ use std::path::Path;
 
 use gogo_skin::{
     ActionTable, BindError, Binding, Bound, DefaultSkin, Fallback, FallbackWhy, Lists, Mode,
-    PopupSlot, Provenance, Report, SkinPackage, UiState, UiStateError, Value,
+    PopupSlot, Provenance, Report, RevealSlot, RevealView, SkinPackage, UiState, UiStateError,
+    Value,
 };
 use gogo_skins::BuiltinSkin;
 use gogo_ui_interact::{Interaction, Layer, LayerId, LayerKind};
@@ -64,6 +65,8 @@ pub(crate) struct Screen {
     pub(crate) actions: ActionTable,
     /// What the screen's menus and selects open.
     pub(crate) popups: Vec<PopupSlot>,
+    /// The Reveal controls of its env tables.
+    pub(crate) reveals: Vec<RevealSlot>,
     /// Where the nodes came from, while the inspector is open.
     pub(crate) provenance: Option<Provenance>,
     /// The routes of this page the default skin drew.
@@ -112,6 +115,8 @@ pub(crate) struct Page {
     pub(crate) want: Option<Mode>,
     /// The rows of each virtualised list the last layout showed, by the list's key.
     rows: HashMap<String, Range<u32>>,
+    /// The env value the app is showing or reading, so the table leaves it room.
+    pub(crate) reveal: Option<RevealView>,
 }
 
 impl Page {
@@ -123,6 +128,7 @@ impl Page {
         Ok(Page {
             default: Skin::new(package),
             rows: HashMap::new(),
+            reveal: None,
             want: None,
             active: None,
             fonts: FontSet::bundled(),
@@ -329,6 +335,7 @@ impl Page {
             height: view.height,
             shown: self.rows.clone(),
             focus: None,
+            reveal: self.reveal.clone(),
         };
         let mut passes = 0;
         let (bound, laid, id) = loop {
@@ -380,6 +387,7 @@ impl Page {
             laid,
             actions: bound.actions,
             popups: bound.popups,
+            reveals: bound.reveals,
             provenance: bound.provenance,
             fallbacks: bound.fallbacks,
             identity,

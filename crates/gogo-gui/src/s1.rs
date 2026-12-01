@@ -247,7 +247,7 @@ async fn gog() -> MockServer {
 }
 
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Log(pub(crate) Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Log {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
@@ -398,7 +398,7 @@ fn redirect(code: &str) -> String {
     format!("https://embed.gog.com/on_login_success?origin=client&code={code}")
 }
 
-fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

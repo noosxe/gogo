@@ -16,12 +16,13 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use gogo::linuxapp::rollback;
+use gogo::linuxapp::{envargs, rollback};
 use gogo::snapshot::saves::BuildFiles;
 
 use gogo_contract::PlanFacts;
 use gogo_gui_model::{
-    Call, ErrorView, Jobs, Plan, PlanHandle, PlanReply, Planned, PromptAnswer, PromptSpec, Run,
+    Call, ErrorView, Jobs, Plan, PlanHandle, PlanReply, Planned, PromptAnswer, PromptSpec,
+    RevealReply, Revealed, Run, Secret,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
@@ -49,8 +50,10 @@ struct Write {
 /// Hears of what a write changed, and of what failed.
 struct Hears {
     changed: Arc<Changed>,
-    failed: Box<dyn Fn(ErrorView) + Send + Sync>,
+    failed: Arc<Failed>,
 }
+
+type Failed = dyn Fn(ErrorView) + Send + Sync;
 
 type Changed = dyn Fn(u64) + Send + Sync;
 
@@ -72,6 +75,8 @@ pub(crate) struct Actions {
     closing: AtomicBool,
     /// Hears that something of a game changed.
     changed: Arc<Changed>,
+    /// Raises the error screen for what no call waits for.
+    failed: Arc<Failed>,
 }
 
 impl Actions {
@@ -86,9 +91,10 @@ impl Actions {
     ) -> Arc<Self> {
         let (queue, mut writes) = mpsc::unbounded_channel::<Write>();
         let changed: Arc<Changed> = Arc::new(changed);
+        let failed: Arc<Failed> = Arc::new(failed);
         let hears = Hears {
             changed: Arc::clone(&changed),
-            failed: Box::new(failed),
+            failed: Arc::clone(&failed),
         };
         let (worker, done) = (Arc::clone(&engine), writing.clone());
         runtime.spawn(async move {
@@ -109,6 +115,7 @@ impl Actions {
             going: watch::Sender::new(0),
             closing: AtomicBool::new(false),
             changed,
+            failed,
         })
     }
 
@@ -130,6 +137,48 @@ impl Actions {
             lock(&self.filled).insert((id, call.name()), filled_from);
         }
         Ok(spec)
+    }
+
+    /// `Backend::reveal`: returns at once. Only a variable the CLI's rule calls secret
+    /// is read, as only those are masked. A failure says so in fixed words: core's
+    /// error can quote a line of the settings file.
+    pub(super) fn reveal(&self, id: &str, name: &str, reply: RevealReply) {
+        let Ok(id) = id.parse::<u64>() else {
+            return reply.send(None);
+        };
+        if !cfg!(target_os = "linux") || !envargs::is_secret(name) {
+            return reply.send(None);
+        }
+        let (engine, failed) = (Arc::clone(&self.engine), Arc::clone(&self.failed));
+        let name = name.to_string();
+        self.runtime.spawn(async move {
+            if let Err(e) = for_linux(&engine, id).await {
+                return failed(e);
+            }
+            if reply.is_abandoned() {
+                return;
+            }
+            let read =
+                tokio::task::spawn_blocking(move || envargs::env_value(&id.to_string(), &name))
+                    .await;
+            let value = match read {
+                Ok(Ok(found)) => found.map(|(mut value, source)| Revealed {
+                    // Moved, not copied: the one buffer is wiped when dropped.
+                    value: Secret::new(std::mem::take(&mut *value)),
+                    source: super::reads::env_source(&source),
+                }),
+                Ok(Err(e)) => {
+                    tracing::warn!("{}", errors::logged(&e));
+                    failed(ErrorView::failed(
+                        "The value could not be read",
+                        "It stays hidden.",
+                    ));
+                    None
+                }
+                Err(_) => None,
+            };
+            reply.send(value);
+        });
     }
 
     /// `Backend::plan`: returns at once.

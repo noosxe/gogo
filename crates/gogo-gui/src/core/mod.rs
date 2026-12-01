@@ -36,7 +36,7 @@ use gogo::gog::endpoints::Endpoints;
 use gogo_contract::{Gates, PlanFacts};
 use gogo_gui_model::{
     Backend, Call, ErrorView, Failures, Jobs, Plan, PlanHandle, PlanReply, Planned, PromptAnswer,
-    PromptSpec, Run, Slot, SourceKey, Subscription,
+    PromptSpec, RevealReply, Run, Slot, SourceKey, Subscription,
 };
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
@@ -488,6 +488,10 @@ impl Backend for CoreBackend {
             inputs: 0,
             handle: PlanHandle::new(()),
         }));
+    }
+
+    fn reveal(&mut self, id: &str, name: &str, reply: RevealReply) {
+        self.actions.reveal(id, name, reply);
     }
 
     fn prompt_for(&mut self, call: &Call) -> Result<PromptSpec, ErrorView> {

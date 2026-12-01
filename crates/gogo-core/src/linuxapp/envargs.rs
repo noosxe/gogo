@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use super::fixes::{FixSource, State};
 use super::game::{self, ConfValues};
@@ -610,6 +611,25 @@ pub fn env_report_with(
         display,
         warnings,
     })
+}
+
+/// The value `key` has at the next launch, in the clear, and where it comes from;
+/// `None` when nothing sets it. For showing one value a user asked to see: the
+/// report's other values are wiped here, and this one when it is dropped. What the
+/// settings files held while they were read is not wiped.
+pub fn env_value(
+    gogid: &str,
+    key: &str,
+) -> Result<Option<(Zeroizing<String>, EnvSource)>, MacAppError> {
+    let mut found = None;
+    for line in env_report(gogid, true)?.lines {
+        let value = Zeroizing::new(line.value);
+        if found.is_none() && line.key == key && !matches!(line.state, EnvState::Overridden { .. })
+        {
+            found = Some((value, line.source));
+        }
+    }
+    Ok(found)
 }
 
 /// `gogo linux-app wrapper <gogid>`.

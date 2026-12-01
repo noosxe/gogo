@@ -444,6 +444,34 @@ cancels none of them: only the user does. Fixed colours (#640).
   name; not shown off Linux or for a Mac build). With `row-actions="menu"` a row's two are
   behind one button that opens the app's menu. The binder enters each call in the action
   table beside the skin's own, so a press is checked and identified the same way.
+- **Reveal** (`env.reveal`) is on each masked row. It is the app's own call, never a
+  skin invocation: `Model::reveal` takes the press, `Backend::reveal` reads one variable
+  with core's `env_value` off the UI thread, and the answer comes back through a one-shot
+  reply as a `Secret`. It is in no source, effect, job, log or error. A failure to read
+  says "The value could not be read" and nothing of the settings file. A reply for a row
+  that came to say something else is dropped, and so is one nobody waits for.
+- The app holds the one revealed value. The table leaves an empty box for it, named
+  "value shown on screen" to AccessKit, and the app sets the value over that box and
+  appends it to the display list. It never goes through the tree, a text layout or the
+  shaper: `MonoAlphabet` shapes a fixed alphabet one character at a time and places a
+  value's glyphs from that table. A character outside it, a control or a direction mark
+  reads as `\u{…}`. The value wraps anywhere, up to 8 lines, then says how many characters
+  are left out. It cannot be selected or copied, and `--render-png` never reveals.
+- It masks again 30 s after the frame that first shows it, on Hide and on another Reveal,
+  and at once when: any other control is used (so: another route or tab, a dialog, a menu
+  or select, the palette), a safety screen or panel appears, the inspector opens, the
+  window loses focus, is occluded or is asked to close, the skin reloads or changes, the
+  mode, size or scale changes, the cell is no longer wholly in sight, or its row is gone
+  or says another source. The value is wiped and its glyphs leave the display list where
+  that happens, not at the next frame. The shell looks at the clock every second while a
+  value shows, against both the monotonic and the wall clock, so a suspend does not
+  extend it; nothing is drawn for that.
+- **What "wiped" covers.** The value's own buffers, in the app and in core's report, are
+  zeroed when dropped. It does not cover: the glyph ids in the last frame given to the
+  renderer (dropped and replaced), the renderer's cache of glyph outlines (which glyphs
+  were used, not their order), pixels in surfaces and the compositor, a screenshot, or
+  what core's parser held while it read the settings files.
+- Wayland tells a window nothing of being minimised or covered; losing focus masks there.
 - A part starts from the app's layout and the page's text, then takes the style
   `env-table.<part>` and the skin's `part`. Unstyled parts therefore stay in the page's
   text colour, on its background. The built-in skins style the parts in both modes.

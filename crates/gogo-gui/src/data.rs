@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gogo_contract::{Gates, Value};
 use gogo_gui_model::{
     Backend, Call, Effect, ErrorView, Failures, GuiFlag, InputEvent, Invocation, Jobs, Location,
-    Modal, Model, Outcome, PlanReply, Press, PromptAnswer, PromptSpec, Run, Slot, SourceKey,
-    Subscription, Ticket,
+    Modal, Model, Outcome, PlanReply, Press, PromptAnswer, PromptSpec, RevealReply, RevealWait,
+    Run, Slot, SourceKey, Subscription, Ticket,
 };
 use gogo_skin::expr::{CallError, Scope};
 use gogo_ui_scene::{Image, ImageKey, ImageStore, MemoryStore};
@@ -65,6 +65,10 @@ impl Backend for Engine {
 
     fn plan(&mut self, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply) {
         engine!(self, e => e.plan(call, answer, reply))
+    }
+
+    fn reveal(&mut self, id: &str, name: &str, reply: RevealReply) {
+        engine!(self, e => e.reveal(id, name, reply))
     }
 
     fn prompt_for(&mut self, call: &Call) -> Result<PromptSpec, ErrorView> {
@@ -395,6 +399,13 @@ impl Data {
     }
 
     /// An action a control invoked.
+    /// `env.reveal`, which only the app's env widget asks.
+    pub(crate) fn reveal(&mut self, id: &str, name: &str, event: InputEvent) -> Option<RevealWait> {
+        let wait = self.model.reveal(id, name, event);
+        self.take();
+        wait
+    }
+
     pub(crate) fn invoke(&mut self, invocation: &Invocation, event: InputEvent) -> Outcome {
         let outcome = self.model.invoke(invocation, event);
         // What the model answers itself (the route on screen, the jobs) is only current

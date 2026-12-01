@@ -26,6 +26,9 @@ use gogo_gui_model::{
     DWELL, InputEvent, Invocation, JobState, Modal, Model, Outcome, Press, PromptAnswer,
     PromptSpec, Secret, Strength, Ticket,
 };
+use gogo_skin::expr::Scope as _;
+use gogo_ui_shell::ShellApp;
+use gogo_ui_text::{FontSet, MonoAlphabet};
 use tokio_util::sync::CancellationToken;
 use wiremock::MockServer;
 
@@ -34,9 +37,10 @@ use super::super::install::{Build, Failed, Pipelines, enable_comet, on_runtime};
 use super::super::local::ThisMachine;
 use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
 use super::super::tests::{SignedIn, field, gog, rig_with, value};
-use crate::app::App;
+use crate::app::{App, SAID};
 use crate::data::Data;
 use crate::s1::Driven as Window;
+use crate::s1::{Log, files_under};
 
 fn isolated(test: &str, comet: bool) -> bool {
     isolated_in("core::actions::tests", test, comet)
@@ -910,6 +914,144 @@ fn the_env_tables_controls_edit_unset_and_add() {
             window.step();
             assert!(started.elapsed() < Duration::from_secs(20), "never unset");
             tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+}
+
+/// The glyph ids `value` is set with, whatever the width.
+fn glyphs_of(value: &str) -> Vec<u32> {
+    MonoAlphabet::new(&mut FontSet::bundled())
+        .expect("the mono face")
+        .set(value, 12.0, 17.0, 100_000.0, 8)
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|g| g.id))
+        .collect()
+}
+
+/// A revealed value is on its cell and nowhere else, S2's canaries with it.
+#[test]
+fn a_revealed_value_is_on_its_cell_and_nowhere_else() {
+    if !isolated("a_revealed_value_is_on_its_cell_and_nowhere_else", false) {
+        return;
+    }
+    // The whole log, every level and every target, through the app's own subscriber.
+    let log = Log::default();
+    tracing_subscriber::util::SubscriberInitExt::try_init(crate::subscriber(
+        tracing_subscriber::EnvFilter::new("trace"),
+        log.clone(),
+        false,
+    ))
+    .expect("the only subscriber of this test process");
+    build_game();
+    let canaries = ["CANARY-reveal-7f3a", "CANARY-other-91bc"];
+    envargs::set_env(
+        ID,
+        &[
+            ("MADE_UP_TOKEN".to_string(), canaries[0].to_string()),
+            ("MADE_UP_KEY".to_string(), canaries[1].to_string()),
+        ],
+    )
+    .expect("env");
+    run(async {
+        let server = gog().await;
+        let this = ThisMachine {
+            download_dir: root().join("downloads"),
+        };
+        let rig = rig_with(
+            &server,
+            Arc::new(SignedIn(true)),
+            Arc::new(this),
+            Arc::new(Stub),
+        );
+        let backend = CoreBackend::new(rig.engine, tokio::runtime::Handle::current(), None);
+        let data = Data::core(backend, None, || {});
+        let mut window = Window {
+            app: App::new(None, data).expect("the app"),
+            now: Duration::ZERO,
+            seen: String::new(),
+        };
+        window.until("Made Up").await;
+        window.press("Details of Made Up");
+        window.until("Reveal MADE_UP_TOKEN").await;
+        assert!(window.app.shown_glyphs().is_empty());
+        let mut drawn = window.app.drawn_debug();
+        let [token, key] = canaries.map(glyphs_of);
+
+        window.press("Reveal MADE_UP_TOKEN");
+        window.until("Hide MADE_UP_TOKEN").await;
+        window.until("value shown on screen").await;
+        assert_eq!(window.app.shown_glyphs(), token);
+        assert!(
+            ShellApp::copied(&mut window.app).is_none(),
+            "nothing for the clipboard"
+        );
+        drawn += &window.app.drawn_debug();
+
+        // One at a time.
+        window.press("Reveal MADE_UP_KEY");
+        window.until("Hide MADE_UP_KEY").await;
+        window.step();
+        assert_eq!(window.app.shown_glyphs(), key);
+        assert!(window.seen.contains("Reveal MADE_UP_TOKEN"));
+
+        window.press("Hide MADE_UP_KEY");
+        window.step();
+        assert!(window.app.shown_glyphs().is_empty());
+        drawn += &window.app.drawn_debug();
+
+        // A row that is unset is gone, and the value with it.
+        window.press("Reveal MADE_UP_KEY");
+        window.until("Hide MADE_UP_KEY").await;
+        window.press("Actions for MADE_UP_KEY");
+        window.step();
+        assert!(window.app.shown_glyphs().is_empty());
+        window.press("Unset MADE_UP_KEY");
+        window.until("Unset MADE_UP_KEY for Made Up?").await;
+        window.press("Unset");
+        let started = Instant::now();
+        while settings().contains("MADE_UP_KEY") {
+            window.step();
+            assert!(started.elapsed() < Duration::from_secs(20), "never unset");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // A settings file that can't be read: fixed words, and no line of it.
+        window.until("Reveal MADE_UP_TOKEN").await;
+        let broken = format!("{}\nMADE_UP_TOKEN = \"{}\n", settings(), canaries[0]);
+        std::fs::write(overrides(), broken).expect("a broken file");
+        window.press("Reveal MADE_UP_TOKEN");
+        window.until("The value could not be read").await;
+        window.step();
+        assert!(window.app.shown_glyphs().is_empty());
+        drawn += &window.app.drawn_debug();
+
+        let sources = format!(
+            "{:?}",
+            window
+                .app
+                .data_for_test()
+                .scope()
+                .call("game.env", &[&Value::str(ID)])
+        );
+        assert!(sources.contains("MADE_UP"), "{sources}");
+        let log = String::from_utf8_lossy(&log.0.lock().expect("log")).into_owned();
+        let said = SAID.lock().expect("said").join("\n");
+        for (what, text) in [
+            ("a source", &sources),
+            ("the screen or the accessibility tree", &window.seen),
+            ("the display list or the layout", &drawn),
+            ("the log", &log),
+            ("standard output", &said),
+        ] {
+            assert!(!text.contains("CANARY"), "in {what}: {text}");
+        }
+        let mut files = Vec::new();
+        files_under(&root(), &mut files);
+        for file in files.iter().filter(|f| **f != overrides()) {
+            let bytes = std::fs::read(file).expect("a file");
+            let found = String::from_utf8_lossy(&bytes).contains("CANARY");
+            assert!(!found, "in {}", file.display());
         }
     });
 }

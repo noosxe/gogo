@@ -7,6 +7,8 @@
 //!   the bundled set lacks ([`FontSet::with_system_fallback`]).
 //! - [`TextLayout`]: one shaped [`gogo_ui_ir::TextStyle`] run, broken into lines at a
 //!   width: measured, hit-tested and turned into [`GlyphRun`]s.
+//! - [`MonoAlphabet`]: text set a glyph a character without the shaper, for what must
+//!   not be kept in a cache or a layout.
 //! - [`GlyphRun`]: positioned glyphs of one font, what the scene hands a renderer
 //!   (design 28 §1, the `Glyphs` op).
 //! - [`EditBuffer`]: the text of a one-line field as it is edited, over parley's
@@ -38,10 +40,12 @@
 mod edit;
 mod fonts;
 mod layout;
+mod mono;
 mod run;
 
 pub use edit::{EditBuffer, EditOp, UNDO_STEPS};
 pub use fonts::{BUNDLED_FAMILIES, DEFAULT_FAMILY, FontSet};
 pub use gogo_ui_ir::{Gesture, Motion};
 pub use layout::{CARET_WIDTH, LineMetrics, TextLayout, TextRect};
+pub use mono::{MonoAlphabet, MonoText};
 pub use run::{FontData, Glyph, GlyphRun};

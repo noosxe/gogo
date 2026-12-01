@@ -196,6 +196,17 @@ impl DisplayList {
         }
     }
 
+    /// Draws `run` over everything so far, its positions from `origin`: for text an
+    /// application sets itself instead of putting it in a tree.
+    pub fn push_glyphs(&mut self, run: GlyphRun, origin: (f64, f64), color: gogo_ui_ir::Color) {
+        let [r, g, b, a] = color.0;
+        self.ops.push(Op::Glyphs {
+            run: Arc::new(run),
+            origin: Point::new(origin.0, origin.1),
+            brush: Brush::Solid(Color::from_rgba8(r, g, b, a)),
+        });
+    }
+
     /// The key of an image id of this list.
     pub fn image(&self, id: ImageId) -> Option<&ImageKey> {
         self.images.get(id.index())

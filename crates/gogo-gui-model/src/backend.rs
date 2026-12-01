@@ -11,6 +11,7 @@ use crate::failures::Failures;
 use crate::jobs::Jobs;
 use crate::plan::{PlanHandle, PlanReply};
 use crate::prompt::{PromptAnswer, PromptSpec};
+use crate::reveal::RevealReply;
 use crate::source::{Slot, SourceKey};
 
 /// Feeds one source until it is dropped.
@@ -46,6 +47,14 @@ pub trait Backend {
     /// **or** over all of them: one game that loses DLC or downgrades sets the flag for
     /// the batch, and so makes it destructive.
     fn plan(&mut self, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply);
+
+    /// Read the value of the variable `name` of the game `id`, in the clear, for the
+    /// app's own widget (`env.reveal`). Only [`Model::reveal`](crate::Model::reveal)
+    /// asks. A backend without it answers that there is none.
+    fn reveal(&mut self, id: &str, name: &str, reply: RevealReply) {
+        let _ = (id, name);
+        reply.send(None);
+    }
 
     /// What an action of kind `prompt` asks.
     ///
