@@ -34,7 +34,8 @@ pub mod version;
 pub mod widgets;
 
 pub use actions::{
-    ActionSpec, Binding, Decision, Escalation, Gate, Gates, Kind, Param, ParamType, PlanFacts, Tier,
+    ActionSpec, Binding, Decision, Escalation, Gate, Gates, Kind, Param, ParamType, PlainField,
+    PlanFacts, Tier,
 };
 pub use invariants::Invariant;
 pub use routes::RouteSpec;

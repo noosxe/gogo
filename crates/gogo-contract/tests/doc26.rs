@@ -400,10 +400,7 @@ fn actions_match_section_4() {
                 }
             } else {
                 // Only clipboard.copy describes its param in words.
-                assert_eq!(
-                    row[1], "a bound non-secret field",
-                    "action {name}: params in words"
-                );
+                assert_eq!(row[1], "a listed field", "action {name}: params in words");
                 assert_eq!(spec.params.len(), 1);
                 assert_eq!(spec.params[0].ty, ParamType::BoundField);
             }
@@ -493,6 +490,25 @@ fn every_status_tone_is_a_colour_token_in_section_6_1() {
             );
         }
     }
+}
+
+#[test]
+fn the_clipboard_list_is_the_one_in_section_4_1() {
+    let doc = doc();
+    let text = section(&doc, "### 4.1 Navigation and shell").join(" ");
+    let listed = text
+        .split("**What `clipboard.copy` may take.**")
+        .nth(1)
+        .expect("the clipboard paragraph");
+    let listed = listed.split("Nothing else").next().expect("its end");
+    let said: BTreeSet<&str> = listed.split('`').skip(1).step_by(2).collect();
+    let mut code = BTreeSet::new();
+    for (shape, fields) in shapes::COPYABLE {
+        for field in *fields {
+            code.insert(format!("{}.{field}", shape.name));
+        }
+    }
+    assert_eq!(said, code.iter().map(String::as_str).collect());
 }
 
 #[test]

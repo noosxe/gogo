@@ -92,6 +92,28 @@ pub(crate) fn prose(text: &str, home: Option<&str>) -> String {
 /// The longest note or hint, in characters.
 const PROSE_MAX: usize = 1000;
 
+/// One line of core's where a skin can read it and copy it: [`prose`], but a line that
+/// names a folder outside home gives way to `instead` as a whole. Word by word, a name
+/// with a space in it would leave its tail (`custom path Games/10`). A folder of one
+/// part (`/games`) counts too, which [`shown`] takes for a switch.
+pub(crate) fn core_line(text: &str, home: Option<&str>, instead: &str) -> String {
+    let said = prose(text, home);
+    let one_part = said
+        .split([
+            ';', ',', '"', '\'', '`', '(', ')', '[', ']', '<', '>', '=', ':', ' ',
+        ])
+        .any(|part| {
+            part.strip_prefix('/').is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+            })
+        });
+    if one_part || said.contains(FOLDER) {
+        instead.to_string()
+    } else {
+        said
+    }
+}
+
 /// Whether `value` names a folder or file of this machine outside home. A Windows
 /// path on `C:` is inside the game's own prefix, except a user's folder that may carry
 /// this machine's user name; any other drive may be the host's.
@@ -274,6 +296,27 @@ mod tests {
             r"C:\users",
         ] {
             assert_eq!(shown(kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_line_of_cores_with_a_folder_outside_home_is_not_shown_at_all() {
+        let line = |text: &str| core_line(text, Some("/home/al"), "elsewhere");
+        for hidden in [
+            "custom Proton at /mnt/disk/My Games/Proton is missing",
+            "/games is not there",
+            "could not read `/games`.",
+            "not mounted: /media",
+            r"no such folder D:\Games",
+        ] {
+            assert_eq!(line(hidden), "elsewhere", "{hidden}");
+        }
+        for kept in [
+            "no build is installed",
+            "input / output error, and/or a full disk",
+            "/home/al/My Games/10 is missing",
+        ] {
+            assert_ne!(line(kept), "elsewhere", "{kept}");
         }
     }
 

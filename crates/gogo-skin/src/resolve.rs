@@ -29,12 +29,12 @@ use gogo_contract::{ActionSpec, AppWidget, FieldType, RouteSpec, routes, setting
 
 use crate::ast::{Arg, ArgRef, BoundAction, BoundArg, Node, Val};
 use crate::diag::{Code, Collector};
-use crate::expr::Template;
+use crate::expr::{Expr, Template};
 use crate::manifest::{Manifest, UiType};
 use crate::names::suggest;
 use crate::package::{Component, Route};
 use crate::source::Span;
-use crate::typing::Ty;
+use crate::typing::{Origin, Ty};
 
 /// How many components deep a `use` is followed at one route, and how many nodes one
 /// route's expansion visits. Both are far above what the limits of design 27 §8 allow a
@@ -109,11 +109,11 @@ pub(crate) fn components(
     for c in comps.values_mut() {
         let mut ck = Checker::new(col, manifest, &words, &params, None, Pass::Generic, None);
         ck.comp = Some(c.name.clone());
-        ck.env = c
-            .params
-            .iter()
-            .map(|p| (p.clone(), Ty::default()))
-            .collect();
+        let undecided = Ty {
+            from: Origin::Param,
+            ..Ty::default()
+        };
+        ck.env = c.params.iter().map(|p| (p.clone(), undecided)).collect();
         ck.nparams = ck.env.len();
         ck.nodes(&mut c.body, Parent::default());
     }
@@ -140,6 +140,10 @@ pub(crate) fn fragment(
     for comp in reachable(comps, name) {
         let mut ck = Checker::new(col, manifest, &words, &params, None, Pass::Generic, None);
         ck.comp = Some(comp.name.clone());
+        // A borrowed fragment is never walked at its `use`: its parameters stay of no
+        // origin, so nothing given to one passes here. The binder refuses a copy in
+        // borrowed text anyway, since an action named through a parameter is not seen
+        // here at all.
         ck.env = comp
             .params
             .iter()
@@ -516,6 +520,10 @@ impl<'a> Checker<'a> {
             let name = n.props[i].name.clone();
             let span = n.props[i].arg.span;
             let loc = self.loc_arg(&n.props[i].arg);
+            // A property set twice: the binder takes the last one, so only that one is
+            // given to the component. The others are still checked as written.
+            let overridden = n.props[i + 1..].iter().any(|p| p.name == name);
+            let kept_before = (givens.len(), use_actions.len());
             let ty = match &mut n.props[i].arg.val {
                 Val::Text(t) => {
                     let ty = self.template(t, &loc);
@@ -577,6 +585,11 @@ impl<'a> Checker<'a> {
                 Val::Bool(_) => Ty::of(FieldType::Bool),
                 _ => Ty::default(),
             };
+            if overridden {
+                givens.truncate(kept_before.0);
+                use_actions.truncate(kept_before.1);
+                continue;
+            }
             if name == "when" {
                 self.need_testable(&ty, "when", span);
             } else if name != "id" {
@@ -1352,7 +1365,11 @@ impl<'a> Checker<'a> {
         let at = term_value_span(term);
         let text = plain_text(&term.value);
         let is_expr = matches!(term.value, Template::Expr(_));
-        let literal = text.is_some();
+        // The clipboard takes a listed field and nothing else.
+        if param.ty == ParamType::BoundField {
+            self.check_copied(spec, param, term, ty);
+            return ArgRef::Value;
+        }
         // A parameter the skin names by a literal: a route, a variable, a setting key.
         if param.ty.literal_only() {
             let code = if param.ty == ParamType::SettingKey {
@@ -1475,14 +1492,6 @@ impl<'a> Checker<'a> {
                 format!("`{text}` is not one of the values of `{}`", param.name),
                 Some(format!("`{}` takes {}", param.name, list(words))),
             );
-        } else if param.ty == ParamType::BoundField && literal {
-            self.emit(
-                Some(ty),
-                Code::TypeMismatch,
-                at,
-                format!("`{}` takes a field, not text", param.name),
-                Some("write the field path, for example `{g.slug}`".to_owned()),
-            );
         } else if is_expr
             && ty.plain
             && let Some(ft) = ty.ft
@@ -1503,6 +1512,43 @@ impl<'a> Checker<'a> {
             );
         }
         ArgRef::Value
+    }
+
+    /// `clipboard.copy` (design 26 §4.1): a plain path, to a field the contract lists,
+    /// of the app's own data. What can't be told is refused.
+    fn check_copied(
+        &mut self,
+        spec: &'static ActionSpec,
+        param: &'static Param,
+        term: &crate::ast::Term,
+        ty: &Ty,
+    ) {
+        let path = matches!(&term.value, Template::Expr(e) if is_path(e));
+        // A component on its own can't tell what a parameter is: each `use` can.
+        let later = self.pass == Pass::Generic && ty.from == Origin::Param;
+        if path && (later || ty.from == Origin::Listed) {
+            return;
+        }
+        let msg = if plain_text(&term.value).is_some() {
+            format!("`{}` takes a field, not text", param.name)
+        } else if path {
+            format!(
+                "`{}` of `{}` takes only a field listed for the clipboard",
+                param.name, spec.name
+            )
+        } else {
+            format!(
+                "`{}` of `{}` takes a field path alone, with nothing computed or added",
+                param.name, spec.name
+            )
+        };
+        self.emit(
+            Some(ty),
+            Code::TypeMismatch,
+            term_value_span(term),
+            msg,
+            Some("write the field path, for example `{g.slug}` (design 26 §4.1)".to_owned()),
+        );
     }
 
     // ---- locations and type needs ----
@@ -1572,6 +1618,15 @@ impl Matcher {
             origin: Some(origin),
             ..Ty::default()
         })
+    }
+}
+
+/// A name, or fields of one: no call, operator, pipe or route parameter.
+pub(crate) fn is_path(e: &Expr) -> bool {
+    match e {
+        Expr::Name { .. } => true,
+        Expr::Field { base, .. } => is_path(base),
+        _ => false,
     }
 }
 

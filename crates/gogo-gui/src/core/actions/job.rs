@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::lock;
 use super::Actions;
 use super::relocate;
-use super::snapshots::{Op, failed, job_line};
+use super::snapshots::{Op, failed};
 use super::update;
 
 /// Progress is reported at most this often (design 25 §3).
@@ -277,13 +277,7 @@ impl Actions {
             }),
             other => {
                 let error = match other {
-                    Ok(Err(e)) => {
-                        let mut error = failed(job.op.failure(), &e);
-                        if job.op.reshapes() {
-                            error.message = job_line(&error.message);
-                        }
-                        error
-                    }
+                    Ok(Err(e)) => failed(job.op.failure(), &e),
                     _ => ErrorView::failed(job.op.failure(), "it stopped"),
                 };
                 job.update(|s| {

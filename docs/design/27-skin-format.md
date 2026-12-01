@@ -650,6 +650,23 @@ A formatter or status helper is checked by name only.
   - `progress` takes a `Fraction`;
   - an action argument that is a plain field path takes the type of that action's
     parameter (design 26 §4); a computed value (`not on`, `a ? b : c`) is not checked.
+- **What the clipboard takes** (design 26 §4.1). The argument of `clipboard.copy` is a
+  name, or fields of one (`?.` too): `{g.slug}`, `{account.username}`, or `{v}` where `v`
+  stands for such a path. A literal, a template, a call (`{game($id).slug}`: bind it with
+  a `let` first), an operator, `else`, `? :`, a pipe, a route parameter or an input
+  variable written there is a load error, and so is a field the list does not have.
+  - The loader follows where each value comes from: a source, then field access, a `let`
+    that is one expression, `each`, `row`, `where`, `sort`, `take`, `first`, a component
+    parameter and forwarded `args`. A value that passed through `else`, `? :`, `before`,
+    `after`, any other operator, formatter or text pipe, or a template with text around
+    it, is no longer the app's, and nothing under it can be copied.
+  - In a component, a path that starts at a parameter is decided at each `use`, with what
+    is given there. A property a `use` sets twice counts as the last one.
+  - A borrowed default fragment can't copy at all: `clipboard.copy` in its text, or in a
+    component it leads to, fails the binding of the route, whether the action is written
+    there or comes in through a parameter. The loader never follows a `use default`, so
+    it can't check what the borrower gives it.
+  - This is the one check an unknown fails: what the loader can't trace it refuses.
 - **Everything else is typed when it is evaluated** (below). Full type inference is
   planned (#564).
 

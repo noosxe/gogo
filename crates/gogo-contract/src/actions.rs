@@ -208,6 +208,26 @@ pub enum Binding {
     AppOnly,
 }
 
+/// Proof that the skin binder took the argument of a [`ParamType::BoundField`] parameter
+/// as a plain field path, written in the skin and never computed (design 26 §4.1).
+///
+/// Only the binder makes one (`PlainField::from_binder`), and the model refuses a
+/// `clipboard.copy` without it: an invocation built anywhere else (a palette entry, app
+/// code) can't copy. A skin can't make one at all. The loader decides which field it is; a
+/// test in this crate keeps every other call of the constructor out of the workspace's
+/// sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlainField(());
+
+impl PlainField {
+    /// For the skin binder alone.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_binder() -> Self {
+        PlainField(())
+    }
+}
+
 /// The type of an action parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -225,7 +245,7 @@ pub enum ParamType {
     UiVar,
     /// A value for it: enum, bool, number or short literal.
     UiValue,
-    /// A bound non-secret field of a source.
+    /// A bound non-secret field of a source. The argument must carry a [`PlainField`].
     BoundField,
     Bool,
     /// A number the app listed (an exe or a snapshot `n`).

@@ -87,15 +87,14 @@ pub(super) fn job_path(path: &std::path::Path) -> String {
     text::shown(&path.display().to_string(), errors::home().as_deref())
 }
 
-/// Core's line as a removal's or a move's job may show it. One that names a folder
-/// outside home is not shown at all: a name with a space in it would be left in part.
+/// Core's line as a job's error, or a removal's or a move's job, may show it. One that
+/// names a folder outside home is not shown at all ([`text::core_line`]).
 pub(super) fn job_line(line: &str) -> String {
-    let said = said(line);
-    if said.contains("custom path") {
-        "Something about a folder outside your home: gogo's log has it".to_string()
-    } else {
-        said
-    }
+    text::core_line(
+        line,
+        errors::home().as_deref(),
+        "Something about a folder outside your home: gogo's log has it",
+    )
 }
 
 /// A refusal or failure of core's. One about a settings file would quote it, and is
@@ -104,7 +103,7 @@ pub(super) fn failed(title: &str, error: &MacAppError) -> ErrorView {
     tracing::warn!("{title}: {}", errors::logged(error));
     let message = match error {
         MacAppError::Compat { .. } => "A settings file for this game could not be used.".into(),
-        other => said(&other.to_string()),
+        other => job_line(&other.to_string()),
     };
     ErrorView::new("Error", title, message, "", "7")
 }
@@ -479,7 +478,7 @@ pub(super) fn plan_rollback(
         match rollback::plan(gogid, backends, n, &options).map_err(|e| failed(CANT_PLAN, &e))? {
             rollback::Planned::Plan(plan) => *plan,
             rollback::Planned::Unknown(why) => {
-                return Err(refused(&errors::clean(&why)));
+                return Err(refused(&job_line(&errors::clean(&why))));
             }
         };
     let mut steps = vec![
@@ -545,10 +544,16 @@ mod tests {
 
     #[test]
     fn a_jobs_words_name_no_folder_outside_home() {
-        let error = MacAppError::Apps("/mnt/disk/games/10 is unreachable".to_string());
-        let view = failed("Not done", &error);
-        assert!(!view.message.contains("/mnt"), "{view:?}");
-        assert!(view.message.contains("custom path"), "{view:?}");
+        for path in ["/mnt/disk/games/10", "/mnt/disk/My Games/Proton", "/games"] {
+            let error = MacAppError::Apps(format!("{path} is unreachable"));
+            let view = failed("Not done", &error);
+            for part in ["mnt", "Games", "games", "Proton"] {
+                assert!(!view.message.contains(part), "{path}: {view:?}");
+            }
+            assert!(view.message.contains("folder outside"), "{view:?}");
+        }
+        let view = failed("Not done", &MacAppError::Apps("it is running".into()));
+        assert!(view.message.contains("it is running"), "{view:?}");
     }
 }
 

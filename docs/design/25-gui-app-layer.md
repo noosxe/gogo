@@ -976,7 +976,8 @@ As built: a game's runner settings (#801, `core/actions/`):
   and no wait for the game.
 - **Snapshot jobs** are listed in `queue` with the kind `snapshot`. A job that removes
   data is cancelled by a pause and never resumed or retried: the action is asked
-  again. A job's words and errors, which a skin reads, name no folder outside home. One holds the game's download lease and waits for
+  again. A job's words and errors, which a skin reads, name no folder outside home: an error's
+  message that would is replaced as a whole, as a doctor check's message or hint is. One holds the game's download lease and waits for
   the writes asked before it; while it is queued or running the game's settings are
   not written. It can be cancelled only while it waits: core takes no stop signal
   (#652), so a running one can't be stopped, the window refuses to close, and closing
