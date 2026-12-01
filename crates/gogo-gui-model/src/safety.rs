@@ -361,7 +361,7 @@ fn gate_error(gate: Gate) -> ErrorView {
             "Usage",
             "Cloud writes are off",
             "this action writes to GOG's cloud saves",
-            "Turn on cloud writes in the app's settings",
+            "Cloud writes stay off until they have been tested live; pulling still works",
             "2",
         ),
     }

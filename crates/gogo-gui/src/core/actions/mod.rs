@@ -11,6 +11,7 @@ mod prompts;
 mod relocate;
 mod remove;
 mod runner;
+mod saves;
 mod shelf;
 mod snapshots;
 #[cfg(all(test, target_os = "linux"))]
@@ -58,6 +59,7 @@ enum Agreed {
     },
     Update(Box<update::Update>),
     Updates(Vec<(u64, Box<update::Update>)>),
+    Saves(Box<saves::Run>),
     Install(Box<shelf::Install>),
     Prune(Box<shelf::Prune>),
     /// The processes the card named.
@@ -189,6 +191,7 @@ impl Actions {
             update::ACTIONS,
             shelf::ACTIONS,
             leftovers::ACTIONS,
+            saves::ACTIONS,
         ]
         .iter()
         .any(|actions| actions.contains(&action))
@@ -263,6 +266,7 @@ impl Actions {
             return self.plan_move(call, answer, reply);
         }
         match call.name() {
+            "saves.pull" => return self.plan_saves(call, answer, reply),
             "runtimes.install" | "renderers.install" => {
                 return self.plan_install(call, answer, reply);
             }
@@ -732,6 +736,10 @@ impl Actions {
             Some(plan) => match plan.take::<Agreed>() {
                 Some(Agreed::Write(edit)) => edit,
                 Some(Agreed::Stop(agreed)) => return self.stop_leftovers(id, agreed),
+                Some(Agreed::Saves(run)) => {
+                    let title = run.title.clone();
+                    return self.queue_job(id, &title, snapshots::Op::Saves(run), jobs);
+                }
                 Some(Agreed::Download(computed)) => {
                     return self.installs.queue(id, *computed, jobs);
                 }

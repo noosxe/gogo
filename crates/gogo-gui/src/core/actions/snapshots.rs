@@ -53,6 +53,8 @@ pub(super) enum Op {
     Update(Box<super::update::Update>),
     /// `game.update_finish` and `game.update_undo`.
     SettleUpdate(Box<super::update::Settle>),
+    /// A cloud-save run (see [`super::saves`]).
+    Saves(Box<super::saves::Run>),
 }
 
 /// A planned snapshot action.
@@ -288,6 +290,7 @@ impl Op {
                 | Op::Move(_)
                 | Op::Update(_)
                 | Op::SettleUpdate(_)
+                | Op::Saves(_)
         )
     }
 
@@ -311,6 +314,7 @@ impl Op {
             Op::Move(_) => "The game was not moved",
             Op::Update(_) => "The game was not updated",
             Op::SettleUpdate(_) => "The stopped update was not settled",
+            Op::Saves(run) => run.failure(),
         }
     }
 
@@ -325,6 +329,10 @@ impl Op {
         keep_auto: usize,
         progress: &dyn Fn(f64),
     ) -> Result<Vec<String>, MacAppError> {
+        // Run by the job itself, which signs in and holds it to the card.
+        if matches!(self, Op::Saves(_)) {
+            return Ok(Vec::new());
+        }
         // Core settles what it must, once it knows the game is where it was.
         if let Op::Remove {
             target,
@@ -358,7 +366,11 @@ impl Op {
         match self {
             Op::Settle => return Ok(lines),
             // A move and an update are run by their jobs, which can stop them.
-            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_) => {}
+            Op::Remove { .. }
+            | Op::Move(_)
+            | Op::Update(_)
+            | Op::SettleUpdate(_)
+            | Op::Saves(_) => {}
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;
