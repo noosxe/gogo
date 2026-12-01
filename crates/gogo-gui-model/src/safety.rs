@@ -304,6 +304,7 @@ const JOB_CONTROL: &[&str] = &["job.pause", "job.resume", "job.retry", "job.canc
 /// accident.
 const DIRECT: &[&str] = &[
     "library.refresh",
+    "updates.check",
     "game.play",
     "game.verify",
     "game.open_folder",

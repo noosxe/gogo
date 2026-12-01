@@ -19,7 +19,7 @@ use gogo::linuxapp::rollback::{self, RbStep, RollbackOptions};
 use gogo::linuxapp::snapshots::{self, Backends};
 use gogo::linuxapp::source::{self, Source};
 use gogo::linuxapp::update::{self as linux_update, UpdateOptions, UpdateOutcome};
-use gogo::linuxapp::update_fetch::{self, MadeUp, PrepareError, Prepared, Wanted};
+use gogo::linuxapp::update_fetch::{self, MadeUp, Newer, PrepareError, Prepared, Wanted};
 use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
@@ -93,6 +93,28 @@ impl Pipelines for Stub {
             &wanted,
             &mut |_| {},
         ))
+    }
+
+    /// Core's check over the made-up builds, keeping their list as a real one does.
+    fn update_check(
+        &self,
+        _: Arc<dyn TokenProvider>,
+        game: &Game,
+    ) -> Result<Option<Newer>, DepotError> {
+        if marker("offline").is_file() {
+            return Err(DepotError::Library(
+                "https://secret.example/token".to_string(),
+            ));
+        }
+        let source = MadeUp {
+            product: ID.to_string(),
+            tree: TREE.to_string(),
+            newest: "B2".to_string(),
+        };
+        let handle = tokio::runtime::Handle::current();
+        let base = gogo::gog::depot::default_cache_dir().ok_or(DepotError::NoCacheDir)?;
+        handle.block_on(source.keep_listing(&base))?;
+        handle.block_on(update_fetch::check(&source, game))
     }
 
     /// Core's update over a download that only edits the made-up cache. `slow`
@@ -2420,5 +2442,147 @@ fn a_busy_game_is_neither_finished_nor_undone() {
             let said = app.error().await;
             assert!(said.contains("busy"), "{action}: {said}");
         }
+    });
+}
+
+fn rows(app: &Driven) -> Vec<Value> {
+    let key = gogo_gui_model::SourceKey::new("updates", &[]).expect("a key");
+    match app.model.value(&key) {
+        Some(Value::List(rows)) => rows.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_check_finds_the_newer_build_and_what_it_costs() {
+    if !isolated("a_check_finds_the_newer_build_and_what_it_costs", false) {
+        return;
+    }
+    updatable(true);
+    run(async {
+        let mut app = Driven::new().await;
+        let key = gogo_gui_model::SourceKey::new("updates", &[]).expect("a key");
+        app.model.watch(&key);
+        app.until("the row", |d| rows(d).len() == 1).await;
+        assert_eq!(field(&rows(&app)[0], "state"), &Value::str("not_checked"));
+
+        std::fs::write(marker("offline"), b"").expect("a marker");
+        let check = Invocation::new(actions::action("updates.check").expect("an action"));
+        let event = app.event();
+        app.model.invoke(&check, event);
+        let said = app.error().await;
+        assert!(said.contains("1 game could not be checked"), "{said}");
+        assert!(!said.contains("secret"), "{said}");
+        std::fs::remove_file(marker("offline")).expect("back");
+
+        let event = app.event();
+        app.model.invoke(&check, event);
+        app.until("the update found", |d| {
+            rows(d)
+                .first()
+                .is_some_and(|r| field(r, "removes_dlc") == &Value::Bool(true))
+        })
+        .await;
+        let row = &rows(&app)[0];
+        assert_eq!(field(row, "state"), &Value::str("available"));
+        assert_eq!(field(row, "to"), &Value::str("1.1"));
+        assert!(matches!(field(row, "size"), Value::Num(_)), "{row:?}");
+        assert_eq!(installed_build(), "B1", "a check changes no game");
+    });
+}
+
+/// Run `updates.check` and wait until the one row is `done`.
+async fn checked(app: &mut Driven, done: impl Fn(&Value) -> bool) {
+    let check = Invocation::new(actions::action("updates.check").expect("an action"));
+    let key = gogo_gui_model::SourceKey::new("updates", &[]).expect("a key");
+    app.model.watch(&key);
+    let event = app.event();
+    app.model.invoke(&check, event);
+    app.until("the row", |d| rows(d).first().is_some_and(&done))
+        .await;
+}
+
+#[test]
+fn what_a_check_found_holds_only_for_the_build_it_was_found_from() {
+    if !isolated(
+        "what_a_check_found_holds_only_for_the_build_it_was_found_from",
+        false,
+    ) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        checked(&mut app, |r| matches!(field(r, "size"), Value::Num(_))).await;
+        // Another build is installed behind the app's back.
+        let mut content = gogo::gog::content::load(&game_file(""))
+            .expect("content.toml")
+            .expect("there");
+        content.build_id = Some("B0".to_string());
+        gogo::gog::content::write(&game_file(""), &content).expect("written");
+        gogo_gui_model::Backend::opened(app.model.backend_mut(), "updates");
+        app.until("the size gone", |d| {
+            rows(d)
+                .first()
+                .is_some_and(|r| field(r, "size") == &Value::Null)
+        })
+        .await;
+    });
+}
+
+#[test]
+fn what_a_check_found_matches_a_build_with_no_version_name() {
+    if !isolated(
+        "what_a_check_found_matches_a_build_with_no_version_name",
+        false,
+    ) {
+        return;
+    }
+    updatable(false);
+    run(async {
+        let mut app = Driven::new().await;
+        checked(&mut app, |r| matches!(field(r, "size"), Value::Num(_))).await;
+        let list = gogo::gog::depot::default_cache_dir()
+            .expect("a cache dir")
+            .join("gogo/builds/windows")
+            .join(format!("{ID}.json"));
+        let text = std::fs::read_to_string(&list).expect("the list");
+        assert!(text.contains("\"1.1\""), "{text}");
+        std::fs::write(&list, text.replace("\"1.1\"", "\"\"")).expect("written");
+        gogo_gui_model::Backend::opened(app.model.backend_mut(), "updates");
+        app.until("the build by its id", |d| {
+            rows(d).first().is_some_and(|r| {
+                field(r, "to") == &Value::str("B2") && matches!(field(r, "size"), Value::Num(_))
+            })
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_check_of_an_offline_installer_game_keeps_its_catalog_entry() {
+    if !isolated(
+        "a_check_of_an_offline_installer_game_keeps_its_catalog_entry",
+        false,
+    ) {
+        return;
+    }
+    updatable(false);
+    let mut content = gogo::gog::content::load(&game_file(""))
+        .expect("content.toml")
+        .expect("there");
+    content.lane = gogo::gog::content::Lane::Installer;
+    content.build_id = None;
+    gogo::gog::content::write(&game_file(""), &content).expect("written");
+    run(async {
+        let mut app = Driven::new().await;
+        let kept = gogo::state::cache::product_path(ID.parse().expect("a number"));
+        assert!(!kept.exists());
+        let check = Invocation::new(actions::action("updates.check").expect("an action"));
+        let event = app.event();
+        app.model.invoke(&check, event);
+        app.until("the entry kept", |_| kept.exists()).await;
+        app.model.pump();
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
     });
 }

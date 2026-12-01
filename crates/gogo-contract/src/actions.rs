@@ -475,6 +475,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         Escalation::DestructiveWithPurgeState,
     ),
     act("library.refresh", &[], Immediate, Safe),
+    act("updates.check", &[], Immediate, Safe),
     // §4.3 Play, files, verify
     act(
         "game.play",

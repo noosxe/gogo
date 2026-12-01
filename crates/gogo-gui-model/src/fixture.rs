@@ -93,6 +93,7 @@ fn game_detail() -> Value {
             ("game", other),
             ("from", text("1.0.2")),
             ("to", text("1.1.0")),
+            ("state", text("available")),
             ("size", num(1_200_000_000.0)),
             ("removes_dlc", Value::Bool(false)),
         ]),

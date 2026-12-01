@@ -14793,6 +14793,36 @@ mod update {
     }
 
     #[test]
+    fn a_check_names_a_stopped_downloads_target_before_the_newest() {
+        let w = built("update-check-pending", false, None);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        // Three builds: B2 (newest), B1 (installed) and B0.
+        let gog = gogo::linuxapp::update_fetch::MadeUp {
+            product: ID.into(),
+            tree: TREE.into(),
+            newest: "B2".into(),
+        };
+        let check = || {
+            let found = rt.block_on(gogo::linuxapp::update_fetch::check(&gog, &game(&w)));
+            found.unwrap().map(|n| n.to.build_id)
+        };
+        assert_eq!(check().as_deref(), Some("B2"));
+        // Stop an update on the way to B2, then name another target in its record.
+        let mut g = game(&w);
+        let p = plan(&g, &[]);
+        assert!(run(&mut g, &p, &opts(), true).result.is_err());
+        let mut record = update::read_download(&w.game()).unwrap();
+        record.to.build_id = "B0".into();
+        let path = w.game().join(update::DOWNLOAD);
+        std::fs::write(&path, serde_json::to_string(&record).unwrap()).unwrap();
+        assert_eq!(check().as_deref(), Some("B0"));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(check().as_deref(), Some("B2"));
+    }
+
+    #[test]
     fn a_promised_snapshot_that_cant_be_taken_stops_the_update() {
         // No backend: no snapshot can be taken, whatever the plan said.
         let w = built("update-promised", false, None);

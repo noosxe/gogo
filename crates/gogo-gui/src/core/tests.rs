@@ -750,7 +750,10 @@ async fn installed_games_and_updates_need_no_sign_in_and_no_network() {
         panic!("{updates:?}");
     };
     assert_eq!(field(unchecked, "from"), &Value::str("2.0"));
-    assert_eq!(field(unchecked, "to"), &Value::str("not checked"));
+    assert_eq!(field(unchecked, "to"), &Value::str(""));
+    assert_eq!(field(unchecked, "state"), &Value::str("not_checked"));
+    assert_eq!(field(update, "state"), &Value::str("available"));
+    assert_eq!(field(update, "size"), &Value::Null);
     assert_eq!(field(update, "from"), &Value::str("1.0"));
     assert_eq!(field(update, "to"), &Value::str("1.1"));
     assert_eq!(

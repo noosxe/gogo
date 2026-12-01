@@ -266,7 +266,8 @@ pub static UPDATE_HINT: Shape = shape(
         f("game", GAME),
         f("from", T::Text),
         f("to", T::Text),
-        f("size", T::Bytes),
+        f("state", T::OneOf(&["available", "not_checked"])),
+        f("size", OPT_BYTES),
         f("removes_dlc", T::Bool),
     ],
 );

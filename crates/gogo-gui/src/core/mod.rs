@@ -27,6 +27,7 @@ pub(crate) mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod text;
+mod update_check;
 mod values;
 
 use std::path::PathBuf;
@@ -398,6 +399,32 @@ impl CoreBackend {
         Ok(())
     }
 
+    /// `updates.check` on the runtime; what lists games is read again after each.
+    fn start_update_check(&mut self) -> Result<(), ErrorView> {
+        if !self.shared.engine.start_update_check() {
+            return Err(ErrorView::usage(
+                "A check is already running",
+                "Its results show as it finds them.",
+            ));
+        }
+        let shared = Arc::clone(&self.shared);
+        self.shared.runtime.spawn(async move {
+            let lists =
+                |key: &SourceKey| matches!(key.name(), "updates" | "apps" | "game" | "game.builds");
+            let done = shared
+                .engine
+                .check_updates(|| shared.refresh_where(lists))
+                .await;
+            // The library's chips and counts come from what is read as a whole.
+            shared.refresh();
+            if let Err(error) = done {
+                tracing::warn!("{}: {}", error.title, error.message);
+                shared.report(error);
+            }
+        });
+        Ok(())
+    }
+
     /// `game.open_folder`: find the folder off the UI thread, then open it.
     fn open_folder(&self, call: &Call) -> Result<(), ErrorView> {
         let unknown = || ErrorView::usage("This action can't run", "the game is unknown");
@@ -578,6 +605,7 @@ impl Backend for CoreBackend {
                 Ok(())
             }
             "account.sign_in" => self.start_sign_in(run.answer()),
+            "updates.check" => self.start_update_check(),
             "doctor.run" => {
                 let only = run.call().text("id").and_then(|id| id.parse().ok());
                 self.start_doctor(only)
