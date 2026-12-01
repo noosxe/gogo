@@ -174,7 +174,7 @@ impl Actions {
     }
 
     /// Whether a snapshot action of the game is queued or running.
-    pub(super) fn working_on(&self, id: u64) -> bool {
+    pub(in crate::core) fn working_on(&self, id: u64) -> bool {
         let mut jobs = lock(&self.jobs);
         jobs.retain(|j| j.strong_count() > 0);
         jobs.iter()

@@ -259,7 +259,7 @@ on any other element.
 
 | Action | Params | Kind / tier | Notes |
 |---|---|---|---|
-| `game.play` | `id, exe?` | immediate / safe | Refused while running, or while setup or a DLC add is pending (the CLI's rule) |
+| `game.play` | `id, exe?` | immediate / safe | Refused while running (the launcher, or anything in its prefix), while the app is setting the game up or rolling it back, and after a DLC change or rollback that stopped part way. Set-up that is due runs in the launcher, as from the menu entry. With `exe`, as `exe.run` |
 | `game.download` | `id, selection: {os, lang, kinds, dlc}?` | plan → job / confirm | Without a selection: installers for this system (Windows ones, with a warning, when the game has none) in the configured language, no extras and no DLC. The plan shows size and the disk check. Too little space → `Refused` (class Disk) |
 | `game.verify` | `id` | job / safe | Corrupt files end the job `failed` (class CORRUPT) and offer `game.verify_fix` |
 | `game.verify_fix` | `id` | plan → job / confirm | The plan lists files to re-download |
@@ -291,7 +291,7 @@ on any other element.
 | `env.edit` | `id, name?` | prompt / safe | App-owned editor. `name` must be an existing row of `game.env(id)` (bound as `{row.name}`); without it the editor asks for a new name itself. Launcher-owned names refused |
 | `env.unset` | `id, name` | plan / confirm | `name` must be an existing `game.env(id)` row. Confirm, because unsetting an override can lose a value (a secret can't be shown again) and changes how the game starts; the plan names the variable and what takes its place |
 | `env.reveal` | `id, name` | **app-only** | Not bindable by skins; only the env widget's own control |
-| `exe.run` | `id, n` | immediate / safe | Refused while the game or another run is active |
+| `exe.run` | `id, n` | immediate / safe | `n` is a `game.exes` row's. Refused as `game.play` is; the launcher also refuses it while set-up is pending. A run that ends with an error is said |
 
 ### 4.6 DLC
 

@@ -1991,3 +1991,23 @@ fn the_save_folder_is_offered_on_linux_alone() {
         assert_eq!(opens("mac"), 0, "{}", built_in.name);
     }
 }
+
+#[test]
+fn the_setup_tab_offers_the_other_programs_in_every_built_in_skin() {
+    for built_in in gogo_skins::builtin() {
+        let files: Files = built_in.to_files().into_iter().collect();
+        let pkg = SkinPackage::from_files(built_in.name, files).unwrap();
+        let mut ui = UiState::defaults(&pkg.manifest);
+        ui.set(&pkg.manifest, "tab", Value::str("setup")).unwrap();
+        let bound = bind_in(&pkg, "game", &FixtureScope::new(), &ui).unwrap();
+        let runs: Vec<String> = bound
+            .actions
+            .iter()
+            .filter(|(_, c)| c.spec.name == "exe.run")
+            .map(|(_, c)| format!("{:?}", c.args))
+            .collect();
+        // One button: the primary program is what Play starts.
+        assert_eq!(runs.len(), 1, "{}: {runs:?}", built_in.name);
+        assert!(runs[0].contains("Num(2.0)"), "{}: {runs:?}", built_in.name);
+    }
+}

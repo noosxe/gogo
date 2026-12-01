@@ -863,6 +863,18 @@ As built: play and file actions (#802):
     configuration. Nothing is asked of the cloud. Linux only.
 - The built-in skins' game page offers the game folder, the prefix and the logs under
   "More"; the saves page offers the save folder.
+- **Play and other programs** (`core/play.rs`, Linux only). The app starts the game's
+  `launch.sh` as the menu entry does: no pipes, a process group of its own, so closing
+  the app leaves the game running. `exe.run` adds the arguments of `linux-app run`.
+  - Refused: not set up; a set-up, build or snapshot job of the game in the queue; a
+    DLC change or rollback that stopped part way; anything of the game running.
+  - From the press until the launcher has registered (it may set up first), a second
+    press is refused. The game's sources are read again when it registers and when it
+    ends; nothing else watches it.
+  - A failed normal launch is the launcher's dialog to tell. A one-off has none, so the
+    app raises an error screen when one ends with an error.
+  - The built-in skins list the programs beside the primary one on the game page's Setup
+    tab, one Run button each.
 
 ## 8. Skin dev mode
 

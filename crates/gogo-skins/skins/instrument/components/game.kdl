@@ -200,6 +200,15 @@ component "game.setup" {
             }
         }
     }
+    card title="Other programs" id="programs" when="{built and app.os == linux and (game.exes($id) | where primary == false | len) > 0}" {
+        each "x" in="{game.exes($id) | where primary == false}" {
+            row style="snap-row" {
+                text "{x.name}" style="snap-label" grow=1
+                text "{x.category}" style="mono-lo"
+                button "Run" style="small" action="exe.run" args="{$id} {x.n}" label="Run {x.name}"
+            }
+        }
+    }
     text "Not set up on this machine." style="hint" when="{not built}"
 }
 

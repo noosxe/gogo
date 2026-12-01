@@ -22,6 +22,7 @@ use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
 use super::local::{Built, Check, Checks, Installed, Local, Machine, Shelved, Unreadable};
+use super::play::{Launcher, Started};
 use super::{CoreBackend, Engine, Parts};
 use crate::data::Data;
 use crate::page::{DrawError, Page};
@@ -61,6 +62,42 @@ impl Account for SignedIn {
 /// The folders [`NoBrowser`] was asked to open. A test that reads it runs in a
 /// process of its own.
 pub(crate) static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// What [`NoLauncher`] was asked to start, and what its launchers end with: nothing
+/// while they run. A test that uses them runs in a process of its own.
+pub(crate) static LAUNCHED: std::sync::Mutex<Vec<(PathBuf, Vec<std::ffi::OsString>)>> =
+    std::sync::Mutex::new(Vec::new());
+pub(crate) static EXITS: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+/// The pid of every launcher [`NoLauncher`] makes up.
+pub(crate) const PID: u32 = 4_194_999;
+
+/// Starts nothing.
+pub(crate) struct NoLauncher;
+
+impl Launcher for NoLauncher {
+    fn start(
+        &self,
+        program: &std::path::Path,
+        args: &[std::ffi::OsString],
+    ) -> std::io::Result<Box<dyn Started>> {
+        let mut launched = LAUNCHED.lock().expect("launched");
+        launched.push((program.to_path_buf(), args.to_vec()));
+        Ok(Box::new(Pretend))
+    }
+}
+
+struct Pretend;
+
+impl Started for Pretend {
+    fn pid(&self) -> u32 {
+        PID
+    }
+
+    fn ended(&mut self) -> Option<bool> {
+        *EXITS.lock().expect("exits")
+    }
+}
 
 /// Opens nothing.
 pub(crate) struct NoBrowser;
@@ -211,6 +248,7 @@ pub(crate) fn rig_with(
         language: "en".to_string(),
         download_dir: PathBuf::from(dir.path()),
         browser: Arc::new(NoBrowser),
+        launcher: Arc::new(NoLauncher),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
         pipelines,

@@ -180,6 +180,7 @@ impl Scratch {
             language: "en".to_string(),
             download_dir: self.downloads(),
             browser: Arc::new(NoBrowser),
+            launcher: Arc::new(crate::core::tests::NoLauncher),
             config,
             settings: gogo_contract::Value::List(Vec::new()),
             pipelines: Arc::new(super::super::install::NoPipelines),

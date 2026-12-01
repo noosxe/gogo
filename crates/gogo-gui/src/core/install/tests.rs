@@ -360,6 +360,7 @@ impl Scratch {
             language: "en".to_string(),
             download_dir: downloads,
             browser: Arc::new(NoBrowser),
+            launcher: Arc::new(crate::core::tests::NoLauncher),
             config,
             settings: gogo_contract::Value::List(Vec::new()),
             free_space: Arc::new(Space(free)),

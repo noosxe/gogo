@@ -21,6 +21,7 @@ mod local;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod local_tests;
 mod pages;
+pub(crate) mod play;
 mod reads;
 pub(crate) mod settings;
 #[cfg(test)]
@@ -110,6 +111,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
         language: cfg.gog.language.clone(),
         download_dir,
         browser: Arc::new(browser::SystemBrowser),
+        launcher: Arc::new(play::SystemLauncher),
         config: cfg,
         settings,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
@@ -246,6 +248,7 @@ impl Shared {
 
 pub(crate) struct CoreBackend {
     shared: Arc<Shared>,
+    player: Arc<play::Player>,
     downloads: Arc<Downloads>,
     installs: Arc<Installs>,
     actions: Arc<Actions>,
@@ -313,16 +316,26 @@ impl CoreBackend {
         );
         let (changed, failed) = (Arc::clone(&shared), Arc::clone(&shared));
         let actions = Actions::new(
-            engine,
+            Arc::clone(&engine),
             Arc::clone(&installs),
             Arc::clone(&downloads),
-            runtime,
+            runtime.clone(),
             writing,
             move |id| changed.refresh_setup(id),
             move |error| failed.report(error),
         );
+        let (played, failed) = (Arc::clone(&shared), Arc::clone(&shared));
+        let player = play::Player::new(
+            engine,
+            runtime,
+            Arc::clone(&installs),
+            Arc::clone(&actions),
+            move |id| played.refresh_setup(id),
+            move |error| failed.report(error),
+        );
         CoreBackend {
             shared,
+            player,
             downloads,
             installs,
             actions,
@@ -549,6 +562,7 @@ impl Backend for CoreBackend {
                 Ok(())
             }
             "game.open_folder" => self.open_folder(run.call()),
+            "game.play" | "exe.run" => self.player.run(run.call()),
             "library.refresh" => {
                 self.shared.refresh();
                 Ok(())
