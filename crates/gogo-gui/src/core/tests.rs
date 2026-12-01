@@ -58,11 +58,20 @@ impl Account for SignedIn {
     }
 }
 
+/// The folders [`NoBrowser`] was asked to open. A test that reads it runs in a
+/// process of its own.
+pub(crate) static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// Opens nothing.
 pub(crate) struct NoBrowser;
 
 impl Browser for NoBrowser {
     fn open(&self, _: &str) -> bool {
+        true
+    }
+
+    fn open_dir(&self, dir: &std::path::Path) -> bool {
+        OPENED.lock().expect("opened").push(dir.to_path_buf());
         true
     }
 }

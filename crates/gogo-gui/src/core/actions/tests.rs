@@ -175,7 +175,7 @@ impl Pipelines for Stub {
 }
 
 /// The app over the made-up home, as a user presses it.
-pub(super) struct Driven {
+pub(crate) struct Driven {
     pub model: Model<CoreBackend>,
     _server: MockServer,
     _rig: tempfile::TempDir,
@@ -184,7 +184,7 @@ pub(super) struct Driven {
 }
 
 impl Driven {
-    pub(super) async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let server = gog().await;
         let this = ThisMachine {
             download_dir: root().join("downloads"),
@@ -205,7 +205,7 @@ impl Driven {
     }
 
     /// Wait for the plan card and press its confirm control. Its title and lines.
-    pub(super) async fn confirm(&mut self) -> String {
+    pub(crate) async fn confirm(&mut self) -> String {
         self.until("a plan card", |d| {
             matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
         })
@@ -221,7 +221,7 @@ impl Driven {
     }
 
     /// Wait for a question and answer it. The question, as asked.
-    pub(super) async fn answer(
+    pub(crate) async fn answer(
         &mut self,
         answer: impl FnOnce(&PromptSpec) -> PromptAnswer,
     ) -> PromptSpec {
@@ -241,7 +241,7 @@ impl Driven {
     }
 
     /// A fresh press on the screen `ticket`, after it was shown long enough.
-    pub(super) fn press(&mut self, ticket: Ticket) -> Press {
+    pub(crate) fn press(&mut self, ticket: Ticket) -> Press {
         let latest = InputEvent(self.input);
         self.model.presented(ticket, latest, self.now);
         self.now += DWELL;
@@ -252,13 +252,13 @@ impl Driven {
         }
     }
 
-    pub(super) fn event(&mut self) -> InputEvent {
+    pub(crate) fn event(&mut self) -> InputEvent {
         self.input += 1;
         InputEvent(self.input)
     }
 
     /// Invoke `action` on the game with these arguments.
-    pub(super) fn invoke(&mut self, action: &str, args: &[(&str, Value)]) {
+    pub(crate) fn invoke(&mut self, action: &str, args: &[(&str, Value)]) {
         let mut invocation =
             Invocation::new(actions::action(action).expect("an action")).arg("id", Value::str(ID));
         for (name, v) in args {
@@ -269,7 +269,7 @@ impl Driven {
         self.model.pump();
     }
 
-    pub(super) async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    pub(crate) async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let started = Instant::now();
         loop {
             self.model.pump();
@@ -286,7 +286,7 @@ impl Driven {
     }
 
     /// The error screen's title and message, once there is one; then closed.
-    pub(super) async fn error(&mut self) -> String {
+    pub(crate) async fn error(&mut self) -> String {
         self.until("an error", |d| {
             matches!(d.model.modal(), Some(Modal::Error { .. }))
         })
@@ -301,7 +301,7 @@ impl Driven {
     }
 
     /// Every write asked so far is done.
-    pub(super) async fn written(&mut self) {
+    pub(crate) async fn written(&mut self) {
         let actions = self.model.backend().actions();
         let started = Instant::now();
         while actions.busy() {

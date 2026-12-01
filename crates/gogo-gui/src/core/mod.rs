@@ -14,6 +14,7 @@ mod doctor;
 mod download;
 mod engine;
 mod errors;
+mod folders;
 mod install;
 mod installed;
 mod local;
@@ -376,6 +377,33 @@ impl CoreBackend {
         Ok(())
     }
 
+    /// `game.open_folder`: find the folder off the UI thread, then open it.
+    fn open_folder(&self, call: &Call) -> Result<(), ErrorView> {
+        let unknown = || ErrorView::usage("This action can't run", "the game is unknown");
+        let id = call
+            .text("id")
+            .and_then(|id| id.parse::<u64>().ok())
+            .ok_or_else(unknown)?;
+        let which = call
+            .text("which")
+            .and_then(folders::Which::from_word)
+            .ok_or_else(unknown)?;
+        if !which.supported() {
+            return Err(errors::unavailable());
+        }
+        let shared = Arc::clone(&self.shared);
+        self.shared.runtime.spawn(async move {
+            let engine = Arc::clone(&shared.engine);
+            let opened = tokio::task::spawn_blocking(move || engine.open_folder(id, which))
+                .await
+                .unwrap_or_else(|_| Err(folders::missing(which)));
+            if let Err(error) = opened {
+                shared.report(error);
+            }
+        });
+        Ok(())
+    }
+
     fn refuse_sign_in(&self) -> Option<ErrorView> {
         let busy = |title: &str| Some(ErrorView::usage(title, "There is nothing to do."));
         if self.shared.signing_in.load(Ordering::Acquire) {
@@ -520,6 +548,7 @@ impl Backend for CoreBackend {
                     .set_rate_limit(download::rate_arg(run.call()));
                 Ok(())
             }
+            "game.open_folder" => self.open_folder(run.call()),
             "library.refresh" => {
                 self.shared.refresh();
                 Ok(())

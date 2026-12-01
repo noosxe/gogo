@@ -1853,18 +1853,25 @@ fn popup_of<'a>(b: &'a Bound, name: &str) -> &'a PopupContent {
 }
 
 #[test]
-fn the_default_menu_keeps_its_item_and_its_call() {
+fn the_default_menu_keeps_its_items_and_their_calls() {
     let pkg = default_skin();
     let b = bind(&pkg, "game", &FixtureScope::new());
     let PopupContent::Menu(items) = popup_of(&b, "More") else {
         panic!("not a menu")
     };
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].label, "Open game folder");
-    assert_eq!(items[0].name, "Open game folder");
-    let call = b.actions.get(items[0].action.unwrap()).unwrap();
-    assert_eq!(call.spec.name, "game.open_folder");
-    assert!(matches!(&call.args[1].value, ArgValue::Value(v) if v.display() == "game"));
+    // The fixture runs on Linux, so the Linux-only folders are offered.
+    let wanted = [
+        ("Open game folder", "game"),
+        ("Open prefix", "prefix"),
+        ("Open logs", "logs"),
+    ];
+    assert_eq!(items.len(), wanted.len());
+    for (item, (label, which)) in items.iter().zip(wanted) {
+        assert_eq!((item.label.as_str(), item.name.as_str()), (label, label));
+        let call = b.actions.get(item.action.unwrap()).unwrap();
+        assert_eq!(call.spec.name, "game.open_folder");
+        assert!(matches!(&call.args[1].value, ArgValue::Value(v) if v.display() == which));
+    }
 }
 
 #[test]
