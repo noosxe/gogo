@@ -27,6 +27,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use tokio_util::sync::CancellationToken;
 
 use super::error::MacAppError;
 use super::launch::{self, GameDirs, Library};
@@ -440,8 +441,12 @@ pub struct Faults {
 }
 
 /// How to run a move.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct MoveOptions {
+    /// A stop the caller may raise. It is heeded while the data is copied and
+    /// compared, between files, and the move then ends in [`stopped`]'s error with
+    /// the game where it was. Once the data is at the target it is not heeded.
+    pub stop: CancellationToken,
     /// The user's yes to deleting the game's snapshots, which can't cross
     /// filesystems (design 20 §9.1, decision D5). Without it, such a move is
     /// refused.
@@ -775,6 +780,7 @@ pub fn move_game(
     if let Some(s) = &plan.snapshots {
         refuse_dropping(gogid, s, opts).map_err(|e| after_recovery(&recovered, e))?;
     }
+    heed(opts).map_err(|e| after_recovery(&recovered, e))?;
 
     let mut journal = Journal {
         from: plan.from.clone(),
@@ -868,6 +874,21 @@ fn refuse_dropping(gogid: &str, s: &SnapshotsPlan, opts: &MoveOptions) -> Result
                 list(&agreed)
             )));
         }
+    }
+    Ok(())
+}
+
+/// The start of a stopped move's error.
+const STOPPED: &str = "the move was stopped";
+
+/// Whether `e` is a move that [`MoveOptions::stop`] ended: nothing was moved.
+pub fn stopped(e: &MacAppError) -> bool {
+    matches!(e, MacAppError::Apps(m) if m.starts_with(STOPPED))
+}
+
+fn heed(opts: &MoveOptions) -> Result<(), MacAppError> {
+    if opts.stop.is_cancelled() {
+        return Err(MacAppError::Apps(format!("{STOPPED}: nothing was moved")));
     }
     Ok(())
 }
@@ -1432,7 +1453,7 @@ fn copy_verified(
         if opts.faults.disk_full_after == Some(files) {
             return Err(std::io::ErrorKind::StorageFull.into());
         }
-        Ok(())
+        heed(opts).map_err(std::io::Error::other)
     };
     let copied = if into {
         materialize::copy_exact_into(
@@ -1450,6 +1471,7 @@ fn copy_verified(
     if was_killed {
         return Err(Failure::Killed(MacAppError::Apps("killed: copying".into())));
     }
+    heed(opts)?;
     let copied = copied.map_err(|e| {
         Failure::Plain(MacAppError::Library {
             path: plan.to.clone(),
@@ -1465,17 +1487,18 @@ fn copy_verified(
     // Compared after the flush, so a write error the flush reports comes first.
     materialize::sync_filesystem(&staging)?;
     let mut done = 0u64;
-    materialize::verify_exact(
+    let compared = materialize::verify_exact(
         &plan.from,
         &staging,
         copied.xattrs_lost > 0,
         &mut |_, size| {
             done += size;
             emit(&MoveEvent::Verifying { done, total });
-            Ok(())
+            heed(opts).map_err(std::io::Error::other)
         },
-    )
-    .map_err(|e| {
+    );
+    heed(opts)?;
+    compared.map_err(|e| {
         Failure::Plain(MacAppError::Library {
             path: plan.to.clone(),
             reason: format!(
@@ -1494,6 +1517,8 @@ fn copy_verified(
         return Err(Failure::Killed(MacAppError::Apps("killed: copied".into())));
     }
     materialize::sync_filesystem(&staging)?;
+    // The last moment: past it the move goes on to its end.
+    heed(opts)?;
     std::fs::rename(&staging, &plan.to)?;
     // Nothing is recorded yet, so a copy that can't be made durable just goes.
     if let Some(parent) = plan.to.parent()

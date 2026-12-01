@@ -20,6 +20,7 @@ component "app-entry" params="entry" {
             button "Verify" style="small" action="game.verify" args="{id}" label="Verify {title}"
             button "Run setup" style="small" action="game.setup" args="{id}" label="Run setup for {title}"
             button "Move…" style="small" action="game.move" args="{id} chosen" label="Move {title}"
+            button "Move to default" style="small" action="game.move" args="{id} default" label="Move {title} to the default folder"
         }
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
             button "Remove" style="small" action="game.remove" args="{id} false" label="Remove {title}"

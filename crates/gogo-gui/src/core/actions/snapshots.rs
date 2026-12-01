@@ -47,6 +47,8 @@ pub(super) enum Op {
         target: super::remove::Target,
         keep_override: bool,
     },
+    /// `game.move` (see [`super::relocate`]).
+    Move(Box<super::relocate::Move>),
 }
 
 /// A planned snapshot action.
@@ -274,13 +276,13 @@ impl Op {
     pub(super) fn destructive(&self) -> bool {
         matches!(
             self,
-            Op::Delete(_) | Op::Rollback(_) | Op::Settle | Op::Remove { .. }
+            Op::Delete(_) | Op::Rollback(_) | Op::Settle | Op::Remove { .. } | Op::Move(_)
         )
     }
 
     /// Whether it changes which games there are, or where, so everything is read again.
     pub(super) fn reshapes(&self) -> bool {
-        matches!(self, Op::Remove { .. })
+        matches!(self, Op::Remove { .. } | Op::Move(_))
     }
 
     /// What its failure is titled.
@@ -292,6 +294,7 @@ impl Op {
             Op::Delete(_) => "The snapshot was not deleted",
             Op::Auto { .. } => "Autosnapshot was not changed",
             Op::Remove { .. } => "The game was not removed",
+            Op::Move(_) => "The game was not moved",
         }
     }
 
@@ -338,7 +341,8 @@ impl Op {
         let agreed = |convert: bool| convert.then_some(&conv);
         match self {
             Op::Settle => return Ok(lines),
-            Op::Remove { .. } => {}
+            // A move is run by its job, which can stop it.
+            Op::Remove { .. } | Op::Move(_) => {}
             Op::Rollback(agreed) => {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;

@@ -186,7 +186,7 @@ fn content(modal: &Modal<'_>, entry: &Entry, changed: bool, hold: Hold, focused:
         Modal::Prompt {
             spec, action, job, ..
         } => match spec {
-            PromptSpec::Text { label, .. } => Content::Text {
+            PromptSpec::Text { label, .. } | PromptSpec::Folder { label } => Content::Text {
                 label: label.clone(),
                 value: entry.field_view(focused),
             },
@@ -243,6 +243,7 @@ impl App {
             entry.picks = vec![None; files.len()];
         }
         self.entry = entry;
+        self.choose_folder(ticket);
     }
 
     /// Makes the field's buffer, when the screen on top has a field and none yet.
@@ -255,6 +256,10 @@ impl App {
                 spec: PromptSpec::Text { default, .. },
                 ..
             }) => default.clone(),
+            Some(Modal::Prompt {
+                spec: PromptSpec::Folder { .. },
+                ..
+            }) => String::new(),
             Some(Modal::Strong {
                 strength: Strength::Typed(_),
                 ..
@@ -647,7 +652,13 @@ impl App {
             Some(Modal::Prompt {
                 ticket: top, spec, ..
             }) => {
-                top == ticket && matches!(spec, PromptSpec::Secret { .. } | PromptSpec::Text { .. })
+                top == ticket
+                    && matches!(
+                        spec,
+                        PromptSpec::Secret { .. }
+                            | PromptSpec::Text { .. }
+                            | PromptSpec::Folder { .. }
+                    )
             }
             Some(Modal::Strong {
                 ticket: top,

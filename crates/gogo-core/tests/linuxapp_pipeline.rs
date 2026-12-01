@@ -6141,6 +6141,39 @@ mod moving {
         }
     }
 
+    #[test]
+    fn a_stopped_copy_leaves_the_game_where_it_was() {
+        let w = built("move-stopped");
+        let home = w.game();
+        let target = Target::Library(w.library());
+        let opts = MoveOptions {
+            faults: across(),
+            ..MoveOptions::default()
+        };
+        // Raised from the first progress, as a user would during a long copy.
+        let stop = opts.stop.clone();
+        let mut events = 0;
+        let err = gogo::linuxapp::relocate::move_game(ID, &target, &opts, &mut |_| {
+            events += 1;
+            stop.cancel();
+        })
+        .unwrap_err();
+        assert!(gogo::macapp::relocate::stopped(&err), "{err}");
+        assert!(events > 0);
+        assert_eq!(GameDirs::for_game(ID).unwrap().root, home);
+        assert!(home.join("launch.conf").is_file());
+        assert!(!target.root(ID).exists());
+        assert!(
+            !target
+                .root(ID)
+                .with_file_name(format!(".moving-{ID}"))
+                .exists()
+        );
+        // Nothing is left to recover, and the move can be asked again.
+        go(&target, across()).unwrap();
+        assert_eq!(GameDirs::for_game(ID).unwrap().root, target.root(ID));
+    }
+
     /// A built game with an icon, so its menu entry has one to follow.
     fn built(name: &str) -> World {
         let w = World::new(name, &["d3d9.dll"]);
@@ -14040,6 +14073,7 @@ mod snapshot_move {
             drop_snapshots: true,
             confirmed: Some(ids),
             faults: across(),
+            ..MoveOptions::default()
         };
         let err =
             gogo::linuxapp::relocate::move_game_with(ID, &target, &shown(vec![1]), &b, &mut |_| {})

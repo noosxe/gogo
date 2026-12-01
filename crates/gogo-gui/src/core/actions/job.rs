@@ -1,7 +1,8 @@
-//! The jobs of the snapshot actions. One can be cancelled only while it waits for
-//! its game: core takes no stop signal (#652), so once it runs the app refuses to
-//! stop it and to close the window, and waits for it when the window goes anyway. A
-//! killed run is settled by core's journals.
+//! The jobs of the actions that change a game's files: snapshots, removals and moves.
+//! Except for a move, one can be cancelled only while it waits for its game: core takes
+//! no stop signal (#652), so once it runs the app refuses to stop it and to close the
+//! window, and waits for it when the window goes anyway. A move can be stopped while it
+//! copies. A killed run is settled by core's journals.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::lock;
 use super::Actions;
+use super::relocate;
 use super::snapshots::{Op, failed, job_line};
 
 /// Progress is reported at most this often (design 25 §3).
@@ -47,7 +49,12 @@ impl Job {
             return;
         }
         state.cancel.cancel();
-        state.status.state = to;
+        if matches!(self.op, Op::Move(_)) && state.status.state == JobState::Running {
+            // A running move says itself whether it stopped.
+            state.status.stoppable = false;
+        } else {
+            state.status.state = to;
+        }
         if let Some(sink) = &state.sink {
             sink.report(state.status.clone());
         }
@@ -70,10 +77,11 @@ impl Actions {
         let mut status = JobStatus::queued(match op {
             Op::Rollback(_) | Op::Settle => JobKind::Rollback,
             Op::Remove { .. } => JobKind::Remove,
+            Op::Move(_) => JobKind::Move,
             _ => JobKind::Snapshot,
         });
         status.game = Some(match op {
-            Op::Remove { .. } => self.engine.plain_game(id, title),
+            Op::Remove { .. } | Op::Move(_) => self.engine.plain_game(id, title),
             _ => self.engine.setup_game(id, title),
         });
         let cancel = CancellationToken::new();
@@ -134,15 +142,39 @@ impl Actions {
                 return;
             }
             state.status.state = JobState::Running;
-            state.status.stoppable = false;
+            // Only a move takes a stop once it runs.
+            state.status.stoppable = matches!(job.op, Op::Move(_));
             if let Some(sink) = &state.sink {
                 sink.report(state.status.clone());
             }
         }
         let pipelines = self.engine.pipelines();
         let running = Arc::clone(job);
+        let stop = cancel.clone();
         let done = tokio::task::spawn_blocking(move || {
             let (backends, keep_auto) = pipelines.snapshots();
+            let gogid = running.game.to_string();
+            if let Op::Move(agreed) = &running.op {
+                let mut reported = Instant::now();
+                let mut progress = |at: relocate::Progress| {
+                    // That it can no longer be stopped is said at once.
+                    if !at.stoppable || reported.elapsed() >= PACE {
+                        reported = Instant::now();
+                        running.update(|s| {
+                            s.fraction = Some(at.fraction);
+                            s.stoppable = at.stoppable && !stop.is_cancelled();
+                        });
+                    }
+                };
+                return relocate::run(
+                    agreed,
+                    &gogid,
+                    &backends,
+                    pipelines.move_faults(),
+                    &stop,
+                    &mut progress,
+                );
+            }
             let reported = Mutex::new(Instant::now());
             let progress = |fraction: f64| {
                 let mut reported = lock(&reported);
@@ -153,11 +185,16 @@ impl Actions {
             };
             running
                 .op
-                .run(&running.game.to_string(), &backends, keep_auto, &progress)
+                .run(&gogid, &backends, keep_auto, &progress)
+                .map(Some)
         })
         .await;
         match done {
-            Ok(Ok(said)) => job.update(|s| {
+            Ok(Ok(None)) => job.update(|s| {
+                s.state = JobState::Cancelled;
+                s.stoppable = true;
+            }),
+            Ok(Ok(Some(said))) => job.update(|s| {
                 s.state = JobState::Done;
                 s.stoppable = true;
                 s.fraction = Some(1.0);
@@ -214,7 +251,7 @@ impl Actions {
             if state.status.stoppable {
                 state.cancel.cancel();
             } else {
-                tracing::warn!("waiting for a snapshot to end");
+                tracing::warn!("waiting for a job that can't be stopped");
             }
         }
     }

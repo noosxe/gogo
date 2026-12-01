@@ -29,6 +29,13 @@ pub enum PromptSpec {
         /// What to pick from.
         options: Vec<String>,
     },
+    /// A folder, as the path typed into a field. The app may instead answer it with
+    /// what the desktop's own folder chooser picked
+    /// ([`Model::folder_chosen`](crate::Model::folder_chosen)).
+    Folder {
+        /// The question.
+        label: String,
+    },
     /// Yes or no. The widget's default is no.
     Confirm {
         /// The question.
@@ -116,7 +123,7 @@ impl PromptSpec {
     pub fn accepts(&self, answer: &PromptAnswer) -> bool {
         use PromptAnswer as A;
         match (self, answer) {
-            (Self::Text { .. }, A::Text(_)) => true,
+            (Self::Text { .. } | Self::Folder { .. }, A::Text(_)) => true,
             (Self::Secret { .. }, A::Secret(_)) => true,
             (Self::Choice { options, .. }, A::Choice(i)) => *i < options.len(),
             (Self::Confirm { .. }, A::Yes | A::No) => true,

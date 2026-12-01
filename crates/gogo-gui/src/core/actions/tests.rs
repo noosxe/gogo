@@ -20,6 +20,7 @@ use gogo::linuxapp::source::{self, Source};
 use gogo::macapp::MacAppError;
 use gogo::macapp::compat::{self, Os};
 use gogo::macapp::launch::GameDirs;
+use gogo::macapp::relocate::Faults;
 use gogo::snapshot::fake::{Fake, FakeStep};
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
@@ -55,6 +56,14 @@ fn marker(name: &str) -> PathBuf {
 }
 
 impl Pipelines for Stub {
+    /// As if the target were on another filesystem, while the marker says so.
+    fn move_faults(&self) -> Faults {
+        Faults {
+            across_filesystems: marker("across").is_file(),
+            ..Faults::default()
+        }
+    }
+
     fn supported(&self) -> bool {
         true
     }
@@ -1684,5 +1693,121 @@ fn a_removal_waits_for_nothing_and_a_changed_card_is_shown_again() {
         })
         .await;
         assert!(there(ID), "nothing went");
+    });
+}
+
+/// A game that can be moved, and a library beside gogo's own folder.
+fn movable() -> PathBuf {
+    removable(ID, true);
+    std::fs::write(
+        root().join("games").join(ID).join("launch.conf"),
+        "PREFIX=games/10/prefix\n",
+    )
+    .expect("launch.conf");
+    let library = root().parent().expect("the home").join("library");
+    std::fs::create_dir_all(&library).expect("a library");
+    library
+}
+
+fn lives_in() -> PathBuf {
+    GameDirs::for_game(ID).expect("the game").root
+}
+
+fn moved(d: &Driven, jobs: usize) -> bool {
+    let table = d.model.jobs();
+    table.ids().count() == jobs
+        && table.ids().all(|id| {
+            table
+                .status(id)
+                .is_some_and(|s| s.state == JobState::Done && s.kind == JobKind::Move)
+        })
+}
+
+#[test]
+fn a_game_moves_to_the_chosen_folder_and_back() {
+    if !isolated("a_game_moves_to_the_chosen_folder_and_back", false) {
+        return;
+    }
+    let library = movable();
+    let games = root().join("games").join(ID);
+    run(async {
+        let mut app = Driven::new().await;
+        let before = tree(&root());
+        let to = |target: &str| [("target", Value::str(target))];
+        app.invoke("game.move", &to("default"));
+        let said = app.error().await;
+        assert!(said.ends_with("The game is already there."), "{said}");
+
+        app.invoke("game.move", &to("chosen"));
+        let asked = app
+            .answer(|_| PromptAnswer::Text("not/whole".to_string()))
+            .await;
+        assert!(matches!(asked, PromptSpec::Folder { .. }), "{asked:?}");
+        let said = app.error().await;
+        assert!(said.ends_with("Give the folder's whole path."), "{said}");
+
+        // What the desktop's chooser picked answers the same question, with no press.
+        app.invoke("game.move", &to("chosen"));
+        app.until("the question", |d| {
+            matches!(d.model.modal(), Some(Modal::Prompt { .. }))
+        })
+        .await;
+        let ticket = app.model.modal().expect("the question").ticket();
+        let path = library.display().to_string();
+        assert_eq!(app.model.folder_chosen(ticket, path), Outcome::Accepted);
+        app.until("a plan card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        assert_eq!(tree(&root()), before, "a plan writes nothing");
+        assert!(!library.join(ID).exists());
+        let card = app.confirm().await;
+        assert!(card.contains("A rename"), "{card}");
+        app.until("the move", |d| moved(d, 1)).await;
+        assert_eq!(lives_in(), library.join(ID));
+        assert!(library.join(ID).join("prefix/save").is_file());
+        assert!(!games.exists());
+
+        app.invoke("game.move", &to("default"));
+        app.confirm().await;
+        app.until("the move back", |d| moved(d, 2)).await;
+        assert_eq!(lives_in(), games);
+    });
+}
+
+#[test]
+fn a_move_across_filesystems_asks_for_the_title() {
+    if !isolated("a_move_across_filesystems_asks_for_the_title", false) {
+        return;
+    }
+    let library = movable();
+    std::fs::write(marker("across"), b"").expect("a marker");
+    let games = root().join("games").join(ID);
+    run(async {
+        let mut app = Driven::new().await;
+        let before = tree(&root());
+        app.invoke("game.move", &[("target", Value::str("chosen"))]);
+        let path = library.display().to_string();
+        app.answer(move |_| PromptAnswer::Text(path)).await;
+        let card = app.confirm().await;
+        assert!(card.contains("A copy"), "{card}");
+        app.until("the typed confirmation", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        let Some(Modal::Strong {
+            ticket, strength, ..
+        }) = app.model.modal()
+        else {
+            unreachable!("just seen");
+        };
+        assert_eq!(strength, &Strength::Typed("Made Up 10".to_string()));
+        assert_eq!(tree(&root()), before, "nothing yet");
+        let press = app.press(ticket);
+        app.model.type_name(ticket, "Made Up 10", press);
+        app.until("the move", |d| moved(d, 1)).await;
+        assert_eq!(lives_in(), library.join(ID));
+        assert!(library.join(ID).join("prefix/save").is_file());
+        assert!(!games.exists(), "the old place goes");
     });
 }

@@ -56,6 +56,11 @@ pub(crate) struct Build {
 /// How installs reach gogo-core. Every method blocks: call it off the runtime's
 /// workers.
 pub(crate) trait Pipelines: Send + Sync {
+    /// What `game.move` is run with; only tests pretend anything.
+    fn move_faults(&self) -> gogo::macapp::relocate::Faults {
+        gogo::macapp::relocate::Faults::default()
+    }
+
     /// Whether this system has these pipelines.
     fn supported(&self) -> bool;
 

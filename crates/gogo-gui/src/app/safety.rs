@@ -1572,3 +1572,77 @@ fn the_secret_screen_never_asks_for_an_input_method() {
     assert_eq!(app.entry.code, None);
     assert!(!app.dump().contains("typed"));
 }
+
+/// A chooser that opens nothing: the test says what came of each question.
+#[derive(Clone, Default)]
+struct Chooser(Arc<Mutex<Vec<(String, crate::desktop::Done)>>>);
+
+impl crate::desktop::FolderChooser for Chooser {
+    fn choose(&self, title: String, done: crate::desktop::Done) {
+        self.0.lock().expect("not poisoned").push((title, done));
+    }
+}
+
+impl Chooser {
+    fn answer(&self, chosen: crate::desktop::Chosen) {
+        let (_, done) = self.0.lock().expect("not poisoned").pop().expect("asked");
+        done(chosen);
+    }
+}
+
+#[test]
+fn a_folder_question_opens_the_desktops_chooser_once_and_takes_its_pick() {
+    use crate::desktop::Chosen;
+
+    let chooser = Chooser::default();
+    let mut app = app().with_chooser(chooser.clone(), || {});
+    app.data.backend_mut().plan_questions.insert(
+        "game.move",
+        vec![PromptSpec::Folder {
+            label: "Folder to move it into".to_owned(),
+        }],
+    );
+    let ask = |app: &mut App, ms: u64| {
+        start(app, "game.move", &[("target", Value::str("chosen"))], ms);
+        app.wake();
+        see(app, ms + 1);
+    };
+
+    ask(&mut app, 10);
+    see(&mut app, 500);
+    {
+        let asked = chooser.0.lock().expect("not poisoned");
+        assert_eq!(asked.len(), 1, "once, however often it is drawn");
+        assert_eq!(asked[0].0, "Folder to move it into");
+    }
+    chooser.answer(Chosen::Picked("/games".to_owned()));
+    app.wake();
+    assert_eq!(
+        app.data.backend().plan_answers.last(),
+        Some(&vec![PromptAnswer::Text("/games".to_owned())])
+    );
+    // The pick only led to a plan card; nothing ran.
+    assert_eq!(runs(&mut app), 0);
+    assert!(matches!(app.data.modal(), Some(Modal::PlanCard { .. })));
+    see(&mut app, 1000);
+    escape(&mut app, 2000);
+    assert!(app.data.modal().is_none());
+
+    // The user closed the chooser: the question goes too.
+    ask(&mut app, 3000);
+    chooser.answer(Chosen::Cancelled);
+    app.wake();
+    assert!(app.data.modal().is_none());
+
+    // No chooser on this desktop: the field is there to type into.
+    ask(&mut app, 4000);
+    chooser.answer(Chosen::Unavailable);
+    app.wake();
+    assert!(matches!(
+        app.data.modal(),
+        Some(Modal::Prompt {
+            spec: PromptSpec::Folder { .. },
+            ..
+        })
+    ));
+}
