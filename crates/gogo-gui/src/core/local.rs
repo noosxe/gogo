@@ -42,12 +42,22 @@ pub(crate) struct Built {
     /// `download_stopped` or `half_laid`, for an update of a Linux build that
     /// stopped.
     pub stopped_update: Option<&'static str>,
+    /// The DLC change of a Linux build that stopped.
+    pub stopped_dlc: Option<StoppedDlc>,
     /// Built from GOG's offline installer, which no update patches.
     pub installer: bool,
     /// The installed and the newest build's ids, for the update of a depot build.
     pub update_ids: Option<(String, String)>,
     /// What a check of this session found about `update`.
     pub found: Option<Found>,
+}
+
+/// A DLC change that stopped, as `game(id)` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoppedDlc {
+    /// `add_stopped` or `remove_stopped`.
+    pub state: &'static str,
+    pub abandonable: bool,
 }
 
 /// What `updates.check` found of a newer build.
@@ -479,8 +489,41 @@ fn built(app: &App) -> Built {
             .linux
             .then(|| stopped_update(&app.root, &app.gogid, content))
             .flatten(),
+        stopped_dlc: app
+            .linux
+            .then(|| stopped_dlc(&app.root, &app.gogid))
+            .flatten(),
         found: None,
     }
+}
+
+/// The DLC change of the game in `root` that stopped. An update's is not one. Core
+/// may walk the depot cache for it, so it is asked only where a record of a change is.
+fn stopped_dlc(root: &Path, gogid: &str) -> Option<StoppedDlc> {
+    use gogo::linuxapp::{dlc, dlc_change};
+    if !dlc::journal_exists(root) && !root.join(dlc::DOWNLOAD).exists() {
+        return None;
+    }
+    let cache = gogo::gog::depot::default_cache_dir();
+    let read = dlc::load_game(gogid, cache.as_deref())
+        .map_err(|e| super::errors::logged(&e))
+        .and_then(|game| {
+            dlc_change::pending(&game).map_err(|e| super::errors::clean(&e.to_string()))
+        });
+    let pending = match read {
+        Ok(pending) => pending?,
+        Err(e) => {
+            tracing::warn!("a stopped DLC change could not be read: {e}");
+            return None;
+        }
+    };
+    Some(StoppedDlc {
+        state: match pending.change {
+            dlc_change::Change::Add => "add_stopped",
+            dlc_change::Change::Remove => "remove_stopped",
+        },
+        abandonable: pending.abandonable(),
+    })
 }
 
 /// An update of the game in `root` that stopped: while it laid its files, else

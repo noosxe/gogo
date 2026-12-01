@@ -610,6 +610,16 @@ fn s6_game_remove() {
 }
 
 #[test]
+fn s6_dlc_finish_that_removes() {
+    s6_typed("dlc.finish", removes_dlc());
+}
+
+#[test]
+fn s6_dlc_abandon() {
+    s6_hold("dlc.abandon", FakePlan::default());
+}
+
+#[test]
 fn s6_dlc_remove() {
     s6_typed("dlc.remove", FakePlan::default());
 }
@@ -755,6 +765,7 @@ fn s6_covers_every_destructive_action() {
             "game.remove",
             "apps.prune_orphaned",
             "dlc.remove",
+            "dlc.abandon",
             "snapshot.delete",
             "snapshot.rollback",
         ]

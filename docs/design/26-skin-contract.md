@@ -108,7 +108,7 @@ update: UpdateHint? }`. `BuildRef` = `{ version, build_id }`.
 
 | Source | Shape | Live | From |
 |---|---|---|---|
-| `game(id)` | `GameSummary` + `{ slug, genre, year: Number, developer, publisher, description: RichText, languages: [Text], installed_build: BuildRef?, lane: installer\|depot\|linux_app\|mac_app\|none, running: Bool, update_state: none\|download_stopped\|half_laid }` | event | `info`, `apps show` |
+| `game(id)` | `GameSummary` + `{ slug, genre, year: Number, developer, publisher, description: RichText, languages: [Text], installed_build: BuildRef?, lane: installer\|depot\|linux_app\|mac_app\|none, running: Bool, update_state: none\|download_stopped\|half_laid, dlc_state: none\|add_stopped\|remove_stopped, dlc_abandonable: Bool }` | event | `info`, `apps show` |
 | `game.builds(id, os?)` | `List<Build{ version, build_id, date: Time, size: Bytes, generation: 1\|2, legacy: Bool, newest: Bool, this_machine: Bool }>` | on demand | `builds` |
 | `game.files(id)` | `List<FileEntry{ kind: installer\|patch\|extra\|lang_pack, os: Os, lang, name, size: Bytes, downloaded: Bool, verified: Bool? }>` | event | `download --dry-run`, `verify` |
 | `game.dlc(id)` | `List<Dlc{ id: GameId, title, owned: Bool, installed: Bool, download_size: Bytes, disk_size: Bytes, in_this_build: Bool }>` | event | `linux-app dlc list` |
@@ -326,9 +326,14 @@ The list can grow in a minor version.
 
 | Action | Params | Kind / tier | Notes |
 |---|---|---|---|
-| `dlc.add` | `id, dlc: [id]\|all` | plan → job / confirm | No selection → the app's picker |
+| `dlc.add` | `id, dlc: [id]\|all` | plan → job / confirm | `dlc` is required: there is no app picker yet, so a skin has a control per `game.dlc` row and one for `all` (every owned DLC of the installed build that isn't installed). `[id]` takes one id too, so a row can name its own DLC. Installer-lane games with no recorded language are asked for it before the card |
 | `dlc.remove` | `id, dlc: [id]` | plan → job / **destructive** | The plan warns that saves made with the DLC may not load |
-| `dlc.abandon` | `id` | plan / confirm | Discards a half-done add or remove |
+| `dlc.finish` | `id` | plan → job / confirm; **destructive** if the plan removes DLC or downgrades | Does exactly the change that stopped (`game(id).dlc_state` says which way). Finishing a removal asks for the title |
+| `dlc.abandon` | `id` | plan / **destructive** | Gives up the stopped change, after a hold; offered while `game(id).dlc_abandonable`: an offline-installer change, or a depot download that changed no game file (design 19 §8.1) |
+
+`dlc.add`, `dlc.remove` and `dlc.finish` are refused while the game runs or starts and
+while anything but a plain download of it is queued or running. An update that stopped is
+not theirs: `update_state` says that one.
 
 ### 4.7 Snapshots
 

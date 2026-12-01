@@ -77,7 +77,7 @@ pub(super) fn refusal(r: &Refusal) -> ErrorView {
         RefusalKind::UnknownInstalledBuild => rebuild("The installed build isn't recorded."),
         RefusalKind::DlcPending => usage(
             "A DLC download stopped part way",
-            "Finish it before updating the game.",
+            "Finish or abandon it on the game's DLC tab before updating the game.",
         ),
         RefusalKind::OtherUpdatePending => usage(
             "Another update stopped part way",
@@ -231,7 +231,7 @@ pub(super) struct Settle {
 fn dlc_stopped() -> ErrorView {
     usage(
         "A DLC change stopped part way",
-        "It isn't an update: settle it with gogo's DLC command.",
+        "It isn't an update: finish or abandon it on the game's DLC tab.",
     )
 }
 

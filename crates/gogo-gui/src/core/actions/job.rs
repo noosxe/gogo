@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::lock;
 use super::Actions;
+use super::dlc;
 use super::relocate;
 use super::snapshots::{Op, failed};
 use super::update;
@@ -50,10 +51,13 @@ impl Job {
             return;
         }
         state.cancel.cancel();
-        if matches!(self.op, Op::Move(_) | Op::Update(_) | Op::Backup(_))
-            && state.status.state == JobState::Running
+        if matches!(
+            self.op,
+            Op::Move(_) | Op::Update(_) | Op::Backup(_) | Op::Dlc(_)
+        ) && state.status.state == JobState::Running
         {
-            // A running move, update or backup says itself whether it stopped.
+            // A running move, update, backup or DLC change says itself whether it
+            // stopped.
             state.status.stoppable = false;
         } else {
             state.status.state = to;
@@ -80,16 +84,17 @@ impl Actions {
         if !matches!(op, Op::Backup(_)) {
             self.engine.refuse_starting(id)?;
         }
-        let mut status = JobStatus::queued(match op {
+        let mut status = JobStatus::queued(match &op {
             Op::Rollback(_) | Op::Settle => JobKind::Rollback,
             Op::Remove { .. } => JobKind::Remove,
             Op::Move(_) => JobKind::Move,
             Op::Update(_) | Op::SettleUpdate(_) => JobKind::Update,
             Op::Saves(_) | Op::Backup(_) => JobKind::Saves,
+            Op::Dlc(agreed) => agreed.kind(),
             _ => JobKind::Snapshot,
         });
         status.game = Some(match op {
-            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_) => {
+            Op::Remove { .. } | Op::Move(_) | Op::Update(_) | Op::SettleUpdate(_) | Op::Dlc(_) => {
                 self.engine.plain_game(id, title)
             }
             _ => self.engine.setup_game(id, title),
@@ -137,9 +142,10 @@ impl Actions {
         {
             return;
         }
-        // No download, set-up or build of the game meanwhile; an update takes a
-        // download's slot too.
-        let mut game = if update {
+        // No download, set-up or build of the game meanwhile; an update, and a DLC
+        // change that downloads, takes a download's slot too.
+        let slot = update || matches!(&job.op, Op::Dlc(agreed) if agreed.takes_slot());
+        let mut game = if slot {
             self.downloads.join(job.game)
         } else {
             self.downloads.lease(job.game)
@@ -147,8 +153,9 @@ impl Actions {
         if cancel.run_until_cancelled(game.turn()).await.is_none() {
             return;
         }
-        // An update may provision a runtime: not while one is installed or pruned.
-        let _store = if matches!(job.op, Op::Update(_) | Op::SettleUpdate(_)) {
+        // An update or DLC change may provision a runtime: not while one is installed
+        // or pruned.
+        let _store = if job.op.provisions() {
             let shared = cancel.run_until_cancelled(self.engine.store.read()).await;
             if shared.is_none() {
                 return;
@@ -178,8 +185,13 @@ impl Actions {
                 return;
             }
             state.status.state = JobState::Running;
-            // Only a move, an update and a backup take a stop once they run.
-            state.status.stoppable = matches!(job.op, Op::Move(_) | Op::Update(_) | Op::Backup(_));
+            // Only a move, an update, a backup and some DLC changes take a stop once
+            // they run.
+            state.status.stoppable = match &job.op {
+                Op::Move(_) | Op::Update(_) | Op::Backup(_) => true,
+                Op::Dlc(agreed) => agreed.stoppable_at_start(),
+                _ => false,
+            };
             if let Some(sink) = &state.sink {
                 sink.report(state.status.clone());
             }
@@ -187,6 +199,12 @@ impl Actions {
         if update {
             self.run_update(job.game, job, cancel).await;
             drop(game);
+            return (self.reshaped)(job.game);
+        }
+        if matches!(job.op, Op::Dlc(_)) {
+            self.run_dlc(job, cancel).await;
+            drop(game);
+            // However it ended: a stopped or failed one leaves its change behind.
             return (self.reshaped)(job.game);
         }
         if matches!(job.op, Op::SettleUpdate(_)) {
@@ -315,13 +333,13 @@ impl Actions {
                 .any(|j| !lock(&j.state).status.state.is_terminal())
     }
 
-    /// Whether an update, or the settling of one, is queued, running or paused.
+    /// Whether a job that may use the runtime store (an update, the settling of
+    /// one, a DLC change) is queued, running or paused.
     pub(super) fn updating_any(&self) -> bool {
         let jobs = lock(&self.jobs);
-        jobs.iter().filter_map(std::sync::Weak::upgrade).any(|j| {
-            matches!(j.op, Op::Update(_) | Op::SettleUpdate(_))
-                && !lock(&j.state).status.state.is_terminal()
-        })
+        jobs.iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|j| j.op.provisions() && !lock(&j.state).status.state.is_terminal())
     }
 
     /// Start nothing more, and stop what can be stopped.
@@ -378,6 +396,43 @@ impl Actions {
             Ok(Some(said)) => say(job, Ok(said)),
             Err(error) => say(job, Err(error)),
         }
+    }
+
+    async fn run_dlc(&self, job: &Arc<Job>, cancel: &CancellationToken) {
+        let Op::Dlc(agreed) = &job.op else { return };
+        let ended = match self.dlc_needs(agreed).await {
+            Err(e) => update::Ended::Failed(e),
+            Ok(needs) => {
+                let (engine, running) = (Arc::clone(&self.engine), Arc::clone(job));
+                let (limit, stop) = (self.downloads.rate_limit(), cancel.clone());
+                tokio::task::spawn_blocking(move || {
+                    let Op::Dlc(agreed) = &running.op else {
+                        return update::Ended::Cancelled;
+                    };
+                    let report = |at: dlc::Report| {
+                        running.update(|s| {
+                            s.fraction = at.fraction;
+                            s.stoppable = at.stoppable && !stop.is_cancelled();
+                        });
+                    };
+                    dlc::Run {
+                        engine: &engine,
+                        id: running.game,
+                        dlc: agreed,
+                        limit,
+                        cancel: &stop,
+                        report: &report,
+                    }
+                    .go(needs)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    update::Ended::Failed(ErrorView::failed(job.op.failure(), "it stopped"))
+                })
+            }
+        };
+        self.engine.persist().await;
+        job.update(|s| update::end(s, ended));
     }
 
     async fn run_update(&self, id: u64, job: &Arc<Job>, cancel: &CancellationToken) {

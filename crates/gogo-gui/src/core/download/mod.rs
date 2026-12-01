@@ -49,7 +49,7 @@ const UNANSWERED: Duration = Duration::from_secs(20);
 
 /// The session as the engine asks for it: whoever is signed in now, one token refresh
 /// at a time.
-struct Tokens(Arc<Engine>);
+pub(in crate::core) struct Tokens(pub(in crate::core) Arc<Engine>);
 
 #[async_trait]
 impl TokenProvider for Tokens {
@@ -179,7 +179,7 @@ impl Downloads {
     /// The one context every download shares, made when first needed. Making it reads
     /// the record of downloads and writes nothing; the downloads run on it later add
     /// their files to that record.
-    async fn context(self: &Arc<Self>) -> Result<Arc<AppContext>, ErrorView> {
+    pub(super) async fn context(self: &Arc<Self>) -> Result<Arc<AppContext>, ErrorView> {
         let made = self.ctx.get_or_try_init(|| async {
             let engine = Arc::clone(&self.engine);
             let made = tokio::task::spawn_blocking(move || {

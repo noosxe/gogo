@@ -32,7 +32,9 @@ use tokio_util::sync::CancellationToken;
 pub(crate) use self::pipeline::Build;
 #[cfg(test)]
 pub(crate) use self::pipeline::NoPipelines;
-pub(crate) use self::pipeline::{Core, Failed, Pipelines, UpdateRun};
+pub(crate) use self::pipeline::{
+    Core, DlcAsk, DlcDepotRun, DlcInstallerRun, Failed, Pipelines, UpdateRun,
+};
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::core) use self::pipeline::{enable_comet, on_runtime};
 use self::plan::Asked;

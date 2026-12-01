@@ -1087,7 +1087,7 @@ As built: updates (#803, #782):
   `update::settle_half_laid` refuses to finish when the files it needs are gone, to undo
   once the new build is recorded, and either way when the stopped update is no longer as
   the card showed it. Both are unstoppable `update` jobs. A DLC change that stopped is
-  not theirs. Finishing a lay that takes DLC out asks for the title. `download_stopped`
+  not theirs: `dlc.finish` and `dlc.abandon` settle it. Finishing a lay that takes DLC out asks for the title. `download_stopped`
   offers "Continue update", which is `game.update`; it isn't said once the cached builds
   list no longer has the build it was getting.
 - **The check** (`core/update_check.rs`, `updates.check`). Only the "Check for updates"
@@ -1108,6 +1108,50 @@ As built: updates (#803, #782):
 - `GameSummary.update` is set for a game whose cached builds list has a newer build.
 - The built-in skins' Builds tab offers "Switch" on the other builds of an installed
   game (`game.update(id, build)`).
+
+As built: DLC actions (#806, `core/actions/dlc.rs`, Linux only):
+
+- **Core** is `gogo::linuxapp::dlc_change` (design 19 §8.1), behind the pipelines. Every
+  line and refusal is the app's own; core's text goes to the log only.
+- **Planning** needs a sign-in only where it reads GOG: an add, a depot-lane removal,
+  and finishing a stopped depot download or offline-installer add. None for a removal
+  on the offline-installer lane or finishing one, for finishing a lay or dropping a
+  leftover record, or for `dlc.abandon`. It writes nothing and runs again at the
+  confirmation. An offline-installer game with no recorded language is
+  asked for it before the card. Nothing to add or remove is said.
+- **Refused** at the card, the confirmation and the job's start: while the game runs or
+  starts, after a rollback that stopped, and while a set-up or any other job of these
+  actions for the game is queued or running. A plain download of the game is waited
+  for, as a removal waits. A job that finds the game's build, version, language or
+  folder, its installed DLC or the stopped change other than the card saw them does
+  nothing, and core checks the first four again under the game's lock (design 19
+  §8.1).
+- **Cards** use the plan's own figures. An add: download and disk sizes, the snapshot (or
+  that there is none), GOG's install scripts, whether the DLC stays in the download
+  cache; on the offline-installer lane that Proton or umu is downloaded first and that an
+  installer can't be stopped midway. A removal: what is deleted, put back and
+  downloaded, and that saves made with the DLC may not load. An abandon: what is
+  discarded; on the offline-installer lane that written files stay, the game may be half
+  installed, and a snapshot can undo that.
+- **Jobs** are `dlc_add` and `dlc_remove`, `dlc.abandon` among them (it may delete
+  gigabytes), so nothing else changes the game, sign-out is refused and closing waits
+  while they are queued or running. One that downloads takes a download slot; one that
+  may provision a runtime shares the runtime store. The download limit applies. None is
+  resumed or retried, and a pause cancels: the action is asked again, with a new card.
+- **Stopping.** A job can be cancelled while it waits or downloads, not once files are
+  being changed. On the offline-installer lane it stays stoppable while another
+  installer or uninstaller is still to start: a cancel then takes effect after the one
+  running, the job ends `cancelled`, and the stopped change stays for `dlc.finish` or
+  `dlc.abandon`. Closing the window follows the same rule.
+- **A stopped change** shows as `game(id).dlc_state` and `dlc_abandonable`, read where
+  its record is (a download into the depot cache walks the cache), and again after
+  every DLC job, however it ended, and when the game's page is opened; `game.dlc(id)`,
+  whose installed flags go with them, is read again at the same times. Only the flags
+  come from this machine each time: what GOG lists and who owns it is kept from the
+  first read until a refresh, sign-in or sign-out, so opening the page asks GOG
+  nothing, and a refresh that fails keeps the rows, which then count as not read: the
+  next time the page is opened GOG is asked again. `dlc.finish` of
+  a removal asks for the title; `dlc.abandon` asks for a hold.
 
 As built, the machine and settings actions (#804):
 

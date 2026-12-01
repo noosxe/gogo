@@ -14,6 +14,7 @@ use gogo::engine::FreeSpace;
 use gogo::engine::select::{self, Filters};
 use gogo::engine::task::Kind;
 use gogo::gog::catalog::{Os, Product};
+use gogo::gog::dlc::DlcInfo;
 use gogo::gog::endpoints::Endpoints;
 use gogo::gog::error::{ApiError, AuthError};
 use gogo::gog::library::LibraryProduct;
@@ -127,6 +128,8 @@ pub(crate) struct Engine {
     /// What the checks of this session found of newer builds, per game.
     pub(super) found: Mutex<HashMap<u64, Found>>,
     overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
+    /// What GOG last said of each game's DLC.
+    dlc_catalog: Mutex<HashMap<u64, DlcCatalog>>,
     /// What the cloud-save checks of this session found.
     pub(super) saves: Mutex<saves::Checks>,
     /// One token refresh at a time: gog-warp has no lock of its own.
@@ -142,6 +145,15 @@ pub(crate) struct Engine {
     purges: Arc<Mutex<u64>>,
     /// Counts the sign-outs: what a check began to read before one is dropped.
     account_epoch: AtomicU64,
+}
+
+/// A game's DLC as GOG lists them, with who owns which. What is installed is not in
+/// it: that is read from this machine each time.
+#[derive(Clone)]
+struct DlcCatalog {
+    infos: Vec<DlcInfo>,
+    /// Not to be asked again yet.
+    fresh: bool,
 }
 
 /// A source's value, and what to tell the user if it could not be read.
@@ -174,6 +186,7 @@ impl Engine {
             updating: AtomicBool::new(false),
             found: Mutex::default(),
             overviews: Mutex::default(),
+            dlc_catalog: Mutex::default(),
             saves: Mutex::default(),
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
@@ -397,6 +410,7 @@ impl Engine {
             .map_err(|e| errors::view("Sign-in failed", &e))?;
         self.signed_in.store(true, Ordering::Release);
         self.forget_all_saves();
+        lock(&self.dlc_catalog).clear();
         self.forget();
         Ok(())
     }
@@ -485,6 +499,8 @@ impl Engine {
         lock(&self.checks).clear();
         lock(&self.verified).clear();
         lock(&self.found).clear();
+        // What the account owns is in it.
+        lock(&self.dlc_catalog).clear();
         self.forget();
         Ok(left)
     }
@@ -494,6 +510,10 @@ impl Engine {
         *lock(&self.snapshot) = Cell::default();
         self.forget_installed();
         lock(&self.overviews).clear();
+        // Kept, to show if asking again fails.
+        for catalog in lock(&self.dlc_catalog).values_mut() {
+            catalog.fresh = false;
+        }
         lock(&self.unread).clear();
     }
 
@@ -791,20 +811,63 @@ impl Engine {
         })))
     }
 
-    async fn dlc(&self, id: u64) -> Result<Value, ErrorView> {
+    /// The DLC GOG lists for `id`, asked once until [`forget`](Self::forget). When
+    /// asking again fails, what it said before stays.
+    async fn dlc_catalog(&self, id: u64) -> Result<Vec<DlcInfo>, ErrorView> {
         let title = "The DLC could not be read";
-        let Some(product) = self.detail(id).await.map_err(|e| errors::view(title, &e))? else {
-            return Ok(Value::List(Vec::new()));
+        let before = lock(&self.dlc_catalog).get(&id).cloned();
+        if let Some(catalog) = &before
+            && catalog.fresh
+        {
+            return Ok(catalog.infos.clone());
+        }
+        let epoch = self.account_epoch();
+        let asked: Result<Vec<DlcInfo>, ApiError> = async {
+            let Some(product) = self.detail(id).await? else {
+                return Ok(Vec::new());
+            };
+            if product.expanded_dlcs.is_empty() {
+                return Ok(Vec::new());
+            }
+            let owned = self.owned_ids().await?;
+            Ok(gogo::gog::dlc::installer_infos(
+                &product.expanded_dlcs,
+                &owned,
+                &self.parts.language,
+            ))
+        }
+        .await;
+        // What is kept from before a failed read is shown, but not taken as read: the
+        // next ask goes to GOG again.
+        let (infos, fresh) = match (asked, before) {
+            (Ok(infos), _) => (infos, true),
+            (Err(e), Some(before)) => {
+                tracing::warn!("{title} again: {}", errors::view(title, &e).message);
+                (before.infos, false)
+            }
+            (Err(e), None) => return Err(errors::view(title, &e)),
         };
-        if product.expanded_dlcs.is_empty() {
+        let mut kept = lock(&self.dlc_catalog);
+        // A sign-out meanwhile: nothing of the account is kept.
+        if self.account_epoch() == epoch {
+            kept.insert(
+                id,
+                DlcCatalog {
+                    infos: infos.clone(),
+                    fresh,
+                },
+            );
+        }
+        Ok(infos)
+    }
+
+    async fn dlc(&self, id: u64) -> Result<Value, ErrorView> {
+        let infos = self.dlc_catalog(id).await?;
+        if infos.is_empty() {
             return Ok(Value::List(Vec::new()));
         }
-        let owned = self.owned_ids().await;
-        let owned = owned.map_err(|e| errors::view(title, &e))?;
         let machine = self.machine(vec![id]).await;
         let installed = machine.built.get(&id).map(|b| b.dlcs.clone());
-        let infos =
-            gogo::gog::dlc::installer_infos(&product.expanded_dlcs, &owned, &self.parts.language);
         Ok(list(infos.iter().map(|d| {
             let here = installed.as_ref().is_some_and(|ids| ids.contains(&d.id));
             map([
@@ -1061,6 +1124,20 @@ fn game(
         (
             "update_state",
             str(built.and_then(|b| b.stopped_update).unwrap_or("none")),
+        ),
+        (
+            "dlc_state",
+            str(built
+                .and_then(|b| b.stopped_dlc)
+                .map_or("none", |d| d.state)),
+        ),
+        (
+            "dlc_abandonable",
+            Value::Bool(
+                built
+                    .and_then(|b| b.stopped_dlc)
+                    .is_some_and(|d| d.abandonable),
+            ),
         ),
     ]);
     record(fields)

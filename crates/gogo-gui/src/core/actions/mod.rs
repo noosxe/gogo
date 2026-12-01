@@ -6,6 +6,7 @@
 //! queue. A write lands in the game's override file; the next launch applies it.
 
 mod cloud_backup;
+mod dlc;
 mod job;
 mod leftovers;
 mod prompts;
@@ -59,6 +60,7 @@ enum Agreed {
         title: String,
     },
     Update(Box<update::Update>),
+    Dlc(Box<dlc::Dlc>),
     Updates(Vec<(u64, Box<update::Update>)>),
     Saves(Box<saves::Run>),
     /// A full backup of the cloud saves of the game titled so.
@@ -199,6 +201,7 @@ impl Actions {
             leftovers::ACTIONS,
             saves::ACTIONS,
             cloud_backup::ACTIONS,
+            dlc::ACTIONS,
         ]
         .iter()
         .any(|actions| actions.contains(&action))
@@ -271,6 +274,9 @@ impl Actions {
         }
         if relocate::ACTIONS.contains(&call.name()) {
             return self.plan_move(call, answer, reply);
+        }
+        if dlc::ACTIONS.contains(&call.name()) {
+            return self.plan_dlc(call, answer, reply);
         }
         match call.name() {
             "saves.pull" | "saves.push" | "saves.sync" => {
@@ -766,6 +772,10 @@ impl Actions {
                 Some(Agreed::Update(agreed)) => {
                     let title = agreed.title.clone();
                     return self.queue_job(id, &title, snapshots::Op::Update(agreed), jobs);
+                }
+                Some(Agreed::Dlc(agreed)) => {
+                    let title = agreed.title.clone();
+                    return self.queue_job(id, &title, snapshots::Op::Dlc(agreed), jobs);
                 }
                 Some(Agreed::SettleUpdate { agreed, title }) => {
                     let op = snapshots::Op::SettleUpdate(agreed);

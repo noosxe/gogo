@@ -642,8 +642,10 @@ impl Backend for CoreBackend {
         if route == "game" {
             self.shared.engine.forget_installed();
             // `game` too: its `lane` says which of the page's cards there are.
+            // `game.dlc` too: what is installed goes with `game.dlc_state`.
             self.shared.refresh_where(|key| {
-                key.name() == "game" || pages::LOCAL_SOURCES.contains(&key.name())
+                matches!(key.name(), "game" | "game.dlc")
+                    || pages::LOCAL_SOURCES.contains(&key.name())
             });
         }
     }

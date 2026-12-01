@@ -6,13 +6,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gogo::app::AppContext;
 use gogo::auth::TokenProvider;
 use gogo::config::Config;
 use gogo::engine::FreeSpace;
 use gogo::engine::events::ProgressEvent;
+use gogo::engine::job::JobScope;
 use gogo::gog::depot::{self, DepotError, DepotEvent};
+use gogo::gog::lay::Direction;
 use gogo::linuxapp::build::{self, LinuxAppOptions};
 use gogo::linuxapp::dlc::{AddError, Game};
+use gogo::linuxapp::dlc_change::{self as dc, PlanError, PlanOptions, Planned, RunError};
+use gogo::linuxapp::dlc_installer::InstallerDlc;
 use gogo::linuxapp::game;
 use gogo::linuxapp::leftovers::{self, Processes, System};
 use gogo::linuxapp::preview::{
@@ -31,6 +36,7 @@ use gogo::macapp::lutris;
 use gogo::macapp::prompt::PromptSpec;
 use gogo::macapp::{MacAppError, RendererChoice, catalog};
 use tokio::runtime::Handle;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -75,6 +81,45 @@ pub(crate) struct UpdateRun<'a> {
     pub emit: &'a mut dyn FnMut(&ProgressEvent),
 }
 
+/// Which DLC change to plan.
+pub(crate) enum DlcAsk {
+    Add(dc::Wanted),
+    Remove(Vec<u64>),
+    /// Exactly the change that stopped.
+    Finish,
+}
+
+/// One depot-lane DLC add or removal to run.
+pub(crate) struct DlcDepotRun<'a> {
+    pub session: Arc<dyn TokenProvider>,
+    pub ctx: &'a Arc<AppContext>,
+    pub game: &'a mut Game,
+    /// A [`Planned::DepotAdd`] or [`Planned::DepotRemove`].
+    pub planned: &'a Planned,
+    /// Bytes a second.
+    pub limit: Option<u64>,
+    /// Stops the download, and only that.
+    pub cancel: &'a CancellationToken,
+    /// The download is whole; nothing is laid yet.
+    pub fetched: &'a dyn Fn(),
+    pub progress: &'a mut dyn FnMut(&DepotEvent),
+    pub emit: &'a mut dyn FnMut(&ProgressEvent),
+}
+
+/// How installers or uninstallers are run.
+pub(crate) struct DlcInstallerRun<'a> {
+    pub game: &'a mut Game,
+    /// Asked before each one.
+    pub stop: &'a dyn Fn() -> bool,
+    /// Told as each starts how many are still to start after it.
+    pub starting: &'a mut dyn FnMut(usize),
+    pub emit: &'a mut dyn FnMut(&ProgressEvent),
+}
+
+fn no_dlc() -> DepotError {
+    DepotError::Library("these pipelines don't change DLC".to_string())
+}
+
 /// How installs reach gogo-core. Every method blocks: call it off the runtime's
 /// workers.
 pub(crate) trait Pipelines: Send + Sync {
@@ -117,6 +162,64 @@ pub(crate) trait Pipelines: Send + Sync {
     /// Run a planned update: only after the user confirmed.
     fn update_run(&self, _run: UpdateRun<'_>) -> Result<UpdateOutcome, AddError> {
         Err(AddError::Depot(no_updates()))
+    }
+
+    /// Plan a DLC change of `game`. Writes nothing.
+    fn dlc_plan(
+        &self,
+        _session: Arc<dyn TokenProvider>,
+        _ctx: &Arc<AppContext>,
+        _game: &Game,
+        _ask: &DlcAsk,
+        _opts: &PlanOptions,
+    ) -> Result<Planned, PlanError> {
+        Err(PlanError::Depot(no_dlc()))
+    }
+
+    /// Run a planned depot-lane DLC change: only after the user confirmed. What
+    /// core warns about once it is done.
+    fn dlc_depot_run(&self, _run: DlcDepotRun<'_>) -> Result<Vec<String>, RunError> {
+        Err(RunError::Depot(no_dlc()))
+    }
+
+    /// Download the installers of an offline-installer add, until `scope` is
+    /// cancelled.
+    fn dlc_installers(
+        &self,
+        _ctx: &Arc<AppContext>,
+        _scope: &JobScope,
+        _add: &dc::InstallerAdd,
+        _progress: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<Vec<InstallerDlc>, dc::InstallersError> {
+        Err(dc::InstallersError::Failed(1))
+    }
+
+    /// Run the downloaded installers of an add in the game's prefix.
+    fn dlc_installer_add(
+        &self,
+        _add: &dc::InstallerAdd,
+        _installers: Vec<InstallerDlc>,
+        _run: DlcInstallerRun<'_>,
+    ) -> Result<Vec<String>, AddError> {
+        Err(AddError::Depot(no_dlc()))
+    }
+
+    /// Run the uninstallers of a removal in the game's prefix.
+    fn dlc_installer_remove(
+        &self,
+        _remove: &dc::InstallerRemove,
+        _run: DlcInstallerRun<'_>,
+    ) -> Result<Vec<String>, AddError> {
+        Err(AddError::Depot(no_dlc()))
+    }
+
+    /// Settle the depot journal of a stopped DLC change.
+    fn dlc_recover(
+        &self,
+        _game: &mut Game,
+        _emit: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<Option<Direction>, AddError> {
+        Err(AddError::Depot(no_dlc()))
     }
 
     /// What installing the catalogue entry `id` on its own would do. Reads the
@@ -436,6 +539,131 @@ impl Pipelines for Core {
             };
             linux_update::update(game, plan, fetch, &options, emit, stop).await
         })
+    }
+
+    fn dlc_plan(
+        &self,
+        session: Arc<dyn TokenProvider>,
+        ctx: &Arc<AppContext>,
+        game: &Game,
+        ask: &DlcAsk,
+        opts: &PlanOptions,
+    ) -> Result<Planned, PlanError> {
+        let source = dc::Gog::new(session.as_ref(), ctx.http.clone());
+        Handle::current().block_on(async {
+            match ask {
+                DlcAsk::Add(wanted) => dc::plan_add(&source, ctx, game, wanted, opts).await,
+                DlcAsk::Remove(ids) => dc::plan_remove(&source, game, ids, opts).await,
+                DlcAsk::Finish => dc::plan_finish(&source, ctx, game, opts).await,
+            }
+        })
+    }
+
+    fn dlc_depot_run(&self, run: DlcDepotRun<'_>) -> Result<Vec<String>, RunError> {
+        let DlcDepotRun {
+            session,
+            ctx,
+            game,
+            planned,
+            limit,
+            cancel,
+            fetched,
+            progress,
+            emit,
+        } = run;
+        let source = dc::Gog::new(session.as_ref(), ctx.http.clone());
+        let run = dc::DepotRun {
+            snapshots: self.auto_snapshots(),
+            limit,
+            disk_check: ctx.disk_check,
+            free_space: self.free_space.as_ref(),
+            cancel,
+            // A cancel goes through the token: files being laid are never stopped.
+            stop: &|| false,
+            fetched,
+            progress,
+        };
+        Handle::current().block_on(async {
+            match planned {
+                Planned::DepotAdd(add) => dc::run_depot_add(&source, game, add, run, emit)
+                    .await
+                    .map(|done| done.warnings),
+                Planned::DepotRemove(remove) => {
+                    dc::run_depot_remove(&source, game, remove, run, emit)
+                        .await
+                        .map(|done| done.warnings)
+                }
+                _ => Err(RunError::Depot(no_dlc())),
+            }
+        })
+    }
+
+    fn dlc_installers(
+        &self,
+        ctx: &Arc<AppContext>,
+        scope: &JobScope,
+        add: &dc::InstallerAdd,
+        progress: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<Vec<InstallerDlc>, dc::InstallersError> {
+        let mut events = scope.subscribe();
+        Handle::current().block_on(async {
+            let download = dc::download_installers(ctx, scope, add);
+            tokio::pin!(download);
+            // Never dropped early: a cancel goes through the scope.
+            loop {
+                tokio::select! {
+                    ended = &mut download => return ended,
+                    event = events.recv() => match event {
+                        Ok(event) => progress(&event),
+                        Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => return (&mut download).await,
+                    },
+                }
+            }
+        })
+    }
+
+    fn dlc_installer_add(
+        &self,
+        add: &dc::InstallerAdd,
+        installers: Vec<InstallerDlc>,
+        run: DlcInstallerRun<'_>,
+    ) -> Result<Vec<String>, AddError> {
+        let (gogid, dirs) = (run.game.gogid.clone(), run.game.dirs.clone());
+        let mut runner =
+            |emit: &mut dyn FnMut(&ProgressEvent)| setup::game_runner(&gogid, &dirs, emit);
+        let change = dc::InstallerRun {
+            snapshots: self.auto_snapshots(),
+            runner: &mut runner,
+            stop: run.stop,
+            starting: run.starting,
+        };
+        dc::run_installers(run.game, add, installers, change, run.emit).map(|done| done.warnings)
+    }
+
+    fn dlc_installer_remove(
+        &self,
+        remove: &dc::InstallerRemove,
+        run: DlcInstallerRun<'_>,
+    ) -> Result<Vec<String>, AddError> {
+        let (gogid, dirs) = (run.game.gogid.clone(), run.game.dirs.clone());
+        let mut runner =
+            |emit: &mut dyn FnMut(&ProgressEvent)| setup::game_runner(&gogid, &dirs, emit);
+        let change = dc::InstallerRun {
+            snapshots: self.auto_snapshots(),
+            runner: &mut runner,
+            stop: run.stop,
+            starting: run.starting,
+        };
+        dc::run_uninstallers(run.game, remove, change, run.emit).map(|done| done.warnings)
+    }
+
+    fn dlc_recover(
+        &self,
+        game: &mut Game,
+        emit: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<Option<Direction>, AddError> {
+        dc::finish_recover(game, emit)
     }
 
     fn preview_setup(

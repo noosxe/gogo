@@ -109,8 +109,10 @@ impl ParamType {
         let text = matches!(field, F::Text | F::Scalar);
         match self {
             ParamType::GameId => *field == F::GameId,
-            ParamType::GameIds | ParamType::DlcIds | ParamType::DlcIdsOrAll => {
-                matches!(field, F::List(F::GameId))
+            ParamType::GameIds => matches!(field, F::List(F::GameId)),
+            // One DLC is a list of one, as the app takes it: a row can name it.
+            ParamType::DlcIds | ParamType::DlcIdsOrAll => {
+                matches!(field, F::GameId | F::List(F::GameId))
             }
             ParamType::JobId => *field == F::JobId,
             ParamType::Bool => matches!(field, F::Bool | F::Scalar),
@@ -347,6 +349,11 @@ pub static GAME_DETAIL: Shape = Shape {
             "update_state",
             T::OneOf(&["none", "download_stopped", "half_laid"]),
         ),
+        f(
+            "dlc_state",
+            T::OneOf(&["none", "add_stopped", "remove_stopped"]),
+        ),
+        f("dlc_abandonable", T::Bool),
     ],
 };
 
@@ -952,6 +959,12 @@ mod tests {
         assert!(!ParamType::GameId.accepts(&F::Record(&GAME_SUMMARY)));
         assert!(ParamType::Bool.accepts(&F::Bool));
         assert!(!ParamType::Bool.accepts(&F::Number));
+        for dlc in [ParamType::DlcIds, ParamType::DlcIdsOrAll] {
+            assert!(dlc.accepts(&F::GameId));
+            assert!(dlc.accepts(&F::List(&F::GameId)));
+            assert!(!dlc.accepts(&F::Text));
+        }
+        assert!(!ParamType::GameIds.accepts(&F::GameId));
         assert!(ParamType::Index.accepts(&F::Number));
         assert!(ParamType::Indices.accepts(&F::Number));
         assert!(!ParamType::Indices.accepts(&F::Text));
