@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gogo::gog::catalog::Os;
-use gogo::gog::content::Content;
+use gogo::gog::content::{Content, Lane};
 use gogo::macapp::apps::App;
 use gogo::macapp::doctor::{Finding, Level};
 use gogo::macapp::store;
@@ -42,6 +42,8 @@ pub(crate) struct Built {
     /// `download_stopped` or `half_laid`, for an update of a Linux build that
     /// stopped.
     pub stopped_update: Option<&'static str>,
+    /// Built from GOG's offline installer, which no update patches.
+    pub installer: bool,
     /// The installed and the newest build's ids, for the update of a depot build.
     pub update_ids: Option<(String, String)>,
     /// What a check of this session found about `update`.
@@ -451,6 +453,7 @@ fn built(app: &App) -> Built {
     Built {
         update,
         update_ids,
+        installer: content.is_some_and(|c| c.lane == Lane::Installer),
         unchecked,
         title: app.title.clone(),
         linux: app.linux,

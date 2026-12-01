@@ -969,6 +969,12 @@ As built: updates (#803, #782):
   row and the check are about the build it was getting, which Update continues. One check runs at a time; games it couldn't check are counted in one
   error. A row with `state` `not_checked` has no Update button, and "Update all" shows
   only when an update is known.
+- **Update all** (`updates.apply_all`). Without `ids`: the Linux games known to have a
+  newer build. Each is planned in turn as `game.update` plans it, and one card holds
+  them all, each under its title, with the downloads summed. A game that can't be
+  updated is listed with the reason and left out; if none can, an error says why. A
+  removed DLC or a downgrade in any makes the batch destructive: a hold, as there is no
+  one title to type. Confirming plans every game again. Each gets its own `update` job.
 - `GameSummary.update` is set for a game whose cached builds list has a newer build.
 - The built-in skins' Builds tab offers "Switch" on the other builds of an installed
   game (`game.update(id, build)`).

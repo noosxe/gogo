@@ -26,7 +26,12 @@ use super::super::engine::Engine;
 use super::super::errors;
 use super::super::install::UpdateRun;
 
-pub(super) const ACTIONS: &[&str] = &["game.update", "game.update_finish", "game.update_undo"];
+pub(super) const ACTIONS: &[&str] = &[
+    "game.update",
+    "updates.apply_all",
+    "game.update_finish",
+    "game.update_undo",
+];
 
 /// Progress is reported at most this often (design 25 §3).
 const PACE: Duration = Duration::from_millis(100);
@@ -147,6 +152,74 @@ fn ready(id: u64) -> Result<Game, ErrorView> {
         });
     }
     Ok(game)
+}
+
+const STAY: &str = "The prefix, saves and settings stay";
+
+/// One game's card among [`combined`].
+pub(super) struct One {
+    pub id: u64,
+    pub agreed: Box<Update>,
+    pub plan: Box<Plan>,
+    pub facts: PlanFacts,
+    pub inputs: u64,
+}
+
+/// The one card of `updates.apply_all`: every game's lines under its title, and
+/// what is left out. A game that loses DLC or downgrades makes it all destructive.
+pub(super) fn combined(
+    games: Vec<One>,
+    skipped: &[String],
+    unchecked: usize,
+) -> (Vec<(u64, Box<Update>)>, Plan, PlanFacts, u64) {
+    let mut h = DefaultHasher::new();
+    (skipped, unchecked).hash(&mut h);
+    let count = games.len();
+    let mut all = Plan {
+        verb: "Update all".to_string(),
+        title: format!("Update {count} game{}?", if count == 1 { "" } else { "s" }),
+        // No one title to type: a destructive batch asks for a hold.
+        subject: String::new(),
+        steps: Vec::new(),
+        download: Some(0),
+        disk_delta: None,
+        free: None,
+        warnings: Vec::new(),
+        reversible: true,
+    };
+    let mut facts = PlanFacts::changes();
+    let mut agreed = Vec::new();
+    for game in games {
+        let title = word(&game.agreed.title);
+        all.steps.push(step(StepKind::Info, title.clone()));
+        all.steps
+            .extend(game.plan.steps.into_iter().filter(|s| s.text != STAY));
+        let warnings = game.plan.warnings.into_iter();
+        all.warnings
+            .extend(warnings.map(|w| format!("{title}: {w}")));
+        all.download = all
+            .download
+            .map(|sum| sum.saturating_add(game.plan.download.unwrap_or(0)));
+        all.reversible &= game.plan.reversible;
+        facts.removes_dlc |= game.facts.removes_dlc;
+        facts.downgrades |= game.facts.downgrades;
+        (game.id, game.inputs).hash(&mut h);
+        agreed.push((game.id, game.agreed));
+    }
+    all.steps.push(step(StepKind::Info, STAY));
+    all.warnings.extend_from_slice(skipped);
+    if unchecked > 0 {
+        let (games, were) = if unchecked == 1 {
+            ("game", "was")
+        } else {
+            ("games", "were")
+        };
+        let are = if unchecked == 1 { "is" } else { "are" };
+        all.warnings.push(format!(
+            "{unchecked} {games} {were} never checked and {are} not included."
+        ));
+    }
+    (agreed, all, facts, h.finish())
 }
 
 /// A confirmed finish or undo of a half-laid update.
@@ -407,7 +480,7 @@ fn card(p: &UpdatePlan, title: &str) -> Plan {
         let kept = names(keeping.iter().map(|d| d.title.as_str()));
         steps.push(step(StepKind::Info, format!("DLC kept: {kept}")));
     }
-    steps.push(step(StepKind::Info, "The prefix, saves and settings stay"));
+    steps.push(step(StepKind::Info, STAY));
     if p.downgrade {
         warnings.push(
             "This is, or may be, an older build: saves made by a newer version may not \

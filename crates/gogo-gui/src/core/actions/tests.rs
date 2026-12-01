@@ -27,8 +27,8 @@ use gogo::macapp::relocate::Faults;
 use gogo::snapshot::fake::{Fake, FakeStep};
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
-    DWELL, HOLD, InputEvent, Invocation, JobKind, JobState, Modal, Model, Outcome, Press,
-    PromptAnswer, PromptSpec, Secret, Strength, Ticket,
+    DWELL, HOLD, InputEvent, Invocation, JobKind, JobState, JobTable, Modal, Model, Outcome, Press,
+    PromptAnswer, PromptSpec, Secret, Signal, Strength, Ticket,
 };
 use gogo_skin::expr::Scope as _;
 use gogo_ui_shell::ShellApp;
@@ -41,6 +41,7 @@ use super::super::install::{Build, Failed, Pipelines, UpdateRun, enable_comet, o
 use super::super::local::ThisMachine;
 use super::super::local_tests::{ID, build_game, isolated_in, root, tree};
 use super::super::tests::{SignedIn, field, gog, rig_with, value};
+use super::update;
 use crate::app::{App, SAID};
 use crate::data::Data;
 use crate::s1::Driven as Window;
@@ -74,7 +75,7 @@ impl Pipelines for Stub {
             )));
         }
         let source = MadeUp {
-            product: ID.to_string(),
+            product: game.gogid.clone(),
             tree: TREE.to_string(),
             newest: if marker("up-to-date").is_file() {
                 "B1".to_string()
@@ -1939,9 +1940,16 @@ fn game_file(rel: &str) -> PathBuf {
 
 /// A built depot-lane game on build `B1`, with its depot cache.
 fn updatable(dlc: bool) {
-    use gogo::gog::{content, depot};
     build_game();
-    std::fs::write(game_file("game/data.pak"), b"data of B1").expect("a file");
+    on_b1(ID, dlc);
+}
+
+/// Put the built game `id` on build `B1` of the depot lane, with its cache.
+fn on_b1(id: &str, dlc: bool) {
+    use gogo::gog::{content, depot};
+    let dir = root().join("games").join(id);
+    std::fs::create_dir_all(dir.join("game")).expect("the game dir");
+    std::fs::write(dir.join("game/data.pak"), b"data of B1").expect("a file");
     let dlcs = if dlc {
         vec![content::DlcRow {
             id: 777_001,
@@ -1955,7 +1963,7 @@ fn updatable(dlc: bool) {
     };
     let held: Vec<String> = dlcs.iter().map(|d| d.id.to_string()).collect();
     content::write(
-        &game_file(""),
+        &dir,
         &content::Content {
             schema: 1,
             lane: content::Lane::Depot,
@@ -1970,7 +1978,7 @@ fn updatable(dlc: bool) {
     let cache = depot::default_cache_dir()
         .expect("a cache dir")
         .join("gogo/depot")
-        .join(ID);
+        .join(id);
     std::fs::create_dir_all(cache.join(TREE)).expect("the cache");
     std::fs::write(cache.join(TREE).join("data.pak"), b"data of B1").expect("a file");
     depot::write_record(&cache, "B1", "en-US", &held).expect("the record");
@@ -2584,5 +2592,235 @@ fn a_check_of_an_offline_installer_game_keeps_its_catalog_entry() {
         app.until("the entry kept", |_| kept.exists()).await;
         app.model.pump();
         assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+    });
+}
+
+fn apply_all(app: &mut Driven) {
+    let invocation = Invocation::new(actions::action("updates.apply_all").expect("an action"));
+    let event = app.event();
+    app.model.invoke(&invocation, event);
+    app.model.pump();
+}
+
+#[test]
+fn update_all_takes_the_known_updates_on_one_card() {
+    if !isolated("update_all_takes_the_known_updates_on_one_card", false) {
+        return;
+    }
+    updatable(true);
+    run(async {
+        let mut app = Driven::new().await;
+        // Nothing known yet: nothing to do, and nothing said.
+        apply_all(&mut app);
+        for _ in 0..40 {
+            app.model.pump();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+
+        let check = Invocation::new(actions::action("updates.check").expect("an action"));
+        let event = app.event();
+        app.model.invoke(&check, event);
+        let key = gogo_gui_model::SourceKey::new("updates", &[]).expect("a key");
+        app.model.watch(&key);
+        app.until("the update found", |d| {
+            rows(d)
+                .first()
+                .is_some_and(|r| field(r, "state") == &Value::str("available"))
+        })
+        .await;
+
+        apply_all(&mut app);
+        let said = app.confirm().await;
+        assert!(said.contains("Update 1 game?"), "{said}");
+        assert!(
+            said.contains("Made Up: Saves made with Extra Pack"),
+            "{said}"
+        );
+        // A DLC goes: the whole batch asks for a hold, not a title.
+        app.until("the hold", |d| {
+            matches!(d.model.modal(), Some(Modal::Strong { .. }))
+        })
+        .await;
+        let Some(Modal::Strong {
+            ticket, strength, ..
+        }) = app.model.modal()
+        else {
+            unreachable!("just seen");
+        };
+        assert_eq!(strength, &Strength::Hold);
+        assert_eq!(installed_build(), "B1");
+        let press = app.press(ticket);
+        app.model.hold_start(ticket, press);
+        app.model.tick(press.at + HOLD);
+        app.until("the update done", |d| job_is(d, JobState::Done))
+            .await;
+        assert_eq!(installed_build(), "B2");
+    });
+}
+
+#[test]
+fn another_games_waiting_job_holds_no_update_back() {
+    if !isolated("another_games_waiting_job_holds_no_update_back", false) {
+        return;
+    }
+    updatable(false);
+    removable("11", true);
+    run(async {
+        let mut app = Driven::new().await;
+        // A download holds the other game, so its snapshot waits.
+        let mut download = app.model.backend().downloads().lease(11);
+        download.turn().await;
+        let other = Invocation::new(actions::action("snapshot.create").expect("an action"))
+            .arg("id", Value::str("11"));
+        let event = app.event();
+        app.model.invoke(&other, event);
+        app.answer(|_| PromptAnswer::Text(String::new())).await;
+        app.confirm().await;
+        app.until("the waiting job", |d| d.model.jobs().ids().count() == 1)
+            .await;
+
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        app.until("the update done", |d| {
+            d.model
+                .jobs()
+                .ids()
+                .filter_map(|id| d.model.jobs().status(id))
+                .any(|j| j.kind == JobKind::Update && j.state == JobState::Done)
+        })
+        .await;
+        assert_eq!(installed_build(), "B2");
+    });
+}
+
+#[test]
+fn update_all_leaves_out_what_it_cannot_update_and_says_why() {
+    if !isolated(
+        "update_all_leaves_out_what_it_cannot_update_and_says_why",
+        false,
+    ) {
+        return;
+    }
+    updatable(false);
+    removable("11", true);
+    let other = root().join("games").join("11");
+    gogo::gog::content::write(
+        &other,
+        &gogo::gog::content::Content {
+            schema: 1,
+            lane: gogo::gog::content::Lane::Installer,
+            build_id: None,
+            version: Some("1.0".to_string()),
+            branch: None,
+            language: None,
+            dlc: Vec::new(),
+        },
+    )
+    .expect("content.toml");
+    run(async {
+        let mut app = Driven::new().await;
+        let ids = Value::List(vec![Value::str(ID), Value::str("11"), Value::str(ID)]);
+        let invocation = Invocation::new(actions::action("updates.apply_all").expect("an action"))
+            .arg("ids", ids);
+        let event = app.event();
+        app.model.invoke(&invocation, event);
+        let said = app.confirm().await;
+        assert!(said.contains("Update 1 game?"), "{said}");
+        assert!(said.contains("Not included: Made Up 11."), "{said}");
+        assert!(said.contains("offline installer"), "{said}");
+        app.until("the update done", |d| job_is(d, JobState::Done))
+            .await;
+        assert_eq!(app.model.jobs().ids().count(), 1);
+        assert_eq!(installed_build(), "B2");
+
+        // Only what can't be updated: said, and nothing runs.
+        let invocation = Invocation::new(actions::action("updates.apply_all").expect("an action"))
+            .arg("ids", Value::List(vec![Value::str("11")]));
+        let event = app.event();
+        app.model.invoke(&invocation, event);
+        let said = app.error().await;
+        assert!(said.contains("Nothing can be updated"), "{said}");
+    });
+}
+
+#[test]
+fn a_game_that_cannot_be_queued_does_not_drop_the_others() {
+    if !isolated(
+        "a_game_that_cannot_be_queued_does_not_drop_the_others",
+        false,
+    ) {
+        return;
+    }
+    updatable(false);
+    removable("11", true);
+    on_b1("11", false);
+    run(async {
+        let mut app = Driven::new().await;
+        let actions = app.model.backend().actions();
+        let engine = Arc::clone(&actions.engine);
+        let plan = async |id: u64| {
+            let planned = update::plan(&engine, id, format!("Game {id}"), None).await;
+            match planned {
+                Ok(update::Computed::Card { agreed, .. }) => (id, agreed),
+                _ => panic!("no card for {id}"),
+            }
+        };
+        let both = vec![plan(10).await, plan(11).await];
+        let none = vec![plan(11).await];
+        // The second game starts between its card and the run.
+        assert!(engine.begin_start(11));
+        let mut table = JobTable::new(Signal::new(|| {}));
+        let queued = actions.queue_updates(both, &mut table.jobs(true));
+        assert!(queued.is_ok(), "{queued:?}");
+        assert_eq!(table.ids().count(), 1);
+        let said = app.error().await;
+        assert!(said.contains("starting"), "{said}");
+        // With nothing queued, it is the run's own failure.
+        let queued = actions.queue_updates(none, &mut table.jobs(true));
+        assert!(queued.is_err());
+        assert_eq!(table.ids().count(), 1);
+    });
+}
+
+#[test]
+fn update_all_does_not_take_an_offline_installer_game() {
+    if !isolated("update_all_does_not_take_an_offline_installer_game", false) {
+        return;
+    }
+    updatable(false);
+    let mut content = gogo::gog::content::load(&game_file(""))
+        .expect("content.toml")
+        .expect("there");
+    content.lane = gogo::gog::content::Lane::Installer;
+    content.build_id = None;
+    content.version = Some("0.0.1".to_string());
+    gogo::gog::content::write(&game_file(""), &content).expect("written");
+    // The cached catalog entry has another version: an update is known.
+    let kept = gogo::state::cache::product_path(ID.parse().expect("a number"));
+    std::fs::create_dir_all(kept.parent().expect("a folder")).expect("the cache");
+    std::fs::write(
+        kept,
+        r#"{"id":10,"title":"Made Up","downloads":{"installers":[{"id":"en1","os":"windows",
+            "language":"en","version":"9.9","total_size":1,"files":[]}]}}"#,
+    )
+    .expect("the entry");
+    run(async {
+        let mut app = Driven::new().await;
+        let key = gogo_gui_model::SourceKey::new("updates", &[]).expect("a key");
+        app.model.watch(&key);
+        app.until("the update", |d| {
+            rows(d)
+                .first()
+                .is_some_and(|r| field(r, "state") == &Value::str("available"))
+        })
+        .await;
+        apply_all(&mut app);
+        for _ in 0..40 {
+            app.model.pump();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+        assert!(app.model.jobs().ids().next().is_none());
     });
 }
