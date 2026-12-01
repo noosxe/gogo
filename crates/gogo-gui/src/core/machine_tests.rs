@@ -7,7 +7,7 @@ use gogo_contract::{Value, actions};
 use gogo_gui_model::{InputEvent, Invocation};
 use wiremock::MockServer;
 
-use super::tests::{OPENED, Rig, SignedIn, field, rig, value};
+use super::tests::{OPENED, Rig, SignedIn, VISITED, field, gog, rig, value};
 
 fn call(rig: &mut Rig, name: &str, args: &[(&'static str, &str)], event: u64) {
     let mut invocation = Invocation::new(actions::action(name).expect("an action"));
@@ -129,4 +129,68 @@ async fn the_settings_file_is_made_and_opened() {
             .starts_with('#')
     );
     assert!(OPENED.lock().expect("opened").contains(&file));
+}
+
+/// Waits for a page to be asked for or an error to be shown.
+async fn visited(rig: &mut Rig, want: usize) -> Vec<String> {
+    let started = std::time::Instant::now();
+    loop {
+        rig.model.pump();
+        let visited = VISITED.lock().expect("visited").clone();
+        if visited.len() >= want || rig.model.modal().is_some() {
+            return visited;
+        }
+        assert!(started.elapsed().as_secs() < 20, "nothing opened");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_apps_own_pages_are_opened() {
+    let server = gog().await;
+    let mut rig = rig(&server, Arc::new(SignedIn(true)));
+    for (event, kind) in [(1, "login"), (2, "docs"), (3, "support")] {
+        call(&mut rig, "app.open_url", &[("kind", kind)], event);
+    }
+    assert_eq!(
+        visited(&mut rig, 3).await,
+        [
+            gogo::auth::browser::authorize_url(),
+            super::browser::DOCS.to_string(),
+            super::browser::SUPPORT.to_string(),
+        ]
+    );
+    // A kind that is none of them reaches nothing.
+    call(
+        &mut rig,
+        "app.open_url",
+        &[("kind", "https://evil.example")],
+        4,
+    );
+    assert_eq!(visited(&mut rig, 3).await.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_page_needs_a_game_with_a_known_slug() {
+    let server = gog().await;
+    let mut rig = rig(&server, Arc::new(SignedIn(true)));
+    call(
+        &mut rig,
+        "app.open_url",
+        &[("kind", "store_page"), ("id", "10")],
+        1,
+    );
+    assert_eq!(
+        visited(&mut rig, 1).await,
+        ["https://www.gog.com/en/game/made_up"]
+    );
+    VISITED.lock().expect("visited").clear();
+    call(
+        &mut rig,
+        "app.open_url",
+        &[("kind", "store_page"), ("id", "424242")],
+        2,
+    );
+    assert!(visited(&mut rig, 1).await.is_empty());
+    assert!(screen(&rig).contains("No store page"), "{}", screen(&rig));
 }

@@ -471,6 +471,38 @@ impl CoreBackend {
         }
     }
 
+    /// `app.open_url`: the pages are fixed by kind (S3).
+    fn open_url(&self, call: &Call) -> Result<(), ErrorView> {
+        let url = match call.text("kind") {
+            Some("login") => gogo::auth::browser::authorize_url(),
+            Some("docs") => browser::DOCS.to_string(),
+            Some("support") => browser::SUPPORT.to_string(),
+            Some("store_page") => {
+                let id = call.text("id").and_then(|id| id.parse::<u64>().ok());
+                let id = id.ok_or_else(|| {
+                    ErrorView::usage("This action can't run", "no game was named")
+                })?;
+                // The slug may have to be read first.
+                let shared = Arc::clone(&self.shared);
+                self.shared.runtime.spawn(async move {
+                    let opened = match shared.engine.store_page(id).await {
+                        Some(url) => shared.engine.open_page(&url),
+                        None => Err(ErrorView::usage(
+                            "No store page",
+                            "The game's store address is not known.",
+                        )),
+                    };
+                    if let Err(error) = opened {
+                        shared.report(error);
+                    }
+                });
+                return Ok(());
+            }
+            _ => return Err(errors::unavailable()),
+        };
+        self.shared.engine.open_page(&url)
+    }
+
     fn refuse_sign_in(&self) -> Option<ErrorView> {
         let busy = |title: &str| Some(ErrorView::usage(title, "There is nothing to do."));
         if self.shared.signing_in.load(Ordering::Acquire) {
@@ -620,6 +652,7 @@ impl Backend for CoreBackend {
             "game.open_folder" => self.open_folder(run.call()),
             "settings.set" => self.set_setting(run.call()),
             "settings.open_file" => self.shared.engine.open_settings_file(),
+            "app.open_url" => self.open_url(run.call()),
             "game.play" | "exe.run" => self.player.run(run.call()),
             "library.refresh" => {
                 self.shared.refresh();
