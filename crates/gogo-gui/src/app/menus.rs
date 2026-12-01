@@ -49,7 +49,10 @@ fn the_menu_opens_alone_and_esc_closes_it_before_going_back() {
     open(&mut app, Role::Button, "More", 10);
     assert!(is_open(&app));
     assert_eq!(heard(&mut app, Role::Menu), ["More"]);
-    assert_eq!(heard(&mut app, Role::MenuItem), ["Open game folder"]);
+    assert_eq!(
+        heard(&mut app, Role::MenuItem),
+        ["Open game folder", "Open prefix", "Open logs"]
+    );
     // Nothing of the page is exposed under it.
     assert!(!heard(&mut app, Role::Button).contains(&"Verify files".to_owned()));
     assert_eq!(focused(&app), "popup/item/0");

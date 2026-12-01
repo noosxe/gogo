@@ -10,7 +10,7 @@ mod prompts;
 mod runner;
 mod snapshots;
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;

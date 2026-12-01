@@ -510,8 +510,6 @@ cancels none of them: only the user does. Fixed colours (#640).
 - Popups don't scroll yet: a long list shows a window of rows that follows focus, with a
   button at an end that has more. It stays in the window: where there is no room beside
   the control it covers it.
-- On real data the Default skin's "Open game folder" answers "unavailable" until the
-  backend runs that action (#703).
 
 **The command palette.** Ctrl K (Cmd K on macOS) or a `palette.open` control opens it
 over any route; Ctrl K or Esc closes it. Under a safety screen or a panel it does not
@@ -852,6 +850,19 @@ As built: a game's runner settings (#801, `core/actions/`):
   (#652), so a running one can't be stopped, the window refuses to close, and closing
   the app waits for it. A killed run is settled by core's journals, which every
   snapshot change settles first.
+
+As built: play and file actions (#802):
+
+- **Open folder** (`core/folders.rs`). The app finds the folder from what is on this
+  machine and starts `xdg-open` (`open` on macOS) on it, as it does for the browser. A
+  folder that isn't there is refused and none is made.
+  - `game`: the built game's files, else the folder of its downloads (the base game's
+    before a DLC's). On macOS only the downloads.
+  - `prefix`: the game's prefix. `logs`: its launch-log folder. Linux only.
+  - `saves`: the first cloud-save location that exists, by the cached cloud
+    configuration. Nothing is asked of the cloud. Linux only.
+- The built-in skins' game page offers the game folder, the prefix and the logs under
+  "More"; the saves page offers the save folder.
 
 ## 8. Skin dev mode
 

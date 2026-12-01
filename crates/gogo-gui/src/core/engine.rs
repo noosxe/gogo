@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 use super::account::Account;
 use super::browser::Browser;
 use super::errors;
+use super::folders;
 use super::install::Pipelines;
 use super::local::{Checks, Installed, Local, Machine, Shelved, Unreadable};
 use super::text;
@@ -204,6 +205,20 @@ impl Engine {
         self.parts
             .browser
             .open(&gogo::auth::browser::authorize_url())
+    }
+
+    /// Open `which` folder of the game `id`. Call it off the runtime's workers.
+    pub(super) fn open_folder(&self, id: u64, which: folders::Which) -> Result<(), ErrorView> {
+        let dir = folders::find(id, which, &self.parts.download_dir)
+            .ok_or_else(|| folders::missing(which))?;
+        if self.parts.browser.open_dir(&dir) {
+            Ok(())
+        } else {
+            Err(ErrorView::failed(
+                "The folder could not be opened",
+                "No file manager could be started.",
+            ))
+        }
     }
 
     /// Exchange `code` for a session, and drop what was read without one.

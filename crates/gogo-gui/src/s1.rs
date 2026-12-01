@@ -421,6 +421,10 @@ impl Browser for Recorded {
         self.0.lock().expect("urls").push(url.to_string());
         true
     }
+
+    fn open_dir(&self, _: &Path) -> bool {
+        true
+    }
 }
 
 /// The built-in skin's own sign-in page, reached as a user would, opens the app's dialog.

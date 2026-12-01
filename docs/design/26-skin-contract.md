@@ -263,7 +263,7 @@ on any other element.
 | `game.download` | `id, selection: {os, lang, kinds, dlc}?` | plan → job / confirm | Without a selection: installers for this system (Windows ones, with a warning, when the game has none) in the configured language, no extras and no DLC. The plan shows size and the disk check. Too little space → `Refused` (class Disk) |
 | `game.verify` | `id` | job / safe | Corrupt files end the job `failed` (class CORRUPT) and offer `game.verify_fix` |
 | `game.verify_fix` | `id` | plan → job / confirm | The plan lists files to re-download |
-| `game.open_folder` | `id, which: game\|prefix\|logs\|saves` | immediate / safe | The app resolves the path; the skin never sees it |
+| `game.open_folder` | `id, which: game\|prefix\|logs\|saves` | immediate / safe | The app resolves the path; the skin never sees it. A folder that isn't there is refused. `game` is the built game's files, else its downloads; the other three are Linux only |
 
 ### 4.4 Builds and updates
 

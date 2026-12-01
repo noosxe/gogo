@@ -33,7 +33,11 @@ route "game" {
                 button "Play" icon="play" key="P" style="primary" action="game.play" args="{$id}" id="play"
                 button "Verify files" key="V" style="big" action="game.verify" args="{$id}" id="verify"
                 button "Download files" key="F" style="big" action="nav.go" args="game {$id} files" id="files"
-                menu "More" { item "Open game folder" action="game.open_folder" args="{$id} game" }
+                menu "More" {
+                    item "Open game folder" action="game.open_folder" args="{$id} game"
+                    item "Open prefix" action="game.open_folder" args="{$id} prefix" when="{app.os == linux}"
+                    item "Open logs" action="game.open_folder" args="{$id} logs" when="{app.os == linux}"
+                }
             }
 
             tabs bind="ui.tab" sections="overview builds dlc saves snapshots setup files" id="tabs" margin="4 0 0 0"
