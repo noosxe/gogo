@@ -320,6 +320,7 @@ impl CoreBackend {
             },
         );
         let (changed, failed) = (Arc::clone(&shared), Arc::clone(&shared));
+        let shelved = Arc::clone(&shared);
         let reshaped = Arc::clone(&shared);
         let actions = Actions::new(
             Arc::clone(&engine),
@@ -333,6 +334,16 @@ impl CoreBackend {
                     reshaped.engine.forget_checks(id);
                     reshaped.engine.forget_verdict(id);
                     reshaped.refresh();
+                },
+                shelved: move || {
+                    // Proton's place may just have been written to the settings.
+                    shelved.engine.reload_settings();
+                    shelved.refresh_where(|key| {
+                        matches!(
+                            key.name(),
+                            "runtimes" | "renderers" | "settings" | "game.runner"
+                        )
+                    });
                 },
                 failed: move |error| failed.report(error),
             },

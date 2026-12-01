@@ -10,6 +10,7 @@ mod prompts;
 mod relocate;
 mod remove;
 mod runner;
+mod shelf;
 mod snapshots;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) mod tests;
@@ -56,6 +57,7 @@ enum Agreed {
     },
     Update(Box<update::Update>),
     Updates(Vec<(u64, Box<update::Update>)>),
+    Install(Box<shelf::Install>),
     SettleUpdate {
         agreed: Box<update::Settle>,
         title: String,
@@ -80,9 +82,11 @@ type Changed = dyn Fn(u64) + Send + Sync;
 
 /// What the app hears of: a game that changed, one that is gone or elsewhere, and a
 /// failure no call waits for.
-pub(super) struct Tells<C, R, F> {
+pub(super) struct Tells<C, R, S, F> {
     pub changed: C,
     pub reshaped: R,
+    /// The runtime store changed.
+    pub shelved: S,
     pub failed: F,
 }
 
@@ -99,6 +103,8 @@ pub(crate) struct Actions {
     writing: watch::Sender<usize>,
     /// Snapshot jobs asked.
     jobs: Mutex<Vec<job::Held>>,
+    /// Runtime and renderer installs asked.
+    installing: Mutex<Vec<shelf::Held>>,
     /// Snapshot jobs that haven't ended their run.
     going: watch::Sender<usize>,
     /// Update jobs run one at a time.
@@ -108,6 +114,8 @@ pub(crate) struct Actions {
     changed: Arc<Changed>,
     /// Hears that a game is gone or elsewhere.
     reshaped: Box<Changed>,
+    /// Hears that the runtime store changed.
+    shelved: Box<dyn Fn() + Send + Sync>,
     /// Raises the error screen for what no call waits for.
     failed: Arc<Failed>,
 }
@@ -122,6 +130,7 @@ impl Actions {
         tells: Tells<
             impl Fn(u64) + Send + Sync + 'static,
             impl Fn(u64) + Send + Sync + 'static,
+            impl Fn() + Send + Sync + 'static,
             impl Fn(ErrorView) + Send + Sync + 'static,
         >,
     ) -> Arc<Self> {
@@ -148,6 +157,8 @@ impl Actions {
             queue: Mutex::new(Some(queue)),
             writing,
             jobs: Mutex::default(),
+            installing: Mutex::default(),
+            shelved: Box::new(tells.shelved),
             going: watch::Sender::new(0),
             updates: Schedule::with_slots(1),
             closing: AtomicBool::new(false),
@@ -166,6 +177,7 @@ impl Actions {
             remove::ACTIONS,
             relocate::ACTIONS,
             update::ACTIONS,
+            shelf::ACTIONS,
         ]
         .iter()
         .any(|actions| actions.contains(&action))
@@ -240,6 +252,9 @@ impl Actions {
             return self.plan_move(call, answer, reply);
         }
         match call.name() {
+            "runtimes.install" | "renderers.install" => {
+                return self.plan_install(call, answer, reply);
+            }
             "game.update" => return self.plan_update(call, reply),
             "updates.apply_all" => return self.plan_updates(call, reply),
             "game.update_finish" => return self.plan_settle(call, Direction::Forward, reply),
@@ -682,6 +697,14 @@ impl Actions {
                 self.queue_job(id, &title, op, jobs)
             });
         }
+        if shelf::ACTIONS.contains(&run.call().name()) {
+            let Some(Agreed::Install(agreed)) =
+                run.into_plan().and_then(PlanHandle::take::<Agreed>)
+            else {
+                return Err(ErrorView::failed("This action can't run", "it has no plan"));
+            };
+            return self.queue_install(*agreed, jobs);
+        }
         if run.call().name() == "updates.apply_all" {
             let Some(Agreed::Updates(games)) = run.into_plan().and_then(PlanHandle::take::<Agreed>)
             else {
@@ -711,7 +734,7 @@ impl Actions {
                     return self.queue_job(id, &title, snapshots::Op::Move(agreed), jobs);
                 }
                 // Taken above, before there is a single game to speak of.
-                Some(Agreed::Remove { .. } | Agreed::Updates(_)) => {
+                Some(Agreed::Remove { .. } | Agreed::Updates(_) | Agreed::Install(_)) => {
                     return Err(ErrorView::failed("This action can't run", "it has no plan"));
                 }
                 // Turning it off waits for nothing but the writes before it.
@@ -784,6 +807,7 @@ impl Actions {
     pub(crate) async fn shutdown(&self) {
         lock(&self.queue).take();
         self.close_jobs();
+        self.close_installs();
         for mut count in [self.writing.subscribe(), self.going.subscribe()] {
             // The senders live as long as `self`, so this only ends at zero.
             let _ = count.wait_for(|&n| n == 0).await;

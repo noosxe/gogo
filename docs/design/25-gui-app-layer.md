@@ -997,6 +997,22 @@ As built, the machine and settings actions (#804):
   store, `https://www.gog.com/en/game/<slug>`, from the slug the account or the catalogue
   gave, and only if it is a plain word. Without a game or a slug, an error. The built-in
   skins offer "Store page" in the game page's More menu.
+- **`runtimes.install`, `renderers.install`.** Linux. Only what the matching list shows,
+  as `gogo runtimes install` and `gogo renderers install` would. Planning reads the
+  release from GitHub and writes nothing; the first GE-Proton beside a Steam, with
+  `linux.proton_dir` unset, asks the same question set-up asks. A version already cached
+  is a plan with nothing to do. Confirming plans again, and the job installs the agreed
+  version. The `runtime_install` job has no game; its steps are Download and Unpack. It
+  can be stopped while it looks up and downloads, which removes the partial file, and not
+  once it unpacks. It is never resumed or retried. A stop and the
+  start of unpacking take turns, so a stop is either honoured or no longer offered. Pause
+  is not offered either (the built-in skins hide it, and one asked for anyway does
+  nothing). A retired entry still listed for its cached copies, or one that needs consent,
+  is refused.
+- **The runtime store** takes no lock of its own (#653). In the app, an install holds it
+  alone, and set-ups, builds, Comet changes and updates share it, so they wait for each
+  other. A `gogo` command running at the same time is not covered, nor is a set-up that
+  runs inside a game's launcher.
 
 ## 8. Skin dev mode
 

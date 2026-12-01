@@ -142,6 +142,16 @@ impl Actions {
         if cancel.run_until_cancelled(game.turn()).await.is_none() {
             return;
         }
+        // An update may provision a runtime: not while one is installed or pruned.
+        let _store = if matches!(job.op, Op::Update(_) | Op::SettleUpdate(_)) {
+            let shared = cancel.run_until_cancelled(self.engine.store.read()).await;
+            if shared.is_none() {
+                return;
+            }
+            shared
+        } else {
+            None
+        };
         // The writes asked before it come first.
         let mut writing = self.writing.subscribe();
         let _ = writing.wait_for(|&n| n == 0).await;

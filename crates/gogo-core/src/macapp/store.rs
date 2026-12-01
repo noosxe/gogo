@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use tokio_util::sync::CancellationToken;
 
 use crate::engine::events::{ProgressEvent, working};
 
@@ -264,6 +265,37 @@ pub async fn install_to(
     shared: Option<&Path>,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<ManifestEntry, MacAppError> {
+    let stop = CancellationToken::new();
+    let done = install_stoppable(
+        entry,
+        version,
+        http,
+        api_base,
+        consent,
+        shared,
+        &stop,
+        &mut || true,
+        emit,
+    )
+    .await?;
+    Ok(done.expect("nothing stops it"))
+}
+
+/// [`install_to`] that `stop` can end while it looks up the release or downloads: the
+/// partial files are removed and the answer is `None`. `committed` is called once the
+/// downloads are in, to give up on stopping: `false` is a stop that got in first.
+#[allow(clippy::too_many_arguments)]
+pub async fn install_stoppable(
+    entry: &CatalogEntry,
+    version: Option<&str>,
+    http: &reqwest::Client,
+    api_base: &str,
+    consent: bool,
+    shared: Option<&Path>,
+    stop: &CancellationToken,
+    committed: &mut dyn FnMut() -> bool,
+    emit: &mut dyn FnMut(&ProgressEvent),
+) -> Result<Option<ManifestEntry>, MacAppError> {
     use crate::linuxapp::proton;
     match &entry.status {
         Status::Available | Status::Tool => {}
@@ -300,12 +332,16 @@ pub async fn install_to(
         }
     }
 
-    let rel = catalog::probe(entry, version, http, api_base).await?;
+    let probe = catalog::probe(entry, version, http, api_base);
+    let Some(rel) = stop.run_until_cancelled(probe).await else {
+        return Ok(None);
+    };
+    let rel = rel?;
     if let Some((m, _)) = installed(entry.id, Some(&rel.tag)) {
         emit(&ProgressEvent::Warn {
             message: format!("{} {} already cached — reusing", entry.id, rel.tag),
         });
-        return Ok(m);
+        return Ok(Some(m));
     }
 
     let proton_kind = match entry.kind {
@@ -348,7 +384,7 @@ pub async fn install_to(
                     path: Some(named),
                 };
                 record(&m)?;
-                return Ok(m);
+                return Ok(Some(m));
             } else {
                 // gogo's own, changed or broken: reinstalled in place (§2.2).
                 std::fs::remove_dir_all(&named)?;
@@ -374,8 +410,12 @@ pub async fn install_to(
         Some(_) => Some(catalog::download_client()?),
         None => None,
     };
-    let actual =
-        download_verified(long.as_ref().unwrap_or(http), &rel, &part, entry.id, emit).await?;
+    let download = download_verified(long.as_ref().unwrap_or(http), &rel, &part, entry.id, emit);
+    let Some(actual) = stop.run_until_cancelled(download).await else {
+        let _ = std::fs::remove_file(&part);
+        return Ok(None);
+    };
+    let actual = actual?;
     if let Some((_, sha512)) = proton_kind {
         // The release's `.sha512sum`, beside GitHub's sha256 (design 18 §1).
         let got = working(emit, &format!("checking {}", rel.asset_name), || {
@@ -402,14 +442,30 @@ pub async fn install_to(
                 rel.tag,
                 archive_ext(&fw_rel.asset_name)
             ));
-            if let Err(e) = download_verified(http, &fw_rel, &fw_part, entry.id, emit).await {
+            let download = download_verified(http, &fw_rel, &fw_part, entry.id, emit);
+            let got = stop.run_until_cancelled(download).await;
+            if !matches!(got, Some(Ok(_))) {
                 let _ = std::fs::remove_file(&part);
-                return Err(e);
+                let _ = std::fs::remove_file(&fw_part);
+                return match got {
+                    Some(Err(e)) => Err(e),
+                    _ => Ok(None),
+                };
             }
             Some(fw_part)
         }
         None => None,
     };
+
+    // The last moment a stop is heeded: from here the tree is laid out. The caller
+    // decides it, so that no stop falls between this check and what it is told.
+    if stop.is_cancelled() || !committed() {
+        let _ = std::fs::remove_file(&part);
+        if let Some(fw) = &frameworks_part {
+            let _ = std::fs::remove_file(fw);
+        }
+        return Ok(None);
+    }
 
     // Extract to a temp dir (decoder by archive extension), then locate +
     // probe the payload — blocking work. With a Frameworks set the layout is
@@ -649,7 +705,7 @@ pub async fn install_to(
             version: rel.tag.clone(),
         });
     }
-    Ok(m)
+    Ok(Some(m))
 }
 
 /// Add or replace `m` in its manifest.

@@ -36,7 +36,9 @@ pub(crate) use self::pipeline::{Core, Failed, Pipelines, UpdateRun};
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::core) use self::pipeline::{enable_comet, on_runtime};
 use self::plan::Asked;
-pub(in crate::core) use self::plan::{Change, Computed, Planning, comet as comet_plan};
+pub(in crate::core) use self::plan::{
+    Change, Computed, Planning, answered, comet as comet_plan, digest, saved,
+};
 use self::steps::Steps;
 use super::download::{Downloads, Schedule};
 use super::engine::Engine;
@@ -532,6 +534,10 @@ impl Installs {
         if cancel.run_until_cancelled(idle).await.is_none() {
             return;
         }
+        // A set-up may provision a runtime: not while one is installed or pruned.
+        let Some(_store) = cancel.run_until_cancelled(self.engine.store.read()).await else {
+            return;
+        };
         // A job taken up again may have been overtaken by a start.
         if let Err(error) = self.engine.refuse_starting(job.product) {
             job.fail(error);

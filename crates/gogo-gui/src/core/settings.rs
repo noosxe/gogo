@@ -241,11 +241,20 @@ impl Engine {
     /// Called on the UI thread, so writes land in the order they were asked for.
     pub(super) fn store_download_limit(&self, value: &str) -> Result<u64, ErrorView> {
         let env = |name: &str| std::env::var(name).ok();
-        let path = &self.parts.config_path;
-        let rate = store_limit(path, value, env)?;
-        let loaded = Config::load_from(path, env).map_err(unwritten)?;
-        *lock(&self.settings) = rows(&loaded.config, &Origins::read(path, env));
+        let rate = store_limit(&self.parts.config_path, value, env)?;
+        self.reload_settings();
         Ok(rate)
+    }
+
+    /// Read the settings file into the `settings` source again. A file that no
+    /// longer loads leaves the source as it was.
+    pub(super) fn reload_settings(&self) {
+        let path = &self.parts.config_path;
+        let env = |name: &str| std::env::var(name).ok();
+        match Config::load_from(path, env) {
+            Ok(loaded) => *lock(&self.settings) = rows(&loaded.config, &Origins::read(path, env)),
+            Err(_) => tracing::warn!("the settings file no longer loads"),
+        }
     }
 
     /// `settings.open_file`, creating the file first if there is none.

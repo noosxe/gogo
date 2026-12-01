@@ -36,7 +36,7 @@ component "queue-job" params="job" {
             text "{job.error?.hint}" style="tile-sub"
         }
         row gap=6 {
-            button "Pause" style="small" action="job.pause" args="{job.id}" label="Pause {name}" when="{job.stoppable and (job.state == running or job.state == queued)}"
+            button "Pause" style="small" action="job.pause" args="{job.id}" label="Pause {name}" when="{job.stoppable and (job.state == running or job.state == queued) and (job.kind != runtime_install or job.game != null)}"
             button "Resume" style="small" action="job.resume" args="{job.id}" label="Resume {name}" when="{job.state == paused or job.state == cancelled}"
             button "Retry" style="small" action="job.retry" args="{job.id}" label="Retry {name}" when="{job.state == failed}"
             button "Repair" style="small" action="game.verify_fix" args="{job.game?.id}" label="Repair {name}" when="{job.state == failed and job.kind == verify and job.error?.class == 'CORRUPT' and job.game}"

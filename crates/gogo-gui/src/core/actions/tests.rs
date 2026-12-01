@@ -7,14 +7,16 @@ use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use gogo::auth::TokenProvider;
-use gogo::config::UmuMode;
+use gogo::config::{ProtonDir, UmuMode};
 use gogo::engine::events::ProgressEvent;
 use gogo::gog::depot::{DepotError, DepotEvent};
 use gogo::linuxapp::dlc::{AddError, Game};
 use gogo::linuxapp::envargs;
 use gogo::linuxapp::preview::{
-    Answers, BuildPreview, BuildRequest, Download, Item, Preview, SetupPreview, Tools,
+    Answers, Ask, BuildPreview, BuildRequest, Download, EntryPreview, Item, Preview, Question,
+    SetupPreview, Tools,
 };
+use gogo::linuxapp::proton::{SteamKind, SteamRoot};
 use gogo::linuxapp::rollback::{self, RbStep, RollbackOptions};
 use gogo::linuxapp::snapshots::{self, Backends};
 use gogo::linuxapp::source::{self, Source};
@@ -186,6 +188,86 @@ impl Pipelines for Stub {
 
     fn supported(&self) -> bool {
         true
+    }
+
+    /// GE-Proton asks where it goes while `steam` is there; `cached` has it already.
+    fn preview_entry(
+        &self,
+        id: &str,
+        _version: Option<&str>,
+        answers: &Answers,
+    ) -> Result<Preview<EntryPreview>, MacAppError> {
+        if marker("offline").is_file() {
+            return Err(MacAppError::RuntimeDownloadFailed {
+                url: "https://secret.example/token".to_string(),
+                reason: "made up".to_string(),
+            });
+        }
+        if marker("steam").is_file() && answers.proton_dir.is_none() {
+            let entry = gogo::macapp::catalog::find(id).expect("an entry");
+            return Ok(Preview::Ask(Question {
+                ask: Ask::ProtonDir(vec![ProtonDir::Store, ProtonDir::Steam]),
+                spec: gogo::linuxapp::proton::prompt_spec(
+                    entry,
+                    Some(500),
+                    &[SteamRoot {
+                        kind: SteamKind::Native,
+                        path: root().join("steam"),
+                    }],
+                    &root().join("runtimes"),
+                    &root().join("config.toml"),
+                ),
+            }));
+        }
+        Ok(Preview::Ready(EntryPreview {
+            id: gogo::macapp::catalog::find(id).expect("an entry").id,
+            version: "V9".to_string(),
+            asset: "v9.tar.gz".to_string(),
+            bytes: if marker("bigger").is_file() { 900 } else { 500 },
+            sha256: None,
+            cached: marker("cached").is_file(),
+            into: None,
+        }))
+    }
+
+    /// `slow` waits for the stop, `unpacking` can't be stopped and waits for its
+    /// marker to go.
+    fn install_entry(
+        &self,
+        preview: &EntryPreview,
+        answers: &Answers,
+        stop: &CancellationToken,
+        committed: &mut dyn FnMut() -> bool,
+        _: &mut dyn FnMut(&ProgressEvent),
+    ) -> Result<bool, MacAppError> {
+        std::fs::write(marker("downloading"), b"")?;
+        // Bounded, so a failed test ends instead of waiting for ever.
+        let given_up = Instant::now() + Duration::from_secs(30);
+        while marker("slow").is_file() && Instant::now() < given_up {
+            if stop.is_cancelled() {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // As if the stop came just as the download ended.
+        while marker("late-stop").is_file() && !stop.is_cancelled() && Instant::now() < given_up {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !committed() {
+            return Ok(false);
+        }
+        while marker("unpacking").is_file() && Instant::now() < given_up {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if marker("fail").is_file() {
+            return Err(MacAppError::RuntimeInvalid {
+                path: "/made/up".into(),
+                reason: "https://secret.example/token".to_string(),
+            });
+        }
+        let said = format!("{} {:?}", preview.version, answers.proton_dir);
+        std::fs::write(marker(&format!("installed-{}", preview.id)), said)?;
+        Ok(true)
     }
 
     fn preview_setup(
@@ -2822,5 +2904,192 @@ fn update_all_does_not_take_an_offline_installer_game() {
         }
         assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
         assert!(app.model.jobs().ids().next().is_none());
+    });
+}
+
+/// `runtimes.install` and its like name no game.
+fn press_install(app: &mut Driven, action: &str, id: &str) {
+    let invocation =
+        Invocation::new(actions::action(action).expect("an action")).arg("id", Value::str(id));
+    let event = app.event();
+    app.model.invoke(&invocation, event);
+    app.model.pump();
+}
+
+#[test]
+fn a_runtime_install_asks_where_it_goes_and_runs_as_a_job() {
+    if !isolated(
+        "a_runtime_install_asks_where_it_goes_and_runs_as_a_job",
+        false,
+    ) {
+        return;
+    }
+    std::fs::create_dir_all(root()).expect("a home");
+    std::fs::write(marker("steam"), b"").expect("a Steam");
+    run(async {
+        let mut app = Driven::new().await;
+        press_install(&mut app, "runtimes.install", "ge-proton");
+        app.answer(|_| PromptAnswer::Choice(1)).await;
+        let said = app.confirm().await;
+        assert!(said.contains("ge-proton V9 into gogo's store"), "{said}");
+        assert!(said.contains("GE-Proton goes to steam"), "{said}");
+        app.until("the install", |d| job_is(d, JobState::Done))
+            .await;
+        let installed = std::fs::read_to_string(marker("installed-ge-proton")).expect("run");
+        assert_eq!(installed, "V9 Some(Steam)");
+        let job = first_job(&app).expect("a job");
+        assert_eq!((job.kind, job.game), (JobKind::RuntimeInstall, None));
+    });
+}
+
+#[test]
+fn only_a_listed_entry_is_installed_and_errors_hide_cores_text() {
+    if !isolated(
+        "only_a_listed_entry_is_installed_and_errors_hide_cores_text",
+        false,
+    ) {
+        return;
+    }
+    std::fs::create_dir_all(root()).expect("a home");
+    run(async {
+        let mut app = Driven::new().await;
+        // A tool, another shelf's id and a path are in no runtimes list.
+        for id in ["umu", "cnc-ddraw", "../x"] {
+            press_install(&mut app, "runtimes.install", id);
+            let said = app.error().await;
+            assert!(said.contains("not in the list"), "{id}: {said}");
+        }
+        std::fs::write(marker("offline"), b"").expect("offline");
+        press_install(&mut app, "renderers.install", "cnc-ddraw");
+        let said = app.error().await;
+        assert!(said.contains("could not be read from GitHub"), "{said}");
+        assert!(!said.contains("secret"), "{said}");
+        assert!(first_job(&app).is_none());
+    });
+}
+
+#[test]
+fn a_runtime_install_stops_only_while_it_downloads() {
+    if !isolated("a_runtime_install_stops_only_while_it_downloads", false) {
+        return;
+    }
+    std::fs::create_dir_all(root()).expect("a home");
+    std::fs::write(marker("slow"), b"").expect("slow");
+    run(async {
+        let mut app = Driven::new().await;
+        press_install(&mut app, "renderers.install", "cnc-ddraw");
+        app.confirm().await;
+        app.until("the download", |_| marker("downloading").is_file())
+            .await;
+        let id = app.model.jobs().ids().next().expect("the job").clone();
+        // A second one of the same is refused while the first runs.
+        press_install(&mut app, "renderers.install", "cnc-ddraw");
+        assert!(app.error().await.contains("Already in the queue"));
+        let invocation = Invocation::new(actions::action("job.cancel").expect("an action"))
+            .arg("job", Value::str(id.as_str()));
+        let event = app.event();
+        app.model.invoke(&invocation, event);
+        app.until("the stop", |d| job_is(d, JobState::Cancelled))
+            .await;
+        assert!(!marker("installed-cnc-ddraw").is_file());
+
+        std::fs::remove_file(marker("slow")).expect("fast");
+        std::fs::write(marker("unpacking"), b"").expect("held");
+        press_install(&mut app, "runtimes.install", "ge-proton");
+        app.confirm().await;
+        app.until("the unpacking", |d| {
+            let jobs = d.model.jobs();
+            jobs.ids()
+                .filter_map(|id| jobs.status(id))
+                .any(|s| s.state == JobState::Running && !s.stoppable)
+        })
+        .await;
+        std::fs::remove_file(marker("unpacking")).expect("go on");
+        app.until("the install", |_| marker("installed-ge-proton").is_file())
+            .await;
+    });
+}
+
+fn cancel_job(app: &mut Driven, id: &gogo_gui_model::JobId, action: &str) {
+    let invocation = Invocation::new(actions::action(action).expect("an action"))
+        .arg("job", Value::str(id.as_str()));
+    let event = app.event();
+    app.model.invoke(&invocation, event);
+    app.model.pump();
+}
+
+fn state_of(app: &Driven, id: &gogo_gui_model::JobId) -> Option<JobState> {
+    app.model.jobs().status(id).map(|s| s.state)
+}
+
+#[test]
+fn a_stop_as_the_download_ends_is_not_lost_and_pause_cancels_nothing() {
+    if !isolated(
+        "a_stop_as_the_download_ends_is_not_lost_and_pause_cancels_nothing",
+        false,
+    ) {
+        return;
+    }
+    std::fs::create_dir_all(root()).expect("a home");
+    std::fs::write(marker("late-stop"), b"").expect("late");
+    run(async {
+        let mut app = Driven::new().await;
+        press_install(&mut app, "runtimes.install", "ge-proton");
+        app.confirm().await;
+        app.until("the download", |_| marker("downloading").is_file())
+            .await;
+        let id = app.model.jobs().ids().next().expect("the job").clone();
+        cancel_job(&mut app, &id, "job.pause");
+        assert_eq!(state_of(&app, &id), Some(JobState::Running));
+        cancel_job(&mut app, &id, "job.cancel");
+        app.until("the stop", |d| {
+            state_of(d, &id) == Some(JobState::Cancelled)
+        })
+        .await;
+        assert!(!marker("installed-ge-proton").is_file());
+    });
+}
+
+#[test]
+fn an_install_waits_while_an_update_holds_the_runtime_store() {
+    if !isolated(
+        "an_install_waits_while_an_update_holds_the_runtime_store",
+        false,
+    ) {
+        return;
+    }
+    updatable(false);
+    std::fs::write(marker("slow"), b"").expect("slow");
+    run(async {
+        let mut app = Driven::new().await;
+        app.invoke("game.update", &[]);
+        app.confirm().await;
+        app.until("the update's download", |_| marker("downloading").is_file())
+            .await;
+        let update = app.model.jobs().ids().next().expect("the update").clone();
+
+        press_install(&mut app, "runtimes.install", "ge-proton");
+        app.confirm().await;
+        app.until("the install job", |d| d.model.jobs().ids().count() == 2)
+            .await;
+        let install = app
+            .model
+            .jobs()
+            .ids()
+            .find(|id| **id != update)
+            .expect("the install")
+            .clone();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app.model.pump();
+        assert_eq!(state_of(&app, &install), Some(JobState::Queued));
+        assert!(!marker("installed-ge-proton").is_file());
+
+        cancel_job(&mut app, &update, "job.cancel");
+        // The install's own download is not held back by the marker.
+        std::fs::remove_file(marker("slow")).expect("fast");
+        app.until("the install", |d| {
+            state_of(d, &install) == Some(JobState::Done)
+        })
+        .await;
     });
 }
