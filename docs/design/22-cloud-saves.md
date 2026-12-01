@@ -369,6 +369,7 @@ gogo saves pull   <gogid> [--prefer cloud] [--dry-run] [--yes] [--json]
 gogo saves push   <gogid> [--prefer local] [--dry-run] [--yes] [--json]
 gogo saves auto   <gogid> on|off
 gogo saves locations <gogid> [--json]      # resolved paths, per location, with existence
+gogo saves backup <gogid>|--all [--dry-run] [--json]   # a full copy of the cloud (§7.5)
 ```
 
 Top level, not under `linux-app`/`mac-app`: the game is found by gogid in either lane's
@@ -390,6 +391,13 @@ library (`Library::resolve`), and the same command works for both (D5).
 - A conflict with no `--prefer`, on a TTY: asked per file (`local`, `cloud`, `both` keeps the
   local one renamed `<name>.local-<ts>` and downloads the cloud one, `skip`). Without a TTY:
   nothing in that location's conflicts is done, the rest is, and the exit code is 8 (D6).
+
+`backup` (§7.5) exits 0 when there is nothing left out, else:
+
+- **1, incomplete:** some files were skipped (gone, changed during the backup, or a name
+  that can't be written), and the folder stays `.partial`.
+- 5 when a skipped one is damaged in the cloud; 3, 4 and 6 as §5.3 for auth, network and a
+  disk that fails or would get too full. `--all` exits with the highest of its games'.
 
 ### 5.2 Order of a run
 
@@ -1167,6 +1175,21 @@ progress mechanism: the core `ProgressEvent::WorkStarted` / `WorkProgress` / `Wo
   same no-follow writes as a pull, and never over a file.
 - **Empty.** Nothing but deletion markers, or no container: no folder, exit 0.
 - Four downloads at a time within the pull's memory budget; no retries.
+
+## 12i. As built: `gogo saves backup` (#854)
+
+- `saves backup <gogid>` takes any owned game; `--all` takes the games set up on this
+  machine (not the library). No confirmation and no `--yes`: it only adds files.
+- `--dry-run` prints the file count and the compressed size; it writes no backup (the
+  sign-in is still renewed and stored, as for every command).
+- `--json` is one object: `gogid`, `result` (`backed_up`, `would_back_up`, `nothing`,
+  `no_cloud_saves`, `incomplete`, `failed`), `files`, `bytes`, `saved`, `deleted`,
+  `failed`, `dir`, `complete`, `cancelled`, `stopped`, `warnings`, `error`. `nothing` is
+  no file to download; with `dir` set, deletion markers were recorded. `--all` prints
+  `{"games": [...]}` of them. As for the other commands, one game's error before any
+  download goes to stderr only.
+- `--all` goes one game at a time, goes on past a failed game and exits with the highest
+  exit class, as `download` does; a lost sign-in stops it.
 
 ## 13. Implementation issues (to be filed)
 
