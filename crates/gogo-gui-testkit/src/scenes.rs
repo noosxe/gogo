@@ -207,27 +207,7 @@ pub fn plan_card(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Sc
         height: ROUTE_SIZE.1,
         ..Lists::default()
     };
-    lists.plans.insert(
-        key,
-        gogo_skin::PlanView {
-            title: "Update to 1.5.0?".to_owned(),
-            verb: "Update".to_owned(),
-            badge: None,
-            steps: [
-                "Download: 1.5.0 installer (212 MB)",
-                "Replace: 14 files",
-                "Snapshot: saves before the update",
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-            totals: Some("To download: 212 MB. Disk use: +48 MB".to_owned()),
-            warnings: Vec::new(),
-            reversible: true,
-            subject: "Example Quest".to_owned(),
-            changed: false,
-            serial: 1,
-        },
-    );
+    lists.plans.insert(key, plan_view());
     let bound = package
         .bind_windowed("game", &binding, &lists)
         .map_err(skin_error)?;
@@ -235,6 +215,92 @@ pub fn plan_card(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Sc
         &bound.tree,
         &mut FontSet::bundled(),
         Viewport::new(ROUTE_SIZE.0, ROUTE_SIZE.1),
+        &Scroll::none(),
+    )?;
+    Ok(scene(name, build(&bound.tree, &laid, &SceneState::new())))
+}
+
+/// The plan the inline card shows in the plan scenes.
+fn plan_view() -> gogo_skin::PlanView {
+    gogo_skin::PlanView {
+        title: "Update to 1.5.0?".to_owned(),
+        verb: "Update".to_owned(),
+        badge: None,
+        steps: [
+            "Download: 1.5.0 installer (212 MB)",
+            "Replace: 14 files",
+            "Snapshot: saves before the update",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        totals: Some("To download: 212 MB. Disk use: +48 MB".to_owned()),
+        warnings: Vec::new(),
+        reversible: true,
+        subject: "Example Quest".to_owned(),
+        changed: false,
+        serial: 1,
+    }
+}
+
+/// The `game` page inside the shell with a plan ready in its inline `plan-card`, bound as
+/// the window does, and the card's node.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn plan_page(
+    skin: BuiltinSkin,
+    mode: Mode,
+    height: f32,
+) -> Result<(gogo_skin::Bound, gogo_ui_ir::NodeId), SceneError> {
+    let package = package_of(skin)?;
+    let mut scope = FixtureScope::new();
+    scope.set_route("game", Some(crate::GAME_ID));
+    let ui = UiState::defaults(&package.manifest);
+    let binding = Binding {
+        scope: &scope,
+        ui: &ui,
+        mode: package.manifest.drawn_mode(Some(mode)),
+        default: None,
+    };
+    let skin_error = |e: gogo_skin::BindError| SceneError::Skin(format!("{e:?}"));
+    let first = package.bind("shell", &binding).map_err(skin_error)?;
+    let key = first
+        .plans
+        .first()
+        .ok_or_else(|| SceneError::Skin("the game page has no inline plan card".to_owned()))?
+        .key
+        .clone();
+    let mut lists = Lists {
+        height,
+        ..Lists::default()
+    };
+    lists.plans.insert(key, plan_view());
+    let bound = package
+        .bind_windowed("shell", &binding, &lists)
+        .map_err(skin_error)?;
+    let node = bound
+        .plans
+        .first()
+        .ok_or_else(|| SceneError::Skin("the plan card went missing".to_owned()))?
+        .node;
+    Ok((bound, node))
+}
+
+/// [`plan_page`] drawn at a window size in logical px.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn game_page_with_plan(
+    skin: BuiltinSkin,
+    name: &'static str,
+    mode: Mode,
+    size: (f32, f32),
+) -> Result<Scene, SceneError> {
+    let (bound, _) = plan_page(skin, mode, size.1)?;
+    let laid = layout(
+        &bound.tree,
+        &mut FontSet::bundled(),
+        Viewport::new(size.0, size.1),
         &Scroll::none(),
     )?;
     Ok(scene(name, build(&bound.tree, &laid, &SceneState::new())))

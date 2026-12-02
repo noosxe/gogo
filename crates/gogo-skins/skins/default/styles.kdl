@@ -28,8 +28,8 @@ style "dot-ok" { fill @success }
 style "outlet" { padding 22 32; gap 20 }
 style "crumb" { font-size 13; color @text-lo }
 style "cover" { radius 10; shadow 0 6 18 @cover-shadow }
-style "h1" { font "@font.display"; color @text-hi }
-style "meta" { color @text-md }
+style "h1" { font "@font.display"; color @text-hi; text-wrap #true }
+style "meta" { color @text-md; text-wrap #true }
 style "chip" { h 26; radius 13; padding 0 11; gap 7; font-size 12.5; weight 600; fill @surface; border 1 @border; color @text-md }
 style "chip.ready" { color @success }
 style "chip.warn" { color @warn }
@@ -47,7 +47,7 @@ style "choice" {
 style "ghost" { fill "transparent"; border 1 "transparent"; color @text-md }
 style "key-hint" { family "JetBrains Mono"; font-size 11; weight 600; border 1 "{@text-md alpha=.5}"; radius 4; padding 0 5 }
 style "menu" { h 40; padding 0 12; gap 6; color @text-md; weight 600 }
-style "tabs" { gap 4; border-bottom 1 @border }
+style "tabs" { gap 4; wrap #true; border-bottom 1 @border }
 style "tab" {
     h 40; padding 0 14; color @text-md; weight 500
     :on { color @text-hi; weight 600; border-bottom 2 @accent }
@@ -79,8 +79,8 @@ style "mark" { size 18; shape "circle"; align "center"; justify "center"; font-s
 style "mark.success" { fill "{@success alpha=.18}"; color @success }
 style "mark.warn" { fill "{@warn alpha=.18}"; color @warn }
 style "mark.neutral" { fill @raised; color @text-md }
-style "tile-title" { weight 600; color @text-hi }
-style "tile-sub" { font-size 12.5; color @text-lo }
+style "tile-title" { weight 600; color @text-hi; text-wrap #true }
+style "tile-sub" { font-size 12.5; color @text-lo; text-wrap #true }
 
 // ---- runs with
 style "form" { gap 10; padding 0 18 18 18 }
