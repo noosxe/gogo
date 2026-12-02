@@ -176,6 +176,9 @@ pub enum Preview<'a> {
     Empty,
     /// Planning was refused.
     Failed(&'a ErrorView),
+    /// The user cancelled it. It stays so until the data it was planned from changes, so
+    /// that it is not planned again at once.
+    Dismissed,
 }
 
 /// The on-or-off settings the window keeps itself (design 26 §4.9).
@@ -486,6 +489,8 @@ enum PreviewState {
     Ready(Shown),
     Empty,
     Failed(ErrorView),
+    /// Cancelled by the user; kept until [`SafetyFlow::clear_previews`].
+    Dismissed,
 }
 
 #[derive(Debug)]
@@ -523,6 +528,8 @@ pub struct SafetyFlow {
     questions: VecDeque<(JobId, PromptSpec, PromptReply)>,
     errors: VecDeque<(Ticket, ErrorView)>,
     previews: Vec<Inline>,
+    /// Counts what changed in what the previews show, so a frame built before is stale.
+    preview_rev: u64,
     /// Counts [`pump`](SafetyFlow::pump)s, to tell which previews are still on screen.
     frame: u64,
     /// Where each job came from, for resume and retry.
@@ -540,6 +547,7 @@ impl SafetyFlow {
             questions: VecDeque::new(),
             errors: VecDeque::new(),
             previews: Vec::new(),
+            preview_rev: 0,
             frame: 0,
             origins: HashMap::new(),
             effects: Vec::new(),
@@ -636,6 +644,7 @@ impl SafetyFlow {
             },
             PreviewState::Empty => Preview::Empty,
             PreviewState::Failed(e) => Preview::Failed(e),
+            PreviewState::Dismissed => Preview::Dismissed,
         })
     }
 
@@ -941,6 +950,9 @@ impl SafetyFlow {
         if let Some(d) = self.dialog.as_mut().filter(|d| d.ticket == ticket) {
             d.armed = None;
         }
+        if let Some(p) = self.previews.iter_mut().find(|p| p.ticket == ticket) {
+            p.armed = None;
+        }
     }
 
     /// Take the dialog if `press` may answer it.
@@ -1020,6 +1032,7 @@ impl SafetyFlow {
             return Outcome::Ignored;
         };
         let preview = self.previews.remove(i);
+        self.preview_rev += 1;
         let PreviewState::Ready(shown) = preview.state else {
             return Outcome::Ignored;
         };
@@ -1262,7 +1275,12 @@ impl SafetyFlow {
             self.dialog = None;
         }
         self.errors.retain(|(t, _)| *t != ticket);
-        self.previews.retain(|p| p.ticket != ticket);
+        // A cancelled preview stays, so that the next frame does not plan it again.
+        if let Some(p) = self.previews.iter_mut().find(|p| p.ticket == ticket) {
+            p.state = PreviewState::Dismissed;
+            p.armed = None;
+            self.preview_rev += 1;
+        }
         self.advance();
         self.signal.raise();
     }
@@ -1352,7 +1370,27 @@ impl SafetyFlow {
 
     /// Forget every preview: the data they were computed from changed.
     pub fn clear_previews(&mut self) {
+        if !self.previews.is_empty() {
+            self.preview_rev += 1;
+        }
         self.previews.clear();
+    }
+
+    /// Forget the previews the user cancelled, as when the page is left: a card that comes
+    /// back with the page is the user's to see again.
+    pub fn drop_dismissed(&mut self) {
+        let before = self.previews.len();
+        self.previews
+            .retain(|p| !matches!(p.state, PreviewState::Dismissed));
+        if self.previews.len() != before {
+            self.preview_rev += 1;
+        }
+    }
+
+    /// Changes whenever what a preview shows does: a plan came, was used, dismissed or
+    /// forgotten.
+    pub fn preview_revision(&self) -> u64 {
+        self.preview_rev
     }
 
     // --- what comes back from the engine ---
@@ -1506,9 +1544,11 @@ impl SafetyFlow {
             // An inline preview can't ask, so a plan that needs an answer shows none.
             let Planning::Done(result) = result else {
                 p.state = PreviewState::Empty;
+                self.preview_rev += 1;
                 self.signal.raise();
                 continue;
             };
+            self.preview_rev += 1;
             p.state = match judge(&p.call, result, gates) {
                 Judged::Run { shown, .. } if shown.kind.plans() => PreviewState::Ready(shown),
                 Judged::Run { .. } | Judged::Nothing => PreviewState::Empty,
