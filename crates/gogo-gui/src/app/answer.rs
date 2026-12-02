@@ -99,7 +99,7 @@ pub(super) struct Holding {
     since: Duration,
 }
 
-fn press(provenance: &InputProvenance) -> Press {
+pub(super) fn press(provenance: &InputProvenance) -> Press {
     Press {
         event: act::number(provenance.event()),
         at: provenance.at(),

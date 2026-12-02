@@ -72,9 +72,17 @@ impl Shell {
     /// Draws until nothing more is asked for, and says how many frames that took.
     fn settle(&mut self) -> usize {
         let before = self.frames;
-        while self.asked {
-            self.draw();
-            assert!(self.frames - before <= SETTLES, "it never settles");
+        loop {
+            while self.asked {
+                self.draw();
+                assert!(self.frames - before <= SETTLES, "it never settles");
+            }
+            // What the model has to say since the frame, as its wake would: the plan an
+            // inline card asked for.
+            self.wake();
+            if !self.asked {
+                break;
+            }
         }
         self.frames - before
     }

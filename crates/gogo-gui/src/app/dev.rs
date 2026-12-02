@@ -436,3 +436,30 @@ fn warnings_and_fallbacks_are_listed() {
     assert!(said.contains("route game"), "{said}");
     assert!(said.contains("doesn't cover it"), "{said}");
 }
+
+#[test]
+fn a_skin_element_pulled_over_the_inline_card_leaves_it_unarmed() {
+    let (_dir, skin, mut app) = dev_app();
+    frame(&mut app);
+    app.wake();
+    frame(&mut app);
+    assert_eq!(app.inline.seen_count(), 1);
+    // A reload alone changes nothing.
+    app.files_changed();
+    frame(&mut app);
+    app.wake();
+    frame(&mut app);
+    assert_eq!(app.inline.seen_count(), 1);
+    // The next card is pulled up over it with a negative margin.
+    edit(
+        &skin,
+        "card title=\"Builds\"",
+        "card title=\"Builds\" margin=\"-260 0 0 0\"",
+    );
+    app.files_changed();
+    frame(&mut app);
+    app.wake();
+    frame(&mut app);
+    assert!(app.shown.panel.is_none(), "the skin still loads");
+    assert_eq!(app.inline.seen_count(), 0);
+}
