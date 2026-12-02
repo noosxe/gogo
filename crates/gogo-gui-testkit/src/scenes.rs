@@ -150,6 +150,27 @@ pub fn built_in_page(
     route_of((skin, None), name, "shell", Some(route))
 }
 
+/// A built-in skin's `game` page inside its shell, as the window shows it, at a window
+/// size in logical px.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn game_page(
+    skin: BuiltinSkin,
+    name: &'static str,
+    mode: Mode,
+    size: (f32, f32),
+) -> Result<Scene, SceneError> {
+    bound_scene(
+        package_of(skin)?,
+        Some(mode),
+        name,
+        "shell",
+        Some("game"),
+        size,
+    )
+}
+
 /// The size of the [`env_table`] scenes in logical px: the table as wide as the side
 /// column the built-in skins put it in.
 pub const TABLE_SIZE: (f32, f32) = (452.0, 300.0);
@@ -329,7 +350,7 @@ fn bound_scene(
 ) -> Result<Scene, SceneError> {
     let mut scope = FixtureScope::new();
     if let Some(inside) = inside {
-        scope.set_route(inside, None);
+        scope.set_route(inside, (inside == "game").then_some(crate::GAME_ID));
     }
     let ui = UiState::defaults(&package.manifest);
     let bound = package
