@@ -336,6 +336,7 @@ impl Page {
             shown: self.rows.clone(),
             focus: None,
             reveal: self.reveal.clone(),
+            plans: HashMap::new(),
         };
         let mut passes = 0;
         let (bound, laid, id) = loop {

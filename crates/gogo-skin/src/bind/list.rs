@@ -35,6 +35,9 @@ pub struct Lists {
     /// The env value the app is showing in the clear, so the table leaves it room. The
     /// value itself is never here.
     pub reveal: Option<RevealView>,
+    /// The plan each inline `plan-card` has ready, by the widget's tree key
+    /// ([`PlanSlot::key`](crate::PlanSlot)). A card with none is left empty.
+    pub plans: HashMap<String, super::PlanView>,
 }
 
 /// The cell of an `env-table` whose value the app shows or is about to.

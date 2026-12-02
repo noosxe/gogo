@@ -50,9 +50,9 @@ pub use ast::{Arg, Node, Operand, Prop, Term, Val};
 pub use bind::{
     ActionCall, ActionOrigin, ActionTable, ArgValue, BindError, BindErrorKind, Binding, Bound,
     BoundValue, CallArg, DefaultSkin, Fallback, FallbackWhy, Input, LeftOut, Lists, MAX_ITEMS,
-    MAX_SHOWN, MAX_TRACED, MenuEntry, OVERSCAN, Origin, PartStyle, PendingArg, PendingError,
-    PopupContent, PopupSlot, Provenance, RevealSlot, RevealView, SelectOption, UiState,
-    UiStateError, WidgetSlot,
+    MAX_SHOWN, MAX_STEPS, MAX_TRACED, MenuEntry, OVERSCAN, Origin, PartStyle, PendingArg,
+    PendingError, PlanSlot, PlanView, PopupContent, PopupSlot, Provenance, RevealSlot, RevealView,
+    SelectOption, UiState, UiStateError, WidgetSlot,
 };
 pub use diag::{Code, Finding, Level, Report};
 /// The dynamic value expressions compute with: what a source answers and a scope lends.
