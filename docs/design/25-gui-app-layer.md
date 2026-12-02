@@ -426,8 +426,47 @@ cancels none of them: only the user does. Fixed colours (#640).
 - **The typed title** can be typed, pasted (first line) or set through AccessKit. A title
   holding characters the user's keyboard can't type needs one of the last two, or can't
   be confirmed.
-- **Not drawn yet:** inline `plan-card` previews, so a skin's slot for one stays empty;
-  toasts, so a confirmed plan that turned out empty closes without a word.
+- **Not drawn yet:** toasts, so a confirmed plan that turned out empty closes without a
+  word.
+
+### As built: the inline plan card (#663)
+
+- **A skin's `plan-card placement="inline"` shows a preview** of the plan its action would
+  run, built by the binder under the slot from the skin's part styles, like the env table.
+  The app asks the model for the preview of each card the page binds, keeps it while the
+  card is on a page, and hands the binder the plan worded as the modal card words it. A
+  slot with no plan ready stays empty; a preview that is empty, refused or still being
+  planned shows nothing.
+- **Limits (S7), applied at bind time** because the loader's static checks are not built:
+  text of at least 11 px; Confirm and Cancel at least 24 × 24 px; a card at least 280 px
+  wide; parts opaque and not offset or taken out of the flow; no negative margin, shadow,
+  glow or backdrop blur; card text that wraps in full (no line limit, no negative tracking,
+  a line height of at least 1, no fixed height). Text must be opaque and at 4.5:1 against
+  the solid fill under it (a translucent fill is judged as seen over what is under it). A
+  card with text that is not, or over a gradient or no fill, is drawn black on white as a
+  whole. The focus look of Confirm and Cancel is the control's own look with a ring of at
+  least 2 px, so a focused control is as visible as it was. A badge the plan calls for
+  ("Destructive") is shown whether or not the skin hid it. A plan of more than 8 steps shows
+  no card, so that nobody confirms steps they could not see; the action's own control still
+  opens the modal card, which pages them.
+- **Presented, dwell and press** are the model's, as for the modal card. The card is
+  reported as presented only for a frame in which every node under its slot is plainly
+  shown (inside its clips and the window, opaque, not offset), no text is cut off or spills
+  out of its box, and the topmost thing at the centre and four corners of each of its
+  nodes is that node or one under it (a skin element over it leaves it unarmed). A card
+  that moved, was resized, was covered or went is not presented any more, and takes the full dwell when it
+  is again. Confirm is answered by a press that began after the dwell and is not a repeat;
+  it plans again and compares, then asks for the strong confirmation if the tier needs it,
+  as the modal card does. While any modal screen is up the inline card is ignored.
+- **Cancel** dismisses the preview until the data it was planned from changes or the page is
+  left. Previews are forgotten when any source but `route`, `ui` and the queue sources
+  changes; a route change forgets the dismissed ones.
+- **A plan that changes under a card the user was looking at** shows "The plan changed.
+  Check it again." on it until a control of it is pressed, and its controls are new ones, so
+  focus does not stay on the Confirm of another plan. The card also shows the plan's
+  subject. A press is for the plan of the frame it was made on.
+- **Keyboard:** only the focused Confirm and Cancel buttons; no page-wide Enter or Esc for
+  an inline card.
 
 ### As built: the env table (#745)
 

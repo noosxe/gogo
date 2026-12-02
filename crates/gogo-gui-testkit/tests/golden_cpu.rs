@@ -199,3 +199,18 @@ fn every_built_in_skins_env_table_matches_in_both_modes() {
         );
     }
 }
+
+#[test]
+fn every_built_in_skins_inline_plan_card_matches() {
+    use gogo_skin::Mode;
+    for (skin, name) in [
+        (gogo_skins::default(), "default-plan-card"),
+        (gogo_skins::INSTRUMENT, "instrument-plan-card"),
+        (gogo_skins::SLAB, "slab-plan-card"),
+    ] {
+        check_at(
+            scenes::plan_card(skin, name, Mode::Dark).unwrap_or_else(|e| panic!("{e}")),
+            &[1],
+        );
+    }
+}

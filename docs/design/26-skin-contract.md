@@ -552,7 +552,10 @@ Where each is enforced is in design 25 §4.
     the window;
   - not covered: hit-testing the centre and the four inset corners of each control returns
     that control. App widgets are drawn on the top layer, so only another app widget can
-    cover one.
+    cover one, except an inline widget, which sits in the page: a skin's own element placed
+    after it, or pulled over it by a negative margin or an absolute position, can cover it.
+    An inline `plan-card` is therefore never armed while any of its nodes has something else
+    on top at those points (design 25, "As built: the inline plan card").
 
   A failing skin's values are replaced with the default skin's for that widget, and the
   loader reports it. Static checks are planned (#563).

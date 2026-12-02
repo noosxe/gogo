@@ -180,6 +180,66 @@ pub fn env_table(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Sc
     bound_scene(package, Some(mode), name, "game", None, TABLE_SIZE)
 }
 
+/// A built-in skin's `game` route with a plan ready in its inline `plan-card`, as the app
+/// shows an update it planned.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn plan_card(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Scene, SceneError> {
+    let package = package_of(skin)?;
+    let scope = FixtureScope::new();
+    let ui = UiState::defaults(&package.manifest);
+    let binding = Binding {
+        scope: &scope,
+        ui: &ui,
+        mode: package.manifest.drawn_mode(Some(mode)),
+        default: None,
+    };
+    let skin_error = |e: gogo_skin::BindError| SceneError::Skin(format!("{e:?}"));
+    let first = package.bind("game", &binding).map_err(skin_error)?;
+    let key = first
+        .plans
+        .first()
+        .ok_or_else(|| SceneError::Skin("the game route has no inline plan card".to_owned()))?
+        .key
+        .clone();
+    let mut lists = Lists {
+        height: ROUTE_SIZE.1,
+        ..Lists::default()
+    };
+    lists.plans.insert(
+        key,
+        gogo_skin::PlanView {
+            title: "Update to 1.5.0?".to_owned(),
+            verb: "Update".to_owned(),
+            badge: None,
+            steps: [
+                "Download: 1.5.0 installer (212 MB)",
+                "Replace: 14 files",
+                "Snapshot: saves before the update",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            totals: Some("To download: 212 MB. Disk use: +48 MB".to_owned()),
+            warnings: Vec::new(),
+            reversible: true,
+            subject: "Example Quest".to_owned(),
+            changed: false,
+            serial: 1,
+        },
+    );
+    let bound = package
+        .bind_windowed("game", &binding, &lists)
+        .map_err(skin_error)?;
+    let laid = layout(
+        &bound.tree,
+        &mut FontSet::bundled(),
+        Viewport::new(ROUTE_SIZE.0, ROUTE_SIZE.1),
+        &Scroll::none(),
+    )?;
+    Ok(scene(name, build(&bound.tree, &laid, &SceneState::new())))
+}
+
 fn package_of(skin: BuiltinSkin) -> Result<SkinPackage, SceneError> {
     SkinPackage::from_files(skin.name, skin.to_files()).map_err(|r| SceneError::Skin(r.to_string()))
 }
