@@ -55,6 +55,7 @@ tools, or binaries from the host system — no exceptions.**
   pointer and keys, `idle -- target/debug/gogo-gui` for no frames while nothing changes,
   `inspect -- target/debug/gogo-gui` for the skin dev mode's inspector,
   `import -- target/debug/gogo-gui` for skin import,
+  `builtins -- target/debug/gogo-gui` for the built-in skins,
   `scale -- target/debug/gogo-gui` for big screen and output scale,
   `mode -- target/debug/gogo-gui` for dark and light,
   `env --size 1600x1000 -- target/debug/gogo-gui` for the env table's controls,
