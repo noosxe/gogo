@@ -67,7 +67,8 @@
 #   GOGO_HOME, chooses each other built-in skin with its settings button on the
 #   Default skin's settings page, restarts (the choice is kept) and goes back to
 #   the default skin from the palette. A screenshot of each (<name>-1-settings,
-#   <name>-2-chosen, <name>-3-restarted, <name>-4-default). Takes run's options.
+#   <name>-2-chosen, <name>-3-restarted, <name>-5-palette, <name>-6-typed,
+#   <name>-4-default). Takes run's options.
 #
 # scale [options] -- GOGO_GUI
 #   the big-screen check: starts GOGO_GUI on fictional data with a scratch
@@ -868,10 +869,24 @@ choose_built_in() { # name x command…
     wait_log "gui: frame presented" || return 1
     wait_shown "$name-3-restarted" || return 1
 
+    # Each step waits for the screen to show the one before, so that nothing is typed into
+    # a palette that is not drawn yet.
     ctrl_k
+    wait_log "gui: palette opened" || return 1
+    shot_changed "$name-5-palette" "$name-3-restarted" || return 1
     wtype -s 200 "default skin" -s 200
+    shot_changed "$name-6-typed" "$name-5-palette" || return 1
     key Return
-    wait_log "gui: skin chosen default" || return 1
+    # Bounded, so that a palette which did not choose says so, with what it showed.
+    for _ in $(seq 100); do
+        grep -qF -- "gui: skin chosen default" "$OUT/app.log" && break
+        sleep 0.1
+    done
+    if ! grep -qF -- "gui: skin chosen default" "$OUT/app.log"; then
+        shot "$name-7-stuck"
+        check "the palette did not choose the Default skin on $name (see $name-6-typed.png and $name-7-stuck.png)" false
+        return 1
+    fi
     shot_changed "$name-4-default" "$name-3-restarted" || return 1
     stop_app
     grep -F "gui: skin" "$OUT/app.log" >&2
