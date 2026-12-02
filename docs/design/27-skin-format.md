@@ -236,6 +236,14 @@ Only the elements below exist. Anything else is a load error.
 | `outlet` | Only in the `shell` route: where the current route is drawn |
 | `spacer`, `divider` | flexible space; a rule |
 
+**Narrow windows.** A skin can't ask how wide the window is, so it fits a narrow one with
+flex wrapping. A `row` with `wrap #true` puts what doesn't fit on the next line, and a
+column with `w` (its basis), `min-w` and `grow` takes the line's spare room. The default
+skin's game Overview is a wrapping row of a main column (at least 360 px) and a 420 px
+side column: below about 800 px of pane the side column drops under the main one. A `grid`
+with `fr` tracks does not do this: an `fr` track never gets narrower than its content, so
+a fixed track beside it pushes the grid out of the pane.
+
 **Scrolling.** A `scroll` takes the room it is given however long its content is, so
 long content moves inside it instead of being cut off. Its direct children keep their own
 height (they don't shrink). As in CSS, a flex container grows to fit its content unless

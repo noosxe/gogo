@@ -214,3 +214,35 @@ fn every_built_in_skins_inline_plan_card_matches() {
         );
     }
 }
+
+#[test]
+fn the_default_game_overview_matches_at_narrow_widths() {
+    use gogo_skin::Mode;
+    for (mode, mode_name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+        for (width, name) in [
+            (1280.0, "1280"),
+            (960.0, "960"),
+            (700.0, "700"),
+            (640.0, "640"),
+        ] {
+            let name: &'static str =
+                Box::leak(format!("default-{mode_name}-overview-{name}").into_boxed_str());
+            let scene = scenes::game_page(gogo_skins::default(), name, mode, (width, 800.0));
+            check_at(scene.unwrap_or_else(|e| panic!("{e}")), &[1]);
+        }
+    }
+}
+
+#[test]
+fn the_default_inline_plan_card_matches_at_narrow_widths() {
+    use gogo_skin::Mode;
+    for (mode, mode_name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+        for width in [700.0, 640.0] {
+            let name: &'static str =
+                Box::leak(format!("default-{mode_name}-plan-{width:.0}").into_boxed_str());
+            let scene =
+                scenes::game_page_with_plan(gogo_skins::default(), name, mode, (width, 1400.0));
+            check_at(scene.unwrap_or_else(|e| panic!("{e}")), &[1]);
+        }
+    }
+}
