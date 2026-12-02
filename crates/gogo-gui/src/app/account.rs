@@ -115,8 +115,12 @@ fn signed_in_it_says_who_and_offers_to_sign_out() {
     let focus = app.interaction.focus().expect("focus").key.clone();
     assert_eq!(focus, "popup/item/1");
     assert!(
-        app.data.backend().planned.is_empty(),
-        "opening plans nothing"
+        !app.data
+            .backend()
+            .planned
+            .iter()
+            .any(|name| name.starts_with("account")),
+        "opening plans nothing of the menu's"
     );
 }
 
@@ -169,7 +173,7 @@ fn signing_out_shows_the_plan_before_anything_runs() {
         key(&mut app, Key::Enter, 30);
         frame(&mut app);
         frame(&mut app);
-        assert_eq!(app.data.backend().planned, ["account.sign_out"]);
+        assert_eq!(app.data.backend().planned.last(), Some(&"account.sign_out"));
         assert!(app.data.backend().runs.is_empty(), "{purge}");
         assert!(app.shown.dialog.is_some(), "the card");
         assert!(!is_open(&app));
@@ -254,6 +258,8 @@ fn before_it_is_on_the_display_only_esc_acts() {
     let who = bounds(&mut app, Role::Button, "Who");
     click_at(&mut app, who, 10);
     assert!(!app.popups.is_empty() && !is_open(&app));
+    // The page's own inline plan card has been planned already.
+    let planned = app.data.backend().planned.clone();
     let button = PointerButton::Primary;
     let (x, y) = who;
     app.input(Input::PointerDown { button, x, y }, at(20));
@@ -264,5 +270,5 @@ fn before_it_is_on_the_display_only_esc_acts() {
         repeat: false,
     };
     app.input(enter, at(22));
-    assert!(app.data.backend().planned.is_empty());
+    assert_eq!(app.data.backend().planned, planned);
 }

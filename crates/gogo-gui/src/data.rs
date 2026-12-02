@@ -8,9 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gogo_contract::{Gates, Value};
 use gogo_gui_model::{
     Backend, Call, Effect, ErrorView, Failures, GuiFlag, InputEvent, Invocation, Jobs, Location,
-    Modal, Model, Outcome, PlanReply, Press, PromptAnswer, PromptSpec, RevealReply, RevealWait,
-    Run, Slot, SourceKey, Subscription, Ticket,
+    Modal, Model, Outcome, PlanReply, Press, Preview, PromptAnswer, PromptSpec, RevealReply,
+    RevealWait, Run, Slot, SourceKey, Subscription, Ticket,
 };
+use gogo_skin::PlanView;
 use gogo_skin::expr::{CallError, Scope};
 use gogo_ui_scene::{Image, ImageKey, ImageStore, MemoryStore};
 
@@ -95,6 +96,8 @@ pub(crate) struct Data {
     /// Counts the pumps that changed something: a frame built before the latest one is
     /// out of date.
     revision: u64,
+    /// The model's [`preview_revision`](Model::preview_revision) the last pump ended at.
+    previews_seen: u64,
     /// The revision the last [`scope`](Self::scope) read at.
     read: Cell<u64>,
     art: Option<ArtStore>,
@@ -245,6 +248,7 @@ impl Data {
             fixture: None,
             watched: HashSet::new(),
             revision: 0,
+            previews_seen: 0,
             read: Cell::default(),
             art,
             skin: None,
@@ -292,9 +296,21 @@ impl Data {
     /// Every pump of the model goes through here, so that no change is taken without
     /// being counted, whoever asked for it.
     fn take(&mut self) {
-        if !self.model.pump().is_empty() {
+        let changed = self.model.pump();
+        // A plan was computed from data: when that changes, so may the plan. What only
+        // moves the page or the queue can't.
+        if changed.iter().any(|k| !is_own(k.name())) {
+            self.model.clear_previews();
+        }
+        // A card the user cancelled comes back with the page.
+        if changed.iter().any(|k| k.name() == "route") {
+            self.model.drop_dismissed();
+        }
+        let previews = self.model.preview_revision();
+        if !changed.is_empty() || previews != self.previews_seen {
             self.revision += 1;
         }
+        self.previews_seen = previews;
         self.merge_settings();
     }
 
@@ -427,6 +443,26 @@ impl Data {
         // after a pump, and the next bind must not wait for the wake.
         self.take();
         outcome
+    }
+
+    /// Plans `invocation` for an inline card, or finds the plan it already has. The ticket
+    /// of the preview, and its plan once ready.
+    pub(crate) fn preview(
+        &mut self,
+        invocation: &Invocation,
+    ) -> Option<(Ticket, Option<PlanView>)> {
+        let ticket = self.model.preview(invocation).ok()?;
+        let view = match self.model.preview_state(ticket) {
+            Some(Preview::Ready { plan, tier }) => Some(crate::dialog::plan_view(plan, tier)),
+            _ => None,
+        };
+        Some((ticket, view))
+    }
+
+    /// What a source holds now.
+    #[cfg(test)]
+    pub(crate) fn value_of(&self, key: &SourceKey) -> Option<Value> {
+        self.model.value(key).cloned()
     }
 
     /// The screen the safety flow wants up.
@@ -578,6 +614,11 @@ impl Data {
 }
 
 /// The sources the model answers from the job table.
+/// Sources the model keeps itself, which no plan is computed from.
+fn is_own(name: &str) -> bool {
+    is_queue(name) || matches!(name, "route" | "ui" | "job.log")
+}
+
 fn is_queue(name: &str) -> bool {
     matches!(name, "queue" | "queue.summary" | "job")
 }
@@ -741,6 +782,7 @@ mod fictional {
                 }),
                 watched: HashSet::new(),
                 revision: 0,
+                previews_seen: 0,
                 read: Cell::default(),
                 art: None,
                 sign_in: None,

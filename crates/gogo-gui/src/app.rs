@@ -36,6 +36,7 @@ mod idle;
 mod import;
 #[cfg(test)]
 mod importing;
+mod inline;
 #[cfg(test)]
 mod launcher;
 #[cfg(test)]
@@ -47,6 +48,7 @@ mod safety;
 mod settings;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -169,6 +171,9 @@ struct View {
     safe: (f32, f32),
     /// The mode it is drawn in.
     mode: Option<Mode>,
+    /// The preview each inline plan card of this frame asked for, by the card's key: a
+    /// press on this frame is for these, whatever a later frame asked.
+    plan_tickets: HashMap<String, Ticket>,
 }
 
 impl View {
@@ -235,6 +240,8 @@ pub(crate) struct App {
     alphabet: Option<MonoAlphabet>,
     /// The screen that shows a plan because the one confirmed changed.
     changed: Option<Ticket>,
+    /// What the inline plan cards remember between frames.
+    inline: inline::Cards,
     /// The layer of last resort, built while building still works.
     fallback: Rc<Panel>,
     /// Makes building a dialog fail.
@@ -302,6 +309,7 @@ impl App {
             reveal_changed: false,
             alphabet: None,
             changed: None,
+            inline: inline::Cards::default(),
             #[cfg(test)]
             break_dialogs: false,
             #[cfg(test)]
@@ -816,6 +824,10 @@ impl App {
                 if screen.layer().id != target.layer {
                     return;
                 }
+                if self.is_inline_control(&target) {
+                    self.press_inline(target.node, &provenance);
+                    return;
+                }
                 if screen.reveals.iter().any(|r| r.button == target.node) {
                     self.press_reveal(&target, act::number(provenance.event()));
                     return;
@@ -1068,10 +1080,15 @@ impl App {
         let safe = self.pending.safe;
         let view = Viewport::new(size.0, size.1).with_safe_area(safe.0, safe.1);
         let page = Viewport::new(size.0 - beside, size.1).with_safe_area(safe.0, safe.1);
-        let failure = match self
-            .page
-            .screen(&mut self.data, SHELL_ROUTE, page, scrolled)
-        {
+        let failure = match inline::screen_with_plans(
+            &mut self.page,
+            &mut self.data,
+            &mut self.pending.plan_tickets,
+            &mut self.inline,
+            SHELL_ROUTE,
+            page,
+            scrolled,
+        ) {
             Ok(screen) => {
                 self.pending.screen = Some(Rc::new(screen));
                 None
@@ -1313,6 +1330,7 @@ impl App {
         self.latest = self.latest.max(at);
         self.revealed_presented(at);
         let redraw = self.take_over();
+        self.inline_presented(at);
         let again = self.shown_screen(at);
         redraw || again || self.stale()
     }

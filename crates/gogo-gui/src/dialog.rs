@@ -388,7 +388,7 @@ fn size_words(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-fn step_words(step: &PlanStep) -> String {
+pub(crate) fn step_words(step: &PlanStep) -> String {
     let kind = match step.kind {
         StepKind::Download => "Download",
         StepKind::Replace => "Replace",
@@ -403,7 +403,7 @@ fn step_words(step: &PlanStep) -> String {
     }
 }
 
-fn totals(plan: &Plan) -> Option<String> {
+pub(crate) fn totals(plan: &Plan) -> Option<String> {
     let download = plan
         .download
         .map(|b| format!("To download: {}", size_words(b)));
@@ -414,6 +414,22 @@ fn totals(plan: &Plan) -> Option<String> {
     let free = plan.free.map(|b| format!("Free space: {}", size_words(b)));
     let parts: Vec<String> = download.into_iter().chain(disk).chain(free).collect();
     (!parts.is_empty()).then(|| parts.join(". "))
+}
+
+/// What an inline card shows of `plan`, worded as the modal card words it.
+pub(crate) fn plan_view(plan: &Plan, tier: gogo_contract::Tier) -> gogo_skin::PlanView {
+    gogo_skin::PlanView {
+        title: plan.title.clone(),
+        verb: verb(plan).to_owned(),
+        badge: (tier == gogo_contract::Tier::Destructive).then(|| "Destructive".to_owned()),
+        steps: plan.steps.iter().map(step_words).collect(),
+        totals: totals(plan),
+        warnings: plan.warnings.clone(),
+        reversible: plan.reversible,
+        subject: plan.subject.clone(),
+        changed: false,
+        serial: 0,
+    }
 }
 
 /// The verb for a button.

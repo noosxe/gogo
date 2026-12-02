@@ -8,8 +8,8 @@ use std::path::Path;
 
 use gogo_skin::{
     ActionTable, BindError, Binding, Bound, DefaultSkin, Fallback, FallbackWhy, Lists, Mode,
-    PopupSlot, Provenance, Report, RevealSlot, RevealView, SkinPackage, UiState, UiStateError,
-    Value,
+    PlanSlot, PlanView, PopupSlot, Provenance, Report, RevealSlot, RevealView, SkinPackage,
+    UiState, UiStateError, Value,
 };
 use gogo_skins::BuiltinSkin;
 use gogo_ui_interact::{Interaction, Layer, LayerId, LayerKind};
@@ -67,6 +67,8 @@ pub(crate) struct Screen {
     pub(crate) popups: Vec<PopupSlot>,
     /// The Reveal controls of its env tables.
     pub(crate) reveals: Vec<RevealSlot>,
+    /// Its inline plan cards.
+    pub(crate) plans: Vec<PlanSlot>,
     /// Where the nodes came from, while the inspector is open.
     pub(crate) provenance: Option<Provenance>,
     /// The routes of this page the default skin drew.
@@ -117,6 +119,8 @@ pub(crate) struct Page {
     rows: HashMap<String, Range<u32>>,
     /// The env value the app is showing or reading, so the table leaves it room.
     pub(crate) reveal: Option<RevealView>,
+    /// The plan each inline plan card has ready, by the card's key.
+    pub(crate) plans: HashMap<String, PlanView>,
 }
 
 impl Page {
@@ -129,6 +133,7 @@ impl Page {
             default: Skin::new(package),
             rows: HashMap::new(),
             reveal: None,
+            plans: HashMap::new(),
             want: None,
             active: None,
             fonts: FontSet::bundled(),
@@ -336,7 +341,7 @@ impl Page {
             shown: self.rows.clone(),
             focus: None,
             reveal: self.reveal.clone(),
-            plans: HashMap::new(),
+            plans: self.plans.clone(),
         };
         let mut passes = 0;
         let (bound, laid, id) = loop {
@@ -389,6 +394,7 @@ impl Page {
             actions: bound.actions,
             popups: bound.popups,
             reveals: bound.reveals,
+            plans: bound.plans,
             provenance: bound.provenance,
             fallbacks: bound.fallbacks,
             identity,

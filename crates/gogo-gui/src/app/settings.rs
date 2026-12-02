@@ -297,6 +297,10 @@ fn the_desktop_s_preference_reaches_the_sources_and_only_a_change_asks_for_a_fra
 fn with_reduced_motion_on_nothing_moves_by_itself() {
     let mut app = app();
     app.set_flag(GuiFlag::ReducedMotion, &Value::Bool(true));
+    // The plan the page's inline card asked for arrives with the first wake.
+    frame(&mut app);
+    app.wake();
+    frame(&mut app);
     for ms in 0..3 {
         frame(&mut app);
         assert!(!app.wake() && !app.stale(), "frame {ms}");

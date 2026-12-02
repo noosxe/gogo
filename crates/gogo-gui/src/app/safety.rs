@@ -15,7 +15,7 @@ use gogo_ui_shell::accesskit::{Action, ActionData, ActionRequest, Role, Toggled,
 use gogo_skin::Mode;
 
 use super::choosing::{installed, light};
-use super::tests::{SIZE, app, at, bounds};
+use super::tests::{SIZE, app, at, bounds, click_at};
 use super::*;
 use crate::desktop::{Desktop, Preference};
 use crate::dialog;
@@ -1696,4 +1696,314 @@ fn a_folder_question_opens_the_desktops_chooser_once_and_takes_its_pick() {
             ..
         })
     ));
+}
+
+// ---- the inline plan card of the Default skin's game page ----
+
+/// The name of the inline card's confirm: the plan's verb, then its title.
+const INLINE_CONFIRM: &str = "Do: Do it?";
+const INLINE_CANCEL: &str = "Cancel: Do it?";
+
+/// The page drawn, the plan its card asked for taken, and the page drawn with it.
+fn card_up(app: &mut App, ms: u64) {
+    see(app, ms);
+    app.wake();
+    see(app, ms);
+}
+
+fn plans(app: &mut App) -> usize {
+    app.data.backend().planned.len()
+}
+
+#[test]
+fn an_inline_plan_card_shows_its_plan_and_confirms_after_the_dwell() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    assert_eq!(screen(&app), "none");
+    assert!(heard(&mut app, "Nothing changes until you confirm."));
+    assert_eq!(plans(&mut app), 1, "planned once, not on every frame");
+    let confirm = bounds(&mut app, Role::Button, INLINE_CONFIRM);
+    down(&mut app, confirm, 1100);
+    up(&mut app, confirm, 1101);
+    see(&mut app, 1102);
+    assert_eq!(runs(&mut app), 0, "too soon");
+    click(&mut app, INLINE_CONFIRM, 1600);
+    // Confirming plans once more to compare, then runs that plan.
+    assert_eq!(runs(&mut app), 1);
+    assert_eq!(screen(&app), "none");
+}
+
+#[test]
+fn an_inline_confirm_needs_a_press_that_began_after_the_dwell_and_is_no_repeat() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    let confirm = bounds(&mut app, Role::Button, INLINE_CONFIRM);
+    // Down before the dwell, up after it: it began too soon.
+    down(&mut app, confirm, 1100);
+    up(&mut app, confirm, 1700);
+    see(&mut app, 1701);
+    assert_eq!(runs(&mut app), 0);
+    // A key repeating on the focused button does not count either.
+    app.input(
+        Input::KeyDown {
+            key: Key::Enter,
+            mods: Modifiers::default(),
+            repeat: true,
+        },
+        at(1800),
+    );
+    app.input(Input::KeyUp { key: Key::Enter }, at(1801));
+    see(&mut app, 1802);
+    assert_eq!(runs(&mut app), 0);
+    click(&mut app, INLINE_CONFIRM, 1900);
+    assert_eq!(runs(&mut app), 1);
+}
+
+#[test]
+fn a_modal_screen_ignores_the_inline_card_and_it_takes_a_new_dwell_after() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    start(&mut app, "game.update", &[], 1600);
+    assert_eq!(screen(&app), "card");
+    // The card of the modal is what answers; the inline one is not pressed through it.
+    escape(&mut app, 1700);
+    assert_eq!(screen(&app), "none");
+    click(&mut app, INLINE_CONFIRM, 1710);
+    assert_eq!(
+        runs(&mut app),
+        0,
+        "the dwell starts when the page shows again"
+    );
+    click(&mut app, INLINE_CONFIRM, 2300);
+    assert_eq!(runs(&mut app), 1);
+}
+
+#[test]
+fn a_moved_inline_card_takes_a_new_dwell() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    let narrow = (1100.0, 800.0);
+    see_at(&mut app, narrow, 1500);
+    let confirm = bounds(&mut app, Role::Button, INLINE_CONFIRM);
+    down(&mut app, confirm, 1600);
+    up(&mut app, confirm, 1601);
+    see_at(&mut app, narrow, 1602);
+    assert_eq!(runs(&mut app), 0, "the window changed at 1500");
+    down(&mut app, confirm, 2100);
+    up(&mut app, confirm, 2101);
+    see_at(&mut app, narrow, 2102);
+    assert_eq!(runs(&mut app), 1);
+}
+
+#[test]
+fn cancelling_an_inline_card_keeps_it_away_until_the_data_changes() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    click(&mut app, INLINE_CANCEL, 1600);
+    see(&mut app, 1700);
+    assert!(!heard(&mut app, "Nothing changes until you confirm."));
+    assert_eq!(plans(&mut app), 1, "not planned again");
+    // The data it was planned from changes.
+    change_game(&mut app);
+    card_up(&mut app, 1800);
+    assert!(heard(&mut app, "Nothing changes until you confirm."));
+    assert_eq!(plans(&mut app), 2);
+}
+
+/// Tab until the focus is on the control whose key holds `part`.
+fn tab_to(app: &mut App, part: &str, mut ms: u64) {
+    for _ in 0..80 {
+        tap(app, Key::Tab, ms);
+        ms += 3;
+        if focused(app).is_some_and(|key| key.contains(part)) {
+            return;
+        }
+    }
+    panic!("no tab stop on {part}");
+}
+
+#[test]
+fn a_card_partly_out_of_the_window_is_not_presented_and_needs_a_new_dwell_when_back() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    assert_eq!(app.inline.seen_count(), 1);
+    // Too short for the page: the card is cut off by the window.
+    see_at(&mut app, (1280.0, 200.0), 1500);
+    assert_eq!(app.inline.seen_count(), 0);
+    see(&mut app, 1600);
+    assert_eq!(app.inline.seen_count(), 1);
+    click(&mut app, INLINE_CONFIRM, 1700);
+    assert_eq!(runs(&mut app), 0, "back at 1600");
+    click(&mut app, INLINE_CONFIRM, 2300);
+    assert_eq!(runs(&mut app), 1);
+}
+
+#[test]
+fn a_popup_over_the_card_leaves_it_unarmed_until_it_is_closed_and_a_dwell_has_passed() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    super::commands::ctrl_k(&mut app, 1600);
+    assert!(app.shown.popup.is_some());
+    assert_eq!(app.inline.seen_count(), 0);
+    escape(&mut app, 1700);
+    assert!(app.shown.popup.is_none());
+    // The palette read sources of its own, which planned the card again.
+    card_up(&mut app, 1710);
+    assert_eq!(app.inline.seen_count(), 1);
+    click(&mut app, INLINE_CONFIRM, 1800);
+    assert_eq!(runs(&mut app), 0);
+    click(&mut app, INLINE_CONFIRM, 2400);
+    assert_eq!(runs(&mut app), 1);
+}
+
+#[test]
+fn a_plan_that_changes_under_a_focused_confirm_takes_the_focus_off_it_and_says_so() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    tab_to(&mut app, "confirm#", 1100);
+    // The data changes and the plan with it.
+    script(
+        &mut app,
+        "game.update",
+        FakePlan {
+            inputs: 7,
+            ..FakePlan::default()
+        },
+    );
+    change_game(&mut app);
+    card_up(&mut app, 1800);
+    assert!(heard(&mut app, "The plan changed. Check it again."));
+    assert!(focused(&mut app).is_none_or(|key| !key.contains("confirm#")));
+    // No Enter can reach the new plan's Confirm from where the focus was.
+    assert_eq!(runs(&mut app), 0);
+    // The user presses it, once it has been up for the dwell: the line goes with the card.
+    click(&mut app, INLINE_CONFIRM, 2500);
+    assert_eq!(runs(&mut app), 1);
+}
+
+/// The data the page was planned from changes.
+fn change_game(app: &mut App) {
+    let backend = app.data.backend();
+    let (key, slot) = backend
+        .subscriptions
+        .iter()
+        .find(|(k, _)| k.name() == "game")
+        .expect("watched");
+    let mut value = app.data.value_of(key).expect("a value");
+    if let Value::Map(fields) = &mut value {
+        let n = app.data.backend().planned.len() as f64;
+        fields.insert("changed".to_owned(), Value::Num(n));
+    }
+    slot.set(value);
+    app.data.pump();
+}
+
+#[test]
+fn a_press_on_a_frame_goes_to_the_plan_that_frame_showed() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    let cancel = bounds(&mut app, Role::Button, INLINE_CANCEL);
+    // The data changes and a new frame is built but not shown: the old one is what the
+    // user sees and presses.
+    change_game(&mut app);
+    app.draw(SIZE);
+    down(&mut app, cancel, 1700);
+    up(&mut app, cancel, 1701);
+    // It cancelled the plan it showed, which is already gone: the new one stands.
+    app.wake();
+    see(&mut app, 1800);
+    assert!(heard(&mut app, "Nothing changes until you confirm."));
+    // Confirming on a frame of the old plan runs nothing either.
+    let confirm = bounds(&mut app, Role::Button, INLINE_CONFIRM);
+    change_game(&mut app);
+    app.draw(SIZE);
+    down(&mut app, confirm, 2500);
+    up(&mut app, confirm, 2501);
+    assert_eq!(runs(&mut app), 0);
+}
+
+#[test]
+fn a_plan_of_more_than_eight_steps_shows_no_card_and_arms_nothing() {
+    let mut app = app();
+    let mut plan = FakePlan::default();
+    plan.plan.steps = (0..9)
+        .map(|i| PlanStep {
+            kind: StepKind::Info,
+            text: format!("Step {i}"),
+            bytes: None,
+        })
+        .collect();
+    script(&mut app, "game.update", plan);
+    change_game(&mut app);
+    card_up(&mut app, 1000);
+    assert!(!heard(&mut app, "Nothing changes until you confirm."));
+    assert!(!heard(&mut app, INLINE_CONFIRM));
+    assert_eq!(app.inline.seen_count(), 0);
+}
+
+#[test]
+fn a_ui_change_keeps_the_preview_and_leaving_the_page_forgets_a_cancelled_one() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    app.set_ui("tab", Value::str("builds"));
+    frame_at(&mut app, 1100);
+    app.set_ui("tab", Value::str("overview"));
+    card_up(&mut app, 1200);
+    assert_eq!(plans(&mut app), 1, "not planned again");
+    assert!(heard(&mut app, "Nothing changes until you confirm."));
+    // Cancelled, it is gone until the page is left.
+    click(&mut app, INLINE_CANCEL, 1800);
+    see(&mut app, 1900);
+    assert!(!heard(&mut app, "Nothing changes until you confirm."));
+    let game = app
+        .data
+        .location()
+        .params
+        .get("id")
+        .cloned()
+        .expect("a game");
+    let go = |route: &str| {
+        Invocation::new(actions::action("nav.go").expect("nav.go")).arg("route", Value::str(route))
+    };
+    click_at(&mut app, (-10.0, -10.0), 1950);
+    let event = act::number(app.interaction.latest());
+    app.invoke(&go("library"), event);
+    app.effects();
+    see(&mut app, 2000);
+    click_at(&mut app, (-10.0, -10.0), 2010);
+    let event = act::number(app.interaction.latest());
+    app.invoke(&go("game").route_arg("id", game), event);
+    app.effects();
+    card_up(&mut app, 2100);
+    let route = app.data.location().route.clone();
+    assert_eq!(route, "game");
+    assert!(heard(&mut app, "Nothing changes until you confirm."));
+    assert_eq!(plans(&mut app), 2);
+}
+
+fn frame_at(app: &mut App, ms: u64) {
+    see(app, ms);
+    app.wake();
+    see(app, ms);
+}
+
+#[test]
+fn the_keyboard_reaches_confirm_and_cancel_and_nothing_else_acts_on_the_card() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    // Enter with nothing focused leaves the card alone (Esc goes back a page, as anywhere).
+    tap(&mut app, Key::Enter, 1700);
+    assert_eq!(runs(&mut app), 0);
+    assert!(heard(&mut app, "Nothing changes until you confirm."));
+    // Tab to Cancel, Enter: it is dismissed.
+    tab_to(&mut app, "cancel#", 1800);
+    tap(&mut app, Key::Enter, 1900);
+    assert!(!heard(&mut app, "Nothing changes until you confirm."));
+    assert_eq!(runs(&mut app), 0);
+    // Tab to Confirm, Enter, once the dwell has passed: it runs.
+    let mut other = crate::app::tests::app();
+    card_up(&mut other, 1000);
+    tab_to(&mut other, "confirm#", 1100);
+    tap(&mut other, Key::Enter, 1700);
+    assert_eq!(runs(&mut other), 1);
 }

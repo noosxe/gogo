@@ -80,7 +80,7 @@ impl Drawn {
 
 /// Whether all of `node` is in sight in a window of `size`, where it was laid out and
 /// opaque: nothing above it is faded, moved off its box or cut off.
-fn plainly_shown(screen: &Screen, node: NodeId, size: (f32, f32)) -> bool {
+pub(super) fn plainly_shown(screen: &Screen, node: NodeId, size: (f32, f32)) -> bool {
     let mut at = Some(node);
     while let Some(id) = at {
         let Some(n) = screen.tree.get(id) else {
