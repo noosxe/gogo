@@ -1,0 +1,207 @@
+//! The top bars of the Instrument and Slab skins at the sizes the window gets, big screen
+//! included (issue #880): nothing in the bar overlaps, sticks out of it or is cut, with a
+//! transfer running and with none.
+
+mod common;
+
+use common::{game_scope, lay_in, page_with};
+use gogo_gui_testkit::FixtureScope;
+use gogo_skin::expr::Scope;
+use gogo_skin::{Bound, Mode, Value};
+use gogo_ui_ir::NodeId;
+use gogo_ui_layout::{Laid, Viewport};
+
+/// Big screen (`gui.big_screen`) in a window: zoomed by `zoom` inside a 5 % safe area, in
+/// the zoomed frame's logical px.
+fn big_screen(window: (f32, f32), zoom: f32) -> Viewport {
+    Viewport::new(window.0 / zoom, window.1 / zoom)
+        .with_safe_area(window.0 * 0.05 / zoom, window.1 * 0.05 / zoom)
+}
+
+/// The viewports to check: big screen at the review's window and at the smallest one that
+/// still zooms (1.35), the normal window and the smallest one.
+fn viewports() -> [(&'static str, Viewport); 4] {
+    [
+        ("big screen 1280x800", big_screen((1280.0, 800.0), 1.75)),
+        ("big screen 960x600", big_screen((960.0, 600.0), 1.35)),
+        ("1280x800", Viewport::new(1280.0, 800.0)),
+        ("640x400", Viewport::new(640.0, 400.0)),
+    ]
+}
+
+/// What the transfer readout shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Transfer {
+    Running,
+    LongTitle,
+    None,
+}
+
+const LONG_TITLE: &str = "The Elder Scrolls IV: Oblivion Game of the Year Edition Deluxe";
+
+fn scope_of(transfer: Transfer) -> FixtureScope {
+    let mut scope = game_scope();
+    match transfer {
+        Transfer::Running => {}
+        Transfer::None => scope.set_field("queue.summary", "current", Value::Null),
+        Transfer::LongTitle => {
+            let Some(Value::Map(summary)) = scope.var("queue.summary") else {
+                panic!("no queue summary")
+            };
+            let Some(Value::Map(mut job)) = summary.get("current").cloned() else {
+                panic!("no current job")
+            };
+            let Some(Value::Map(mut game)) = job.get("game").cloned() else {
+                panic!("no game")
+            };
+            game.insert("title".to_owned(), Value::str(LONG_TITLE));
+            job.insert("game".to_owned(), Value::Map(game));
+            scope.set_field("queue.summary", "current", Value::Map(job));
+        }
+    }
+    scope
+}
+
+/// What is wrong with the bar: boxes of siblings that overlap, nodes past the bar's
+/// content box and text that is cut or wider than its box.
+fn problems(bound: &Bound, laid: &Laid, transfer: Transfer) -> Vec<String> {
+    let key = |id: NodeId| bound.tree.key(id).unwrap_or("?").to_owned();
+    let nav = bound.tree.by_name("nav").expect("the bar");
+    let content = laid.get(nav).expect("placed").content;
+    // A long game name is cut with an ellipsis; everything else is shown whole.
+    let title = (transfer == Transfer::LongTitle)
+        .then(|| {
+            bound
+                .tree
+                .by_name("transfer")
+                .map(|t| bound.tree.children(t)[0])
+        })
+        .flatten();
+    let mut out = Vec::new();
+    let mut nodes = vec![nav];
+    while let Some(id) = nodes.pop() {
+        let kids = bound.tree.children(id);
+        nodes.extend_from_slice(kids);
+        let rect = laid.rect(id).expect("placed");
+        if id != nav
+            && rect.width() > 0.0
+            && (rect.x1 > content.x1 + 0.5 || rect.x0 < content.x0 - 0.5)
+        {
+            out.push(format!(
+                "{}: {:.0}..{:.0} is past the bar",
+                key(id),
+                rect.x0,
+                rect.x1
+            ));
+        }
+        if let Some(text) = laid.text(id).filter(|_| Some(id) != title)
+            && (text.is_truncated() || text.width() > rect.width() as f32 + 1.0)
+        {
+            out.push(format!("{}: text is cut", key(id)));
+        }
+        for &kid in kids {
+            let r = laid.rect(kid).expect("placed");
+            if r.width() > 0.0 && (r.x1 > rect.x1 + 0.5 || r.x0 < rect.x0 - 0.5) {
+                out.push(format!("{} sticks out of {}", key(kid), key(id)));
+            }
+        }
+        for (i, &a) in kids.iter().enumerate() {
+            for &b in &kids[i + 1..] {
+                let (ra, rb) = (laid.rect(a).expect("placed"), laid.rect(b).expect("placed"));
+                let (dx, dy) = (
+                    ra.x1.min(rb.x1) - ra.x0.max(rb.x0),
+                    ra.y1.min(rb.y1) - ra.y0.max(rb.y0),
+                );
+                if dx > 0.5 && dy > 0.5 {
+                    out.push(format!("{} overlaps {}", key(a), key(b)));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn check(transfer: Transfer) {
+    let mut failed = Vec::new();
+    for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
+        for mode in [Mode::Dark, Mode::Light] {
+            let bound = page_with(skin, mode, &scope_of(transfer));
+            for (size, viewport) in viewports() {
+                let bad = problems(&bound, &lay_in(&bound, viewport), transfer);
+                if !bad.is_empty() {
+                    let first = bad[..bad.len().min(4)].join("; ");
+                    failed.push(format!("{} {mode:?} {size}: {first}", skin.name));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn the_top_bars_do_not_overlap_in_big_screen_with_a_transfer_running() {
+    check(Transfer::Running);
+}
+
+#[test]
+fn the_top_bars_do_not_overlap_in_big_screen_with_no_transfer() {
+    check(Transfer::None);
+}
+
+#[test]
+fn a_long_game_name_is_cut_and_the_rest_of_the_readout_stays_in_the_bar() {
+    check(Transfer::LongTitle);
+}
+
+#[test]
+fn the_transfer_readout_keeps_its_game_name_in_big_screen() {
+    for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
+        let bound = page_with(skin, Mode::Dark, &game_scope());
+        let laid = lay_in(&bound, big_screen((1280.0, 800.0), 1.75));
+        let pill = bound.tree.by_name("transfer").expect("the readout");
+        let title = bound.tree.children(pill)[0];
+        let r = laid.rect(title).expect("placed");
+        assert!(
+            r.width() >= 60.0,
+            "{}: the name is {:.0} px wide",
+            skin.name,
+            r.width()
+        );
+    }
+}
+
+/// The bar and what sits in it, as boxes: a transfer starting or ending must not move any.
+fn places(bound: &Bound, laid: &Laid) -> Vec<(String, [f64; 4])> {
+    let nav = bound.tree.by_name("nav").expect("the bar");
+    let mut nodes = vec![nav];
+    nodes.extend(["search", "account"].map(|n| bound.tree.by_name(n).expect(n)));
+    nodes.push(bound.tree.children(nav)[1]);
+    nodes
+        .into_iter()
+        .map(|id| {
+            let r = laid.rect(id).expect("placed");
+            (
+                bound.tree.key(id).unwrap_or("?").to_owned(),
+                [r.x0, r.y0, r.x1, r.y1],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_bar_does_not_move_when_a_transfer_starts_or_ends() {
+    for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
+        for transfer in [Transfer::Running, Transfer::LongTitle] {
+            let idle = page_with(skin, Mode::Dark, &scope_of(Transfer::None));
+            let busy = page_with(skin, Mode::Dark, &scope_of(transfer));
+            for (size, viewport) in viewports() {
+                assert_eq!(
+                    places(&idle, &lay_in(&idle, viewport)),
+                    places(&busy, &lay_in(&busy, viewport)),
+                    "{} {size}",
+                    skin.name
+                );
+            }
+        }
+    }
+}
