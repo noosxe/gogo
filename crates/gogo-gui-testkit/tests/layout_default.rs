@@ -2,7 +2,7 @@
 //! every node is placed, boxes stay sane, and a few text-driven sizes are pinned so a font
 //! or measure change shows up.
 
-use gogo_gui_testkit::{FixtureScope, GAME_ID};
+use gogo_gui_testkit::{FixtureScope, GAME_ID, scenes};
 use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
 use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
@@ -123,6 +123,119 @@ fn a_long_word_in_an_env_row_is_cut_inside_its_column() {
             {
                 assert!(t.width() <= r.width() as f32 + 1.0, "{width} {key}");
             }
+        }
+    }
+}
+
+/// The `game` route inside the shell, as the window draws it, for a built-in skin.
+fn page(skin: gogo_skins::BuiltinSkin, mode: Mode) -> Bound {
+    let pkg = SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|r| panic!("{r}"));
+    let mut scope = FixtureScope::new();
+    scope.set_route("game", Some(GAME_ID));
+    let ui = UiState::defaults(&pkg.manifest);
+    let b = Binding {
+        scope: &scope,
+        ui: &ui,
+        mode: pkg.manifest.drawn_mode(Some(mode)),
+        default: None,
+    };
+    pkg.bind("shell", &b).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// Every node under the outlet that sticks out past its content box (the pane less the
+/// scrollbar gutter and the padding), as `key: right edge`.
+fn sticking_out(bound: &Bound, laid: &Laid) -> Vec<String> {
+    let outlet = bound
+        .tree
+        .iter()
+        .find(|&id| bound.tree.key(id).is_some_and(|k| k.ends_with("/outlet.0")))
+        .expect("outlet");
+    let limit = laid.get(outlet).expect("outlet placed").content.x1;
+    let mut out = Vec::new();
+    for id in bound.tree.iter() {
+        let Some(r) = laid.rect(id) else { continue };
+        let inside =
+            std::iter::successors(Some(id), |&i| bound.tree.parent(i)).any(|i| i == outlet);
+        if inside && id != outlet && r.width() > 0.0 && r.x1 > limit + 0.5 {
+            out.push(format!(
+                "{}: {:.0} > {limit:.0}",
+                bound.tree.key(id).unwrap_or("?"),
+                r.x1
+            ));
+        }
+    }
+    out
+}
+
+/// Window sizes: the wide ones of the review, and the smallest the app allows.
+const SIZES: [(f32, f32); 4] = [
+    (1280.0, 800.0),
+    (960.0, 600.0),
+    (700.0, 600.0),
+    (640.0, 600.0),
+];
+
+fn assert_inside(bound: &Bound, what: &str) {
+    for (w, h) in SIZES {
+        let laid = lay(bound, w, h);
+        let mut out = sticking_out(bound, &laid);
+        for id in bound.tree.iter() {
+            if let (Some(t), Some(r)) = (laid.text(id), laid.rect(id))
+                && t.width() > r.width() as f32 + 1.0
+            {
+                out.push(format!(
+                    "{}: text wider than its box",
+                    bound.tree.key(id).unwrap_or("?")
+                ));
+            }
+        }
+        assert!(
+            out.is_empty(),
+            "{what} {w}: {} nodes, first: {}",
+            out.len(),
+            out[..out.len().min(6)].join("; ")
+        );
+    }
+}
+
+#[test]
+fn the_default_game_overview_stays_inside_the_window_at_narrow_widths() {
+    for mode in [Mode::Dark, Mode::Light] {
+        assert_inside(&page(gogo_skins::default(), mode), &format!("{mode:?}"));
+    }
+}
+
+/// Every node of the card shows all its text, as the app's check before it presents it.
+fn unreadable(bound: &Bound, laid: &Laid, card: gogo_ui_ir::NodeId) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut nodes = vec![card];
+    while let Some(node) = nodes.pop() {
+        nodes.extend_from_slice(bound.tree.children(node));
+        let (Some(text), Some(placed)) = (laid.text(node), laid.get(node)) else {
+            continue;
+        };
+        let (w, h) = text.size();
+        let c = placed.content;
+        if text.is_truncated()
+            || f64::from(w) > c.x1 - c.x0 + 0.5
+            || f64::from(h) > c.y1 - c.y0 + 0.5
+        {
+            out.push(bound.tree.key(node).unwrap_or("?").to_owned());
+        }
+    }
+    out
+}
+
+#[test]
+fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
+    for mode in [Mode::Dark, Mode::Light] {
+        let (bound, card) =
+            scenes::plan_page(gogo_skins::default(), mode, 600.0).unwrap_or_else(|e| panic!("{e}"));
+        assert_inside(&bound, &format!("{mode:?} plan"));
+        for (w, h) in SIZES {
+            let laid = lay(&bound, w, h);
+            let bad = unreadable(&bound, &laid, card);
+            assert!(bad.is_empty(), "{mode:?} {w}: {}", bad.join("; "));
         }
     }
 }

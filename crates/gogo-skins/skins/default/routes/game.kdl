@@ -6,17 +6,17 @@ route "game" {
 
     text "Library  ›  {g.title}" style="crumb" id="crumb"
 
-    row gap=@space.6 align="start" {
+    row gap=@space.6 wrap=#true align="start" {
         art "{g.art.cover}" w=132 h=176 shrink=0 fit="cover" style="cover" label="{g.title} cover" id="cover"
-        column gap=@space.3 grow=1 {
+        column gap=@space.3 w=200 grow=1 min-w=0 {
             text "{g.title}" style="h1" id="title"
             text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{fmt.hours(g.playtime)}{g.playtime != null ? ' played' : ''}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}" style="meta" id="meta" when="{seen or g.size_on_disk != null}"
-            row gap=@space.2 id="chips" {
+            row gap=@space.2 wrap=#true id="chips" {
                 use "status-badge" status="{g.status}"
                 chip "Windows build · Linux via {g.runs_via}" when="{g.runs_via}"
                 chip "Update {g.update?.to} available" icon="dot" tone="warn" when="{g.update}"
             }
-            row gap=@space.3 margin="6 0 0 0" {
+            row gap=@space.3 wrap=#true margin="6 0 0 0" {
                 button "Install" style="primary" action="game.build" args="{$id} linux" id="install" when="{g.status == not_installed and app.os == linux}"
                 button "Play" icon="play" key="P" style="primary" action="game.play" args="{$id}" id="play"
                 button "Verify files" action="game.verify" args="{$id}" id="verify"
@@ -37,8 +37,9 @@ route "game" {
 
     switch "{ui.tab}" {
         case "overview" {
-            grid columns="1fr 420" gap=@space.5 align="start" id="overview" {
-                column gap=@space.4 {
+            // Wraps to one column when the pane is too narrow for both: the skin has no width queries.
+            row wrap=#true gap=@space.5 align="start" id="overview" {
+                column gap=@space.4 w=360 min-w=0 grow=1 {
                     // app-owned (design 26 §5): placed inline, styled by parts; the content and buttons are the app's
                     plan-card for="game.update" args="{$id}" placement="inline" labels="verb" layout="stacked" markers="number" id="plan" {
                         part "frame" style="plan-frame"
@@ -50,17 +51,16 @@ route "game" {
                     }
                     card title="Builds" link="All builds ›" link-action="ui.set" link-args="tab builds" id="builds" {
                         data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.this_machine}" {
-                            col "Build" "{row.version}" mono=#true w=100
-                            col "Date" "{fmt.date(row.date)}" mono=#true w=157
-                            col "Size" "{fmt.bytes(row.size)}" mono=#true w=122
-                            col "Generation" "gen {row.generation}{row.legacy ? ' · legacy' : ''}" w=164
+                            col "Build" "{row.version}" mono=#true w=72
+                            col "Date" "{fmt.date(row.date)}" mono=#true w=88
+                            col "Size" "{fmt.bytes(row.size)}" mono=#true w=64
                             col "" {
                                 badge "Newest" tone="warn" when="{row.newest}"
                                 badge "This machine" tone="success" when="{row.this_machine}"
                             }
                         }
                     }
-                    grid columns=3 gap=@space.3 id="tiles" {
+                    row wrap=#true gap=@space.3 id="tiles" {
                         let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
                         let addable="{dlc | where owned == true and installed == false and in_this_build == true}"
                         use "summary-tile" mark="check" when="{saves.state == unchecked and built}" title="Saves not checked yet" \
@@ -75,7 +75,7 @@ route "game" {
                             title="Doctor: {doc.summary.warn} warning" sub="{doc.checks | where result == warn | first?.message}"
                     }
                 }
-                column gap=@space.3 {
+                column gap=@space.3 w=420 max-w="100%" {
                     card title="Runs with" id="runs-with" when="{built and run.renderer != ''}" {
                         form {
                             field "Renderer" { select value="{run.renderer}" options="{run.renderer_options}" action="runner.set_renderer" args="{$id} {value}" }
@@ -85,7 +85,7 @@ route "game" {
                                 toggle on="{run.galaxy.on}" action="runner.set_galaxy" args="{$id} {on ? 'off' : 'on'}"
                                 text "{run.galaxy.state == not_installed ? status.word(run.galaxy.state) : (run.galaxy.on ? (run.galaxy.state == signed_in ? 'On · signed in' : 'On · signed out') : 'Off')}" style="on-text"
                             }
-                            field "Launch options" {
+                            field "Launch options" wrap=#true {
                                 button "Arguments…" label="Edit arguments" action="runner.edit_args" args="{$id}"
                                 button "Wrapper…" label="Edit wrapper" action="runner.edit_wrapper" args="{$id}"
                             }
