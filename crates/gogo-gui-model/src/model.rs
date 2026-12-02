@@ -290,6 +290,16 @@ impl<B: Backend> Model<B> {
         self.flow.preview_state(ticket)
     }
 
+    /// [`SafetyFlow::drop_dismissed`].
+    pub fn drop_dismissed(&mut self) {
+        self.flow.drop_dismissed();
+    }
+
+    /// [`SafetyFlow::preview_revision`].
+    pub fn preview_revision(&self) -> u64 {
+        self.flow.preview_revision()
+    }
+
     /// Forget every preview: the data they were computed from changed.
     pub fn clear_previews(&mut self) {
         self.flow.clear_previews();

@@ -474,6 +474,63 @@ fn s5_inline_preview_needs_the_same_confirm() {
 }
 
 #[test]
+fn s5_a_cancelled_preview_is_not_planned_again_until_the_data_changes() {
+    let mut app = App::new();
+    let ticket = app.model.preview(&call("game.update")).unwrap();
+    app.model.pump();
+    app.show(ticket);
+    app.model.cancel(ticket);
+    assert_eq!(app.model.preview_state(ticket), Some(Preview::Dismissed));
+    // Asked for again by the next frame: the same ticket, not a new plan.
+    assert_eq!(app.model.preview(&call("game.update")), Ok(ticket));
+    app.model.pump();
+    assert_eq!(app.fake().planned, ["game.update"]);
+    // Dismissed, it can't be confirmed, however long it was up.
+    let press = app.press();
+    assert_eq!(app.model.confirm(ticket, press), Outcome::Ignored);
+    assert_eq!(app.runs(), 0);
+    // The data changed: it is planned again.
+    app.model.clear_previews();
+    let again = app.model.preview(&call("game.update")).unwrap();
+    assert_ne!(again, ticket);
+    app.model.pump();
+    assert_eq!(app.fake().planned, ["game.update", "game.update"]);
+}
+
+#[test]
+fn s5_leaving_the_page_forgets_dismissed_previews_only() {
+    let mut app = App::new();
+    let ticket = app.model.preview(&call("game.update")).unwrap();
+    app.model.pump();
+    app.model.drop_dismissed();
+    assert!(matches!(
+        app.model.preview_state(ticket),
+        Some(Preview::Ready { .. })
+    ));
+    app.model.cancel(ticket);
+    app.model.drop_dismissed();
+    assert_eq!(app.model.preview_state(ticket), None);
+    // Asked for again, it is planned again.
+    app.model.preview(&call("game.update")).unwrap();
+    app.model.pump();
+    assert_eq!(app.fake().planned, ["game.update", "game.update"]);
+}
+
+#[test]
+fn s5_a_disarmed_preview_needs_to_be_presented_again() {
+    let mut app = App::new();
+    let ticket = app.model.preview(&call("game.update")).unwrap();
+    app.model.pump();
+    app.show(ticket);
+    app.model.disarm(ticket);
+    let press = app.press();
+    assert_eq!(app.model.confirm(ticket, press), Outcome::Ignored);
+    app.show(ticket);
+    let press = app.press();
+    assert_eq!(app.model.confirm(ticket, press), Outcome::Accepted);
+}
+
+#[test]
 fn s5_a_stale_preview_cannot_be_confirmed() {
     let mut app = App::new();
     let ticket = app.model.preview(&call("game.update")).unwrap();
