@@ -167,7 +167,29 @@ pub fn game_page(
         name,
         "shell",
         Some("game"),
-        size,
+        Viewport::new(size.0, size.1),
+    )
+}
+
+/// A built-in skin's `game` page inside its shell in big screen at a 1280x800 window
+/// (`gui.big_screen`): zoomed 1.75 times, inside a 5 % safe area.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn big_screen_game_page(
+    skin: BuiltinSkin,
+    name: &'static str,
+    mode: Mode,
+) -> Result<Scene, SceneError> {
+    let viewport =
+        Viewport::new(1280.0 / 1.75, 800.0 / 1.75).with_safe_area(64.0 / 1.75, 40.0 / 1.75);
+    bound_scene(
+        package_of(skin)?,
+        Some(mode),
+        name,
+        "shell",
+        Some("game"),
+        viewport,
     )
 }
 
@@ -198,7 +220,14 @@ pub fn env_table(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Sc
     }
     let package =
         SkinPackage::from_files(skin.name, files).map_err(|r| SceneError::Skin(r.to_string()))?;
-    bound_scene(package, Some(mode), name, "game", None, TABLE_SIZE)
+    bound_scene(
+        package,
+        Some(mode),
+        name,
+        "game",
+        None,
+        Viewport::new(TABLE_SIZE.0, TABLE_SIZE.1),
+    )
 }
 
 /// A built-in skin's `game` route with a plan ready in its inline `plan-card`, as the app
@@ -337,7 +366,8 @@ fn route_of(
     route: &str,
     inside: Option<&str>,
 ) -> Result<Scene, SceneError> {
-    bound_scene(package_of(skin)?, mode, name, route, inside, ROUTE_SIZE)
+    let size = Viewport::new(ROUTE_SIZE.0, ROUTE_SIZE.1);
+    bound_scene(package_of(skin)?, mode, name, route, inside, size)
 }
 
 fn bound_scene(
@@ -346,7 +376,7 @@ fn bound_scene(
     name: &'static str,
     route: &str,
     inside: Option<&str>,
-    size: (f32, f32),
+    viewport: Viewport,
 ) -> Result<Scene, SceneError> {
     let mut scope = FixtureScope::new();
     if let Some(inside) = inside {
@@ -367,7 +397,7 @@ fn bound_scene(
     let laid = layout(
         &bound.tree,
         &mut FontSet::bundled(),
-        Viewport::new(size.0, size.1),
+        viewport,
         &Scroll::none(),
     )?;
     Ok(scene(name, build(&bound.tree, &laid, &SceneState::new())))

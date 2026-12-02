@@ -246,3 +246,19 @@ fn the_default_inline_plan_card_matches_at_narrow_widths() {
         }
     }
 }
+
+#[test]
+fn the_instrument_and_slab_top_bars_match_in_big_screen() {
+    use gogo_skin::Mode;
+    for (skin, skin_name) in [
+        (gogo_skins::INSTRUMENT, "instrument"),
+        (gogo_skins::SLAB, "slab"),
+    ] {
+        for (mode, mode_name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+            let name: &'static str =
+                Box::leak(format!("{skin_name}-{mode_name}-big-screen-bar").into_boxed_str());
+            let scene = scenes::big_screen_game_page(skin, name, mode);
+            check_at(scene.unwrap_or_else(|e| panic!("{e}")), &[1]);
+        }
+    }
+}
