@@ -60,9 +60,14 @@
 #   installed) and then a good one through the command palette, uses it, restarts
 #   (the choice is kept) and goes back to the default skin from the palette. A
 #   screenshot of each (1-start, 3-refused, 4-card, 5-installed, 6-used,
-#   7-restarted, 8-default). It then chooses each other built-in skin with its
-#   settings button, restarts and goes back the same way (<name>-1-settings to
-#   <name>-4-default). Takes run's options.
+#   7-restarted, 8-default). Takes run's options.
+#
+# builtins [options] -- GOGO_GUI
+#   the built-in skins check: starts GOGO_GUI on fictional data with a scratch
+#   GOGO_HOME, chooses each other built-in skin with its settings button on the
+#   Default skin's settings page, restarts (the choice is kept) and goes back to
+#   the default skin from the palette. A screenshot of each (<name>-1-settings,
+#   <name>-2-chosen, <name>-3-restarted, <name>-4-default). Takes run's options.
 #
 # scale [options] -- GOGO_GUI
 #   the big-screen check: starts GOGO_GUI on fictional data with a scratch
@@ -214,14 +219,21 @@ app_alive() { kill -0 "$APP_PID" 2>/dev/null; }
 # Waits until the application printed TEXT at least N times.
 wait_log() { # text [n]
     local want="${2:-1}"
+    step "wait_log: $1"
     until [ "$(grep -cF -- "$1" "$OUT/app.log" || true)" -ge "$want" ]; do
         app_alive || { log "the application ended (see app.log)"; return 1; }
         sleep 0.1
     done
 }
 
+# Notes the step the scenario is on, for the message of a run that ends over its limit.
+step() { # what
+    printf '%s\n' "$1" >"$OUT/.step"
+}
+
 # Waits until the screen is no longer empty, then until it holds still.
 wait_shown() { # name
+    step "wait_shown: $1"
     until shot "$1" && [ "$(changed "$OUT/blank.png" "$OUT/$1.png")" -ge "$SHOWN_PCT" ]; do
         app_alive || { log "the application ended (see app.log)"; return 1; }
         sleep 0.1
@@ -275,6 +287,7 @@ shot_changed() { # name before
 
 check() { # what command…
     local what="$1"
+    step "check: $what"
     shift
     "$@" || { log "reload check failed: $what"; return 1; }
 }
@@ -812,8 +825,14 @@ scenario_import() {
 
     stop_app
     grep -F "gui: skin" "$OUT/app.log" >&2
+}
 
-    # The built-in skins, by their buttons on the Default skin's settings page.
+# The built-in skins, by their buttons on the Default skin's settings page. Apart from
+# `import`: the two would not fit in one run's time limit together on a slow runner.
+scenario_builtins() {
+    export GOGO_HOME="$OUT/home/gogo"
+    start_pointer || return 1
+    start_keyboard
     choose_built_in slab 589 "$@" || return 1
     choose_built_in instrument 514 "$@" || return 1
 }
@@ -1114,7 +1133,7 @@ cmd_run() { # scenario [options] -- command…
     case "$status" in
     0) ;;
     1 | 3) ;;
-    124 | 137) log "over the time limit of ${timeout} s"; status=1 ;;
+    124 | 137) log "over the time limit of ${timeout} s, at: $(cat "$OUT/.step" 2>/dev/null || echo "its start")"; status=1 ;;
     *) log "the run ended with $status"; status=1 ;;
     esac
     [ "$status" = 0 ] || [ ! -f "$OUT/app.log" ] || { log "end of app.log:"; tail -n 20 "$OUT/app.log" >&2; }
@@ -1209,7 +1228,7 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 ci_checks() { # shard
     case "$1" in
     1) echo self-test reload input inspect env ;;
-    2) echo idle import scale mode saves account fallback ;;
+    2) echo idle import builtins scale mode saves account fallback ;;
     esac
 }
 
@@ -1235,7 +1254,7 @@ ci_check() { # check gogo-gui
                 --name "$check-$renderer" -- "$gui" || return
         done
         ;;
-    input | import | scale | mode | saves | account) "$SELF" "$check" -- "$gui" ;;
+    input | import | builtins | scale | mode | saves | account) "$SELF" "$check" -- "$gui" ;;
     # It waits out a 30 s reveal: leave it room on a slow runner.
     env) "$SELF" env --size 1600x1000 --timeout 180 -- "$gui" ;;
     # Without a Vulkan driver the CPU renderer takes over.
@@ -1299,7 +1318,7 @@ cmd_ci() {
 cmd="$1"
 shift
 case "$cmd" in
-run | reload | input | idle | inspect | import | scale | mode | env | saves | account) cmd_run "$cmd" "$@" ;;
+run | reload | input | idle | inspect | import | builtins | scale | mode | env | saves | account) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 ci) cmd_ci "$@" ;;
 __inside) inside "$@" ;;

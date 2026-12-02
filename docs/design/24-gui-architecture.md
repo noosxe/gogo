@@ -311,7 +311,7 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
     `gogo-gui` in the headless compositor: hot reload on the GPU path (lavapipe) and the
     CPU path, the pointer and keyboard check, the idle check on both paths (it fails if a
     frame is presented while nothing changes), the dev mode inspector on both paths (open,
-    pick a node, close, reload; design 25 §8), skin import, big screen at output scales 1
+    pick a node, close, reload; design 25 §8), skin import, the built-in skins, big screen at output scales 1
     and 2 and in the smallest window, dark and light mode, and the fallback without a
     Vulkan driver. The list lives in the script, split into two shards that run side by
     side, so a new check doesn't edit the workflow. Its cargo cache is saved on `main`
