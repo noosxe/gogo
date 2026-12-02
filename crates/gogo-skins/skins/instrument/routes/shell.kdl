@@ -1,14 +1,14 @@
 route "shell" {
     column style="frame" {
         column style="faceplate" id="nav" {
-            row gap=@space.5 {
+            row gap=@space.5 wrap=#true {
                 column shrink=0 {
                     text "gogo" style="brand"
                     text "Game library unit" style="brand-sub"
                 }
                 let q="{queue.summary}"
-                row style="lcd transfer" id="transfer" {
-                    text "{q.current.game?.title else q.current.kind}" lines=1 grow=1 min-w=0 when="{q.current}"
+                row style="lcd transfer" id="transfer" w=420 max-w="100%" {
+                    text "{q.current.game?.title else q.current.kind}" lines=1 grow=1 min-w=100 when="{q.current}"
                     text "{fmt.pct(q.current.fraction)}" when="{q.current and q.current.fraction != null}"
                     text "{fmt.rate(q.rate)}" when="{q.current}"
                     text "{fmt.eta(q.current.eta)}" when="{q.current and q.current.eta != null}"
