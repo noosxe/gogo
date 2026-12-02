@@ -2,10 +2,12 @@
 //! every node is placed, boxes stay sane, and a few text-driven sizes are pinned so a font
 //! or measure change shows up.
 
+mod common;
+
+use common::{lay, page};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, scenes};
 use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
-use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
-use gogo_ui_text::FontSet;
+use gogo_ui_layout::Laid;
 
 fn bind(route: &str) -> Bound {
     bind_with(route, &FixtureScope::new())
@@ -23,16 +25,6 @@ fn bind_with(route: &str, scope: &FixtureScope) -> Bound {
     };
     pkg.bind(route, &b)
         .unwrap_or_else(|e| panic!("{route}: {e:?}"))
-}
-
-fn lay(bound: &Bound, w: f32, h: f32) -> Laid {
-    layout(
-        &bound.tree,
-        &mut FontSet::bundled(),
-        Viewport::new(w, h),
-        &Scroll::none(),
-    )
-    .unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn size_of(bound: &Bound, laid: &Laid, name: &str) -> (f64, f64) {
@@ -125,21 +117,6 @@ fn a_long_word_in_an_env_row_is_cut_inside_its_column() {
             }
         }
     }
-}
-
-/// The `game` route inside the shell, as the window draws it, for a built-in skin.
-fn page(skin: gogo_skins::BuiltinSkin, mode: Mode) -> Bound {
-    let pkg = SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|r| panic!("{r}"));
-    let mut scope = FixtureScope::new();
-    scope.set_route("game", Some(GAME_ID));
-    let ui = UiState::defaults(&pkg.manifest);
-    let b = Binding {
-        scope: &scope,
-        ui: &ui,
-        mode: pkg.manifest.drawn_mode(Some(mode)),
-        default: None,
-    };
-    pkg.bind("shell", &b).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
 /// Every node under the outlet that sticks out past its content box (the pane less the
