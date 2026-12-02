@@ -45,6 +45,7 @@ mod elements;
 mod env_table;
 mod error;
 mod list;
+mod plan_card;
 mod popups;
 mod provenance;
 mod state;
@@ -115,6 +116,7 @@ pub struct DefaultSkin<'a> {
 
 pub use env_table::RevealSlot;
 pub use list::{Lists, MAX_ITEMS, OVERSCAN, RevealView};
+pub use plan_card::{MAX_STEPS, PlanSlot, PlanView};
 
 /// A route, bound.
 #[derive(Debug, Clone)]
@@ -128,6 +130,8 @@ pub struct Bound {
     pub popups: Vec<PopupSlot>,
     /// The Reveal controls of the tree's env tables.
     pub reveals: Vec<RevealSlot>,
+    /// The inline plan cards of the tree.
+    pub plans: Vec<PlanSlot>,
     /// The routes of this page the default skin drew instead (design 26 §8).
     pub fallbacks: Vec<Fallback>,
     /// Where the nodes came from, from [`SkinPackage::bind_traced`] only.
@@ -297,6 +301,7 @@ fn run<'a>(
         widgets: bn.widgets,
         popups: bn.popups,
         reveals: bn.reveals,
+        plans: bn.plans,
         fallbacks: bn.notes,
         provenance: bn.trace.map(|t| t.out),
     })
@@ -384,6 +389,7 @@ pub(crate) struct Binder<'a> {
     pub(crate) widgets: Vec<WidgetSlot>,
     pub(crate) popups: Vec<PopupSlot>,
     pub(crate) reveals: Vec<RevealSlot>,
+    pub(crate) plans: Vec<PlanSlot>,
     notes: Vec<Fallback>,
     nodes: usize,
     steps: usize,
@@ -501,6 +507,7 @@ impl<'a> Binder<'a> {
             widgets: Vec::new(),
             popups: Vec::new(),
             reveals: Vec::new(),
+            plans: Vec::new(),
             notes: Vec::new(),
             nodes: 1,
             steps: 0,

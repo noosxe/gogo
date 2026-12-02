@@ -193,6 +193,9 @@ impl<'a> Binder<'a> {
         if w.name == "env-table" {
             self.env_table(n, &slot, key, cx)?;
         }
+        if w.name == "plan-card" && slot.placement == Some(Placement::Inline) {
+            self.plan_card(n, &slot, key, cx)?;
+        }
         self.widgets.push(slot);
         Ok(id)
     }

@@ -1070,6 +1070,160 @@ fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
     assert_eq!(table_texts(&b), ["ENVIRONMENT", "Add", "Nothing to show"]);
 }
 
+// ---- the inline plan card ----
+
+fn a_plan(steps: usize) -> gogo_skin::PlanView {
+    gogo_skin::PlanView {
+        title: "Update to 1.5.0?".to_owned(),
+        verb: "Update".to_owned(),
+        badge: None,
+        steps: (1..=steps).map(|i| format!("Step {i}")).collect(),
+        totals: Some("To download: 1 MB".to_owned()),
+        warnings: vec!["Saves are kept".to_owned()],
+        reversible: true,
+        subject: "Example Game".to_owned(),
+        changed: false,
+        serial: 1,
+    }
+}
+
+/// The game route of `pkg` with `view` ready for its plan card.
+fn with_plan(pkg: &SkinPackage, view: Option<gogo_skin::PlanView>) -> Bound {
+    let scope = FixtureScope::new();
+    let key = bind(pkg, "game", &scope).plans[0].key.clone();
+    let mut lists = gogo_skin::Lists {
+        height: 600.0,
+        ..gogo_skin::Lists::default()
+    };
+    lists.plans.extend(view.map(|v| (key, v)));
+    let ui = UiState::defaults(&pkg.manifest);
+    let binding = Binding {
+        scope: &scope,
+        ui: &ui,
+        mode: Mode::Dark,
+        default: None,
+    };
+    pkg.bind_windowed("game", &binding, &lists)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn lower(b: &Bound) -> Vec<String> {
+    texts(&b.tree).iter().map(|t| t.to_lowercase()).collect()
+}
+
+#[test]
+fn an_inline_plan_card_is_a_slot_until_a_plan_is_ready_and_then_the_card() {
+    let pkg = default_skin();
+    let b = with_plan(&pkg, None);
+    let slot = &b.plans[0];
+    assert!(slot.action.is_some() && slot.confirm.is_none() && slot.cancel.is_none());
+    assert!(!lower(&b).iter().any(|t| t.contains("nothing changes")));
+
+    let b = with_plan(&pkg, Some(a_plan(2)));
+    let slot = &b.plans[0];
+    let (confirm, cancel) = (slot.confirm.expect("confirm"), slot.cancel.expect("cancel"));
+    let lines = lower(&b);
+    for want in [
+        "update to 1.5.0?",
+        "1. step 1",
+        "2. step 2",
+        "to download: 1 mb",
+        "warning: saves are kept",
+        "this can be undone.",
+        "nothing changes until you confirm.",
+    ] {
+        assert!(lines.iter().any(|t| t == want), "{want} in {lines:?}");
+    }
+    for (node, name) in [
+        (confirm, "Update: Update to 1.5.0?"),
+        (cancel, "Cancel: Update to 1.5.0?"),
+    ] {
+        let n = b.tree.get(node).expect("a control");
+        assert!(n.a11y.focusable);
+        assert_eq!(n.a11y.name.as_deref(), Some(name));
+        // The app answers it, so the skin's tree holds no action for it.
+        assert!(n.action.is_none());
+    }
+    b.tree.validate().expect("a valid tree");
+}
+
+#[test]
+fn a_plan_with_more_steps_than_the_card_holds_shows_no_card() {
+    let pkg = default_skin();
+    let b = with_plan(&pkg, Some(a_plan(gogo_skin::MAX_STEPS)));
+    assert!(b.plans[0].confirm.is_some());
+    let b = with_plan(&pkg, Some(a_plan(gogo_skin::MAX_STEPS + 1)));
+    assert!(b.plans[0].confirm.is_none());
+    assert!(!lower(&b).iter().any(|t| t.contains("nothing changes")));
+}
+
+#[test]
+fn the_card_takes_the_skins_variants_and_part_styles() {
+    let mut f = base();
+    rep(&mut f, GAME, "labels=\"verb\"", "labels=\"generic\"");
+    rep(&mut f, GAME, "markers=\"number\"", "markers=\"arrow\"");
+    append(
+        &mut f,
+        "styles.kdl",
+        "\nstyle \"plan-card.title\" { family \"JetBrains Mono\" }\n",
+    );
+    let pkg = skin("default", f);
+    let b = with_plan(&pkg, Some(a_plan(1)));
+    let lines = lower(&b);
+    assert!(lines.contains(&"\u{2192} step 1".to_owned()), "{lines:?}");
+    let confirm = b.plans[0].confirm.expect("confirm");
+    let name = b.tree.get(confirm).and_then(|n| n.a11y.name.clone());
+    assert_eq!(name.as_deref(), Some("Confirm: Update to 1.5.0?"));
+    let styled = b.tree.iter().any(|id| {
+        matches!(
+            b.tree.get(id).map(|n| &n.kind),
+            Some(Kind::Text { text, style })
+                if text.eq_ignore_ascii_case("Update to 1.5.0?") && &*style.family == "JetBrains Mono"
+        )
+    });
+    assert!(styled, "the `plan-card.title` style applies");
+}
+
+#[test]
+fn a_skin_cannot_shrink_fade_or_move_the_cards_parts_below_s7() {
+    use gogo_skin::ir::Dim;
+    let mut f = base();
+    append(
+        &mut f,
+        "styles.kdl",
+        "\nstyle \"plan-card.confirm\" { w 2; h 2; min-w 0; min-h 0; max-w 2; max-h 2; \
+         opacity 0.1; font-size 4; offset 500 500 }\n\
+         style \"plan-card.frame\" { min-w 10; w 10 }\n\
+         style \"plan-card.step\" { font-size 5 }\n",
+    );
+    let pkg = skin("default", f);
+    let b = with_plan(&pkg, Some(a_plan(1)));
+    let confirm = b
+        .tree
+        .get(b.plans[0].confirm.expect("confirm"))
+        .expect("node");
+    assert_eq!(confirm.layout.min_width, Dim::Px(24.0));
+    assert_eq!(confirm.layout.min_height, Dim::Px(24.0));
+    assert_eq!(confirm.layout.max_width, Dim::Auto);
+    assert_eq!(confirm.paint.opacity, 1.0);
+    assert_eq!(confirm.paint.offset, (0.0, 0.0));
+    let frame = b
+        .tree
+        .by_key(&format!("{}/frame", b.plans[0].key))
+        .expect("frame");
+    assert_eq!(
+        b.tree.get(frame).expect("node").layout.min_width,
+        Dim::Px(280.0)
+    );
+    let small = b.tree.iter().any(|id| {
+        matches!(
+            b.tree.get(id).map(|n| &n.kind),
+            Some(Kind::Text { style, .. }) if style.size < 11.0
+        )
+    });
+    assert!(!small, "no text of the card is under 11 px");
+}
+
 #[test]
 fn an_app_widget_is_a_slot_for_the_app_with_the_skins_choices() {
     let pkg = default_skin();
@@ -2156,4 +2310,180 @@ fn the_skins_own_text_copies_only_what_the_loader_followed() {
             "{body}"
         );
     }
+}
+
+// ---- what a skin can do to the card's text, controls and focus ----
+
+/// The card of a skin with `styles` added, bound with a plan ready.
+fn styled_card(styles: &str) -> Bound {
+    let mut f = base();
+    append(&mut f, "styles.kdl", &format!("\n{styles}\n"));
+    with_plan(&skin("default", f), Some(a_plan(2)))
+}
+
+/// Every text node of the card: its style, and whether it holds `text`.
+fn card_texts(b: &Bound) -> Vec<(String, gogo_skin::ir::TextStyle)> {
+    let frame = b
+        .tree
+        .by_key(&format!("{}/frame", b.plans[0].key))
+        .expect("frame");
+    let mut out = Vec::new();
+    let mut todo = vec![frame];
+    while let Some(id) = todo.pop() {
+        if let Some(Kind::Text { text, style }) = b.tree.get(id).map(|n| &n.kind) {
+            out.push((text.clone(), style.clone()));
+        }
+        todo.extend_from_slice(b.tree.children(id));
+    }
+    out
+}
+
+fn frame_fill(b: &Bound) -> Option<Fill> {
+    let frame = b
+        .tree
+        .by_key(&format!("{}/frame", b.plans[0].key))
+        .expect("frame");
+    b.tree.get(frame).and_then(|n| n.paint.fill.clone())
+}
+
+const BLACK: gogo_skin::ir::Color = gogo_skin::ir::Color([0, 0, 0, 255]);
+
+#[test]
+fn text_that_cannot_be_read_makes_the_whole_card_black_on_white() {
+    // What the Default skin writes for the card, and what is put in its place.
+    let (step, title, frame) = (
+        (
+            "style \"plan-step\" { color @text-md }",
+            "style \"plan-step\" { color \"#ffffff00\" }",
+        ),
+        (
+            "style \"plan-title\" { font-size 18; weight 700; color @text-hi }",
+            "style \"plan-title\" { color \"#101010\" }",
+        ),
+        (
+            "style \"plan-frame\" { fill @surface;",
+            "style \"plan-frame\" { fill \"#101010\";",
+        ),
+    );
+    let gradient = (
+        "style \"plan-frame\" { fill @surface;",
+        "style \"plan-frame\" { gradient linear 90 \"#000000\" \"#ffffff\";",
+    );
+    for swaps in [vec![step], vec![title, frame], vec![gradient]] {
+        let mut f = base();
+        for (from, to) in &swaps {
+            rep(&mut f, "styles.kdl", from, to);
+        }
+        let b = with_plan(&skin("default", f), Some(a_plan(2)));
+        assert!(
+            card_texts(&b).iter().all(|(_, s)| s.color == BLACK),
+            "{swaps:?}"
+        );
+        assert_eq!(
+            frame_fill(&b),
+            Some(Fill::Solid(gogo_skin::ir::Color::WHITE)),
+            "{swaps:?}"
+        );
+    }
+    // Readable as styled: the skin's own colours stay.
+    let b = styled_card("");
+    assert!(card_texts(&b).iter().any(|(_, s)| s.color != BLACK));
+}
+
+#[test]
+fn card_text_always_wraps_in_full_and_a_part_cannot_cover_another() {
+    let b = styled_card(
+        "style \"plan-card.step\" { lines 1; tracking -3; line-height 0.5; h 1; max-h 1; margin -400 }\n\
+         style \"plan-card.title\" { shadow 0 0 40 \"#000000\"; glow 30 \"#ff0000\"; blur-behind 30; margin -50 }",
+    );
+    for (text, style) in card_texts(&b) {
+        assert!(style.wrap && style.max_lines == 0, "{text}");
+        assert!(style.tracking >= 0.0, "{text}");
+        assert!(style.line_height.is_none_or(|l| l >= 1.0), "{text}");
+    }
+    let frame = b
+        .tree
+        .by_key(&format!("{}/frame", b.plans[0].key))
+        .expect("frame");
+    let mut todo = vec![frame];
+    while let Some(id) = todo.pop() {
+        let n = b.tree.get(id).expect("node");
+        let m = n.layout.margin;
+        assert!([m.top, m.right, m.bottom, m.left].iter().all(|v| *v >= 0.0));
+        assert!(n.paint.effects.iter().all(|e| !matches!(
+            e,
+            gogo_skin::ir::Effect::Shadow { .. }
+                | gogo_skin::ir::Effect::Glow { .. }
+                | gogo_skin::ir::Effect::BackdropBlur { .. }
+        )));
+        if matches!(n.kind, Kind::Text { .. }) {
+            assert_eq!(n.layout.height, gogo_skin::ir::Dim::Auto);
+            assert_eq!(n.layout.max_height, gogo_skin::ir::Dim::Auto);
+        }
+        todo.extend_from_slice(b.tree.children(id));
+    }
+}
+
+#[test]
+fn an_invisible_focus_paint_is_clamped_to_a_visible_ring() {
+    let b = styled_card(
+        "style \"plan-card.confirm\" { :focus { opacity 0; offset 900 900; ring 0 \"#00000000\"; fill \"#00000000\" } }",
+    );
+    let confirm = b
+        .tree
+        .get(b.plans[0].confirm.expect("confirm"))
+        .expect("node");
+    let focus = confirm.focus_paint.as_ref().expect("a focus paint");
+    assert_eq!(focus.opacity, 1.0);
+    assert_eq!(focus.offset, (0.0, 0.0));
+    assert_eq!(focus.fill, confirm.paint.fill);
+    let ring = focus.ring.expect("a ring");
+    assert!(ring.width >= 2.0 && ring.color.0[3] == 255);
+}
+
+#[test]
+fn the_card_shows_its_subject_and_that_the_plan_changed_and_keys_its_controls_by_plan() {
+    let pkg = default_skin();
+    let mut view = a_plan(1);
+    view.changed = true;
+    view.badge = Some("Destructive".to_owned());
+    let scope = FixtureScope::new();
+    let key = bind(&pkg, "game", &scope).plans[0].key.clone();
+    let bound = |view: &gogo_skin::PlanView| {
+        let mut lists = gogo_skin::Lists {
+            height: 600.0,
+            ..gogo_skin::Lists::default()
+        };
+        lists.plans.insert(key.clone(), view.clone());
+        let ui = UiState::defaults(&pkg.manifest);
+        let binding = Binding {
+            scope: &scope,
+            ui: &ui,
+            mode: Mode::Dark,
+            default: None,
+        };
+        pkg.bind_windowed("game", &binding, &lists).expect("binds")
+    };
+    let b = bound(&view);
+    let lines = lower(&b);
+    for want in [
+        "example game",
+        "the plan changed. check it again.",
+        "destructive",
+    ] {
+        assert!(lines.iter().any(|t| t == want), "{want} in {lines:?}");
+    }
+    let first = b
+        .tree
+        .key(b.plans[0].confirm.expect("confirm"))
+        .expect("key")
+        .to_owned();
+    view.serial = 2;
+    let b = bound(&view);
+    let second = b
+        .tree
+        .key(b.plans[0].confirm.expect("confirm"))
+        .expect("key")
+        .to_owned();
+    assert_ne!(first, second);
 }

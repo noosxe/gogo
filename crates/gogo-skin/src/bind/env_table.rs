@@ -50,29 +50,31 @@ pub struct RevealSlot {
 }
 
 /// A control of the table: what it says, what it is called and what it does.
-struct Control {
-    part: &'static str,
-    label: &'static str,
-    name: String,
-    action: Option<ActionRef>,
+pub(super) struct Control<'l> {
+    pub(super) part: &'static str,
+    pub(super) label: &'l str,
+    pub(super) name: String,
+    pub(super) action: Option<ActionRef>,
 }
 
 /// What one part is built from.
-struct Part {
-    look: Computed,
-    id: PartId,
+pub(super) struct Part {
+    pub(super) look: Computed,
+    pub(super) id: PartId,
 }
 
 /// The widget being built.
-struct Table<'a> {
-    node: &'a AstNode,
-    widget: &'static AppWidget,
-    id: WidgetId,
-    at: Span,
+pub(super) struct Table<'a> {
+    pub(super) node: &'a AstNode,
+    pub(super) widget: &'static AppWidget,
+    pub(super) id: WidgetId,
+    pub(super) at: Span,
     /// The game, as the actions take it.
-    game: Value,
+    pub(super) game: Value,
     /// `row-actions="menu"`: the row's actions are behind one button.
-    menu: bool,
+    pub(super) menu: bool,
+    /// A plan card whose text can't be read as the skin styled it: drawn black on white.
+    pub(super) safe: bool,
 }
 
 /// One row of `game.env`, as text to draw.
@@ -122,7 +124,10 @@ fn source_of(m: &BTreeMap<String, Value>) -> String {
 }
 
 /// The app's own layout of a part, before any style.
-fn defaults(part: &str, c: &mut Computed) {
+fn defaults(widget: &str, part: &str, c: &mut Computed) {
+    if widget == "plan-card" {
+        return super::plan_card::defaults(part, c);
+    }
     let layout = &mut c.layout;
     match part {
         "header" => {
@@ -202,7 +207,7 @@ fn only_paint(name: &str, look: &Computed, cx: &Cx) -> Computed {
         text: cx.text.clone(),
         ..Computed::default()
     };
-    defaults(name, &mut own);
+    defaults("env-table", name, &mut own);
     own.paint = plain_paint(own.paint, &look.paint);
     let (text, skin) = (&mut own.text, &look.text);
     text.family = skin.family.clone();
@@ -250,7 +255,7 @@ fn mono(c: &mut Computed) {
 }
 
 /// The skin's `part` element for `name`, when it has one.
-fn styled_part<'a>(table: &Table<'a>, name: &str) -> Option<&'a AstNode> {
+pub(super) fn styled_part<'a>(table: &Table<'a>, name: &str) -> Option<&'a AstNode> {
     table
         .node
         .children
@@ -275,6 +280,7 @@ impl<'a> Binder<'a> {
             id: slot.id,
             at: n.span,
             game: prop("game").cloned().unwrap_or(Value::Null),
+            safe: false,
             menu: slot
                 .variants
                 .iter()
@@ -450,7 +456,12 @@ impl<'a> Binder<'a> {
     }
 
     /// The box at the end of a row's second line.
-    fn controls_box(&mut self, table: &Table<'a>, parent: NodeId, key: &str) -> R<NodeId> {
+    pub(super) fn controls_box(
+        &mut self,
+        table: &Table<'a>,
+        parent: NodeId,
+        key: &str,
+    ) -> R<NodeId> {
         let mut node = Node::container();
         node.layout.direction = gogo_ui_ir::Direction::Row;
         node.layout.align_items = Some(Align::Center);
@@ -467,7 +478,7 @@ impl<'a> Binder<'a> {
     }
 
     /// One of a row's two lines.
-    fn line(&mut self, table: &Table<'a>, parent: NodeId, key: &str) -> R<NodeId> {
+    pub(super) fn line(&mut self, table: &Table<'a>, parent: NodeId, key: &str) -> R<NodeId> {
         let mut node = Node::container();
         node.layout.direction = gogo_ui_ir::Direction::Row;
         node.layout.align_items = Some(Align::Center);
@@ -598,10 +609,10 @@ impl<'a> Binder<'a> {
     }
 
     /// A button of the table.
-    fn control(
+    pub(super) fn control(
         &mut self,
         table: &Table<'a>,
-        control: Control,
+        control: Control<'_>,
         parent: NodeId,
         key: &str,
         cx: &Cx,
@@ -619,7 +630,9 @@ impl<'a> Binder<'a> {
         let styled = styled_part(table, name);
         let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
         let focus = self
-            .focus_paint(&layers, styled, &[], cx, |c| defaults(name, c))?
+            .focus_paint(&layers, styled, &[], cx, |c| {
+                defaults(table.widget.name, name, c)
+            })?
             .unwrap_or_else(|| {
                 let mut paint = look.paint.clone();
                 paint.ring = Some(Stroke {
@@ -628,11 +641,14 @@ impl<'a> Binder<'a> {
                 });
                 paint
             });
-        let focus = if pinned(name) {
+        let mut focus = if pinned(name) {
             plain_paint(look.paint.clone(), &focus)
         } else {
             focus
         };
+        if table.widget.name == "plan-card" {
+            super::plan_card::clamp_focus(&mut focus, &look.paint, look.text.color);
+        }
         if let Some(node) = self.tree.node_mut(id) {
             node.a11y.role = Role::Button;
             node.a11y.name = Some(control.name);
@@ -659,13 +675,17 @@ impl<'a> Binder<'a> {
     }
 
     /// A part's look: the app's layout, then the skin's styles for it.
-    fn part_look(&self, table: &Table<'a>, name: &'static str, cx: &Cx) -> R<Part> {
+    pub(super) fn part_look(&self, table: &Table<'a>, name: &'static str, cx: &Cx) -> R<Part> {
         let styled = styled_part(table, name);
         let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
-        let mut look =
-            self.compute_with(&layers, styled, true, &[], &cx.text, |c| defaults(name, c))?;
+        let mut look = self.compute_with(&layers, styled, true, &[], &cx.text, |c| {
+            defaults(table.widget.name, name, c)
+        })?;
         if pinned(name) {
             look = only_paint(name, &look, cx);
+        }
+        if table.widget.name == "plan-card" {
+            super::plan_card::clamp(name, &mut look, table.safe);
         }
         let index = table.widget.parts.iter().position(|p| p.name == name);
         let id = PartId::new(
@@ -676,7 +696,7 @@ impl<'a> Binder<'a> {
         Ok(Part { look, id })
     }
 
-    fn part_box(
+    pub(super) fn part_box(
         &mut self,
         table: &Table<'a>,
         name: &'static str,
@@ -694,7 +714,7 @@ impl<'a> Binder<'a> {
         Ok((id, part.look))
     }
 
-    fn part_text(
+    pub(super) fn part_text(
         &mut self,
         table: &Table<'a>,
         name: &'static str,
