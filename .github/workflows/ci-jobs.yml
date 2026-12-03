@@ -141,6 +141,8 @@ jobs:
             # e2e harness.
             headless:
               - 'scripts/gui-headless.sh'
+              - 'scripts/gui-targets.py'
+              - 'scripts/tests/gui-targets-test.py'
               - 'scripts/linux-e2e-helper.py'
               - 'scripts/linux-e2e-wayland-client.py'
               - 'nix/gui-headless.nix'
@@ -189,6 +191,8 @@ jobs:
               - 'nix/*.patch'
               - '!scripts/ci-nix-cache.sh'
               - '!scripts/gui-headless.sh'
+              - '!scripts/gui-targets.py'
+              - '!scripts/tests/gui-targets-test.py'
               - '!scripts/gui-deps-check.py'
               - '!scripts/tests/gui-deps-check-test.py'
               - '!**/*.md'
