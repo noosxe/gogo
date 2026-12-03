@@ -19,6 +19,11 @@
 #                              TEXT ("gui: frame presented"; "" = by sight only)
 #     --timeout SECS           the whole run (120)
 #     --name NAME              names the output folder
+#     --skin NAME              draws with the built-in skin NAME (gogo-gui's --skin):
+#                              default, instrument or slab. The skin's name goes in
+#                              the output folder's name and before each screenshot's
+#                              (slab-1-start.png). Not for reload, inspect, idle,
+#                              import and builtins, which work on the Default skin
 #
 # reload [options] -- GOGO_GUI
 #   the hot-reload check: starts GOGO_GUI on fictional data over a copy of the
@@ -79,14 +84,15 @@
 #
 # mode [options] -- GOGO_GUI
 #   the mode check: starts GOGO_GUI on fictional data with a scratch GOGO_HOME,
-#   chooses the light mode from the command palette, restarts (the choice is kept),
-#   draws one run dark with --mode, and follows the desktop again from the palette.
-#   A screenshot of each (1-start, 2-light, 3-restarted, 4-once, 5-system). Takes
-#   run's options.
+#   chooses the mode the skin doesn't start in from the command palette, restarts (the
+#   choice is kept), draws one run in the first mode with --mode, and follows the
+#   desktop again from the palette. A screenshot of each (1-start, 2-light or 2-dark,
+#   3-restarted, 4-once, 5-system). Takes run's options.
 #
 # env [options] -- GOGO_GUI
 #   the env table check: starts GOGO_GUI on fictional data, opens a row's menu on
-#   the game page and edits from it, then adds a variable from the table's header.
+#   the game page's overview (scrolled to, where the skin puts it lower) and edits
+#   from it, then adds a variable from the table's header.
 #   Each opens the app's prompt, closed with Esc. Then it reveals the secret row
 #   and hides it, reveals it again and waits for it to mask itself after 30 s. A
 #   screenshot of each (1-start, 2-menu, 3-edit, 4-closed, 5-add, 6-closed,
@@ -213,12 +219,15 @@ shot() { grim "$OUT/$1.png" 2>>"$OUT/sway.log" || die "grim failed (see sway.log
 start_app() {
     # A fixture build lists the presented controls there (scripts/gui-targets.py).
     local env=("GOGO_GUI_RENDERER=$RENDERER" "GUI_OUT=$OUT" "GOGO_GUI_TARGETS=$OUT/targets.tsv")
+    # The skin for every start of the run, restarts included.
+    local chosen=()
+    [ -z "$SKIN" ] || chosen=(--skin "$SKIN")
     [ -z "${APP_LD_LIBRARY_PATH:-}" ] || env+=("LD_LIBRARY_PATH=$APP_LD_LIBRARY_PATH")
     [ -z "${APP_VK_DRIVER_FILES:-}" ] || env+=("VK_DRIVER_FILES=$APP_VK_DRIVER_FILES")
     [ -z "${APP_WGPU_BACKEND:-}" ] || env+=("WGPU_BACKEND=$APP_WGPU_BACKEND")
     [ -z "${APP_RUST_LOG:-}" ] || env+=("RUST_LOG=$APP_RUST_LOG")
     rm -f "$OUT/targets.tsv" # a run before this one's
-    env "${env[@]}" "$@" >"$OUT/app.log" 2>&1 &
+    env "${env[@]}" "$@" "${chosen[@]}" >"$OUT/app.log" 2>&1 &
     APP_PID=$!
 }
 
@@ -432,6 +441,22 @@ wait_target() { # [options] role name
     target "$@" >/dev/null || { log "no target: $*"; return 1; }
 }
 
+# Scrolls the page down until a control by name is in view: a skin may lay it out
+# further down than the window shows. Leaves the pointer over the page.
+reveal() { # [options] role name
+    local main
+    step "reveal: $*"
+    target --timeout 1 "$@" >/dev/null 2>&1 && return 0
+    main="$(target Region Main)" || { log "no target: Region Main"; return 1; }
+    # shellcheck disable=SC2086 # `x y`
+    swaymsg -q seat - cursor set $main
+    for _ in $(seq 20); do
+        scroll 3
+        target --timeout 1 "$@" >/dev/null 2>&1 && return 0
+    done
+    target "$@" >/dev/null || { log "no target: $*"; return 1; }
+}
+
 # Wheel notches where the pointer is, positive down.
 scroll() { # notches
     # Without a reader the write would block.
@@ -454,7 +479,7 @@ scenario_input() {
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
-    click_on Tab Builds || return 1
+    click_on Tab DLC || return 1 # one no skin opens the page on
     shot_changed 2-tab 1-start || return 1
 
     click_on Button Library || return 1
@@ -614,6 +639,9 @@ scenario_env() {
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
+    # The table is on the overview, which a skin may lay out past the window's end.
+    click_on Tab Overview || return 1
+    reveal Button "Actions for DXVK_HUD" || return 1
     click_on Button "Actions for DXVK_HUD" || return 1 # the first row's menu
     shot_changed 2-menu 1-start || return 1
     key Return # its first entry: Edit
@@ -947,14 +975,17 @@ appearance() { # what
 
 scenario_mode() {
     export GOGO_HOME="$OUT/home/gogo"
+    # The skin draws SKIN_MODE unless told otherwise: the run chooses the other.
+    local first="${SKIN_MODE:-dark}" other=light
+    [ "$first" = dark ] || other=dark
     start_keyboard
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
-    appearance "light"
-    wait_log "gui: setting gui.mode light" || return 1
-    shot_changed 2-light 1-start || return 1
+    appearance "$other"
+    wait_log "gui: setting gui.mode $other" || return 1
+    shot_changed "2-$other" 1-start || return 1
     stop_app
 
     start_app "$@" --fixture
@@ -963,10 +994,10 @@ scenario_mode() {
     check "the choice was not kept" differ 1-start 3-restarted || return 1
     stop_app
 
-    start_app "$@" --fixture --mode dark
+    start_app "$@" --fixture --mode "$first"
     wait_log "gui: frame presented" || return 1
     wait_shown 4-once || return 1
-    check "--mode dark did not draw the dark page" \
+    check "--mode $first did not draw the $first page" \
         test "$(changed "$OUT/1-start.png" "$OUT/4-once.png")" = 0 || return 1
 
     # Nothing prefers a mode here, so following the desktop is the skin's own.
@@ -1015,6 +1046,7 @@ scenario_scale() {
     key Return
     wait_log "gui: route settings" || return 1
     shot_changed 4-settings 3-library || return 1
+    reveal Switch "Big screen" || return 1
     click_on Switch "Big screen" || return 1
     # Bounded, so that a click that did nothing says so instead of running out the clock.
     for _ in $(seq 100); do
@@ -1044,9 +1076,20 @@ scenario_scale() {
     grep -F "gui: " "$OUT/app.log" >&2
 }
 
+# The skin's name before each screenshot of a run on a chosen skin, so that runs on
+# different skins can be looked at side by side.
+name_shots() {
+    local png
+    [ -n "$SKIN" ] || return 0
+    for png in "$OUT"/*.png; do
+        [ -e "$png" ] || continue
+        mv -- "$png" "$OUT/$SKIN-${png##*/}"
+    done
+}
+
 inside() {
-    OUT="$1" SIZE="$2" RENDERER="$3" READY="$4" SCENARIO="$5"
-    shift 5
+    OUT="$1" SIZE="$2" RENDERER="$3" READY="$4" SCENARIO="$5" SKIN="$6"
+    shift 6
     start_sway
     check_isolation
     shot blank
@@ -1054,6 +1097,7 @@ inside() {
     "scenario_$SCENARIO" "$@" || status=1
     swaymsg exit >/dev/null 2>&1 || true
     wait "$SWAY_PID" 2>/dev/null || true
+    name_shots
     exit "$status"
 }
 
@@ -1105,7 +1149,7 @@ sandbox_command() {
 cmd_run() { # scenario [options] -- command…
     local scenario="$1"
     shift
-    local renderer=auto vulkan=1 size=1280x800 ready="gui: frame presented" timeout=120 name="$scenario"
+    local renderer=auto vulkan=1 size=1280x800 ready="gui: frame presented" timeout=120 name="" skin=""
     while [ $# -gt 0 ]; do
         case "$1" in
         --renderer) renderer="${2:?}"; shift 2 ;;
@@ -1114,6 +1158,7 @@ cmd_run() { # scenario [options] -- command…
         --ready) ready="${2?}"; shift 2 ;;
         --timeout) timeout="${2:?}"; shift 2 ;;
         --name) name="${2:?}"; shift 2 ;;
+        --skin) skin="${2:?}"; shift 2 ;;
         --) shift; break ;;
         *) usage ;;
         esac
@@ -1122,6 +1167,18 @@ cmd_run() { # scenario [options] -- command…
     case "$renderer" in auto | gpu | cpu) ;; *) usage ;; esac
     [[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || usage
     [[ "$timeout" =~ ^[0-9]+$ ]] || usage
+    if [ -n "$skin" ]; then
+        [[ "$skin" =~ ^[a-z0-9-]+$ ]] && [ -d "$REPO/crates/gogo-skins/skins/$skin" ] ||
+            die "--skin takes a built-in skin's name (crates/gogo-skins/skins/)" 2
+        case "$scenario" in
+        reload | inspect | idle | import | builtins) die "$scenario works on the Default skin only: no --skin" 2 ;;
+        esac
+    fi
+    : "${name:=$scenario${skin:+-$skin}}"
+    # The mode the skin draws when nothing prefers one: the first of its `modes`.
+    local first_mode
+    first_mode="$(sed -nE 's/^ *modes "([a-z]+)".*/\1/p' "$REPO/crates/gogo-skins/skins/${skin:-default}/skin.kdl")"
+    : "${first_mode:=dark}"
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || usage
     [ "$(uname -s)" = Linux ] || die "Linux only (macOS: scripts/vm-test.sh)" 2
     resolve_tools
@@ -1164,7 +1221,7 @@ cmd_run() { # scenario [options] -- command…
         XDG_CACHE_HOME="$OUT/home/cache" XDG_DATA_HOME="$OUT/home/data"
         XDG_STATE_HOME="$OUT/home/state"
         WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
-        WLR_RENDERER_ALLOW_SOFTWARE=1 GUI_HEADLESS_RUN="$id"
+        WLR_RENDERER_ALLOW_SOFTWARE=1 GUI_HEADLESS_RUN="$id" SKIN_MODE="$first_mode"
         APP_LD_LIBRARY_PATH="$(store_paths "${LD_LIBRARY_PATH:-}")"
         APP_VK_DRIVER_FILES="$icd" APP_WGPU_BACKEND="${WGPU_BACKEND:-}"
         APP_RUST_LOG="${RUST_LOG:-}")
@@ -1176,7 +1233,7 @@ cmd_run() { # scenario [options] -- command…
         "$TOOLS/bin/timeout" --kill-after=5 "$timeout" \
         "$TOOLS/bin/env" -i "${env[@]}" \
         "$TOOLS/bin/bwrap" "${sandbox[@]}" \
-        "$TOOLS/bin/bash" "$SELF" __inside "$OUT" "$size" "$renderer" "$ready" "$scenario" "$command" "$@" \
+        "$TOOLS/bin/bash" "$SELF" __inside "$OUT" "$size" "$renderer" "$ready" "$scenario" "$skin" "$command" "$@" \
         </dev/null &
     pid=$!
     trap 'kill -TERM "$pid" 2>/dev/null || true' INT TERM HUP
