@@ -213,6 +213,20 @@ impl Laid {
         Some(start..end.max(start))
     }
 
+    /// Each `list` with `item-w` (design 27 §5.4): its node, its content width, and
+    /// whether that width asks for another column count than it was bound with, in which
+    /// case binding again with the width settles it.
+    pub fn column_fits<'a>(
+        &'a self,
+        tree: &'a Tree,
+    ) -> impl Iterator<Item = (NodeId, f32, bool)> + 'a {
+        tree.iter().filter_map(|id| {
+            let fit = tree.get(id)?.fit.as_ref()?;
+            let width = self.content(id)?.width() as f32;
+            Some((id, width, fit.columns_for(width) != fit.columns))
+        })
+    }
+
     /// The node's border box.
     pub fn rect(&self, id: NodeId) -> Option<Rect> {
         self.get(id).map(|p| p.rect)

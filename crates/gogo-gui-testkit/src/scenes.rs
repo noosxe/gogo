@@ -181,8 +181,7 @@ pub fn big_screen_game_page(
     name: &'static str,
     mode: Mode,
 ) -> Result<Scene, SceneError> {
-    let viewport =
-        Viewport::new(1280.0 / 1.75, 800.0 / 1.75).with_safe_area(64.0 / 1.75, 40.0 / 1.75);
+    let viewport = big_screen((1280.0, 800.0), 1.75);
     bound_scene(
         package_of(skin)?,
         Some(mode),
@@ -191,6 +190,53 @@ pub fn big_screen_game_page(
         Some("game"),
         viewport,
     )
+}
+
+/// Big screen (`gui.big_screen`) in a window of `window` logical px: zoomed by `zoom`
+/// inside a 5 % safe area, in the zoomed frame's logical px (design 25 "Scale and big
+/// screen"). The review's 1280x800 window zooms 1.75 times, a 960x600 one 1.35 times.
+pub fn big_screen(window: (f32, f32), zoom: f32) -> Viewport {
+    Viewport::new(window.0 / zoom, window.1 / zoom)
+        .with_safe_area(window.0 * 0.05 / zoom, window.1 * 0.05 / zoom)
+}
+
+/// A built-in skin's page on `route` inside its shell, bound as the window binds it
+/// (lists fitted to their width, [`settle`]), in `viewport`.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn settled_page(
+    skin: BuiltinSkin,
+    mode: Mode,
+    scope: &FixtureScope,
+    viewport: Viewport,
+) -> Result<LibraryFrame, SceneError> {
+    let package = package_of(skin)?;
+    let ui = UiState::defaults(&package.manifest);
+    let binding = Binding {
+        scope,
+        ui: &ui,
+        mode: package.manifest.drawn_mode(Some(mode)),
+        default: None,
+    };
+    settle(&package, &binding, viewport, 0.0)
+}
+
+/// A built-in skin's page on `route` inside its shell in big screen at a 1280x800
+/// window, bound as the window binds it.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn big_screen_page(
+    skin: BuiltinSkin,
+    name: &'static str,
+    mode: Mode,
+    route: &str,
+) -> Result<Scene, SceneError> {
+    let mut scope = FixtureScope::new();
+    scope.set_route(route, (route == "game").then_some(crate::GAME_ID));
+    let f = settled_page(skin, mode, &scope, big_screen((1280.0, 800.0), 1.75))?;
+    Ok(scene(name, build(&f.tree, &f.laid, &SceneState::new())))
 }
 
 /// The size of the [`env_table`] scenes in logical px: the table as wide as the side
@@ -838,7 +884,8 @@ pub fn effects_sheet() -> Result<Scene, SceneError> {
     Ok(scene("effects", build(&s.tree, &laid, &state)))
 }
 
-/// The Default shell on its `library` route, bound the way the app binds a long list.
+/// A shell route bound the way the app binds it: a long list's rows and a fitted list's
+/// columns as layout found them.
 #[derive(Debug)]
 pub struct LibraryFrame {
     /// The bound tree.
@@ -891,9 +938,25 @@ fn library_of(
         mode: package.manifest.drawn_mode(None),
         default: None,
     };
+    settle(&package, &binding, Viewport::new(size.0, size.1), offset)
+}
+
+/// The `shell` route bound and laid out as the window does it, with its `main` scroll
+/// container scrolled by `offset` px: it binds the rows a first guess says are seen and
+/// each list's columns at their most, lays them out, and binds again while a list's
+/// rows or its column count (`item-w`) were wrong.
+///
+/// # Errors
+/// [`SceneError`].
+pub fn settle(
+    package: &SkinPackage,
+    binding: &Binding<'_>,
+    viewport: Viewport,
+    offset: f32,
+) -> Result<LibraryFrame, SceneError> {
     let mut fonts = FontSet::bundled();
     let mut lists = Lists {
-        height: size.1,
+        height: viewport.height,
         ..Lists::default()
     };
     let (mut binding_time, mut layout_time) = (Duration::ZERO, Duration::ZERO);
@@ -901,7 +964,7 @@ fn library_of(
     loop {
         let start = Instant::now();
         let bound = package
-            .bind_windowed("shell", &binding, &lists)
+            .bind_windowed("shell", binding, &lists)
             .map_err(|e| SceneError::Skin(e.to_string()))?;
         binding_time += start.elapsed();
         let mut scroll = Scroll::none();
@@ -911,12 +974,7 @@ fn library_of(
             }
         }
         let start = Instant::now();
-        let laid = layout(
-            &bound.tree,
-            &mut fonts,
-            Viewport::new(size.0, size.1),
-            &scroll,
-        )?;
+        let laid = layout(&bound.tree, &mut fonts, viewport, &scroll)?;
         layout_time += start.elapsed();
         let mut stale = false;
         for id in bound.tree.iter() {
@@ -931,8 +989,15 @@ fn library_of(
                 !need.is_empty() && (need.start < list.window.start || need.end > list.window.end);
             lists.shown.insert(key.to_owned(), need);
         }
+        lists.widths.clear();
+        for (id, width, changed) in laid.column_fits(&bound.tree) {
+            if let Some(key) = bound.tree.key(id) {
+                stale |= changed;
+                lists.widths.insert(key.to_owned(), width);
+            }
+        }
         passes += 1;
-        if !stale || passes == 3 {
+        if !stale || passes == 4 {
             return Ok(LibraryFrame {
                 tree: bound.tree,
                 laid,
