@@ -117,9 +117,10 @@
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
 #
-# ci [--shard 1/2|2/2] -- GOGO_GUI
+# ci [--shard N/3] -- GOGO_GUI
 #   everything CI runs: the self-test and every check above on GOGO_GUI (built with
-#   the fixture feature), or one of the two halves CI runs side by side. Run it in the
+#   the fixture feature), input, saves, account, env, scale and mode on each built-in
+#   skin, or one of the three shards CI runs side by side. Run it in the
 #   .#lavapipe shell. A failed check doesn't stop the rest; the end names those that
 #   failed and the exit code is 1. A new check goes in ci_checks and ci_check below,
 #   not in the workflow.
@@ -1350,12 +1351,15 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 
 # --- ci -----------------------------------------------------------------------
 
-# The checks of a shard. The two take about as long as each other: put a new one in
-# the shorter.
+# The checks of a shard. The three take about as long as each other: put a new one in
+# the shortest. CHECK:SKIN is CHECK on that built-in skin; input, saves, account, env,
+# scale and mode run on each.
 ci_checks() { # shard
     case "$1" in
-    1) echo self-test reload input inspect env ;;
-    2) echo idle import builtins scale mode saves account fallback ;;
+    1) echo self-test reload input inspect env idle saves account fallback ;;
+    2) echo import builtins scale mode input:instrument env:instrument saves:instrument ;;
+    3) echo scale:instrument mode:instrument account:instrument input:slab env:slab scale:slab \
+        mode:slab saves:slab account:slab ;;
     esac
 }
 
@@ -1371,8 +1375,12 @@ ci_drawn_with() { # renderer args…
 }
 
 # errexit is off in here (the caller tests the status): every step returns itself.
-ci_check() { # check gogo-gui
-    local check="$1" gui="$2" renderer
+ci_check() { # check[:skin] gogo-gui
+    local check="${1%%:*}" gui="$2" renderer skin=()
+    case "$1" in
+    input:* | scale:* | mode:* | saves:* | account:* | env:*) skin=(--skin "${1#*:}") ;;
+    *:*) log "no such check: $1"; return 2 ;;
+    esac
     case "$check" in
     self-test) "$SELF" self-test ;;
     reload | idle | inspect)
@@ -1381,9 +1389,10 @@ ci_check() { # check gogo-gui
                 --name "$check-$renderer" -- "$gui" || return
         done
         ;;
-    input | import | builtins | scale | mode | saves | account) "$SELF" "$check" -- "$gui" ;;
+    input | scale | mode | saves | account) "$SELF" "$check" "${skin[@]}" -- "$gui" ;;
+    import | builtins) "$SELF" "$check" -- "$gui" ;;
     # It waits out a 30 s reveal: leave it room on a slow runner.
-    env) "$SELF" env --size 1600x1000 --timeout 180 -- "$gui" ;;
+    env) "$SELF" env "${skin[@]}" --size 1600x1000 --timeout 180 -- "$gui" ;;
     # Without a Vulkan driver the CPU renderer takes over.
     fallback) ci_drawn_with cpu run --no-vulkan --name fallback -- "$gui" --fixture ;;
     *) log "no such check: $check"; return 2 ;;
@@ -1391,12 +1400,12 @@ ci_check() { # check gogo-gui
 }
 
 cmd_ci() {
-    local shards="1 2"
+    local shards="1 2 3"
     while [ $# -gt 0 ]; do
         case "$1" in
         --shard)
             case "${2:-}" in
-            1/2 | 2/2) shards="${2%/2}" ;;
+            1/3 | 2/3 | 3/3) shards="${2%/3}" ;;
             *) usage ;;
             esac
             shift 2
