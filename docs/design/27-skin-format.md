@@ -244,6 +244,10 @@ side column: below about 800 px of pane the side column drops under the main one
 with `fr` tracks does not do this: an `fr` track never gets narrower than its content, so
 a fixed track beside it pushes the grid out of the pane.
 
+A `list` fits its columns to its width the same way: with `item-w` it puts as many items
+side by side as fit, up to its `columns` (§5.4). The default skin's library grid is
+`columns=4 item-w=170`: four columns in a wide window, two in big screen.
+
 **Scrolling.** A `scroll` takes the room it is given however long its content is, so
 long content moves inside it instead of being cut off. Its direct children keep their own
 height (they don't shrink). As in CSS, a flex container grows to fit its content unless
@@ -368,7 +372,7 @@ data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.thi
 **`list`.** A long list of items of one height:
 
 ```kdl
-list "g" in="{games}" columns=4 item-h=326 gap=@space.3 label="Games" {
+list "g" in="{games}" columns=4 item-w=170 item-h=348 gap=@space.3 label="Games" {
     use "game-card" game="{g}"
 }
 ```
@@ -376,6 +380,17 @@ list "g" in="{games}" columns=4 item-h=326 gap=@space.3 label="Games" {
 - The item is bound to the name, as in `each`. `in=` is one expression.
 - `item-h` is the height of a row in px (1 to 10000), and is required. `columns` (default
   1) items sit side by side in a row, in equal widths; `gap` spaces rows and columns.
+- `item-w` (1 to 10000 px) makes `columns` a most: the list puts as many items side by
+  side as fit its content width, each at least `item-w` wide with `gap` between them,
+  and at least one. The width is the one the list had in the last layout; until it has
+  one, it binds `columns`, and the app binds it again once it is laid out, in the same
+  frame. A count change moves in one direction only: more columns never make a list
+  narrower (its items have no width of their own and the scrollbar's gutter is always
+  kept), so a list that gains columns keeps them, and one that loses columns can only
+  lose more. The count therefore settles within `columns` binds. The widths carry over
+  from frame to frame, and the app's cap on binds per frame still holds; a list whose
+  width does not follow its content (one that fills its parent, as the default skin's
+  grid does) settles in one bind.
 - Each item's content sits in a box that height; what is taller is clipped.
 - A `list` can't be inside another list's item, and a `data-table` there is not
   virtualised.

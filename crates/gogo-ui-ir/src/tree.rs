@@ -214,6 +214,41 @@ pub struct VirtualList {
     pub window: std::ops::Range<u32>,
 }
 
+/// How a `list` with `item-w` picks its column count (design 27 §5.4): as many items as
+/// fit its content width, `item_w` wide and `gap` apart, at least 1 and at most `most`.
+///
+/// The width is the one the list had when it was last laid out. More columns never make
+/// the list narrower (the items have no width of their own, they share the row by
+/// `grow`, and the scrollbar gutter is always reserved), so picking the count again from
+/// the new width moves it the same way or not at all: it settles within `most` binds and
+/// never flips between two values. A list that fills its parent settles in one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct ColumnFit {
+    /// The narrowest an item may be, in logical px.
+    pub item_w: f32,
+    /// The most items side by side: the list's `columns`.
+    pub most: u32,
+    /// The space between columns.
+    pub gap: f32,
+    /// The count the list was bound with.
+    pub columns: u32,
+}
+
+impl ColumnFit {
+    /// How many items fit side by side in `width` logical px.
+    pub fn columns_for(&self, width: f32) -> u32 {
+        let pitch = self.item_w + self.gap;
+        if !(width.is_finite() && pitch > 0.0) {
+            return self.most.max(1);
+        }
+        // A hair of slack, so a width that is exactly enough is not lost to rounding.
+        let fit = ((width + self.gap + 0.01) / pitch).floor();
+        // `as` saturates; a negative width gives 0.
+        (fit as u32).clamp(1, self.most.max(1))
+    }
+}
+
 /// One resolved element. The tree owns the node's key, parent and children; see [`Tree`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -236,6 +271,9 @@ pub struct Node {
     pub scroll: Option<ScrollSpec>,
     /// The node holds a virtualised list. `None`: it doesn't.
     pub list: Option<VirtualList>,
+    /// The node is a `list` that puts as many items side by side as fit its width
+    /// (`item-w`). `None`: its column count is fixed.
+    pub fit: Option<ColumnFit>,
     /// The node is this item (from 0) of the virtualised list above it. `None`: it
     /// isn't one.
     pub item: Option<u32>,
@@ -264,6 +302,7 @@ impl Node {
             a11y: A11y::default(),
             scroll: None,
             list: None,
+            fit: None,
             item: None,
             action: None,
             drawn_by: DrawnBy::Skin,
@@ -610,6 +649,12 @@ fn check_node(n: &Node) -> Result<(), &'static str> {
         let sizes = l.item_h.is_finite() && l.item_h > 0.0 && l.gap.is_finite() && l.gap >= 0.0;
         if l.columns < 1 || !sizes {
             return Err("list columns, item height or gap");
+        }
+    }
+    if let Some(f) = &n.fit {
+        let sizes = f.item_w.is_finite() && f.item_w > 0.0 && f.gap.is_finite() && f.gap >= 0.0;
+        if f.most < 1 || f.columns < 1 || f.columns > f.most || !sizes {
+            return Err("list item width or columns");
         }
     }
     if n.layout.col_span < 1 {

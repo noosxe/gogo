@@ -423,6 +423,84 @@ fn a_list_binds_the_rows_in_view_the_ends_and_those_by_the_focus() {
     b.tree.validate().expect("a valid tree");
 }
 
+const FITTED: &str = "list \"b\" in=\"{game.builds($id)}\" columns=4 item-w=100 item-h=50 gap=10 label=\"All\" {\n\
+     button \"Get {b.version}\" action=\"library.refresh\" id=\"get\"\n}";
+
+/// The list's fit and the items in its first row, bound with its width at `width`
+/// (`None`: not laid out yet).
+fn fitted(width: Option<f32>) -> (gogo_skin::ir::ColumnFit, usize) {
+    let first = windowed(FITTED, 40, &gogo_skin::Lists::default());
+    let list = first
+        .tree
+        .iter()
+        .find(|&id| first.tree.get(id).is_some_and(|n| n.fit.is_some()))
+        .expect("the list");
+    let key = first.tree.key(list).expect("a key").to_owned();
+    let lists = gogo_skin::Lists {
+        height: 100.0,
+        widths: width.map(|w| (key.clone(), w)).into_iter().collect(),
+        ..gogo_skin::Lists::default()
+    };
+    let b = windowed(FITTED, 40, &lists);
+    b.tree.validate().expect("a valid tree");
+    let list = b.tree.by_key(&key).expect("the list");
+    let row = b.tree.children(list)[0];
+    let fit = b.tree.get(list).and_then(|n| n.fit).expect("a fit");
+    if let Some(meta) = b.tree.get(list).and_then(|n| n.list.clone()) {
+        assert_eq!(meta.columns, fit.columns);
+    }
+    (fit, b.tree.children(row).len())
+}
+
+#[test]
+fn a_list_with_an_item_width_puts_as_many_side_by_side_as_fit() {
+    // Not laid out yet: its most.
+    assert_eq!(fitted(None).0.columns, 4);
+    // Two items of 100 and a gap of 10 need 210 px.
+    for (width, want) in [
+        (90.0, 1),
+        (209.9, 1),
+        (210.0, 2),
+        (319.0, 2),
+        (320.0, 3),
+        (2_000.0, 4),
+    ] {
+        let (fit, items) = fitted(Some(width));
+        assert_eq!((fit.columns, items), (want, want as usize), "{width}");
+        assert_eq!((fit.item_w, fit.most, fit.gap), (100.0, 4, 10.0));
+        // The count it was bound with is the one the same width asks for again.
+        assert_eq!(fit.columns_for(width), fit.columns, "{width}");
+    }
+}
+
+#[test]
+fn an_item_width_out_of_range_is_refused() {
+    for bad in ["0", "10001", "\"wide\""] {
+        let mut f = base();
+        game_insert(
+            &mut f,
+            &format!(
+                "list \"b\" in=\"{{game.builds($id)}}\" item-w={bad} item-h=50 {{ text \"{{b.version}}\" }}"
+            ),
+        );
+        let pkg = skin("default", f);
+        let scope = FixtureScope::new();
+        let ui = UiState::defaults(&pkg.manifest);
+        let err = pkg
+            .bind(
+                "game",
+                &Binding {
+                    scope: &scope,
+                    ui: &ui,
+                    mode: Mode::Dark,
+                    default: None,
+                },
+            )
+            .expect_err(bad);
+        assert!(format!("{err:?}").contains("item-w"), "{bad}: {err:?}");
+    }
+}
+
 #[test]
 fn a_table_with_rows_of_one_height_is_virtualised_in_a_scroll_container() {
     let table =

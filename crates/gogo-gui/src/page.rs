@@ -26,8 +26,9 @@ use crate::data::Data;
 const PASSES: usize = 256;
 
 /// How often a frame is bound to find the rows its lists show: once is enough unless
-/// a list jumped, twice then.
-const WINDOW_PASSES: usize = 3;
+/// a list jumped, twice then, and once more when a list's column count changed with its
+/// width (which moves its rows).
+const WINDOW_PASSES: usize = 4;
 
 /// Why there is no frame.
 #[derive(Debug, thiserror::Error)]
@@ -117,6 +118,9 @@ pub(crate) struct Page {
     pub(crate) want: Option<Mode>,
     /// The rows of each virtualised list the last layout showed, by the list's key.
     rows: HashMap<String, Range<u32>>,
+    /// The width of each list with `item-w` in the last layout, by the list's key: what
+    /// its column count is picked from.
+    widths: HashMap<String, f32>,
     /// The env value the app is showing or reading, so the table leaves it room.
     pub(crate) reveal: Option<RevealView>,
     /// The plan each inline plan card has ready, by the card's key.
@@ -132,6 +136,7 @@ impl Page {
         Ok(Page {
             default: Skin::new(package),
             rows: HashMap::new(),
+            widths: HashMap::new(),
             reveal: None,
             plans: HashMap::new(),
             want: None,
@@ -339,6 +344,7 @@ impl Page {
         let mut lists = Lists {
             height: view.height,
             shown: self.rows.clone(),
+            widths: self.widths.clone(),
             focus: None,
             reveal: self.reveal.clone(),
             plans: self.plans.clone(),
@@ -377,12 +383,23 @@ impl Page {
                     && (need.start < list.window.start || need.end > list.window.end);
                 lists.shown.insert(key.to_owned(), need);
             }
+            // A list that fits its columns to its width and has a new one binds again
+            // with it. The count only moves one way (`ColumnFit`), so it settles; the
+            // widths carry over to the next frame if the pass cap cuts it short.
+            lists.widths.clear();
+            for (node, width, changed) in laid.column_fits(&bound.tree) {
+                if let Some(key) = bound.tree.key(node) {
+                    stale |= changed;
+                    lists.widths.insert(key.to_owned(), width);
+                }
+            }
             passes += 1;
             if !stale || passes == WINDOW_PASSES {
                 break (bound, laid, id);
             }
         };
         self.rows = lists.shown;
+        self.widths = lists.widths;
         let identity = bound
             .actions
             .iter()

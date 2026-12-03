@@ -80,7 +80,7 @@ static ELEMENTS: &[Spec] = &[
     el("layer", Args::None, &[], Kids::Any),
     el("scroll", Args::None, &[], Kids::Any),
     req(
-        el("list", Args::One, &["in", "item-h"], Kids::Any),
+        el("list", Args::One, &["in", "item-h", "item-w"], Kids::Any),
         &["in", "item-h"],
     ),
     el("outlet", Args::None, &[], Kids::None),

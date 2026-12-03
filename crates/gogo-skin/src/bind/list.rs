@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use gogo_contract::Value;
-use gogo_ui_ir::{Dim, Direction, Node, NodeId, Role, VirtualList};
+use gogo_ui_ir::{ColumnFit, Dim, Direction, Node, NodeId, Role, VirtualList};
 
 use super::elements::MAX_ROWS;
 use super::error::BindErrorKind;
@@ -30,6 +30,10 @@ pub struct Lists {
     pub height: f32,
     /// The rows in view of each list laid out before, by the list's key.
     pub shown: HashMap<String, Range<u32>>,
+    /// The content width of each list with `item-w` laid out before, by the list's key:
+    /// what its column count is picked from ([`ColumnFit`]). A list not here yet gets
+    /// its `columns`.
+    pub widths: HashMap<String, f32>,
     /// The key of the focused control, whose item and its neighbours stay bound.
     pub focus: Option<String>,
     /// The env value the app is showing in the clear, so the table leaves it room. The
@@ -228,8 +232,24 @@ impl<'a> Binder<'a> {
             ));
         }
         let mut c = self.compute("list", Some(n), &[], cx, |_| {})?;
-        let columns = (c.layout.columns.len() as u32).max(1);
+        let most = (c.layout.columns.len() as u32).max(1);
         let (gap, column_gap) = (c.layout.row_gap, c.layout.column_gap);
+        let fit = match self.prop(n, "item-w")? {
+            None => None,
+            Some(Value::Num(w)) if (1.0..=10_000.0).contains(&w) => {
+                let mut fit = ColumnFit {
+                    item_w: w as f32,
+                    most,
+                    gap: column_gap,
+                    columns: most,
+                };
+                let width = self.lists.and_then(|l| l.widths.get(key));
+                fit.columns = width.map_or(most, |&w| fit.columns_for(w));
+                Some(fit)
+            }
+            Some(_) => return Err(self.property("item-w", "a width from 1 to 10000 px", at)),
+        };
+        let columns = fit.map_or(most, |f| f.columns);
         c.layout.columns = Vec::new();
         c.layout.direction = Direction::Column;
         c.layout.row_gap = 0.0;
@@ -252,6 +272,7 @@ impl<'a> Binder<'a> {
             Picked::all(self.items(&p.arg.val, p.arg.span, "list")?)
         };
         let mut node = Self::node_of(&c);
+        node.fit = fit;
         node.a11y.role = Role::List;
         node.a11y.name = self.prop_text(n, "label")?;
         node.list = picked.window.clone().map(|window| VirtualList {
