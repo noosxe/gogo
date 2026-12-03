@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use gogo_gui_model::fixture::Fixture;
+use gogo_gui_model::fixture::{Fixture, FixtureState};
 use gogo_skin::{Binding, Lists, Mode, SkinPackage, UiState, Value};
 use gogo_skins::BuiltinSkin;
 use gogo_ui_ir::{
@@ -402,6 +402,25 @@ pub fn game_page_with_plan(
     Ok(scene(name, build(&bound.tree, &laid, &SceneState::new())))
 }
 
+/// The Default skin's shell over the fixture in `state`, showing `route` (the state's own
+/// when `None`).
+///
+/// # Errors
+/// [`SceneError`].
+pub fn default_state(
+    name: &'static str,
+    state: FixtureState,
+    route: Option<&str>,
+) -> Result<Scene, SceneError> {
+    let on = (
+        FixtureScope::from(state.fixture(None)),
+        package_of(gogo_skins::default())?,
+    );
+    let inside = route.unwrap_or(state.route());
+    let size = Viewport::new(ROUTE_SIZE.0, ROUTE_SIZE.1);
+    bound_scene_on(on, None, name, "shell", Some(inside), size)
+}
+
 fn package_of(skin: BuiltinSkin) -> Result<SkinPackage, SceneError> {
     SkinPackage::from_files(skin.name, skin.to_files()).map_err(|r| SceneError::Skin(r.to_string()))
 }
@@ -424,7 +443,18 @@ fn bound_scene(
     inside: Option<&str>,
     viewport: Viewport,
 ) -> Result<Scene, SceneError> {
-    let mut scope = FixtureScope::new();
+    let on = (FixtureScope::new(), package);
+    bound_scene_on(on, mode, name, route, inside, viewport)
+}
+
+fn bound_scene_on(
+    (mut scope, package): (FixtureScope, SkinPackage),
+    mode: Option<Mode>,
+    name: &'static str,
+    route: &str,
+    inside: Option<&str>,
+    viewport: Viewport,
+) -> Result<Scene, SceneError> {
     if let Some(inside) = inside {
         scope.set_route(inside, (inside == "game").then_some(crate::GAME_ID));
     }

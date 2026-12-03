@@ -21,6 +21,13 @@ pub struct FixtureScope {
     data: Fixture,
 }
 
+impl From<Fixture> for FixtureScope {
+    /// The scope over `data`, a state of the fixture for example.
+    fn from(data: Fixture) -> Self {
+        FixtureScope { data }
+    }
+}
+
 impl FixtureScope {
     /// The fixture library, on the `game` route for [`GAME_ID`].
     pub fn new() -> Self {
