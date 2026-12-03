@@ -3,10 +3,12 @@ route "game" {
     // What the meta line has so far, so a part that is missing leaves no separator (design 27 §7).
     let named="{g.genre or g.year > 0}" played="{g.genre or g.year > 0 or g.playtime != null}"
 
-    text "Library / {g.title}" style="crumb" id="crumb"
+    text "Library / {g.title}" style="crumb" lines=1 id="crumb"
 
-    grid columns="2fr 5fr" gap=@space.6 align="start" {
-        column gap=@space.5 {
+    // Two columns where the pane holds both, one below about 900 px: the cover column, as
+    // wide as a cover needs, then the tabs. The skin has no width queries (design 27 §5.1).
+    row wrap=#true gap=@space.6 align="start" id="columns" {
+        column gap=@space.5 w=260 grow=2 max-w=360 min-w=0 {
             column style="poster" id="cover" {
                 art "{g.art.cover}" h=300 fit="cover" label="{g.title} cover"
                 column style="poster-band" {
@@ -20,7 +22,7 @@ route "game" {
                 use "stat" number="{snaps.items | len}" label="Snapshots"
             }
         }
-        column gap=@space.4 min-w=0 {
+        column gap=@space.4 w=620 grow=5 min-w=0 {
             text "{g.title}" style="h1" id="title"
             text "last played {fmt.ago(g.last_played)}" style="meta" id="meta" when="{g.last_played != null}"
             row gap=@space.3 wrap=#true id="chips" {
