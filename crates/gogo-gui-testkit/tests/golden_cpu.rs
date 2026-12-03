@@ -262,3 +262,19 @@ fn the_instrument_and_slab_top_bars_match_in_big_screen() {
         }
     }
 }
+
+#[test]
+fn the_default_pages_match_in_big_screen() {
+    use gogo_skin::Mode;
+    // Light, as the review saw it; the library also at 2x, as at output scale 2.
+    for (route, scales) in [
+        ("game", &[1][..]),
+        ("library", &[1, 2][..]),
+        ("settings", &[1][..]),
+    ] {
+        let name: &'static str =
+            Box::leak(format!("default-light-big-screen-{route}").into_boxed_str());
+        let scene = scenes::big_screen_page(gogo_skins::default(), name, Mode::Light, route);
+        check_at(scene.unwrap_or_else(|e| panic!("{e}")), scales);
+    }
+}

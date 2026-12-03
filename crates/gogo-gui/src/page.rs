@@ -495,6 +495,79 @@ mod tests {
         assert!(end.tree.len() < 2_000, "{}", end.tree.len());
     }
 
+    /// The library grid's column count in a screen.
+    fn grid_columns(screen: &Screen) -> u32 {
+        let grid = screen.tree.by_name("grid").expect("the grid");
+        screen
+            .tree
+            .get(grid)
+            .and_then(|n| n.fit)
+            .expect("fitted")
+            .columns
+    }
+
+    /// The boxes of the cards in the grid's first row.
+    fn first_row(screen: &Screen) -> Vec<gogo_ui_layout::Rect> {
+        let grid = screen.tree.by_name("grid").expect("the grid");
+        let row = screen.tree.children(grid)[0];
+        screen
+            .tree
+            .children(row)
+            .iter()
+            .map(|&c| screen.laid.rect(c).expect("placed"))
+            .collect()
+    }
+
+    #[test]
+    fn the_grid_settles_its_columns_in_one_frame_and_keeps_them() {
+        let mut data = Data::fixture(|| {}).expect("fixture data");
+        let mut page = Page::new().expect("the built-in skin");
+        let go = gogo_contract::actions::action("nav.go")
+            .map(|spec| gogo_gui_model::Invocation::new(spec).arg("route", Value::str("library")))
+            .expect("nav.go");
+        data.invoke(&go, gogo_gui_model::InputEvent(100));
+        let big = |w: f32, h: f32, zoom: f32| {
+            Viewport::new(w / zoom, h / zoom).with_safe_area(w * 0.05 / zoom, h * 0.05 / zoom)
+        };
+        // Two cards of 170 and a gap of 12 need 352 px of list: the sidebar (224), the
+        // padding (64) and the gutter (8) make the edge a 648 px window.
+        for (view, want) in [
+            (Viewport::new(647.0, 800.0), 1),
+            (Viewport::new(648.0, 800.0), 2),
+            (Viewport::new(649.0, 800.0), 2),
+            (Viewport::new(1280.0, 800.0), 4),
+            (big(1280.0, 800.0, 1.75), 2),
+        ] {
+            // A fresh page has no width yet: the first frame is already settled.
+            let mut fresh = Page::new().expect("the built-in skin");
+            let first = fresh.screen(&mut data, "shell", view, None).expect("draws");
+            assert_eq!(grid_columns(&first), want, "{view:?}");
+            let drawn = first.list(None);
+            // The same window, frame after frame: the same columns and the same picture.
+            for _ in 0..3 {
+                let again = fresh.screen(&mut data, "shell", view, None).expect("draws");
+                assert_eq!(grid_columns(&again), want, "{view:?}");
+                assert_eq!(again.list(None), drawn, "{view:?}");
+            }
+            // And after another size, back at this one.
+            page.screen(&mut data, "shell", Viewport::new(1600.0, 900.0), None)
+                .expect("draws");
+            // Which rows beyond the window are bound follows the last frame; the cards in
+            // the first row are where they were.
+            let back = page.screen(&mut data, "shell", view, None).expect("draws");
+            assert_eq!(grid_columns(&back), want, "{view:?}");
+            assert_eq!(first_row(&back), first_row(&first), "{view:?}");
+        }
+        // One page across the edge and back, both ways: the count follows the window
+        // from the widths the last frame left.
+        for (w, want) in [(647.0, 1), (649.0, 2), (647.0, 1), (649.0, 2)] {
+            let screen = page
+                .screen(&mut data, "shell", Viewport::new(w, 800.0), None)
+                .expect("draws");
+            assert_eq!(grid_columns(&screen), want, "{w}");
+        }
+    }
+
     #[test]
     fn a_broken_edit_keeps_the_last_good_skin() {
         let dir = crate::core::tests::scratch();
