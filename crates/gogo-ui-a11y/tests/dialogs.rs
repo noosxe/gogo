@@ -612,3 +612,22 @@ fn a_palette_is_a_modal_dialog_whose_field_points_at_the_highlighted_row() {
     let dialog = update.nodes.iter().find(|(_, n)| n.role() == Role::Dialog);
     assert!(dialog.expect("a dialog").1.is_modal());
 }
+
+#[test]
+fn each_node_knows_its_layer() {
+    let (p, d) = (page(), dialog());
+    let layers = [p.layer(PAGE, LayerKind::Page)];
+    let mut r = Reader::new();
+    let play = r.find(&Frame { layers: &layers }, "Play");
+    assert_eq!(r.a11y.layer_of(play), Some(PAGE));
+
+    let layers = [
+        p.layer(PAGE, LayerKind::Page),
+        d.layer(DIALOG, LayerKind::Dialog),
+    ];
+    let remove = r.find(&Frame { layers: &layers }, "Remove");
+    assert_eq!(r.a11y.layer_of(remove), Some(DIALOG));
+    // The window is no layer's, and the page is not read under the dialog.
+    assert_eq!(r.a11y.layer_of(NodeId(0)), None);
+    assert_eq!(r.a11y.layer_of(play), None);
+}

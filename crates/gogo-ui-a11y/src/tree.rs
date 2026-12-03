@@ -500,6 +500,12 @@ impl A11yTree {
         }
     }
 
+    /// The layer a node of the last [`A11yTree::update`] belongs to; `None` for the
+    /// window and for an id it did not hand out.
+    pub fn layer_of(&self, id: NodeId) -> Option<LayerId> {
+        self.names.get(&id).map(|name| name.layer)
+    }
+
     /// The input a request stands for; `None` for an action that is not honoured or a
     /// node that is no longer there.
     pub fn map_request(&self, request: &ActionRequest) -> Option<Request> {
