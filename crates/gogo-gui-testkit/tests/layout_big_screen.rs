@@ -64,11 +64,6 @@ fn under(tree: &Tree, id: NodeId, top: NodeId) -> bool {
     std::iter::successors(Some(id), |&i| tree.parent(i)).any(|i| i == top)
 }
 
-fn in_table(tree: &Tree, id: NodeId) -> bool {
-    std::iter::successors(tree.parent(id), |&i| tree.parent(i))
-        .any(|i| tree.get(i).is_some_and(|n| n.a11y.role == Role::Table))
-}
-
 /// What is wrong with the page under the outlet: nodes past its content box (the pane
 /// less the scrollbar gutter and the padding), text that is cut or wider than its box,
 /// a child past its parent, siblings that overlap, and a library card taller than its
@@ -100,10 +95,14 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
                 out.push(format!("{}: text is cut", key(id)));
             }
         }
-        // A table cell's text may run into the cell's padding (the Builds table, #905),
-        // which is not this page's reflow.
-        if let Some(p) = tree.parent(id).filter(|_| !in_table(tree, id))
-            && let Some(pc) = laid.rect(p)
+        // Inside its parent; inside a table cell's content box, past its padding.
+        let cell = |p: NodeId| tree.get(p).is_some_and(|n| n.a11y.role == Role::Cell);
+        if let Some(p) = tree.parent(id)
+            && let Some(pc) = if cell(p) {
+                laid.content(p)
+            } else {
+                laid.rect(p)
+            }
             && (r.x1 > pc.x1 + 0.5 || r.x0 < pc.x0 - 0.5)
         {
             out.push(format!("{} sticks out of {}", key(id), key(p)));
