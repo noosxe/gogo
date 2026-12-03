@@ -1737,7 +1737,9 @@ ci_check() { # check[:skin] gogo-gui
                 --name "$check-$renderer" -- "$gui" || return
         done
         ;;
-    input | scale | mode | saves | account) "$SELF" "$check" "${skin[@]}" -- "$gui" ;;
+    # It takes about 90 s on a normal runner: leave it room on a slow one.
+    input) "$SELF" input "${skin[@]}" --timeout 180 -- "$gui" ;;
+    scale | mode | saves | account) "$SELF" "$check" "${skin[@]}" -- "$gui" ;;
     import | builtins) "$SELF" "$check" -- "$gui" ;;
     # It waits out a 30 s reveal: leave it room on a slow runner.
     env) "$SELF" env "${skin[@]}" --size 1600x1000 --timeout 180 -- "$gui" ;;
