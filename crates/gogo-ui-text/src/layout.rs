@@ -133,7 +133,9 @@ impl TextLayout {
 
     /// Breaks lines as [`TextLayout::break_lines`] does and, when lines past `max_lines`
     /// are cut, ends the last kept line in `…`: the longest prefix of the text that still
-    /// fits in `max_lines` lines with the ellipsis. Shapes again a few times (a binary
+    /// fits in `max_lines` lines with the ellipsis. A text without `wrap` and with
+    /// `max_lines == 1` that is wider than `max_width` is cut the same way, to the longest
+    /// prefix that fits the width with the ellipsis. Shapes again a few times (a binary
     /// search over the last line), so it is for the final width, not for measuring.
     pub fn ellipsize(&mut self, fonts: &mut FontSet, max_width: Option<f32>) {
         if self.text != self.source {
@@ -141,6 +143,10 @@ impl TextLayout {
             self.text.clone_from(&self.source);
         }
         self.break_lines(max_width);
+        if !self.style.wrap && self.style.max_lines == 1 {
+            self.cut_to_width(fonts, max_width);
+            return;
+        }
         let Some(limit) = self.limit() else { return };
         if !self.truncated {
             return;
@@ -188,6 +194,81 @@ impl TextLayout {
         self.truncated = true;
     }
 
+    /// Keeps only the first line of a one-line text (more come only from explicit
+    /// newlines) and, when it is wider than `max_width` or more lines follow, ends it in
+    /// `…`: the longest prefix of it, cut between grapheme clusters, that fits the width
+    /// with the ellipsis; the ellipsis alone when nothing does.
+    ///
+    /// The cut is found from the clusters already shaped, then the cut text is shaped
+    /// once and only backs off a cluster at a time while it is still too wide.
+    fn cut_to_width(&mut self, fonts: &mut FontSet, max_width: Option<f32>) {
+        let Some(max) = max_width.filter(|w| w.is_finite()).map(|w| w.max(0.0)) else {
+            return;
+        };
+        let Some(line) = self.inner.get(0) else {
+            return;
+        };
+        let first = line.text_range();
+        let width = line.metrics().advance - line.metrics().hanging_advance;
+        if width <= max && self.inner.len() == 1 {
+            return;
+        }
+        // The first line's grapheme clusters in text order, with their advances.
+        let mut clusters: Vec<(Range<usize>, f32)> = line
+            .runs()
+            .flat_map(|run| {
+                run.clusters()
+                    .map(|c| (c.text_range(), c.advance()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        clusters.sort_by_key(|(r, _)| r.start);
+        let room = max - self.measure(fonts, &ELLIPSIS.to_string());
+        // How many clusters fit beside the ellipsis, by their shaped advances.
+        let mut kept = 0;
+        let mut used = 0.0;
+        for (_, advance) in &clusters {
+            if used + advance > room {
+                break;
+            }
+            used += advance;
+            kept += 1;
+        }
+        let end = |kept: usize| {
+            clusters
+                .get(kept)
+                .map_or(first.end, |(r, _)| r.start)
+                .max(first.start)
+        };
+        let candidate = |kept: usize| {
+            let mut t = self.source[first.start..end(kept)].trim_end().to_string();
+            t.push(ELLIPSIS);
+            t
+        };
+        // Shaping the cut on its own can come out wider (kerning, a broken ligature).
+        let (text, lay) = loop {
+            let t = candidate(kept);
+            let mut lay = fonts.shape(&t, &self.style);
+            lay.break_all_lines(None);
+            if kept == 0 || lay.width() <= max {
+                break (t, lay);
+            }
+            kept -= 1;
+        };
+        self.inner = lay;
+        self.text = text;
+        self.break_lines(Some(max));
+        self.visible = self.inner.len().min(1);
+        self.truncated = true;
+    }
+
+    /// The width of `text` in this style, on one line.
+    fn measure(&self, fonts: &mut FontSet, text: &str) -> f32 {
+        let mut lay = fonts.shape(text, &self.style);
+        lay.break_all_lines(None);
+        lay.width()
+    }
+
     fn alignment(&self) -> Alignment {
         match self.style.align {
             TextAlign::Start => Alignment::Start,
@@ -202,7 +283,7 @@ impl TextLayout {
         &self.text
     }
 
-    /// Whether lines were cut at `max_lines`.
+    /// Whether lines were cut at `max_lines`, or a one-line text at its width.
     pub fn is_truncated(&self) -> bool {
         self.truncated
     }

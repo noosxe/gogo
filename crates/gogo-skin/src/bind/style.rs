@@ -68,7 +68,12 @@ impl TextCtx {
             color: self.color,
             align: self.align,
             wrap: self.wrap,
-            max_lines: if self.wrap { self.max_lines } else { 0 },
+            // Without `wrap` only `lines 1` means anything: the one line is cut with `…`.
+            max_lines: if self.wrap || self.max_lines == 1 {
+                self.max_lines
+            } else {
+                0
+            },
             bloom: self.bloom,
             break_words: false,
         }
@@ -537,7 +542,8 @@ pub(crate) fn apply(c: &mut Computed, name: &str, v: &[Value]) -> R<bool> {
         }
         "upper" => t.upper = flag(first()?),
         "text-wrap" => t.wrap = flag(first()?),
-        // `lines N` wraps at most N lines; `lines 1` is one line, so no wrapping.
+        // `lines N` wraps at most N lines; `lines 1` is one line, so no wrapping, cut
+        // with `…` at its box.
         "lines" => {
             let n = f(first()?, "a line count", 1.0, 1000.0)?;
             if n.fract() != 0.0 {
