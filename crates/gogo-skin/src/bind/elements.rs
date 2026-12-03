@@ -1569,7 +1569,24 @@ impl<'a> Binder<'a> {
             let cid = self.add(rid, &ckey, cell, col.span)?;
             if let Some(a) = col.args.get(1) {
                 let t = self.val(&a.val, a.span)?.display();
-                self.text_child(cid, &format!("{ckey}/text"), &t, &cc.text, col.span)?;
+                let text_key = format!("{ckey}/text");
+                if col.prop("lines").is_some() {
+                    // `lines=1`: one line, cut with `…` at its cell. It may shrink below its
+                    // own width, so a long value never runs into the next column.
+                    let mut one_line = cc.text.clone();
+                    one_line.wrap = false;
+                    one_line.max_lines = 1;
+                    let mut node = Node::new(Kind::Text {
+                        text: one_line.shown(&t),
+                        style: one_line.run(),
+                    });
+                    node.a11y.role = Role::Label;
+                    node.layout.min_width = Dim::Px(0.0);
+                    node.layout.shrink = 1.0;
+                    self.add(cid, &text_key, node, col.span)?;
+                } else {
+                    self.text_child(cid, &text_key, &t, &cc.text, col.span)?;
+                }
             }
             let cx = Cx {
                 text: cc.text,

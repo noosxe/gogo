@@ -368,8 +368,12 @@ data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.thi
 - `highlight=` puts a row in its `:on` state.
 - Columns without `w=` share the remaining width.
 - It holds only `col` children, at least one, and `use "data-table"` is an error.
-- A `col` has a title and either a cell template or a body, not both; `w=` and `mono=` are
-  its properties.
+- A `col` has a title and either a cell template or a body, not both; `w=`, `mono=` and
+  `lines=1` are its properties.
+- `lines=1` on a `col` with a cell template makes its text one line, cut with `…` at its
+  cell, so a long value such as a title never runs into the next column. It is for values
+  whose start says enough; without it, the text is whole and may run past its cell. A
+  body's elements lay out as their own properties say.
 - **Virtualised** when it is inside a `scroll` and the `table-row` style has a fixed height
   (`h` in px): only the rows around what is in view are drawn (below). Its rows then sit
   flush, and each keeps that height.
