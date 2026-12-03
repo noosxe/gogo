@@ -5,8 +5,10 @@ route "game" {
 
     text "Library › {g.title}" style="crumb" id="crumb"
 
-    grid columns="2fr 5fr" gap=@space.5 align="start" {
-        column style="block" {
+    // Two columns where the pane holds both, one below about 900 px: the cover column, as
+    // wide as a cover needs, then the tabs. The skin has no width queries (design 27 §5.1).
+    row wrap=#true gap=@space.5 align="start" id="columns" {
+        column style="block" w=260 grow=2 max-w=360 min-w=0 {
             column style="bezel" id="cover" {
                 art "{g.art.cover}" h=280 fit="cover" style="cover" label="{g.title} cover"
             }
@@ -34,7 +36,7 @@ route "game" {
                 }
             }
         }
-        column gap=@space.4 min-w=0 {
+        column gap=@space.4 w=620 grow=5 min-w=0 {
             text "{g.title}" style="h1" id="title"
             row style="lcd" wrap=#true id="chips" {
                 text "{status.word(g.status)}" grow=1

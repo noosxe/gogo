@@ -20,9 +20,10 @@ component "game.builds" {
     card title="Builds" id="builds" {
         data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
             col "Build" "{row.version}" mono=#true w=100
-            col "Date" "{fmt.date(row.date)}" mono=#true w=130
+            col "Date" "{fmt.date(row.date)}" mono=#true w=120
             col "Size" "{fmt.bytes(row.size)}" mono=#true w=100
-            col "Gen" "gen {row.generation}{row.legacy ? ' · legacy' : ''}" w=130
+            // Narrow enough to leave the badges and Switch their room in a 640 px window.
+            col "Gen" "gen {row.generation}{row.legacy ? ' · legacy' : ''}" w=110
             col "" {
                 badge "Newest" tone="warn" when="{row.newest}"
                 badge "This machine" tone="success" when="{row.this_machine}"
@@ -48,23 +49,24 @@ component "game.overview" {
                 }
             }
         }
-        row gap=@space.4 align="stretch" {
+        // The status cards wrap: two to a line, then one, when the column is narrow.
+        row gap=@space.4 align="stretch" wrap=#true id="status" {
             let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
             let addable="{dlc | where owned == true and installed == false and in_this_build == true}"
-            column style="stat" when="{saves.state == unchecked and built}" {
+            column style="stat" w=220 min-w=0 when="{saves.state == unchecked and built}" {
                 text "Saves not checked yet" style="strong"
                 text "Last sync {fmt.ago(saves.last_sync)}" style="mono-lo" text-wrap=#true when="{saves.last_sync != null}"
             }
-            column style="stat" when="{saves.state != disabled and saves.state != no_remote_config and saves.state != unchecked}" {
+            column style="stat" w=220 min-w=0 when="{saves.state != disabled and saves.state != no_remote_config and saves.state != unchecked}" {
                 text "{saves.state == in_sync ? 'Saves in sync' : 'Saves need attention'}" style="strong"
-                text "{saves.files | len} files{saves.last_sync != null ? ' · checked ' : ''}{fmt.ago(saves.last_sync)}" style="mono-lo"
+                text "{saves.files | len} files{saves.last_sync != null ? ' · checked ' : ''}{fmt.ago(saves.last_sync)}" style="mono-lo" text-wrap=#true
             }
-            column style="stat" when="{dlc}" {
+            column style="stat" w=220 min-w=0 when="{dlc}" {
                 text "DLC {dlc | where installed | len} of {dlc | len}" style="strong"
-                text "{missing.title} missing" style="mono-lo" when="{missing}"
+                text "{missing.title} missing" style="mono-lo" text-wrap=#true when="{missing}"
                 button "Add…" style="small" action="dlc.add" args="{$id} all" when="{app.os == linux and g.lane == linux_app and g.dlc_state == none and (addable | len) > 0}"
             }
-            column style="stat block-yellow" when="{doc.summary.warn > 0}" {
+            column style="stat block-yellow" w=220 min-w=0 when="{doc.summary.warn > 0}" {
                 text "Doctor: {doc.summary.warn} warning" style="strong"
                 text "{doc.checks | where result == warn | first?.message}" style="mono-lo" text-wrap=#true
             }
