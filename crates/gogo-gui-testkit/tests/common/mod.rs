@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
-use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState};
+use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
 use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
 
@@ -46,4 +46,74 @@ pub fn page_with(skin: gogo_skins::BuiltinSkin, mode: Mode, scope: &FixtureScope
         default: None,
     };
     pkg.bind("shell", &b).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The shell of a built-in skin around the page `scope` is on, with the UI state `ui`
+/// sets (`("tab", "builds")`) over its defaults.
+pub fn page_in(
+    skin: gogo_skins::BuiltinSkin,
+    mode: Mode,
+    scope: &FixtureScope,
+    ui: &[(&str, &str)],
+) -> Bound {
+    let pkg = SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|r| panic!("{r}"));
+    let mut state = UiState::defaults(&pkg.manifest);
+    for (name, value) in ui {
+        state
+            .set(&pkg.manifest, name, Value::str(*value))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let b = Binding {
+        scope,
+        ui: &state,
+        mode: pkg.manifest.drawn_mode(Some(mode)),
+        default: None,
+    };
+    pkg.bind("shell", &b).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// Every node under the outlet that sticks out past its content box (the pane less the
+/// scrollbar gutter and the padding), as `key: right edge`.
+pub fn sticking_out(bound: &Bound, laid: &Laid) -> Vec<String> {
+    let outlet = bound
+        .tree
+        .iter()
+        .find(|&id| bound.tree.key(id).is_some_and(|k| k.ends_with("/outlet.0")))
+        .expect("outlet");
+    let limit = laid.get(outlet).expect("outlet placed").content.x1;
+    let mut out = Vec::new();
+    for id in bound.tree.iter() {
+        let Some(r) = laid.rect(id) else { continue };
+        let inside =
+            std::iter::successors(Some(id), |&i| bound.tree.parent(i)).any(|i| i == outlet);
+        if inside && id != outlet && r.width() > 0.0 && r.x1 > limit + 0.5 {
+            out.push(format!(
+                "{}: {:.0} > {limit:.0}",
+                bound.tree.key(id).unwrap_or("?"),
+                r.x1
+            ));
+        }
+    }
+    out
+}
+
+/// Every node of the card shows all its text, as the app's check before it presents it.
+pub fn unreadable(bound: &Bound, laid: &Laid, card: gogo_ui_ir::NodeId) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut nodes = vec![card];
+    while let Some(node) = nodes.pop() {
+        nodes.extend_from_slice(bound.tree.children(node));
+        let (Some(text), Some(placed)) = (laid.text(node), laid.get(node)) else {
+            continue;
+        };
+        let (w, h) = text.size();
+        let c = placed.content;
+        if text.is_truncated()
+            || f64::from(w) > c.x1 - c.x0 + 0.5
+            || f64::from(h) > c.y1 - c.y0 + 0.5
+        {
+            out.push(bound.tree.key(node).unwrap_or("?").to_owned());
+        }
+    }
+    out
 }

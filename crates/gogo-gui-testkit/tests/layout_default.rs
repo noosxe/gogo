@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{lay, page};
+use common::{lay, page, sticking_out, unreadable};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, scenes};
 use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
 use gogo_ui_layout::Laid;
@@ -119,31 +119,6 @@ fn a_long_word_in_an_env_row_is_cut_inside_its_column() {
     }
 }
 
-/// Every node under the outlet that sticks out past its content box (the pane less the
-/// scrollbar gutter and the padding), as `key: right edge`.
-fn sticking_out(bound: &Bound, laid: &Laid) -> Vec<String> {
-    let outlet = bound
-        .tree
-        .iter()
-        .find(|&id| bound.tree.key(id).is_some_and(|k| k.ends_with("/outlet.0")))
-        .expect("outlet");
-    let limit = laid.get(outlet).expect("outlet placed").content.x1;
-    let mut out = Vec::new();
-    for id in bound.tree.iter() {
-        let Some(r) = laid.rect(id) else { continue };
-        let inside =
-            std::iter::successors(Some(id), |&i| bound.tree.parent(i)).any(|i| i == outlet);
-        if inside && id != outlet && r.width() > 0.0 && r.x1 > limit + 0.5 {
-            out.push(format!(
-                "{}: {:.0} > {limit:.0}",
-                bound.tree.key(id).unwrap_or("?"),
-                r.x1
-            ));
-        }
-    }
-    out
-}
-
 /// Window sizes: the wide ones of the review, and the smallest the app allows.
 const SIZES: [(f32, f32); 4] = [
     (1280.0, 800.0),
@@ -180,27 +155,6 @@ fn the_default_game_overview_stays_inside_the_window_at_narrow_widths() {
     for mode in [Mode::Dark, Mode::Light] {
         assert_inside(&page(gogo_skins::default(), mode), &format!("{mode:?}"));
     }
-}
-
-/// Every node of the card shows all its text, as the app's check before it presents it.
-fn unreadable(bound: &Bound, laid: &Laid, card: gogo_ui_ir::NodeId) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut nodes = vec![card];
-    while let Some(node) = nodes.pop() {
-        nodes.extend_from_slice(bound.tree.children(node));
-        let (Some(text), Some(placed)) = (laid.text(node), laid.get(node)) else {
-            continue;
-        };
-        let (w, h) = text.size();
-        let c = placed.content;
-        if text.is_truncated()
-            || f64::from(w) > c.x1 - c.x0 + 0.5
-            || f64::from(h) > c.y1 - c.y0 + 0.5
-        {
-            out.push(bound.tree.key(node).unwrap_or("?").to_owned());
-        }
-    }
-    out
 }
 
 #[test]
