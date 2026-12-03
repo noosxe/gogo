@@ -96,8 +96,10 @@
 #   Each opens the app's prompt, closed with Esc. Then it reveals the secret row
 #   and hides it, reveals it again and waits for it to mask itself after 30 s. A
 #   screenshot of each (1-start, 2-menu, 3-edit, 4-closed, 5-add, 6-closed,
-#   7-revealed, 8-hidden, 9-revealed, 10-expired). Takes run's options; CI runs it
-#   at --size 1600x1000, where the table is in view.
+#   7-revealed, 8-hidden, 9-revealed, 10-expired), and 1b-revealed and 6b-revealed,
+#   the screen once the row menu or the secret row is scrolled into view, kept only
+#   when that reveal changed the screen. Takes run's options; CI runs it at
+#   --size 1600x1000, where the table is in view.
 #
 # saves [options] -- GOGO_GUI
 #   the cloud-save check: starts GOGO_GUI on fictional data, goes to the cloud
@@ -482,6 +484,23 @@ reveal() { # [--up] [options] role name
     target "$@" >/dev/null || { log "no target: $*"; return 1; }
 }
 
+# `reveal`, then the settled screen as the baseline for the next `shot_changed`: a
+# reveal that scrolled would otherwise let that pass on the scroll alone. When the screen
+# differs from BEFORE it is kept as NAME and BASE names it; otherwise BASE is BEFORE.
+reveal_shot() { # name before [--up] [options] role name
+    local name="$1" before="$2"
+    shift 2
+    BASE="$before"
+    reveal "$@" || return 1
+    shot "$name"
+    settle "$name"
+    if [ "$(helper diff "$OUT/$before.png" "$OUT/$name.png")" != '{"changed_pct": 0.0}' ]; then
+        BASE="$name"
+    else
+        rm -f "$OUT/$name.png"
+    fi
+}
+
 # Wheel notches where the pointer is, positive down.
 scroll() { # notches
     # Without a reader the write would block.
@@ -702,13 +721,17 @@ scenario_account() {
 }
 
 # From the game page: the env table's first row menu, and the Edit prompt it opens,
-# closed with Esc. Screenshots named by the caller; BEFORE is the screen before them.
-env_row_edit() { # before menu prompt closed
-    # The table is on the overview, which a skin may lay out past the window's end.
+# closed with Esc. Screenshots named by the caller; BEFORE is the screen before them, and
+# REVEALED the screen once the row is in view, kept only when that differs from BEFORE
+# (by default a hidden one the tour's clean-up removes).
+env_row_edit() { # before menu prompt closed [revealed]
+    # The table is on the overview, which a skin may lay out past the window's end. In a
+    # narrow window the tabs themselves can be below the cover column.
+    reveal Tab Overview || return 1
     click_on Tab Overview || return 1
-    reveal Button "Actions for DXVK_HUD" || return 1
+    reveal_shot "${5:-.after-revealed-$2}" "$1" Button "Actions for DXVK_HUD" || return 1
     click_on Button "Actions for DXVK_HUD" || return 1 # the first row's menu
-    shot_changed "$2" "$1" || return 1
+    shot_changed "$2" "$BASE" || return 1
     local prompts
     prompts="$(logged "gui: dialog prompt")"
     key Return # its first entry: Edit
@@ -724,7 +747,7 @@ scenario_env() {
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
-    env_row_edit 1-start 2-menu 3-edit 4-closed || return 1
+    env_row_edit 1-start 2-menu 3-edit 4-closed 1b-revealed || return 1
 
     click_on Button "Add a variable" || return 1
     wait_log "gui: dialog prompt" 2 || return 1
@@ -732,8 +755,10 @@ scenario_env() {
     key Escape
     shot_changed 6-closed 5-add || return 1
 
-    click_on Button "Reveal EXAMPLE_API_TOKEN" || return 1 # the secret row
-    shot_changed 7-revealed 6-closed || return 1
+    # The secret row, maybe further down.
+    reveal_shot 6b-revealed 6-closed Button "Reveal EXAMPLE_API_TOKEN" || return 1
+    click_on Button "Reveal EXAMPLE_API_TOKEN" || return 1
+    shot_changed 7-revealed "$BASE" || return 1
     click_on Button "Hide EXAMPLE_API_TOKEN" || return 1
     shot_changed 8-hidden 7-revealed || return 1
 
