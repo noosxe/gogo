@@ -29,21 +29,20 @@
 #
 # input [options] -- GOGO_GUI
 #   the input check: starts GOGO_GUI on fictional data, clicks a tab and a
-#   the input check: starts GOGO_GUI on fictional data, clicks a tab and a
 #   navigation entry with a virtual pointer, scrolls that page with the wheel and
 #   back, goes back with Esc and moves focus with Tab, then answers a dialog by
 #   typing into it and confirms the plan card that follows with Enter. Then the
 #   command palette: Ctrl K, a search, Enter, and Esc. A screenshot of each
 #   (1-start, 2-tab, 3-route, 3-scrolled, 3-top, 4-back, 5-focus, 6-snapshots,
 #   7-prompt, 8-typed, 9-card, 10-done, 11-palette, 12-search, 13-chosen,
-#   14-again, 15-closed). Takes run's options; the click points assume the
-#   default size.
+#   14-again, 15-closed). Takes run's options.
 #
 # idle [options] -- GOGO_GUI
 #   the idle check: starts GOGO_GUI on fictional data and counts the frames it
 #   presents while nothing changes (left alone, the pointer moving over controls,
 #   the command palette open): there must be none. A click and Ctrl K show that
-#   the count does move. Takes run's options; the points assume the default size.
+#   the count does move. Takes run's options; "nothing" is a point of the default
+#   skin at the default size.
 #
 # inspect [options] -- GOGO_GUI
 #   the inspector check: starts GOGO_GUI on fictional data with --dev on a copy of
@@ -51,8 +50,8 @@
 #   virtual pointer, closes it (the page is as it was), opens it again and edits the
 #   skin. No frames while nothing changes or the pointer stays on one node; a pick
 #   goes nowhere. A screenshot of each (1-start, 2-open, 3-picking, 4-hover,
-#   5-selected, 6-closed, 7-open, 8-edited). Takes run's options; the points assume
-#   the default size.
+#   5-selected, 6-closed, 7-open, 8-edited). Takes run's options; "nothing" is a
+#   point of the default skin at the default size.
 #
 # import [options] -- GOGO_GUI
 #   the skin import check: starts GOGO_GUI on fictional data with a scratch
@@ -72,12 +71,11 @@
 #
 # scale [options] -- GOGO_GUI
 #   the big-screen check: starts GOGO_GUI on fictional data with a scratch
-#   GOGO_HOME, without and with --big-screen, clicks where the larger layout has
-#   its controls and turns big screen off with its toggle. Then the same on an
+#   GOGO_HOME, without and with --big-screen, clicks a control of the larger
+#   layout and turns big screen off with its toggle. Then the same on an
 #   output of scale 2, and in a 640x400 window, which big screen leaves as it is.
 #   A screenshot of each (1-start, 2-big, 3-library, 4-settings, 5-off,
-#   6-hidpi, 7-hidpi-library, 8-small, 9-small-big). Takes run's options; the
-#   points assume the default size.
+#   6-hidpi, 7-hidpi-library, 8-small, 9-small-big). Takes run's options.
 #
 # mode [options] -- GOGO_GUI
 #   the mode check: starts GOGO_GUI on fictional data with a scratch GOGO_HOME,
@@ -92,24 +90,22 @@
 #   Each opens the app's prompt, closed with Esc. Then it reveals the secret row
 #   and hides it, reveals it again and waits for it to mask itself after 30 s. A
 #   screenshot of each (1-start, 2-menu, 3-edit, 4-closed, 5-add, 6-closed,
-#   7-revealed, 8-hidden, 9-revealed, 10-expired). Takes run's options; the points
-#   assume an output of 1600x1000 (--size).
+#   7-revealed, 8-hidden, 9-revealed, 10-expired). Takes run's options; CI runs it
+#   at --size 1600x1000, where the table is in view.
 #
 # saves [options] -- GOGO_GUI
 #   the cloud-save check: starts GOGO_GUI on fictional data, goes to the cloud
 #   saves route, presses Back up cloud saves and closes its card, then presses
 #   Pull, answers the conflict it asks about, confirms the card and holds its
 #   strong confirmation. A screenshot of each (1-start, 2-saves, 3-backup,
-#   4-closed, 5-conflict, 6-card, 7-hold, 8-queued). Takes run's options; the
-#   points assume the default size.
+#   4-closed, 5-conflict, 6-card, 7-hold, 8-queued). Takes run's options.
 #
 # account [options] -- GOGO_GUI
 #   the account menu and DLC check: starts GOGO_GUI on fictional data, opens the
 #   account menu from the shell's row with the pointer, chooses Sign out and closes
 #   its card, then goes to the game's DLC tab, presses Add on a DLC and closes that
 #   card. A screenshot of each (1-start, 2-menu, 3-card, 4-closed, 5-dlc,
-#   6-dlc-card, 7-dlc-closed). Takes run's options; the points assume the default
-#   size.
+#   6-dlc-card, 7-dlc-closed). Takes run's options.
 #
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
@@ -121,6 +117,15 @@
 #   .#lavapipe shell. A failed check doesn't stop the rest; the end names those that
 #   failed and the exit code is 1. A new check goes in ci_checks and ci_check below,
 #   not in the workflow.
+#
+# Controls are found by name, not by where one skin draws them. A build with the
+# fixture feature, run with --fixture, writes the presented frame's controls to
+# $OUT/targets.tsv (GOGO_GUI_TARGETS): layer, role, accessible name, box in window
+# logical px and state flags, from the tree a screen reader gets. Names match
+# exactly unless --glob is given. click_on, point_at
+# and wait_target read it through scripts/gui-targets.py; a name that never shows
+# fails within 10 s and lists the names the frame did have. A normal build has none
+# of this (nix/gui.nix checks).
 #
 # Output: target/gui-headless/<name>.<pid>/ with screenshots and logs; its path
 # is the last line on stdout. Exit codes: 0 ok; 1 the application didn't show,
@@ -206,11 +211,13 @@ shot() { grim "$OUT/$1.png" 2>>"$OUT/sway.log" || die "grim failed (see sway.log
 
 # The application gets the dev shell's libraries; sway and grim must not.
 start_app() {
-    local env=("GOGO_GUI_RENDERER=$RENDERER" "GUI_OUT=$OUT")
+    # A fixture build lists the presented controls there (scripts/gui-targets.py).
+    local env=("GOGO_GUI_RENDERER=$RENDERER" "GUI_OUT=$OUT" "GOGO_GUI_TARGETS=$OUT/targets.tsv")
     [ -z "${APP_LD_LIBRARY_PATH:-}" ] || env+=("LD_LIBRARY_PATH=$APP_LD_LIBRARY_PATH")
     [ -z "${APP_VK_DRIVER_FILES:-}" ] || env+=("VK_DRIVER_FILES=$APP_VK_DRIVER_FILES")
     [ -z "${APP_WGPU_BACKEND:-}" ] || env+=("WGPU_BACKEND=$APP_WGPU_BACKEND")
     [ -z "${APP_RUST_LOG:-}" ] || env+=("RUST_LOG=$APP_RUST_LOG")
+    rm -f "$OUT/targets.tsv" # a run before this one's
     env "${env[@]}" "$@" >"$OUT/app.log" 2>&1 &
     APP_PID=$!
 }
@@ -394,6 +401,37 @@ click() { # x y
     swaymsg -q seat - cursor release button1
 }
 
+# The centre of a control of the presented frame, as `x y`: ROLE and NAME exactly as
+# the accessibility tree has them, options as scripts/gui-targets.py's `find` (--glob
+# for shell patterns, --layer KIND, --nth N, --flag F, --timeout S). Waits up to 10 s.
+target() { # [options] role name
+    python3 -I "$REPO/scripts/gui-targets.py" find "$OUT/targets.tsv" "$@"
+}
+
+# Clicks a control by name: `click_on Tab Builds`, `click_on --nth 2 Button Pull`.
+click_on() { # [options] role name
+    local at
+    step "click_on: $*"
+    at="$(target "$@")" || { log "no target: $*"; return 1; }
+    # shellcheck disable=SC2086 # `x y`
+    click $at
+}
+
+# Moves the pointer onto a control by name.
+point_at() { # [options] role name
+    local at
+    step "point_at: $*"
+    at="$(target "$@")" || { log "no target: $*"; return 1; }
+    # shellcheck disable=SC2086 # `x y`
+    swaymsg -q seat - cursor set $at
+}
+
+# Waits until a control by name is on the presented frame.
+wait_target() { # [options] role name
+    step "wait_target: $*"
+    target "$@" >/dev/null || { log "no target: $*"; return 1; }
+}
+
 # Wheel notches where the pointer is, positive down.
 scroll() { # notches
     # Without a reader the write would block.
@@ -416,14 +454,14 @@ scenario_input() {
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
-    click 378 276 # the Builds tab
+    click_on Tab Builds || return 1
     shot_changed 2-tab 1-start || return 1
 
-    click 60 141 # Library, in the navigation
+    click_on Button Library || return 1
     wait_log "gui: route library" || return 1
     shot_changed 3-route 2-tab || return 1
 
-    swaymsg -q seat - cursor set 700 500 # over the library, longer than the window
+    point_at Region Main || return 1 # over the library, longer than the window
     sleep 0.2
     scroll 3
     shot_changed 3-scrolled 3-route || return 1
@@ -437,11 +475,11 @@ scenario_input() {
     key Tab
     shot_changed 5-focus 4-back || return 1
 
-    click 636 276 # the Snapshots tab
+    click_on Tab Snapshots || return 1
     shot_changed 6-snapshots 5-focus || return 1
 
     # A dialog: it asks for a name, starting on Cancel.
-    click 1173 379 # Create snapshot
+    click_on --glob Button "Create snapshot*" || return 1
     wait_log "gui: dialog prompt" || return 1
     shot_changed 7-prompt 6-snapshots || return 1
 
@@ -504,21 +542,21 @@ scenario_saves() {
     wait_log "gui: route saves" || return 1
     shot_changed 2-saves 1-start || return 1
 
-    click 490 327 # Back up cloud saves, on the first game
+    click_on Button "Back up saves of Example Quest" || return 1
     wait_log "gui: dialog plan card" || return 1
     shot_changed 3-backup 2-saves || return 1
     key Escape
     shot_changed 4-closed 3-backup || return 1
 
     sleep 0.3
-    click 389 327 # Pull, on the first game
+    click_on Button "Pull saves of Example Quest" || return 1
     wait_log "gui: dialog prompt" || return 1
     shot_changed 5-conflict 4-closed || return 1
 
-    sleep 0.7     # a press counts once the dialog has been up
-    click 512 447 # keep the cloud's
+    sleep 0.7 # a press counts once the dialog has been up
+    click_on --layer dialog Button "Keep the cloud's saves/campaign.sav" || return 1
     sleep 0.3
-    click 869 543 # Apply
+    click_on --layer dialog Button Apply || return 1
     wait_log "gui: dialog plan card" 2 || return 1
     shot_changed 6-card 5-conflict || return 1
 
@@ -528,7 +566,7 @@ scenario_saves() {
     shot_changed 7-hold 6-card || return 1
 
     sleep 0.7
-    swaymsg -q seat - cursor set 850 523 # Hold to Pull
+    point_at --glob --layer alert Button "Hold to Pull*" || return 1
     sleep 0.2
     swaymsg -q seat - cursor press button1
     sleep 1.5 # longer than the hold
@@ -546,21 +584,21 @@ scenario_account() {
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
-    click 100 764 # the account row, at the foot of the navigation
+    click_on Button "Account: player-one" || return 1
     wait_log "gui: account menu opened" || return 1
     shot_changed 2-menu 1-start || return 1
     sleep 0.3
-    click 100 684 # Sign out…
+    click_on --glob --layer popup "*" "Sign out*" || return 1
     wait_log "gui: dialog plan card" || return 1
     shot_changed 3-card 2-menu || return 1
     key Escape
     shot_changed 4-closed 3-card || return 1
 
     sleep 0.3
-    click 453 276 # the DLC tab
+    click_on Tab DLC || return 1
     shot_changed 5-dlc 4-closed || return 1
     sleep 0.3
-    click 1140 459 # Add, on the DLC that isn't installed
+    click_on Button "Add Extra Episode" || return 1 # the DLC that isn't installed
     wait_log "gui: dialog plan card" 2 || return 1
     shot_changed 6-dlc-card 5-dlc || return 1
     key Escape
@@ -576,7 +614,7 @@ scenario_env() {
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
-    click 1529 729 # the menu of the first row
+    click_on Button "Actions for DXVK_HUD" || return 1 # the first row's menu
     shot_changed 2-menu 1-start || return 1
     key Return # its first entry: Edit
     wait_log "gui: dialog prompt" || return 1
@@ -584,18 +622,18 @@ scenario_env() {
     key Escape
     shot_changed 4-closed 3-edit || return 1
 
-    click 1522 665 # Add
+    click_on Button "Add a variable" || return 1
     wait_log "gui: dialog prompt" 2 || return 1
     shot_changed 5-add 4-closed || return 1
     key Escape
     shot_changed 6-closed 5-add || return 1
 
-    click 1480 786 # Reveal, on the secret row
+    click_on Button "Reveal EXAMPLE_API_TOKEN" || return 1 # the secret row
     shot_changed 7-revealed 6-closed || return 1
-    click 1480 786 # now Hide
+    click_on Button "Hide EXAMPLE_API_TOKEN" || return 1
     shot_changed 8-hidden 7-revealed || return 1
 
-    click 1480 786
+    click_on Button "Reveal EXAMPLE_API_TOKEN" || return 1
     shot_changed 9-revealed 8-hidden || return 1
     local shown=$SECONDS
     # Nothing is touched: the shell's own wake-up masks it.
@@ -639,7 +677,11 @@ scenario_idle() {
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
-    swaymsg -q seat - cursor set 700 700 # over nothing
+    local builds library nothing="700 700" # over nothing
+    builds="$(target Tab Builds)" || return 1
+    library="$(target Button Library)" || return 1
+    # shellcheck disable=SC2086 # `x y`
+    swaymsg -q seat - cursor set $nothing
     quiet_after 0 || return 1
 
     local frames
@@ -648,16 +690,19 @@ scenario_idle() {
     no_frames_since "$frames" "while left alone" || return 1
 
     for _ in 1 2 3 4 5; do
-        swaymsg -q seat - cursor set 378 276 # onto the Builds tab
+        # shellcheck disable=SC2086 # `x y`
+        swaymsg -q seat - cursor set $builds
         sleep 0.1
-        swaymsg -q seat - cursor set 60 141 # onto Library
+        # shellcheck disable=SC2086
+        swaymsg -q seat - cursor set $library
         sleep 0.1
-        swaymsg -q seat - cursor set 700 700
+        # shellcheck disable=SC2086
+        swaymsg -q seat - cursor set $nothing
         sleep 0.1
     done
     no_frames_since "$frames" "as the pointer moved" || return 1
 
-    click 60 141 # Library: the count has to move, or it proves nothing
+    click_on Button Library || return 1 # the count has to move, or it proves nothing
     wait_log "gui: route library" || return 1
     quiet_after "$frames" || return 1
 
@@ -690,23 +735,27 @@ scenario_inspect() {
     shot_changed 2-open 1-start || return 1
 
     routes="$(grep -cF -- "gui: route" "$OUT/app.log" || true)"
-    click 1100 42 # "Pick a node"
+    # The game's title, found while the page is still read: picking covers it.
+    local title x y
+    title="$(target Label "Example Quest")" || return 1
+    read -r x y <<<"$title"
+    click_on Button "Pick a node" || return 1
     wait_log "gui: inspector picking" || return 1
     shot_changed 3-picking 2-open || return 1
-    swaymsg -q seat - cursor set 480 83 # onto the game's title
+    swaymsg -q seat - cursor set "$x" "$y" # onto the game's title
     shot_changed 4-hover 3-picking || return 1
 
     local frames
     frames="$(presented)"
     for _ in 1 2 3 4 5; do
-        swaymsg -q seat - cursor set 482 83
+        swaymsg -q seat - cursor set $((x + 2)) "$y"
         sleep 0.1
-        swaymsg -q seat - cursor set 480 83
+        swaymsg -q seat - cursor set "$x" "$y"
         sleep 0.1
     done
     no_frames_since "$frames" "as the pointer stayed on one node" || return 1
 
-    click 480 83
+    click "$x" "$y"
     wait_log "gui: inspector selected" || return 1
     shot_changed 5-selected 4-hover || return 1
     check "the pick does not name a file of the skin" \
@@ -834,18 +883,15 @@ scenario_builtins() {
     export GOGO_HOME="$OUT/home/gogo"
     start_pointer || return 1
     start_keyboard
-    choose_built_in slab 589 "$@" || return 1
-    choose_built_in instrument 514 "$@" || return 1
+    choose_built_in slab "$@" || return 1
+    choose_built_in instrument "$@" || return 1
 }
 
-# Chooses the built-in skin NAME with its settings button at X, sees that a restart keeps
-# it, and goes back to the Default skin through the palette. The harness has no way to ask
-# where a button is, so X and the row's y of 146 are read off a screenshot of the Default
-# skin's settings page (<name>-1-settings) at the default 1280x800; change them with that
-# page or with the list of built-in skins.
-choose_built_in() { # name x command…
-    local name="$1" x="$2"
-    shift 2
+# Chooses the built-in skin NAME with its button on the Default skin's settings page,
+# sees that a restart keeps it, and goes back to the Default skin through the palette.
+choose_built_in() { # name command…
+    local name="$1"
+    shift
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
     ctrl_k
@@ -853,13 +899,13 @@ choose_built_in() { # name x command…
     key Return
     wait_log "gui: route settings" || return 1
     wait_shown "$name-1-settings" || return 1
-    click "$x" 146
-    # Bounded, so that a button which moved says so instead of running out the clock.
+    click_on Button "Use the $name skin" || return 1
+    # Bounded, so that a click that did nothing says so instead of running out the clock.
     for _ in $(seq 100); do
         grep -qF -- "gui: skin chosen $name" "$OUT/app.log" && break
         sleep 0.1
     done
-    check "clicking at $x,146 did not choose $name: is its button still there? (see $name-1-settings.png)" \
+    check "clicking Use the $name skin did not choose it (see $name-1-settings.png)" \
         grep -qF -- "gui: skin chosen $name" "$OUT/app.log" || return 1
     shot_changed "$name-2-chosen" "$name-1-settings" || return 1
     stop_app
@@ -960,8 +1006,7 @@ scenario_scale() {
 
     scale_start 2-big "$@" --fixture --big-screen || return 1
     check "--big-screen drew the same window" differ 1-start 2-big || return 1
-    # Library: 1.75 times as far from the safe area's corner (64,40) as at 60,141.
-    click 169 287
+    click_on Button Library || return 1
     wait_log "gui: route library" || return 1
     shot_changed 3-library 2-big || return 1
 
@@ -970,24 +1015,21 @@ scenario_scale() {
     key Return
     wait_log "gui: route settings" || return 1
     shot_changed 4-settings 3-library || return 1
-    # The "Big screen" toggle: logical (457,341) in the zoomed page, below the wrapped
-    # title row and the Reduced motion toggle.
-    click 800 597
-    # Bounded, so that a toggle which moved says so instead of running out the clock.
+    click_on Switch "Big screen" || return 1
+    # Bounded, so that a click that did nothing says so instead of running out the clock.
     for _ in $(seq 100); do
         grep -qF -- "gui: setting gui.big_screen false" "$OUT/app.log" && break
         sleep 0.1
     done
-    check "clicking at 800,597 did not turn big screen off: is its toggle still there? (see 4-settings.png)" \
+    check "clicking Big screen did not turn it off (see 4-settings.png)" \
         grep -qF -- "gui: setting gui.big_screen false" "$OUT/app.log" || return 1
     shot_changed 5-off 4-settings || return 1
     stop_app
 
-    # The window is the same logical size on an output twice as dense, so the same
-    # points reach the same controls.
+    # The window is the same logical size on an output twice as dense.
     resize_output 2560x1600 2
     scale_start 6-hidpi "$@" --fixture --big-screen || return 1
-    click 169 287
+    click_on Button Library || return 1
     wait_log "gui: route library" || return 1
     shot_changed 7-hidpi-library 6-hidpi || return 1
     stop_app
@@ -1174,6 +1216,11 @@ cmd_self_test() {
     export GUI_HEADLESS_TOOLS="$TOOLS"
     ST_FAILED=""
     local client="$REPO/scripts/linux-e2e-wayland-client.py" out status
+
+    log "self-test: the reader of the app's list of controls"
+    # The tools' python3: outside the dev shell a bare one is the host's.
+    "$TOOLS/bin/python3" -I "$REPO/scripts/tests/gui-targets-test.py" ||
+        st_fail "scripts/tests/gui-targets-test.py failed"
 
     log "self-test: a window is shown, and the host's display is not reachable"
     status=0
