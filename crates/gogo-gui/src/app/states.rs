@@ -71,3 +71,30 @@ fn empty_and_long_draw_without_a_panel_or_dialog() {
     let said = in_state(FixtureState::Long).dump();
     assert!(said.contains("an unusually long fictional text"), "{said}");
 }
+
+/// The states the window draws itself, loading and error, as goldens beside the
+/// testkit's (`GOGO_BLESS=1` writes them).
+#[test]
+fn the_windows_own_states_match_their_goldens() {
+    use gogo_gui_testkit::golden::{self, GOLDEN_TOLERANCE};
+
+    let goldens =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gogo-gui-testkit/tests/goldens");
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/golden");
+    let mut failures = Vec::new();
+    for (name, state) in [
+        ("default-state-loading@1x", FixtureState::Loading),
+        ("default-state-error@1x", FixtureState::Error),
+    ] {
+        let mut app = in_state(state);
+        app.draw((960.0, 600.0));
+        app.show(Duration::ZERO);
+        let image = gogo_render_cpu::CpuRenderer::new()
+            .render_to_rgba(&app.list, &app.data.images(), 1.0)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        if let Err(e) = golden::check(&goldens, &out, name, &image, &GOLDEN_TOLERANCE) {
+            failures.push(e.to_string());
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

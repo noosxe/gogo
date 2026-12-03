@@ -278,3 +278,30 @@ fn the_default_pages_match_in_big_screen() {
         check_at(scene.unwrap_or_else(|e| panic!("{e}")), scales);
     }
 }
+
+/// The fixture's states the skin draws (`--fixture-state`), on the Default skin. The
+/// window's own, loading and error, are the app's goldens.
+#[test]
+fn the_default_fixture_states_match() {
+    use gogo_gui_model::fixture::FixtureState;
+    for (name, state, route) in [
+        ("default-state-empty", FixtureState::Empty, None),
+        (
+            "default-state-empty-queue",
+            FixtureState::Empty,
+            Some("queue"),
+        ),
+        ("default-state-signed-out", FixtureState::SignedOut, None),
+        ("default-state-long", FixtureState::Long, None),
+        (
+            "default-state-long-queue",
+            FixtureState::Long,
+            Some("queue"),
+        ),
+    ] {
+        check_at(
+            scenes::default_state(name, state, route).unwrap_or_else(|e| panic!("{e}")),
+            &[1],
+        );
+    }
+}
