@@ -3,7 +3,7 @@
 component "game-card" params="game" {
     column style="game-card" grow=1 {
         art "{game.art.cover}" h=140 fit="cover" style="cover" label="{game.title} cover"
-        text "{game.title}" style="tile-title"
+        text "{game.title}" style="tile-title" lines=2
         row { use "status-badge" status="{game.status}" }
         column gap=4 when="{game.progress}" {
             box style="bar" { box style="bar-fill" progress="{game.progress}" }

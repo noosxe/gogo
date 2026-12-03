@@ -26,7 +26,7 @@ style "dot-ok" { fill @success }
 
 // ---- main column
 style "outlet" { padding 22 32; gap 20 }
-style "crumb" { font-size 13; color @text-lo }
+style "crumb" { font-size 13; color @text-lo; text-wrap #true }
 style "cover" { radius 10; shadow 0 6 18 @cover-shadow }
 style "h1" { font "@font.display"; color @text-hi; text-wrap #true }
 style "meta" { color @text-md; text-wrap #true }
@@ -152,3 +152,11 @@ style "small" { h 28; padding 0 10; font-size 12.5; radius 7 }
 style "problem" { weight 600; color @error }
 style "badge.error" { fill "{@error alpha=.15}"; color @error }
 style "flush" { padding 0 }
+
+// ---- the settings list
+style "setting-list" { padding 0 0 6 0 }
+style "setting-row" { gap 4; padding 10 16; border-top 1 @border }
+style "setting-head" { gap 6 12 }
+style "setting-key" { family "JetBrains Mono"; font-size 13; weight 600; color @text-hi; text-wrap #true }
+style "setting-value" { family "JetBrains Mono"; font-size 13; color @text-md; text-wrap #true }
+style "setting-from" { font-size 12.5; color @text-lo }
