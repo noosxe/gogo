@@ -250,6 +250,12 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
   Real Metal, HiDPI, VoiceOver, IME and clipboard are a host pass by @noosxe, with the
   steps written into the PR (as in AGENTS.md).
 
+  The headless runner's scenarios find controls by role and accessible name, not by
+  position. A `fixture` build run with `--fixture` and `GOGO_GUI_TARGETS=<file>` writes
+  each presented frame's controls there: layer, role, name, box in window logical px and
+  state flags, never a value. They come from the same AccessKit tree a screen reader gets.
+  The real package carries none of it, which its install check asserts.
+
 ## 6. Performance budgets (measured)
 
 | Measure | vello_gpu (discrete NVIDIA GPU) | vello_gpu (lavapipe) | vello_cpu | compute vello (old path) |

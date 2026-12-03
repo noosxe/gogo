@@ -127,12 +127,20 @@ craneLib.buildPackage (common.args // buildDeps // {
         exit 1
       fi
     done
+
+    # The headless runner's list of controls is here (the check below is not vacuous).
+    grep -qaF GOGO_GUI_TARGETS $out/${binary}
   '' else ''
     # No fictional data in the real package: a usage error.
     status=0
     "$gui" --render-png "$TMPDIR/shell.png" || status=$?
     if [ "$status" != 2 ]; then
       echo "--render-png exited $status, not 2: is the fixture feature on?"
+      exit 1
+    fi
+    # Nor the headless runner's list of controls: it ships only with fictional data.
+    if grep -qaF GOGO_GUI_TARGETS $out/${binary}; then
+      echo "the real package can write a targets file: is the fixture feature on?"
       exit 1
     fi
 
