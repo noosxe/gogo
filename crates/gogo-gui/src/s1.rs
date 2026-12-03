@@ -589,7 +589,11 @@ async fn s1_no_credential_reaches_anything() {
         Some(art.clone()),
     );
     let data = Data::core(backend, Some(art), || {});
-    let app = App::new(Some(&skin(dir.path())), data).expect("the app");
+    // The headless runner's list of controls is scanned with the other files.
+    let targets = dir.path().join("targets.tsv");
+    let app = App::new(Some(&skin(dir.path())), data)
+        .expect("the app")
+        .with_targets(Some(crate::targets::Targets::at(targets.clone())));
     let mut ui = Driven {
         app,
         now: Duration::from_secs(1),
@@ -736,9 +740,15 @@ async fn s1_no_credential_reaches_anything() {
     ] {
         assert_eq!(leaks(text), Vec::<String>::new(), "in {what}");
     }
+    let listed = std::fs::read_to_string(&targets).expect("the targets file");
+    assert!(listed.starts_with("# gogo-gui targets"), "{listed}");
+    assert!(
+        listed.lines().count() > 1,
+        "it lists the last frame: {listed}"
+    );
     let mut files = Vec::new();
     files_under(dir.path(), &mut files);
-    assert!(!files.is_empty());
+    assert!(files.contains(&targets));
     for file in files {
         let bytes = std::fs::read(&file).expect("a file");
         assert_eq!(

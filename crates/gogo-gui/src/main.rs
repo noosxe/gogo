@@ -44,6 +44,8 @@ mod render;
 #[cfg(test)]
 mod s1;
 mod skins;
+#[cfg(feature = "fixture")]
+mod targets;
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
@@ -324,7 +326,11 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
         let data = data::Data::fixture_with(move || waker.wake(), games(cli))?;
         let app = app::App::new(cli.dev.as_deref(), data)?
             .with_skins(skins::Skins::resolve(true), cli.skin.as_deref())
-            .with_prefs(prefs(cli, true));
+            .with_prefs(prefs(cli, true))
+            .with_targets(
+                targets::wanted(cli.fixture, std::env::var_os(targets::ENV))
+                    .map(targets::Targets::at),
+            );
         shell.run(app, choice)?;
         return Ok(());
     }

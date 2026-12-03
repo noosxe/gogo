@@ -165,6 +165,9 @@ struct View {
     /// The screen whose dialog could not be built: the panel stands for it.
     stuck: Option<Ticket>,
     scale: f64,
+    /// Window logical px per layout px: the big screen zoom.
+    #[cfg(feature = "fixture")]
+    zoom: f32,
     /// The window's size in logical px.
     size: (f32, f32),
     /// The safe area's margins, left and right then top and bottom, in logical px.
@@ -273,6 +276,9 @@ pub(crate) struct App {
     picked: Arc<Mutex<Option<(Ticket, Chosen)>>>,
     /// Where a skin import is, and the question it waits on.
     importing: Option<(Ticket, import::Step)>,
+    /// The presented controls by name, for the headless runner.
+    #[cfg(feature = "fixture")]
+    targets: Option<crate::targets::Targets>,
 }
 
 impl App {
@@ -326,6 +332,8 @@ impl App {
             chose: None,
             picked: Arc::default(),
             importing: None,
+            #[cfg(feature = "fixture")]
+            targets: None,
         };
         app.offer_prefs();
         // The account menu lists it, whether or not the skin shows an account.
@@ -335,6 +343,13 @@ impl App {
             app.reload("loaded");
         }
         Ok(app)
+    }
+
+    /// Lists each presented frame's controls by name in a file (fixture runs only).
+    #[cfg(feature = "fixture")]
+    pub(crate) fn with_targets(mut self, targets: Option<crate::targets::Targets>) -> App {
+        self.targets = targets;
+        self
     }
 
     /// Takes the kept settings. Without this, a choice lasts the run.
@@ -1305,6 +1320,10 @@ impl App {
         let margins = self.margins(size);
         let zoom = self.zoom(size, margins);
         self.pending.scale = scale * f64::from(zoom);
+        #[cfg(feature = "fixture")]
+        {
+            self.pending.zoom = zoom;
+        }
         self.pending.safe = (margins.0 / zoom, margins.1 / zoom);
         self.draw((size.0 / zoom, size.1 / zoom));
         // A safety screen that does not fit zoomed is drawn at 1× with no margins: big
@@ -1319,6 +1338,10 @@ impl App {
         let big = zoom > 1.0 || margins != (0.0, 0.0);
         if big && unfit {
             self.pending.scale = scale;
+            #[cfg(feature = "fixture")]
+            {
+                self.pending.zoom = 1.0;
+            }
             self.pending.safe = (0.0, 0.0);
             self.draw(size);
         }
@@ -1445,7 +1468,15 @@ impl ShellApp for App {
 
     fn presented(&mut self, at: Duration, renderer: &'static str) -> bool {
         say(format_args!("gui: frame presented renderer={renderer}"));
-        self.show(at)
+        let again = self.show(at);
+        #[cfg(feature = "fixture")]
+        if let Some(targets) = &mut self.targets {
+            let layers = self.shown.layers();
+            // Zoom is never under 1; a frame not drawn through a window has none set.
+            let zoom = f64::from(self.shown.zoom.max(1.0));
+            targets.write(&Layers { layers: &layers }, &self.interaction, zoom);
+        }
+        again
     }
 
     fn wants_paste(&mut self) -> bool {
