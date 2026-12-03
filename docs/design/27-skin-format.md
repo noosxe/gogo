@@ -248,6 +248,11 @@ A `list` fits its columns to its width the same way: with `item-w` it puts as ma
 side by side as fit, up to its `columns` (§5.4). The default skin's library grid is
 `columns=4 item-w=170`: four columns in a wide window, two in big screen.
 
+**Named groups.** A `column`, `box`, `form`, `row`, `grid` or `layer` with `label=` is
+read as one group with that name, so a screen reader says what the block is before its
+parts: the default skin names each row of its settings list by key, value, source and
+description. Without `label=` a container has no semantics of its own.
+
 **Scrolling.** A `scroll` takes the room it is given however long its content is, so
 long content moves inside it instead of being cut off. Its direct children keep their own
 height (they don't shrink). As in CSS, a flex container grows to fit its content unless

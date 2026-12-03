@@ -798,6 +798,15 @@ impl<'a> Binder<'a> {
     ) -> R<NodeId> {
         let mut node = Self::node_of(&c);
         node.a11y = a11y;
+        // A container (`column`, `box`, `form`, `row`, `grid`, `layer`) with `label=` is
+        // read as one named group (design 27 §5.1).
+        if let Some(label) = self.prop_text(n, "label")?
+            && !label.trim().is_empty()
+            && node.a11y.role == Role::Generic
+        {
+            node.a11y.role = Role::Group;
+            node.a11y.name = Some(label);
+        }
         let id = self.add(parent, key, node, n.span)?;
         let cx2 = Cx {
             text: c.text,
