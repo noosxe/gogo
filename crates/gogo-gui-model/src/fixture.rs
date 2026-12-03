@@ -12,6 +12,9 @@ use gogo_contract::Value;
 
 pub mod art;
 mod routes;
+mod states;
+
+pub use states::{FixtureState, LONG_GAMES, STATES};
 
 /// The id of the one fixture game with all its sources filled in.
 pub const GAME_ID: &str = "1";
