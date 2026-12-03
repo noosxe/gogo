@@ -6,7 +6,7 @@ route "settings" {
     let big="{all | where key == 'gui.big_screen' | first}"
     let limit="{all | where key == 'download.limit' | first}"
 
-    row gap=@space.3 {
+    row gap=@space.3 wrap=#true {
         text "Settings" style="h1" grow=1
         button "Account" action="nav.go" args="sign-in"
         button "About" action="nav.go" args="about"
@@ -49,12 +49,19 @@ route "settings" {
         }
     }
 
+    // One wrapping row a setting, read as one group: the pane can be narrower than a table.
     card title="All settings" id="all" {
-        data-table label="All settings" rows="{all}" {
-            col "Key" "{row.key}" mono=#true w=190
-            col "Value" "{row.value}" mono=#true w=90
-            col "From" "{row.source}" w=80
-            col "What it does" "{row.description}" grow=1
+        column style="setting-list" {
+            each "s" in="{all}" {
+                column style="setting-row" label="{s.key}: {s.value}, from {s.source}. {s.description}" {
+                    row style="setting-head" wrap=#true {
+                        text "{s.key}" style="setting-key" min-w=0
+                        text "{s.value}" style="setting-value" min-w=0
+                        text "from {s.source}" style="setting-from"
+                    }
+                    text "{s.description}" style="hint" text-wrap=#true
+                }
+            }
         }
     }
 }

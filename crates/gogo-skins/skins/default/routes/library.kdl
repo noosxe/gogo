@@ -31,7 +31,9 @@ route "library" {
             }
         }
         else {
-            list "g" in="{games}" columns=4 item-h=326 gap=@space.3 label="Games" id="grid" {
+            // Four columns at most, each card at least 170 px: fewer, larger cards when the pane is narrow.
+            // 348 px holds a two-line title and the buttons wrapped to two rows.
+            list "g" in="{games}" columns=4 item-w=170 item-h=348 gap=@space.3 label="Games" id="grid" {
                 use "game-card" game="{g}"
             }
         }
