@@ -11,6 +11,7 @@ use gogo_contract::{Gates, PlanFacts};
 use crate::backend::{Backend, Run, Subscription};
 use crate::call::Call;
 use crate::error::ErrorView;
+use crate::failures::Failures;
 use crate::fixture::Fixture;
 use crate::jobs::{JobControl, JobKind, JobSink, JobStatus, Jobs};
 use crate::plan::{Plan, PlanHandle, PlanReply, PlanStep, Planned, StepKind};
@@ -137,6 +138,12 @@ pub struct FakeBackend {
     pub subscriptions: Vec<(SourceKey, Slot)>,
     /// The data a subscription is fed at once; `None` leaves every slot to the caller.
     pub fixture: Option<Fixture>,
+    /// Feed no subscription, fixture or not: every source stays on its way.
+    pub hold_sources: bool,
+    /// The failure each subscription to a source of this name reports, as the engine
+    /// reports a source it could not fetch. The source still gets the fixture's value.
+    pub source_errors: HashMap<&'static str, ErrorView>,
+    failures: Option<Failures>,
     serial: u64,
 }
 
@@ -232,8 +239,16 @@ impl FakeBackend {
 }
 
 impl Backend for FakeBackend {
+    fn attach(&mut self, failures: Failures) {
+        self.failures = Some(failures);
+    }
+
     fn subscribe(&mut self, key: &SourceKey, slot: Slot) -> Subscription {
-        if let Some(fixture) = &self.fixture {
+        if let (Some(error), Some(failures)) = (self.source_errors.get(key.name()), &self.failures)
+        {
+            failures.report(error.clone());
+        }
+        if let Some(fixture) = self.fixture.as_ref().filter(|_| !self.hold_sources) {
             let value = match key.args().first() {
                 None => fixture.var(key.name()),
                 Some(arg) => fixture.call(key.name(), arg),
