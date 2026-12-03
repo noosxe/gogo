@@ -473,6 +473,42 @@ start_keyboard() {
 key() { wtype -s 200 -k "$1" -s 200; }
 ctrl_k() { wtype -s 200 -M ctrl -k k -m ctrl -s 200; }
 
+# The command palette, the one way the scenarios use it. Every step waits for the frame
+# that shows the one before, so nothing is typed or pressed early on a slow machine; each
+# wait is bounded and a failure names the step and what the palette did list.
+
+# Opens it with Ctrl K and waits until its search field is drawn, focused.
+palette_open() {
+    local before i
+    step "palette_open"
+    before="$(grep -cF -- "gui: palette opened" "$OUT/app.log" || true)"
+    ctrl_k
+    for i in $(seq 100); do
+        [ "$(grep -cF -- "gui: palette opened" "$OUT/app.log" || true)" -gt "$before" ] && break
+        app_alive || { log "the application ended (see app.log)"; return 1; }
+        [ "$i" = 100 ] && { log "palette check failed: Ctrl K did not open it"; return 1; }
+        sleep 0.1
+    done
+    target --layer popup --flag focused TextInput Search >/dev/null ||
+        { log "palette check failed: its search field was never drawn"; return 1; }
+}
+
+# Types TEXT into the open palette and waits until ROW is the highlighted command.
+palette_type() { # text row
+    step "palette_type: $1 -> $2"
+    wtype -s 200 "$1" -s 200
+    target --layer popup --flag selected ListBoxOption "$2" >/dev/null ||
+        { log "palette check failed: typing '$1' did not highlight '$2'"; return 1; }
+}
+
+# Runs the command ROW found by typing TEXT: `palette settings "Go to Settings"`.
+palette() { # text row
+    palette_open || return 1
+    palette_type "$1" "$2" || return 1
+    step "palette: Return on $2"
+    key Return
+}
+
 scenario_input() {
     start_pointer || return 1
     start_keyboard
@@ -534,17 +570,17 @@ scenario_input() {
     shot_changed 10-done 9-card || return 1
 
     # The command palette: Ctrl K, a search, Enter on what it highlights, Esc.
-    ctrl_k
-    wait_log "gui: palette opened" || return 1
+    palette_open || return 1
     shot_changed 11-palette 10-done || return 1
-    wtype -s 200 "queue" -s 200
+    palette_type queue "Go to Queue" || return 1
     shot_changed 12-search 11-palette || return 1
     key Down
     key Up
+    target --layer popup --flag selected ListBoxOption "Go to Queue" >/dev/null || return 1
     key Return
     wait_log "gui: route queue" || return 1
     shot_changed 13-chosen 12-search || return 1
-    ctrl_k
+    palette_open || return 1
     shot_changed 14-again 13-chosen || return 1
     key Escape
     shot_changed 15-closed 14-again || return 1
@@ -561,10 +597,7 @@ scenario_saves() {
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
-    ctrl_k
-    wait_log "gui: palette opened" || return 1
-    wtype -s 200 "cloud saves" -s 200
-    key Return
+    palette "cloud saves" "Go to Cloud saves" || return 1
     wait_log "gui: route saves" || return 1
     shot_changed 2-saves 1-start || return 1
 
@@ -736,8 +769,7 @@ scenario_idle() {
     quiet_after "$frames" || return 1
 
     frames="$(presented)"
-    ctrl_k
-    wait_log "gui: palette opened" || return 1
+    palette_open || return 1
     quiet_after "$frames" || return 1
     frames="$(presented)"
     sleep 3
@@ -841,9 +873,7 @@ for name, extra in (("good.zip", {}), ("bad.zip", {"../escaped.txt": b"x"})):
 # "Import skin…" from the palette, with PATH typed into its dialog and OK pressed.
 # `n` counts the dialogs that have asked something so far, this one included.
 import_path() { # path n
-    ctrl_k
-    wtype -s 200 "import skin" -s 200
-    key Return
+    palette "import skin" "Import skin…" || return 1
     wait_log "gui: dialog prompt" "$2" || return 1
     sleep 0.7                          # a press counts once the dialog has been up
     wtype -M shift -k Tab -m shift     # to the field
@@ -896,9 +926,7 @@ scenario_import() {
     wait_shown 7-restarted || return 1
     check "the choice was not kept" differ 1-start 7-restarted || return 1
 
-    ctrl_k
-    wtype -s 200 "default skin" -s 200
-    key Return
+    palette "default skin" "Use the default skin" || return 1
     wait_log "gui: skin chosen default" || return 1
     shot_changed 8-default 7-restarted || return 1
 
@@ -923,9 +951,7 @@ choose_built_in() { # name command…
     shift
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
-    ctrl_k
-    wtype -s 200 "settings" -s 200
-    key Return
+    palette settings "Go to Settings" || return 1
     wait_log "gui: route settings" || return 1
     wait_shown "$name-1-settings" || return 1
     click_on Button "Use the $name skin" || return 1
@@ -944,12 +970,9 @@ choose_built_in() { # name command…
     wait_log "gui: frame presented" || return 1
     wait_shown "$name-3-restarted" || return 1
 
-    # Each step waits for the screen to show the one before, so that nothing is typed into
-    # a palette that is not drawn yet.
-    ctrl_k
-    wait_log "gui: palette opened" || return 1
+    palette_open || return 1
     shot_changed "$name-5-palette" "$name-3-restarted" || return 1
-    wtype -s 200 "default skin" -s 200
+    palette_type "default skin" "Use the default skin" || return 1
     shot_changed "$name-6-typed" "$name-5-palette" || return 1
     key Return
     # Bounded, so that a palette which did not choose says so, with what it showed.
@@ -967,11 +990,9 @@ choose_built_in() { # name command…
     grep -F "gui: skin" "$OUT/app.log" >&2
 }
 
-# "Appearance: WHAT" from the palette.
+# "Appearance: WHAT" from the palette, as the palette names it.
 appearance() { # what
-    ctrl_k
-    wtype -s 200 "appearance: $1" -s 200
-    key Return
+    palette "appearance: $1" "Appearance: $1"
 }
 
 scenario_mode() {
@@ -984,7 +1005,7 @@ scenario_mode() {
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
 
-    appearance "$other"
+    appearance "$other" || return 1
     wait_log "gui: setting gui.mode $other" || return 1
     shot_changed "2-$other" 1-start || return 1
     stop_app
@@ -1002,7 +1023,7 @@ scenario_mode() {
         test "$(changed "$OUT/1-start.png" "$OUT/4-once.png")" = 0 || return 1
 
     # Nothing prefers a mode here, so following the desktop is the skin's own.
-    appearance "follow"
+    appearance "follow the desktop" || return 1
     wait_log "gui: setting gui.mode system" || return 1
     stop_app
     start_app "$@" --fixture
@@ -1042,9 +1063,7 @@ scenario_scale() {
     wait_log "gui: route library" || return 1
     shot_changed 3-library 2-big || return 1
 
-    ctrl_k
-    wtype -s 200 "settings" -s 200
-    key Return
+    palette settings "Go to Settings" || return 1
     wait_log "gui: route settings" || return 1
     shot_changed 4-settings 3-library || return 1
     reveal Switch "Big screen" || return 1
