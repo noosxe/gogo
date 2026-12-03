@@ -1,6 +1,7 @@
 //! The top bars of the Instrument and Slab skins at the sizes the window gets, big screen
-//! included (issue #880): nothing in the bar overlaps, sticks out of it or is cut, with a
-//! transfer running and with none.
+//! included (issues #880 and #921): nothing in the bar overlaps, sticks out of it or is
+//! cut, with a transfer running and with none. A long game or user name is cut with an
+//! ellipsis inside its box, never drawn over the figures beside it.
 
 mod common;
 
@@ -38,6 +39,7 @@ enum Transfer {
 }
 
 const LONG_TITLE: &str = "The Elder Scrolls IV: Oblivion Game of the Year Edition Deluxe";
+const LONG_USER: &str = "player-one-with-a-very-long-account-name-that-keeps-on-going-on";
 
 fn scope_of(transfer: Transfer) -> FixtureScope {
     let mut scope = game_scope();
@@ -62,21 +64,34 @@ fn scope_of(transfer: Transfer) -> FixtureScope {
     scope
 }
 
+/// The texts of the bar that may be cut with an ellipsis: the game name in the transfer
+/// readout and the user name on the account button.
+fn names(bound: &Bound, laid: &Laid) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    if let Some(t) = bound.tree.by_name("transfer") {
+        out.push(bound.tree.children(t)[0]);
+    }
+    if let Some(a) = bound.tree.by_name("account") {
+        out.extend(bound.tree.children(a).iter().copied().filter(|&k| {
+            laid.text(k)
+                .is_some_and(|t| t.text().to_lowercase().starts_with(&LONG_USER[..10]))
+        }));
+    }
+    out
+}
+
 /// What is wrong with the bar: boxes of siblings that overlap, nodes past the bar's
-/// content box and text that is cut or wider than its box.
+/// content box, text wider than its box, and text that is cut, except a long name.
 fn problems(bound: &Bound, laid: &Laid, transfer: Transfer) -> Vec<String> {
     let key = |id: NodeId| bound.tree.key(id).unwrap_or("?").to_owned();
     let nav = bound.tree.by_name("nav").expect("the bar");
     let content = laid.get(nav).expect("placed").content;
-    // A long game name is cut with an ellipsis; everything else is shown whole.
-    let title = (transfer == Transfer::LongTitle)
-        .then(|| {
-            bound
-                .tree
-                .by_name("transfer")
-                .map(|t| bound.tree.children(t)[0])
-        })
-        .flatten();
+    // A long name is cut with an ellipsis; everything else is shown whole.
+    let cut = if transfer == Transfer::LongTitle {
+        names(bound, laid)
+    } else {
+        Vec::new()
+    };
     let mut out = Vec::new();
     let mut nodes = vec![nav];
     while let Some(id) = nodes.pop() {
@@ -94,10 +109,18 @@ fn problems(bound: &Bound, laid: &Laid, transfer: Transfer) -> Vec<String> {
                 rect.x1
             ));
         }
-        if let Some(text) = laid.text(id).filter(|_| Some(id) != title)
-            && (text.is_truncated() || text.width() > rect.width() as f32 + 1.0)
-        {
-            out.push(format!("{}: text is cut", key(id)));
+        if let Some(text) = laid.text(id) {
+            if text.is_truncated() && !cut.contains(&id) {
+                out.push(format!("{}: text is cut", key(id)));
+            }
+            if text.width() > rect.width() as f32 + 1.0 {
+                out.push(format!(
+                    "{}: text {:.0} wide in a {:.0} box",
+                    key(id),
+                    text.width(),
+                    rect.width()
+                ));
+            }
         }
         for &kid in kids {
             let r = laid.rect(kid).expect("placed");
@@ -125,7 +148,11 @@ fn check(transfer: Transfer) {
     let mut failed = Vec::new();
     for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
         for mode in [Mode::Dark, Mode::Light] {
-            let bound = page_with(skin, mode, &scope_of(transfer));
+            let mut scope = scope_of(transfer);
+            if transfer == Transfer::LongTitle {
+                scope.set_field("account", "username", Value::str(LONG_USER));
+            }
+            let bound = page_with(skin, mode, &scope);
             for (size, viewport) in viewports() {
                 let bad = problems(&bound, &lay_in(&bound, viewport), transfer);
                 if !bad.is_empty() {
@@ -151,6 +178,41 @@ fn the_top_bars_do_not_overlap_in_big_screen_with_no_transfer() {
 #[test]
 fn a_long_game_name_is_cut_and_the_rest_of_the_readout_stays_in_the_bar() {
     check(Transfer::LongTitle);
+}
+
+#[test]
+fn a_long_game_name_is_whole_or_ends_in_an_ellipsis_before_the_figures() {
+    for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
+        for mode in [Mode::Dark, Mode::Light] {
+            let bound = page_with(skin, mode, &scope_of(Transfer::LongTitle));
+            let pill = bound.tree.by_name("transfer").expect("the readout");
+            let kids = bound.tree.children(pill);
+            for (size, viewport) in viewports() {
+                let laid = lay_in(&bound, viewport);
+                let title = laid.text(kids[0]).expect("the name");
+                // Whole where there is room, else cut with an ellipsis.
+                let whole = !title.is_truncated() && title.text() == LONG_TITLE;
+                assert!(
+                    whole || title.is_truncated() && title.text().ends_with('…'),
+                    "{} {mode:?} {size}: {:?}",
+                    skin.name,
+                    title.text()
+                );
+                let r = laid.rect(kids[0]).expect("placed");
+                let ends = r.x0 + f64::from(title.width());
+                for &figure in &kids[1..] {
+                    let f = laid.rect(figure).expect("placed");
+                    let shown = laid.text(figure).is_some_and(|t| !t.text().is_empty());
+                    assert!(
+                        !shown || f.width() == 0.0 || ends <= f.x0 + 0.5,
+                        "{} {mode:?} {size}: the name ends at {ends:.0}, a figure starts at {:.0}",
+                        skin.name,
+                        f.x0
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

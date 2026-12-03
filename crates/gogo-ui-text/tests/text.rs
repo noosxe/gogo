@@ -358,3 +358,149 @@ fn truncated_text_with_trailing_spaces_measures_only_the_kept_lines() {
     free.break_lines(Some(90.0));
     assert!(t.height() < free.height());
 }
+
+fn one_line(size: f32) -> TextStyle {
+    TextStyle {
+        max_lines: 1,
+        ..style(size)
+    }
+}
+
+#[test]
+fn one_line_text_wider_than_its_box_is_cut_with_an_ellipsis() {
+    let text = "The Elder Scrolls IV: Oblivion Game of the Year Edition Deluxe";
+    let mut fonts = FontSet::bundled();
+    let mut t = fonts.layout(text, &one_line(14.0));
+    t.ellipsize(&mut fonts, Some(120.0));
+    assert!(t.is_truncated());
+    assert!(t.text().ends_with('…'), "{:?}", t.text());
+    assert!(text.starts_with(t.text().trim_end_matches('…')));
+    assert_eq!(t.line_count(), 1);
+    assert!(t.width() <= 120.0 + 0.01, "{}", t.width());
+    // The longest cut that fits: the next word's first letter would not.
+    let kept = t.text().trim_end_matches('…').len();
+    let rest = &text[kept..];
+    let skip = rest.len() - rest.trim_start().len();
+    let next = rest.trim_start().chars().next().map_or(0, char::len_utf8);
+    let mut longer = fonts.layout(
+        &format!("{}…", &text[..kept + skip + next]),
+        &one_line(14.0),
+    );
+    longer.break_lines(None);
+    assert!(longer.width() > 120.0, "{}", longer.width());
+    // A wider box gives the whole text back.
+    t.ellipsize(&mut fonts, Some(2000.0));
+    assert!(!t.is_truncated());
+    assert_eq!(t.text(), text);
+}
+
+#[test]
+fn one_line_text_that_fits_is_left_alone() {
+    let mut fonts = FontSet::bundled();
+    let mut t = fonts.layout("short", &one_line(14.0));
+    t.ellipsize(&mut fonts, Some(200.0));
+    assert!(!t.is_truncated());
+    assert_eq!(t.text(), "short");
+}
+
+#[test]
+fn one_line_text_without_spaces_is_cut_too() {
+    let text = "Supercalifragilisticexpialidocious".repeat(3);
+    let mut fonts = FontSet::bundled();
+    let mut t = fonts.layout(&text, &one_line(14.0));
+    t.ellipsize(&mut fonts, Some(80.0));
+    assert!(t.is_truncated());
+    assert!(t.text().ends_with('…'));
+    assert!(t.width() <= 80.0 + 0.01, "{}", t.width());
+}
+
+#[test]
+fn one_line_text_in_a_box_too_small_for_any_of_it_is_the_ellipsis() {
+    let mut fonts = FontSet::bundled();
+    let mut t = fonts.layout("Example Quest", &one_line(14.0));
+    t.ellipsize(&mut fonts, Some(1.0));
+    assert!(t.is_truncated());
+    assert_eq!(t.text(), "…");
+}
+
+#[test]
+fn one_line_text_without_a_line_limit_still_runs_past_its_box() {
+    let text = "one two three four five six seven";
+    let mut fonts = FontSet::bundled();
+    let mut t = fonts.layout(text, &style(14.0));
+    t.ellipsize(&mut fonts, Some(40.0));
+    assert!(!t.is_truncated());
+    assert_eq!(t.text(), text);
+}
+
+#[test]
+fn a_very_long_one_line_text_is_cut_right() {
+    let text = "Example Quest ".repeat(8_000);
+    assert!(text.len() > 100_000);
+    let mut fonts = FontSet::bundled();
+    let mut t = fonts.layout(&text, &one_line(14.0));
+    t.ellipsize(&mut fonts, Some(200.0));
+    assert!(t.is_truncated());
+    assert!(t.text().ends_with('…'), "{:?}", t.text());
+    assert!(text.starts_with(t.text().trim_end_matches('…')));
+    assert!(t.text().len() > 10, "{:?}", t.text());
+    assert_eq!(t.line_count(), 1);
+    assert!(t.width() <= 200.0 + 0.01, "{}", t.width());
+}
+
+/// What `text` keeps before its ellipsis in each box from 1 to 300 px wide.
+fn kept_at_every_width(text: &str) -> Vec<String> {
+    let mut fonts = FontSet::bundled();
+    (1..300)
+        .map(|w| {
+            let mut t = fonts.layout(text, &one_line(14.0));
+            t.ellipsize(&mut fonts, Some(w as f32));
+            assert!(t.width() <= w as f32 + 0.01 || t.text() == "…", "{w}");
+            t.text().trim_end_matches('…').to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_cut_never_splits_a_combining_mark_from_its_letter() {
+    let text = "e\u{301}".repeat(60);
+    for kept in kept_at_every_width(&text) {
+        assert!(!kept.ends_with('e'), "{kept:?}");
+        assert_eq!(kept.chars().count() % 2, 0, "{kept:?}");
+    }
+}
+
+#[test]
+fn a_cut_never_splits_an_emoji_sequence_or_a_flag() {
+    for seq in [
+        "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        "\u{1f1e6}\u{1f1f2}",
+    ] {
+        let text = format!("Play {seq} together with friends and family tonight");
+        let (start, end) = (5, 5 + seq.len());
+        for kept in kept_at_every_width(&text) {
+            assert!(
+                kept.len() <= start || kept.len() >= end,
+                "{seq:?} split: {kept:?}"
+            );
+            assert!(!kept.ends_with('\u{200d}'), "{kept:?}");
+        }
+    }
+}
+
+#[test]
+fn a_one_line_text_with_newlines_shows_its_first_line_and_an_ellipsis() {
+    let mut fonts = FontSet::bundled();
+    for width in [40.0, 400.0, 4000.0] {
+        let mut t = fonts.layout("First line\nsecond line\nthird", &one_line(14.0));
+        t.ellipsize(&mut fonts, Some(width));
+        assert_eq!(t.line_count(), 1, "{width}");
+        assert!(t.is_truncated(), "{width}");
+        assert!(t.text().ends_with('…'), "{width}: {:?}", t.text());
+        assert!(!t.text().contains('\n'), "{width}: {:?}", t.text());
+        assert!(t.width() <= width + 0.01, "{width}");
+    }
+    let mut t = fonts.layout("First line\nsecond line", &one_line(14.0));
+    t.ellipsize(&mut fonts, Some(4000.0));
+    assert_eq!(t.text(), "First line…");
+}
