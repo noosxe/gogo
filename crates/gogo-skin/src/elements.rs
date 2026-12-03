@@ -171,7 +171,7 @@ const ITEM: Spec = el(
     &["action", "args", "icon", "key"],
     Kids::None,
 );
-const COL: Spec = el("col", Args::OneOrTwo, &["w", "mono"], Kids::Any);
+const COL: Spec = el("col", Args::OneOrTwo, &["w", "mono", "lines"], Kids::Any);
 
 /// The widget properties besides its variants.
 const WIDGET_PROPS: &[&str] = &["for", "args", "placement", "game", "title"];
@@ -383,6 +383,12 @@ impl Walk<'_, '_> {
                 Code::ElementChildren,
                 n.span,
                 "a `col` has a cell template or children, not both",
+            );
+        } else if !two && n.prop("lines").is_some() {
+            self.col.error(
+                Code::PropertyValue,
+                n.span,
+                "`lines=1` cuts a cell template's text; a `col` with children has none",
             );
         } else if !two && n.children.is_empty() {
             self.col.error(
@@ -660,6 +666,18 @@ impl Walk<'_, '_> {
                         self,
                         Code::PropertyValue,
                         format!("`{name}` takes text, found {}", a.val.kind()),
+                    );
+                }
+            }
+            "lines" => {
+                // `col lines=1`: the cell template's text cut at its cell, as `lines 1` on a
+                // text (design 27 §5.4). One line is all a row has.
+                if !matches!(a.val, Val::Num(n) if n == 1.0) {
+                    bad(
+                        self,
+                        Code::PropertyValue,
+                        "a `col` takes `lines=1`, which cuts its template's text at its cell"
+                            .to_owned(),
                     );
                 }
             }
