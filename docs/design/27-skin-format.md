@@ -279,7 +279,7 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
 
 | Element | Meaning |
 |---|---|
-| `text "<template>"` | One line, unless `text-wrap #true` (wraps at word boundaries) or `lines N` with N > 1 (wraps, at most N lines) |
+| `text "<template>"` | One line, unless `text-wrap #true` (wraps at word boundaries) or `lines N` with N > 1 (wraps, at most N lines, the last cut with `…`). `lines 1` keeps one line and cuts it with `…` at its box; without `lines` a line wider than its box runs past it |
 | `icon "<name>"` | A vector icon shipped with the engine: `play`, `square`, `circle`, `chevron-down`, `dot`. An unknown name is a load error |
 | `art "{g.art.cover}"` | Game art by handle, with `fit="cover"` (default), `"contain"` or `"fill"` (stretch to the box); `label=` names it for screen readers (S14) |
 | `image src="assets/x.png"` | A PNG or SVG from the skin folder, by the `src` property: plain text, a path from the skin root that names an asset the skin has. A URL (`https:`, `data:`, any scheme), a path with `..`, or a file that isn't an image is a load error (S10, S11). Needs `label=` (S14) |
