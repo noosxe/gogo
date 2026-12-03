@@ -113,6 +113,22 @@
 #   card. A screenshot of each (1-start, 2-menu, 3-card, 4-closed, 5-dlc,
 #   6-dlc-card, 7-dlc-closed). Takes run's options.
 #
+# tour [--skin NAME] [--mode dark|light] [--no-states] -- GOGO_GUI
+#   the review tour, screenshots for a visual review, not a check of CI's: on each
+#   built-in skin (or NAME) in dark and light (or the one mode) it starts GOGO_GUI on
+#   fictional data and opens every state a plain start doesn't show, with a screenshot
+#   of each, <skin>-<mode>-NN-<state>.png: hover, pressed, focus, the More and account
+#   menus, the palette empty and typed into, an inline plan card, a dropdown open, the
+#   env table's row menu and Edit prompt, the game tabs DLC, Cloud saves, Linux setup
+#   and Files, the Library as grid and list, the cloud-save dialogs of `saves` (a
+#   modal plan card, a prompt, the hold confirmation and a hold let go half-way), and
+#   Remove's typed confirmation with its disabled button, empty and partly typed.
+#   Nothing is confirmed: every card and dialog is closed with Esc. Then, unless
+#   --no-states, it starts each --fixture-state once (<skin>-<mode>-<state>.png). Each
+#   is its own run with its own folder and time limit; a state that isn't reached is
+#   in that run's missed.txt and the tour goes on. The end lists the runs, what each
+#   missed and where the screenshots are; the exit code is 1 if anything failed.
+#
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
 #   client, so it needs no build.
@@ -294,14 +310,21 @@ sys.exit(a[:3] != b[:3] or a[3][:half] != b[3][:half])
 ' "$HELPER" "$OUT/$1.png" "$OUT/$2.png"
 }
 
-# Waits until the screen differs from the screenshot BEFORE, then shoots it.
-shot_changed() { # name before
+# Waits until the screen differs from the screenshot BEFORE, then shoots it. Gives up
+# after SECS (20).
+shot_changed() { # name before [secs]
+    local until=$((SECONDS + ${3:-20}))
+    step "shot_changed: $1"
     until shot "$1" && [ "$(helper diff "$OUT/$2.png" "$OUT/$1.png")" != '{"changed_pct": 0.0}' ]; do
         app_alive || { log "the application ended (see app.log)"; return 1; }
+        [ "$SECONDS" -lt "$until" ] || { log "$1: the screen did not change from $2 in ${3:-20} s"; return 1; }
         sleep 0.1
     done
     settle "$1"
 }
+
+# How many times the application has printed TEXT so far.
+logged() { grep -cF -- "$1" "$OUT/app.log" || true; }
 
 check() { # what command…
     local what="$1"
@@ -442,17 +465,18 @@ wait_target() { # [options] role name
     target "$@" >/dev/null || { log "no target: $*"; return 1; }
 }
 
-# Scrolls the page down until a control by name is in view: a skin may lay it out
-# further down than the window shows. Leaves the pointer over the page.
-reveal() { # [options] role name
-    local main
+# Scrolls the page down (with --up, up) until a control by name is in view: a skin may
+# lay it out further down than the window shows. Leaves the pointer over the page.
+reveal() { # [--up] [options] role name
+    local main notches=3
+    [ "${1:-}" != --up ] || { notches=-3; shift; }
     step "reveal: $*"
     target --timeout 1 "$@" >/dev/null 2>&1 && return 0
     main="$(target Region Main)" || { log "no target: Region Main"; return 1; }
     # shellcheck disable=SC2086 # `x y`
     swaymsg -q seat - cursor set $main
     for _ in $(seq 20); do
-        scroll 3
+        scroll "$notches"
         target --timeout 1 "$@" >/dev/null 2>&1 && return 0
     done
     target "$@" >/dev/null || { log "no target: $*"; return 1; }
@@ -588,6 +612,43 @@ scenario_input() {
     grep -F "gui: route" "$OUT/app.log" >&2
 }
 
+# From anywhere: the cloud saves route, Back up's card closed with Esc, then Pull's
+# conflict question, answered, its card, and the hold confirmation the card leads to,
+# left up. Each screenshot is named by the caller; BEFORE is the screen before it.
+saves_to_hold() { # before saves backup closed conflict card hold
+    local routes cards prompts
+    routes="$(logged "gui: route saves")" cards="$(logged "gui: dialog plan card")"
+    prompts="$(logged "gui: dialog prompt")"
+    palette "cloud saves" "Go to Cloud saves" || return 1
+    wait_log "gui: route saves" $((routes + 1)) || return 1
+    shot_changed "$2" "$1" || return 1
+
+    click_on Button "Back up saves of Example Quest" || return 1
+    wait_log "gui: dialog plan card" $((cards + 1)) || return 1
+    shot_changed "$3" "$2" || return 1
+    key Escape
+    shot_changed "$4" "$3" || return 1
+
+    sleep 0.3
+    click_on Button "Pull saves of Example Quest" || return 1
+    wait_log "gui: dialog prompt" $((prompts + 1)) || return 1
+    shot_changed "$5" "$4" || return 1
+
+    sleep 0.7 # a press counts once the dialog has been up
+    click_on --layer dialog Button "Keep the cloud's saves/campaign.sav" || return 1
+    sleep 0.3
+    click_on --layer dialog Button Apply || return 1
+    wait_log "gui: dialog plan card" $((cards + 2)) || return 1
+    shot_changed "$6" "$5" || return 1
+
+    local strong
+    strong="$(logged "gui: dialog destructive confirmation")"
+    sleep 0.7
+    key Return # nothing is focused: the card's confirm
+    wait_log "gui: dialog destructive confirmation" $((strong + 1)) || return 1
+    shot_changed "$7" "$6"
+}
+
 # On the fictional data: a cloud-save backup's card, then a pull with its conflict
 # question, card and hold.
 scenario_saves() {
@@ -596,33 +657,7 @@ scenario_saves() {
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
-
-    palette "cloud saves" "Go to Cloud saves" || return 1
-    wait_log "gui: route saves" || return 1
-    shot_changed 2-saves 1-start || return 1
-
-    click_on Button "Back up saves of Example Quest" || return 1
-    wait_log "gui: dialog plan card" || return 1
-    shot_changed 3-backup 2-saves || return 1
-    key Escape
-    shot_changed 4-closed 3-backup || return 1
-
-    sleep 0.3
-    click_on Button "Pull saves of Example Quest" || return 1
-    wait_log "gui: dialog prompt" || return 1
-    shot_changed 5-conflict 4-closed || return 1
-
-    sleep 0.7 # a press counts once the dialog has been up
-    click_on --layer dialog Button "Keep the cloud's saves/campaign.sav" || return 1
-    sleep 0.3
-    click_on --layer dialog Button Apply || return 1
-    wait_log "gui: dialog plan card" 2 || return 1
-    shot_changed 6-card 5-conflict || return 1
-
-    sleep 0.7
-    key Return # nothing is focused: the card's confirm
-    wait_log "gui: dialog destructive confirmation" || return 1
-    shot_changed 7-hold 6-card || return 1
+    saves_to_hold 1-start 2-saves 3-backup 4-closed 5-conflict 6-card 7-hold || return 1
 
     sleep 0.7
     point_at --glob --layer alert Button "Hold to Pull*" || return 1
@@ -666,23 +701,30 @@ scenario_account() {
     grep -E "gui: (account|dialog)" "$OUT/app.log" >&2
 }
 
+# From the game page: the env table's first row menu, and the Edit prompt it opens,
+# closed with Esc. Screenshots named by the caller; BEFORE is the screen before them.
+env_row_edit() { # before menu prompt closed
+    # The table is on the overview, which a skin may lay out past the window's end.
+    click_on Tab Overview || return 1
+    reveal Button "Actions for DXVK_HUD" || return 1
+    click_on Button "Actions for DXVK_HUD" || return 1 # the first row's menu
+    shot_changed "$2" "$1" || return 1
+    local prompts
+    prompts="$(logged "gui: dialog prompt")"
+    key Return # its first entry: Edit
+    wait_log "gui: dialog prompt" $((prompts + 1)) || return 1
+    shot_changed "$3" "$2" || return 1
+    key Escape
+    shot_changed "$4" "$3"
+}
+
 scenario_env() {
     start_pointer || return 1
     start_keyboard
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
     wait_shown 1-start || return 1
-
-    # The table is on the overview, which a skin may lay out past the window's end.
-    click_on Tab Overview || return 1
-    reveal Button "Actions for DXVK_HUD" || return 1
-    click_on Button "Actions for DXVK_HUD" || return 1 # the first row's menu
-    shot_changed 2-menu 1-start || return 1
-    key Return # its first entry: Edit
-    wait_log "gui: dialog prompt" || return 1
-    shot_changed 3-edit 2-menu || return 1
-    key Escape
-    shot_changed 4-closed 3-edit || return 1
+    env_row_edit 1-start 2-menu 3-edit 4-closed || return 1
 
     click_on Button "Add a variable" || return 1
     wait_log "gui: dialog prompt" 2 || return 1
@@ -699,7 +741,7 @@ scenario_env() {
     shot_changed 9-revealed 8-hidden || return 1
     local shown=$SECONDS
     # Nothing is touched: the shell's own wake-up masks it.
-    shot_changed 10-expired 9-revealed || return 1
+    shot_changed 10-expired 9-revealed 45 || return 1
     check "the value was masked before its time" test $((SECONDS - shown)) -ge 27 ||
         return 1
     stop_app
@@ -1096,6 +1138,268 @@ scenario_scale() {
     grep -F "gui: " "$OUT/app.log" >&2
 }
 
+# --- the review tour ------------------------------------------------------------
+
+# Names the tour's next screenshot TOUR_SHOT: MODE-NN-STATE, numbered as taken.
+tour_next() { # state
+    TOUR_N=$((TOUR_N + 1))
+    TOUR_SHOT="$(printf '%s-%02d-%s' "$TOUR_MODE" "$TOUR_N" "$1")"
+}
+
+# Shoots STATE once the screen holds still. The state proves itself first with a target.
+tour_shot() { # state
+    tour_next "$1"
+    sleep 0.3
+    shot "$TOUR_SHOT"
+    settle "$TOUR_SHOT"
+    TOUR_LAST="$TOUR_SHOT"
+}
+
+# The screen once something has closed, for the next screenshot to differ from. Not kept.
+tour_now() {
+    TOUR_LAST=".after-$TOUR_N"
+    sleep 0.3
+    shot "$TOUR_LAST"
+    settle "$TOUR_LAST"
+}
+
+# The top of the game page, where its tabs are: a state before may have scrolled down.
+tour_top() { reveal --up Tab Overview; }
+
+# Back to the game page from wherever a state stopped.
+tour_recover() {
+    local routes
+    routes="$(logged "gui: route game")"
+    key Escape
+    key Escape
+    sleep 0.5
+    palette "go to example quest" "Go to Example Quest" || key Escape
+    wait_log "gui: route game" $((routes + 1)) || return 1
+    tour_top || return 1
+    tour_now
+}
+
+# The states. Each one starts on the game page and ends there, its card, menu or
+# dialog closed; one that needs the overview scrolls back to its top first. Nothing is confirmed: a card leads only to the confirmation
+# that guards it, which is cancelled, and a hold is let go before its time.
+
+tour_hover() {
+    point_at Button Play || return 1
+    tour_shot hover
+}
+
+tour_pressed() {
+    local at
+    at="$(target Tab Builds)" || return 1
+    # shellcheck disable=SC2086 # `x y`
+    swaymsg -q seat - cursor set $at
+    sleep 0.2
+    swaymsg -q seat - cursor press button1
+    tour_shot pressed
+    swaymsg -q seat - cursor release button1 # a click: the Builds tab
+    wait_target --flag selected Tab Builds || return 1
+    click_on Tab Overview || return 1
+    wait_target --flag selected Tab Overview || return 1
+    tour_now
+}
+
+tour_focus() {
+    key Tab
+    wait_target --glob --flag focused "*" "*" || return 1
+    tour_shot focus
+}
+
+tour_more_menu() {
+    click_on Button More || return 1
+    wait_target --layer popup --glob "*" "*" || return 1
+    tour_shot more-menu
+    key Escape
+    tour_now
+}
+
+tour_account_menu() {
+    local menus
+    menus="$(logged "gui: account menu opened")"
+    click_on Button "Account: player-one" || return 1
+    wait_log "gui: account menu opened" $((menus + 1)) || return 1
+    wait_target --layer popup --glob "*" "Sign out*" || return 1
+    tour_shot account-menu
+    key Escape
+    tour_now
+}
+
+tour_palette() {
+    palette_open || return 1
+    tour_shot palette
+    palette_type queue "Go to Queue" || return 1
+    tour_shot palette-typed
+    key Escape
+    tour_now
+}
+
+# On the Updates route, where every built-in skin has one.
+tour_inline_card() {
+    local routes
+    routes="$(logged "gui: route updates")"
+    palette "go to updates" "Go to Updates" || return 1
+    wait_log "gui: route updates" $((routes + 1)) || return 1
+    reveal Button "Do: Do it?" || return 1
+    tour_shot inline-plan-card
+    tour_recover
+}
+
+tour_select() {
+    tour_top || return 1
+    reveal ComboBox Renderer || return 1
+    click_on ComboBox Renderer || return 1
+    wait_target --layer popup --glob "*" "*" || return 1
+    tour_shot select-open
+    key Escape # nothing chosen
+    tour_now
+}
+
+tour_env() {
+    tour_top || return 1
+    local menu prompt
+    tour_next env-row-menu
+    menu="$TOUR_SHOT"
+    tour_next env-edit-prompt
+    prompt="$TOUR_SHOT"
+    env_row_edit "$TOUR_LAST" "$menu" "$prompt" ".after-$TOUR_N" || return 1
+    TOUR_LAST=".after-$TOUR_N"
+}
+
+tour_tab() { # tab state
+    tour_top || return 1
+    click_on Tab "$1" || return 1
+    wait_target --flag selected Tab "$1" || return 1
+    tour_shot "$2"
+}
+tour_tab_dlc() { tour_tab DLC tab-dlc; }
+tour_tab_saves() { tour_tab "Cloud saves" tab-cloud-saves; }
+tour_tab_linux() { tour_tab "Linux setup" tab-linux-setup; }
+tour_tab_files() { tour_tab Files tab-files; }
+
+tour_library() {
+    local routes
+    routes="$(logged "gui: route library")"
+    palette "go to library" "Go to Library" || return 1
+    wait_log "gui: route library" $((routes + 1)) || return 1
+    wait_target --flag selected Button Grid || return 1
+    tour_shot library-grid
+    click_on Button List || return 1
+    wait_target --flag selected Button List || return 1
+    tour_shot library-list
+    click_on Button Grid || return 1 # as it was
+    wait_target --flag selected Button Grid || return 1
+    tour_recover
+}
+
+# The saves check's way to the hold confirmation, then a hold let go half-way: the
+# confirmation stays up, and is cancelled.
+tour_saves() {
+    local names=() state
+    for state in saves-route modal-plan-card "" conflict-prompt pull-plan-card hold-confirm; do
+        if [ -z "$state" ]; then names+=(".after-$TOUR_N"); continue; fi
+        tour_next "$state"
+        names+=("$TOUR_SHOT")
+    done
+    saves_to_hold "$TOUR_LAST" "${names[@]}" || return 1
+    TOUR_LAST="${names[5]}"
+
+    sleep 0.7 # a press counts once the dialog has been up
+    point_at --glob --layer alert Button "Hold to Pull*" || return 1
+    sleep 0.2
+    swaymsg -q seat - cursor press button1
+    sleep 0.3 # under half of the 1 s hold
+    tour_next mid-hold
+    shot "$TOUR_SHOT"
+    swaymsg -q seat - cursor release button1
+    TOUR_LAST="$TOUR_SHOT"
+    sleep 1.5
+    check "the hold was let go early but still confirmed" \
+        wait_target --layer alert --glob Button "Hold to Pull*" || return 1
+    key Escape
+    tour_now
+    tour_recover # from the saves route
+}
+
+# Remove's card, then the typed confirmation it leads to: its button disabled until the
+# game's title is typed, and still disabled with part of it. Cancelled.
+tour_typed() {
+    local routes cards strong
+    routes="$(logged "gui: route apps")" cards="$(logged "gui: dialog plan card")"
+    strong="$(logged "gui: dialog destructive confirmation")"
+    palette "go to installed apps" "Go to Installed apps" || return 1
+    wait_log "gui: route apps" $((routes + 1)) || return 1
+    click_on Button "Remove Example Quest" || return 1
+    wait_log "gui: dialog plan card" $((cards + 1)) || return 1
+    tour_shot remove-plan-card
+    sleep 0.7
+    key Return # the card's confirm: only the typed confirmation follows
+    wait_log "gui: dialog destructive confirmation" $((strong + 1)) || return 1
+    wait_target --layer alert --flag disabled --glob Button "*" || return 1
+    tour_shot typed-confirm-disabled
+    sleep 0.7
+    click_on --layer alert --glob TextInput "*" || return 1
+    wtype -s 200 "Example" -s 200 # not the whole title
+    tour_next typed-confirm-partial
+    shot_changed "$TOUR_SHOT" "$TOUR_LAST" || return 1
+    TOUR_LAST="$TOUR_SHOT"
+    check "part of the title enabled the confirmation" \
+        wait_target --layer alert --flag disabled --glob Button "*" || return 1
+    key Escape
+    tour_now
+    tour_recover
+}
+
+TOUR_STATES="hover pressed focus more_menu account_menu palette inline_card select env
+    tab_dlc tab_saves tab_linux tab_files library saves typed"
+
+# Runs one state. One that is not reached is noted in missed.txt with the step it
+# stopped at, and the tour goes on from the game page.
+tour_state() { # state
+    app_alive || { printf '%s: the application had ended\n' "$1" >>"$OUT/missed.txt"; return 1; }
+    "tour_$1" && return 0
+    local at
+    at="$(cat "$OUT/.step" 2>/dev/null || echo "its start")"
+    log "tour: $1 not reached, at: $at"
+    printf '%s: at %s\n' "$1" "$at" >>"$OUT/missed.txt"
+    tour_recover || true
+}
+
+# Every state on one skin, in the mode of COMMAND's --mode, or, given --fixture-state,
+# that state's first screen.
+scenario_tour() {
+    local arg prev="" state=""
+    TOUR_MODE="${SKIN_MODE:-dark}" TOUR_N=0
+    for arg in "$@"; do
+        case "$prev" in
+        --mode) TOUR_MODE="$arg" ;;
+        --fixture-state) state="$arg" ;;
+        esac
+        prev="$arg"
+    done
+    start_pointer || return 1
+    start_keyboard
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    if [ -n "$state" ]; then
+        wait_shown "$TOUR_MODE-$state" || return 1
+        stop_app
+        return 0
+    fi
+    tour_next game
+    wait_shown "$TOUR_SHOT" || return 1
+    TOUR_LAST="$TOUR_SHOT"
+    for state in $TOUR_STATES; do
+        tour_state "$state" || true
+    done
+    stop_app
+    rm -f "$OUT"/.after-*.png
+    [ ! -s "$OUT/missed.txt" ]
+}
+
 # The skin's name before each screenshot of a run on a chosen skin, so that runs on
 # different skins can be looked at side by side.
 name_shots() {
@@ -1467,6 +1771,79 @@ cmd_ci() {
     log "ci: all passed"
 }
 
+# --- tour -----------------------------------------------------------------------
+
+# The fixture states the tour shows, one start each, on the route each opens.
+TOUR_FIXTURE_STATES="empty signed-out loading error long"
+
+# One run of the tour, as its own `run`: a failure stops only that one. Adds a line to
+# TOUR_RESULTS, the run's folder to TOUR_DIRS and its name to TOUR_FAILED if it failed.
+tour_one() { # name run-options… -- command…
+    local name="$1" out status=0 start=$SECONDS dir shots missed=""
+    shift
+    log "tour: $name"
+    out="$("$SELF" tour-run --name "$name" "$@")" || status=$?
+    dir="$(tail -n 1 <<<"$out")"
+    shots=0
+    if [ -d "$dir" ]; then
+        TOUR_DIRS+=("$dir")
+        shots="$(find "$dir" -maxdepth 1 -name '*.png' ! -name '*-blank.png' ! -name 'blank.png' | wc -l)"
+        [ ! -s "$dir/missed.txt" ] || missed="; not reached: $(cut -d: -f1 "$dir/missed.txt" | paste -sd ' ')"
+    fi
+    if [ "$status" = 0 ]; then
+        TOUR_RESULTS+=("ok      $name ($((SECONDS - start)) s, $shots screenshots)")
+    else
+        TOUR_RESULTS+=("FAILED  $name ($((SECONDS - start)) s, $shots screenshots, exit $status$missed)")
+        TOUR_FAILED+=("$name")
+    fi
+}
+
+cmd_tour() {
+    local skins="default instrument slab" modes="dark light" states=1
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --skin) skins="${2:?}"; shift 2 ;;
+        --mode)
+            case "${2:-}" in dark | light) modes="$2" ;; *) usage ;; esac
+            shift 2
+            ;;
+        --no-states) states=0; shift ;;
+        --) shift; break ;;
+        *) usage ;;
+        esac
+    done
+    [ $# = 1 ] || usage
+    local gui="$1"
+    [ -x "$gui" ] || die "not a program: $gui" 2
+    resolve_tools
+    export GUI_HEADLESS_TOOLS="$TOOLS"
+    trap 'exit 130' INT TERM HUP
+
+    TOUR_RESULTS=() TOUR_DIRS=() TOUR_FAILED=()
+    local skin mode state
+    for skin in $skins; do
+        for mode in $modes; do
+            # Over 25 screenshots, each held until the screen is still: about 90 s for a
+            # debug build drawing in software, and a state not reached adds its bounded
+            # waits (up to a minute). Well past run's 120 s.
+            tour_one "tour-$skin-$mode" --skin "$skin" --timeout 420 -- "$gui" --mode "$mode"
+            [ "$states" = 1 ] || continue
+            for state in $TOUR_FIXTURE_STATES; do
+                tour_one "tour-$skin-$mode-$state" --skin "$skin" --timeout 90 -- \
+                    "$gui" --fixture-state "$state" --mode "$mode"
+            done
+        done
+    done
+
+    log "tour: summary"
+    local line
+    for line in "${TOUR_RESULTS[@]}"; do log "  $line"; done
+    log "tour: screenshots in"
+    for line in "${TOUR_DIRS[@]}"; do log "  ${line#"$REPO"/}"; done
+    [ "${#TOUR_FAILED[@]}" = 0 ] || die "tour: failed: ${TOUR_FAILED[*]}" 1
+    log "tour: all reached"
+}
+
 # ------------------------------------------------------------------------------
 
 [ $# -ge 1 ] || usage
@@ -1476,6 +1853,8 @@ case "$cmd" in
 run | reload | input | idle | inspect | import | builtins | scale | mode | env | saves | account) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 ci) cmd_ci "$@" ;;
+tour) cmd_tour "$@" ;;
+tour-run) cmd_run tour "$@" ;;
 __inside) inside "$@" ;;
 -h | --help | help) usage ;;
 *) log "unknown command: $cmd"; usage ;;

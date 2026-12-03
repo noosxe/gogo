@@ -266,6 +266,14 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
   It takes `--fixture` or `--render-png`. `--render-png` draws only the skin, so it refuses
   `loading` and `error`. `--fixture-games` sizes only `long`.
 
+  `scripts/gui-headless.sh tour` is the aid for a visual review: on each built-in skin,
+  in light and dark, it opens every state that a plain start doesn't show (menus, the
+  palette, plan cards, confirmations, prompts, dropdowns, the env table, the cloud-save
+  dialogs, hover, focus, pressed and disabled controls, every game tab, the Library's
+  grid and list) and starts each fixture state once, with a screenshot of each under
+  `target/gui-headless/`. It confirms nothing: a confirmation is cancelled and a hold is
+  let go early. It isn't part of `ci`.
+
 ## 6. Performance budgets (measured)
 
 | Measure | vello_gpu (discrete NVIDIA GPU) | vello_gpu (lavapipe) | vello_cpu | compute vello (old path) |
