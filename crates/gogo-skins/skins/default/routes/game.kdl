@@ -51,9 +51,11 @@ route "game" {
                     }
                     card title="Builds" link="All builds ›" link-action="ui.set" link-args="tab builds" id="builds" {
                         data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.this_machine}" {
-                            col "Build" "{row.version}" mono=#true w=72
-                            col "Date" "{fmt.date(row.date)}" mono=#true w=88
-                            col "Size" "{fmt.bytes(row.size)}" mono=#true w=64
+                            // Each as wide as its text and the cell padding: a cell's text is cut at
+                            // its cell. No Size: with it the card can't hold the badges in big screen,
+                            // and the Builds tab has it.
+                            col "Build" "{row.version}" mono=#true w=80
+                            col "Date" "{fmt.date(row.date)}" mono=#true w=120
                             col "" {
                                 badge "Newest" tone="warn" when="{row.newest}"
                                 badge "This machine" tone="success" when="{row.this_machine}"
