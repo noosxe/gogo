@@ -23,8 +23,9 @@ route "library" {
         case "list" {
             card title="Games" when="{games}" id="list" {
                 data-table label="Games" rows="{games}" {
-                    col "Game" "{row.title}" grow=1
-                    col "Status" w=150 { use "status-badge" status="{row.status}" }
+                    col "Game" "{row.title}" grow=1 lines=1
+                    // The widest badge, "Update available", needs about 140 px beside the padding.
+                    col "Status" w=180 { use "status-badge" status="{row.status}" }
                     col "Size" "{row.size_on_disk ? fmt.bytes(row.size_on_disk) : '—'}" mono=#true w=110
                     // Play, Update and Details on one line: the row has a fixed height.
                     col "" w=240 { use "game-actions" game="{row}" }

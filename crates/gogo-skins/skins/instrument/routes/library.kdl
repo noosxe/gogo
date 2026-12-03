@@ -42,7 +42,7 @@ route "library" {
                 case "list" {
                     card title="Games" when="{games}" id="list" {
                         data-table label="Games" rows="{games}" {
-                            col "Game" "{row.title}" grow=1
+                            col "Game" "{row.title}" grow=1 lines=1
                             col "Status" w=190 { use "status-chip" status="{row.status}" }
                             col "Size" "{row.size_on_disk ? fmt.bytes(row.size_on_disk) : '—'}" mono=#true w=100
                             col "" w=250 { use "game-actions" game="{row}" }
