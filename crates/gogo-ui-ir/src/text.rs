@@ -54,7 +54,8 @@ pub struct TextStyle {
     pub align: TextAlign,
     /// Wrap at word boundaries within the node's width. `false`: one line.
     pub wrap: bool,
-    /// With `wrap`, the most lines before an ellipsis. 0: no limit.
+    /// With `wrap`, the most lines before an ellipsis. 0: no limit. Without `wrap`, 1
+    /// cuts the line with an ellipsis where it would run past the box.
     pub max_lines: u16,
     /// Glow of the glyphs. `None`: none.
     pub bloom: Option<Bloom>,
