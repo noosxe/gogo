@@ -970,8 +970,16 @@ scenario_scale() {
     key Return
     wait_log "gui: route settings" || return 1
     shot_changed 4-settings 3-library || return 1
-    click 800 506 # the "Big screen" toggle
-    wait_log "gui: setting gui.big_screen false" || return 1
+    # The "Big screen" toggle: logical (457,341) in the zoomed page, below the wrapped
+    # title row and the Reduced motion toggle.
+    click 800 597
+    # Bounded, so that a toggle which moved says so instead of running out the clock.
+    for _ in $(seq 100); do
+        grep -qF -- "gui: setting gui.big_screen false" "$OUT/app.log" && break
+        sleep 0.1
+    done
+    check "clicking at 800,597 did not turn big screen off: is its toggle still there? (see 4-settings.png)" \
+        grep -qF -- "gui: setting gui.big_screen false" "$OUT/app.log" || return 1
     shot_changed 5-off 4-settings || return 1
     stop_app
 
