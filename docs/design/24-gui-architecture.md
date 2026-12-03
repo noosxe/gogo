@@ -319,8 +319,11 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
     frame is presented while nothing changes), the dev mode inspector on both paths (open,
     pick a node, close, reload; design 25 §8), skin import, the built-in skins, big screen at output scales 1
     and 2 and in the smallest window, dark and light mode, and the fallback without a
-    Vulkan driver. The list lives in the script, split into two shards that run side by
-    side, so a new check doesn't edit the workflow. Its cargo cache is saved on `main`
+    Vulkan driver. The pointer and keyboard check, the cloud-save dialogs, the account
+    menu, the env table, big screen and the modes also run on the Instrument and Slab
+    skins (`--skin`); the checks that edit, import or choose a skin and the idle count stay
+    on the Default skin. The list lives in the script, split into three shards that run
+    side by side, so a new check doesn't edit the workflow. Its cargo cache is saved on `main`
     only. It runs for the same changes as `gui-lavapipe`, and for the script, its tools
     and the helpers it borrows from the e2e harness.
   - All of it is wired into `CI result` (`ci-jobs.yml` names the three places).
