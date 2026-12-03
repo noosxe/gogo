@@ -1,10 +1,14 @@
-//! The library's list view on every built-in skin (issue #923): each row's actions sit on
-//! one line inside the row, so none lies over the header or the next row, and the Game
-//! column keeps room for a title, with long titles and with a transfer running or none.
+//! The library's list view on every built-in skin (issues #923 and #946): each row's
+//! actions sit on one line inside the row, so none lies over the header or the next row,
+//! everything in a cell (a status badge included) stays inside it, and the Game column
+//! keeps room for a title. With a row for every status, with long titles and with a
+//! transfer running or none.
 
+use gogo_contract::Status;
 use gogo_gui_model::fixture::FixtureState;
 use gogo_gui_testkit::FixtureScope;
 use gogo_gui_testkit::scenes::{LibraryFrame, settle};
+use gogo_skin::expr::Scope;
 use gogo_skin::{Binding, Mode, SkinPackage, UiState, Value};
 use gogo_ui_ir::{NodeId, Role, Tree};
 use gogo_ui_layout::Viewport;
@@ -12,29 +16,69 @@ use gogo_ui_layout::Viewport;
 /// The narrowest a Game column may get: room for a short title.
 const GAME_COLUMN: f64 = 120.0;
 
-/// The window sizes whose pane holds every skin's fixed columns. Narrower, at 640 px and
+/// The window widths whose pane holds every skin's fixed columns. Narrower, at 640 px and
 /// in big screen, the columns are wider than the row on every skin and a column width
-/// can't fix that: issue #943.
+/// can't fix that: issue #943. Tall enough that every status row is in view.
 fn viewports() -> [(&'static str, Viewport); 2] {
     [
-        ("960x600", Viewport::new(960.0, 600.0)),
-        ("1280x800", Viewport::new(1280.0, 800.0)),
+        ("960 wide", Viewport::new(960.0, 1100.0)),
+        ("1280 wide", Viewport::new(1280.0, 1100.0)),
     ]
 }
 
-/// The library in `state`'s data (the plain fixture or the `long` one, every title 60+
-/// characters), with a transfer running or none.
+/// The shortest title the `long` data has.
+const LONG: usize = 60;
+
+fn title(game: &Value) -> &str {
+    match game {
+        Value::Map(m) => match m.get("title") {
+            Some(Value::Str(t)) => t,
+            other => panic!("a game's title is {other:?}"),
+        },
+        other => panic!("a game is {other:?}"),
+    }
+}
+
+/// The library of the plain fixture or the `long` one (every title 60+ characters), one
+/// game per status, with a transfer running or none.
 fn scope(long: bool, transfer: bool) -> FixtureScope {
     let mut scope = FixtureScope::new();
     scope.set_route("library", None);
     if long {
         let data = FixtureState::Long.fixture(Some(12));
         for name in ["library", "library.stats", "queue.summary"] {
-            if let Some(value) = data.var(name) {
-                scope.set_var(name, value.clone());
-            }
+            let value = data
+                .var(name)
+                .unwrap_or_else(|| panic!("the long fixture has no `{name}`"));
+            scope.set_var(name, value.clone());
         }
     }
+    let Some(Value::List(games)) = scope.var("library").cloned() else {
+        panic!("no library")
+    };
+    assert!(!games.is_empty(), "an empty library");
+    if long {
+        assert!(
+            games.iter().all(|g| title(g).chars().count() >= LONG),
+            "the long titles are short"
+        );
+    }
+    let rows = Status::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, status)| {
+            let Value::Map(mut game) = games[i % games.len()].clone() else {
+                panic!("a game is not a map")
+            };
+            game.insert(
+                "id".to_owned(),
+                Value::str(format!("status-{}", status.name())),
+            );
+            game.insert("status".to_owned(), Value::str(status.name()));
+            Value::Map(game)
+        })
+        .collect();
+    scope.set_var("library", Value::List(rows));
     if !transfer {
         scope.set_field("queue.summary", "current", Value::Null);
     }
@@ -112,16 +156,28 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
                 ));
             }
         }
+        // Everything in a cell, whatever its role, inside the cell's content box.
         for cell in below(tree, row, Role::Cell) {
-            let c = laid.rect(cell).expect("placed");
-            for kid in
-                below(tree, cell, Role::Generic)
-                    .into_iter()
-                    .chain(below(tree, cell, Role::Button))
-            {
+            let c = laid.content(cell).expect("placed");
+            for kid in tree.iter().filter(|&k| {
+                k != cell
+                    && std::iter::successors(tree.parent(k), |&i| tree.parent(i)).any(|i| i == cell)
+            }) {
                 let k = laid.rect(kid).expect("placed");
                 if k.width() > 0.0 && (k.x0 < c.x0 - 0.5 || k.x1 > c.x1 + 0.5) {
-                    out.push(format!("{}: sticks out of its cell", key(kid)));
+                    out.push(format!(
+                        "{}: {:.0}..{:.0} is past its cell's {:.0}..{:.0}",
+                        key(kid),
+                        k.x0,
+                        k.x1,
+                        c.x0,
+                        c.x1
+                    ));
+                }
+                if let Some(t) = laid.text(kid)
+                    && t.width() > k.width() as f32 + 1.0
+                {
+                    out.push(format!("{}: text wider than its box", key(kid)));
                 }
             }
         }
@@ -132,8 +188,8 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
             }
         }
     }
-    if rows == 0 {
-        out.push("no row with actions".to_owned());
+    if rows < Status::ALL.len() {
+        out.push(format!("{rows} rows with actions, not one per status"));
     }
     out
 }

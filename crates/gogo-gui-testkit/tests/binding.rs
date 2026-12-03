@@ -2565,3 +2565,77 @@ fn the_card_shows_its_subject_and_that_the_plan_changed_and_keys_its_controls_by
         .to_owned();
     assert_ne!(first, second);
 }
+
+#[test]
+fn a_column_with_lines_1_cuts_its_template_text_and_one_without_does_not() {
+    let mut f = base();
+    game_insert(
+        &mut f,
+        "data-table label=\"Cut\" id=\"cut\" rows=\"{game.builds($id)}\" { col \"Cut\" \"{row.version}\" w=40 lines=1; col \"Whole\" \"{row.version}\" w=40; col \"\" { text \"{row.version}\" } }",
+    );
+    // Even where the cell's own style wraps.
+    rep(
+        &mut f,
+        "styles.kdl",
+        "style \"table-cell\" { padding 0 16; color @text-md }",
+        "style \"table-cell\" { padding 0 16; color @text-md; text-wrap #true }",
+    );
+    let pkg = skin("default", f);
+    let mut scope = FixtureScope::new();
+    scope.set_route("game", Some(GAME_ID));
+    let b = bind(&pkg, "shell", &scope);
+    let table = b.tree.by_name("cut").expect("the table");
+    let (mut cut, mut whole, mut bodies) = (0, 0, 0);
+    for id in b.tree.iter().filter(|&id| {
+        std::iter::successors(b.tree.parent(id), |&i| b.tree.parent(i)).any(|i| i == table)
+    }) {
+        let key = b.tree.key(id).unwrap_or("");
+        let node = b.tree.get(id).expect("a node");
+        let Kind::Text { style, .. } = &node.kind else {
+            continue;
+        };
+        if !key.contains("/row#") {
+            continue;
+        }
+        if key.ends_with("/0/text") {
+            cut += 1;
+            assert!(!style.wrap && style.max_lines == 1, "{key}: {style:?}");
+            assert_eq!(node.layout.min_width, gogo_skin::ir::Dim::Px(0.0), "{key}");
+        } else if key.ends_with("/1/text") {
+            // As before `lines=1` existed: the cell's style, whole.
+            whole += 1;
+            assert!(style.wrap && style.max_lines == 0, "{key}: {style:?}");
+            assert_ne!(node.layout.min_width, gogo_skin::ir::Dim::Px(0.0), "{key}");
+        } else if key.contains("/2/") {
+            // A cell body's own text keeps the style it was given.
+            bodies += 1;
+            assert!(style.wrap, "{key}: {style:?}");
+        }
+    }
+    let rows = match call(&scope, "game.builds") {
+        Value::List(l) => l.len(),
+        other => panic!("builds: {other:?}"),
+    };
+    assert!(rows > 0, "no builds");
+    assert_eq!((cut, whole, bodies), (rows, rows, rows));
+}
+
+#[test]
+fn lines_on_a_column_is_only_1_and_only_with_a_template() {
+    for (bad, why) in [
+        ("col \"V\" \"{row.version}\" lines=2", "lines=1"),
+        (
+            "col \"V\" lines=1 { text \"{row.version}\" }",
+            "children has none",
+        ),
+    ] {
+        let mut f = base();
+        game_insert(
+            &mut f,
+            &format!("data-table label=\"T\" rows=\"{{game.builds($id)}}\" {{ {bad} }}"),
+        );
+        let pkg = skin_loose("default", f);
+        let said = pkg.report().to_string();
+        assert!(said.contains(why), "{bad}: {said}");
+    }
+}

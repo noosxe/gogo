@@ -170,3 +170,37 @@ fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
         }
     }
 }
+
+/// The Overview's Builds card (issue #905): every version, date and badge whole and
+/// inside its cell, at every window size. Big screen is `layout_big_screen`'s.
+#[test]
+fn the_overview_builds_card_shows_every_value_whole() {
+    for mode in [Mode::Dark, Mode::Light] {
+        let bound = page(gogo_skins::default(), mode);
+        let tree = &bound.tree;
+        let card = tree.by_name("builds").expect("the Builds card");
+        for (w, h) in SIZES {
+            let laid = lay(&bound, w, h);
+            let mut bad = unreadable(&bound, &laid, card);
+            for cell in tree
+                .iter()
+                .filter(|&id| {
+                    tree.get(id)
+                        .is_some_and(|n| n.a11y.role == gogo_ui_ir::Role::Cell)
+                })
+                .filter(|&id| {
+                    std::iter::successors(Some(id), |&i| tree.parent(i)).any(|i| i == card)
+                })
+            {
+                let c = laid.content(cell).expect("placed");
+                for kid in tree.children(cell) {
+                    let k = laid.rect(*kid).expect("placed");
+                    if k.width() > 0.0 && (k.x0 < c.x0 - 0.5 || k.x1 > c.x1 + 0.5) {
+                        bad.push(format!("{}: past its cell", tree.key(*kid).unwrap_or("?")));
+                    }
+                }
+            }
+            assert!(bad.is_empty(), "{mode:?} {w}: {}", bad.join("; "));
+        }
+    }
+}

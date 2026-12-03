@@ -42,25 +42,29 @@ fn over(c: Color, under: [f64; 3]) -> [f64; 3] {
 }
 
 /// The colours of the ground a node is drawn on: its own fill (each stop of a gradient),
-/// laid over what is under it where it isn't opaque; none where nothing up the tree fills.
-fn ground(tree: &Tree, id: NodeId) -> Vec<[f64; 3]> {
-    let parent = || tree.parent(id).map_or_else(Vec::new, |p| ground(tree, p));
+/// laid over what is under it where it isn't opaque. An error where nothing up the tree
+/// fills, or a fill this test can't read: that text would go unchecked.
+fn ground(tree: &Tree, id: NodeId) -> Result<Vec<[f64; 3]>, String> {
+    let parent = || match tree.parent(id) {
+        Some(p) => ground(tree, p),
+        None => Err("nothing up the tree fills under it".to_owned()),
+    };
     let colours: Vec<Color> = match &tree.get(id).expect("a node").paint.fill {
         None => return parent(),
         Some(Fill::Solid(c)) => vec![*c],
         Some(Fill::Linear { stops, .. } | Fill::Radial { stops }) => {
             stops.iter().map(|s| s.color).collect()
         }
-        Some(_) => return parent(),
+        Some(other) => return Err(format!("a fill this test can't read: {other:?}")),
     };
     if colours.iter().all(|c| c.0[3] == 255) {
-        return colours.iter().map(|&c| over(c, [0.0; 3])).collect();
+        return Ok(colours.iter().map(|&c| over(c, [0.0; 3])).collect());
     }
-    let under = parent();
-    colours
+    let under = parent()?;
+    Ok(colours
         .iter()
         .flat_map(|&c| under.iter().map(move |&u| over(c, u)))
-        .collect()
+        .collect())
 }
 
 fn under(tree: &Tree, id: NodeId, top: NodeId) -> bool {
@@ -90,7 +94,17 @@ fn unreadable(bound: &Bound) -> Vec<String> {
             if text.trim().is_empty() {
                 continue;
             }
-            for g in ground(tree, id) {
+            let grounds = match ground(tree, id) {
+                Ok(g) => g,
+                Err(why) => {
+                    out.push(format!(
+                        "{text:?} in {}: {why}",
+                        tree.key(key).unwrap_or("?")
+                    ));
+                    continue;
+                }
+            };
+            for g in grounds {
                 let ratio = contrast(over(style.color, g), g);
                 if ratio < 4.5 {
                     out.push(format!(
@@ -113,6 +127,12 @@ fn scopes() -> Vec<(String, FixtureScope)> {
     out_scope.set_field("account", "signed_in", Value::Bool(false));
     out_scope.set_field("account", "username", Value::Null);
     out.push(("signed out on sign-in".to_owned(), out_scope));
+    // The Sign in key off: signed out on another page.
+    let mut off = FixtureScope::new();
+    off.set_route("library", None);
+    off.set_field("account", "signed_in", Value::Bool(false));
+    off.set_field("account", "username", Value::Null);
+    out.push(("signed out on library".to_owned(), off));
     for route in ROUTES {
         let mut scope = FixtureScope::new();
         scope.set_route(route, None);
@@ -142,26 +162,32 @@ fn every_header_and_nav_key_reads_on_its_ground() {
 }
 
 #[test]
-fn the_instrument_sign_in_key_is_a_blue_key_while_it_is_on() {
-    let mut scope = FixtureScope::new();
-    scope.set_route("sign-in", None);
-    scope.set_field("account", "signed_in", Value::Bool(false));
-    for mode in [Mode::Dark, Mode::Light] {
-        let bound = page_with(gogo_skins::INSTRUMENT, mode, &scope);
-        let tree = &bound.tree;
-        let key = tree
-            .iter()
-            .find(|&id| {
-                tree.get(id).is_some_and(|n| n.a11y.role == Role::Button)
-                    && tree.children(id).iter().any(|&k| {
-                        matches!(&tree.get(k).expect("a node").kind,
-                            Kind::Text { text, .. } if text.eq_ignore_ascii_case("sign in"))
-                    })
-            })
-            .expect("the Sign in key");
-        let blue = ground(tree, key)
-            .iter()
-            .all(|&[r, g, b]| b > r + 0.3 && b > g + 0.2);
-        assert!(blue, "{mode:?}: {:?}", ground(tree, key));
+fn the_instrument_sign_in_key_is_a_blue_key_on_and_off() {
+    // On the sign-in page the key is on; anywhere else it is off.
+    for route in ["sign-in", "library"] {
+        let mut scope = FixtureScope::new();
+        scope.set_route(route, None);
+        scope.set_field("account", "signed_in", Value::Bool(false));
+        scope.set_field("account", "username", Value::Null);
+        for mode in [Mode::Dark, Mode::Light] {
+            let bound = page_with(gogo_skins::INSTRUMENT, mode, &scope);
+            let tree = &bound.tree;
+            // The header's key, not the sign-in page's own Sign in button.
+            let nav = tree.by_name("nav").expect("the header");
+            let key = tree
+                .iter()
+                .find(|&id| {
+                    under(tree, id, nav)
+                        && tree.get(id).is_some_and(|n| n.a11y.role == Role::Button)
+                        && tree.children(id).iter().any(|&k| {
+                            matches!(&tree.get(k).expect("a node").kind,
+                                Kind::Text { text, .. } if text.eq_ignore_ascii_case("sign in"))
+                        })
+                })
+                .expect("the header's Sign in key");
+            let ground = ground(tree, key).unwrap_or_else(|e| panic!("{route} {mode:?}: {e}"));
+            let blue = ground.iter().all(|&[r, g, b]| b > r + 0.3 && b > g + 0.2);
+            assert!(blue, "{route} {mode:?}: {ground:?}");
+        }
     }
 }
