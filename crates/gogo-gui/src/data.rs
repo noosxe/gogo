@@ -407,8 +407,8 @@ impl Data {
     /// value there will ever be is there at once.
     pub(crate) fn arrives_later(&self) -> bool {
         #[cfg(feature = "fixture")]
-        if self.fixture.is_some() {
-            return false;
+        if let Some(fixture) = &self.fixture {
+            return fixture.held;
         }
         true
     }
@@ -720,11 +720,14 @@ impl ImageStore for Images {
 
 #[cfg(feature = "fixture")]
 mod fictional {
+    use std::collections::HashMap;
+
     use gogo_contract::actions;
     use gogo_gui_model::fake::FakeBackend;
-    use gogo_gui_model::fixture::{self, Fixture, GAME_ID};
+    use gogo_gui_model::fixture::{self, Fixture, FixtureState, GAME_ID};
 
     use super::*;
+    use crate::core::{Class, of_class};
 
     /// The model could not be put on the fixture's game.
     #[derive(Debug, thiserror::Error)]
@@ -733,6 +736,8 @@ mod fictional {
 
     pub(crate) struct FixtureData {
         queue: Fixture,
+        /// The backend's sources never arrive: the screen waits for them.
+        pub(super) held: bool,
     }
 
     impl FixtureData {
@@ -754,21 +759,38 @@ mod fictional {
         }
 
         /// As [`Data::fixture`], with a library of `games` games.
+        #[cfg(test)]
         pub(crate) fn fixture_with(
             wake: impl Fn() + Send + Sync + 'static,
             games: Option<usize>,
         ) -> Result<Data, DataError> {
+            Data::fixture_in(wake, games, None)
+        }
+
+        /// As [`Data::fixture_with`], in `state` on its route when there is one.
+        pub(crate) fn fixture_in(
+            wake: impl Fn() + Send + Sync + 'static,
+            games: Option<usize>,
+            state: Option<FixtureState>,
+        ) -> Result<Data, DataError> {
             let mut backend = FakeBackend::with_fixture();
-            if let Some(games) = games {
-                backend.fixture = backend.fixture.map(|f| f.with_library(games));
+            let data = match state {
+                Some(state) => state.fixture(games),
+                None => games.map_or_else(Fixture::new, |n| Fixture::new().with_library(n)),
+            };
+            backend.fixture = Some(data.clone());
+            backend.hold_sources = state == Some(FixtureState::Loading);
+            if state == Some(FixtureState::Error) {
+                backend.source_errors = failing();
             }
             let fake = Engine::Fixture(Box::new(backend));
             let mut model = Model::new(fake, wake);
             let go = actions::action("nav.go")
-                .map(|spec| {
-                    Invocation::new(spec)
+                .map(|spec| match state {
+                    Some(state) => Invocation::new(spec).arg("route", Value::str(state.route())),
+                    None => Invocation::new(spec)
                         .arg("route", Value::str("game"))
-                        .route_arg("id", Value::str(GAME_ID))
+                        .route_arg("id", Value::str(GAME_ID)),
                 })
                 .ok_or_else(|| DataError("the contract has no nav.go".to_owned()))?;
             match model.invoke(&go, InputEvent(FIXTURE_EVENT)) {
@@ -778,7 +800,8 @@ mod fictional {
             Ok(Data {
                 model,
                 fixture: Some(FixtureData {
-                    queue: Fixture::new(),
+                    queue: data,
+                    held: state == Some(FixtureState::Loading),
                 }),
                 watched: HashSet::new(),
                 revision: 0,
@@ -793,6 +816,28 @@ mod fictional {
                 app: None,
             })
         }
+    }
+
+    /// The sources the `error` state fails, in the words the engine uses for them.
+    fn failing() -> HashMap<&'static str, ErrorView> {
+        HashMap::from([
+            (
+                "library",
+                of_class(
+                    Class::Network,
+                    "The library could not be read",
+                    "The fictional server did not answer.".to_owned(),
+                ),
+            ),
+            (
+                "game",
+                of_class(
+                    Class::Other,
+                    "The game could not be read",
+                    "The fictional game's files could not be read.".to_owned(),
+                ),
+            ),
+        ])
     }
 
     /// Procedural art for the fixture's handles.

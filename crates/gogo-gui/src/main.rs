@@ -18,7 +18,8 @@
 //! codes: 0, 1 on failure (skin errors included), 2 on usage.
 //!
 //! `--fixture` (the window on fictional data) and `--render-png` need a build with the
-//! `fixture` feature.
+//! `fixture` feature. Only that build has `--fixture-state`, which shows the fictional
+//! data empty, signed out, loading, failed or with long content.
 //!
 //! Agents never run the window on the host display: `scripts/gui-headless.sh`, and only
 //! with `--fixture`: without it the window reads the real account. A fictional run has
@@ -76,6 +77,12 @@ struct Cli {
     /// Give the fictional library this many games.
     #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u32).range(..=100_000))]
     fixture_games: Option<u32>,
+
+    /// Show the fictional data in this state, with `--fixture` or `--render-png`.
+    #[cfg(feature = "fixture")]
+    #[arg(long, value_name = "STATE", value_parser = clap::builder::PossibleValuesParser::new(
+        gogo_gui_model::fixture::STATES.map(|s| s.name())))]
+    fixture_state: Option<String>,
 
     /// Draw the skin in this folder and reload it when it changes.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["render_png", "check_skin"])]
@@ -173,6 +180,11 @@ fn main() -> ExitCode {
     }
     if !cfg!(feature = "fixture") && (cli.fixture || cli.render_png.is_some()) {
         eprintln!("gogo-gui was built without fictional data (the `fixture` feature)");
+        return ExitCode::from(USAGE);
+    }
+    #[cfg(feature = "fixture")]
+    if let Err(e) = fixture_state(&cli) {
+        eprintln!("{e}");
         return ExitCode::from(USAGE);
     }
     if cli.import_skin.is_some() || cli.list_skins {
@@ -278,9 +290,33 @@ fn games(cli: &Cli) -> Option<usize> {
     cli.fixture_games.map(|n| n as usize)
 }
 
+/// The state `--fixture-state` picks, if the other arguments allow it.
+#[cfg(feature = "fixture")]
+fn fixture_state(cli: &Cli) -> Result<Option<gogo_gui_model::fixture::FixtureState>, String> {
+    use gogo_gui_model::fixture::FixtureState;
+    let Some(name) = &cli.fixture_state else {
+        return Ok(None);
+    };
+    let state = FixtureState::named(name).ok_or_else(|| format!("no fixture state `{name}`"))?;
+    if !cli.fixture && cli.render_png.is_none() {
+        return Err("--fixture-state needs --fixture or --render-png".to_owned());
+    }
+    if cli.fixture_games.is_some() && state != FixtureState::Long {
+        return Err(format!(
+            "--fixture-games sizes only the `long` state, not `{name}`"
+        ));
+    }
+    if cli.render_png.is_some() && matches!(state, FixtureState::Loading | FixtureState::Error) {
+        return Err(format!(
+            "--render-png draws the skin only; the `{name}` state is the window's own"
+        ));
+    }
+    Ok(Some(state))
+}
+
 #[cfg(feature = "fixture")]
 fn render_png(out: &Path, cli: &Cli) -> Result<(), Failure> {
-    let mut data = data::Data::fixture_with(|| {}, games(cli))?;
+    let mut data = data::Data::fixture_in(|| {}, games(cli), fixture_state(cli)?)?;
     let mut page = page::Page::new()?;
     if let Some(skin) = &cli.skin {
         let loaded = if skin.contains('/') {
@@ -323,7 +359,7 @@ fn window(cli: &Cli, choice: RendererChoice) -> Result<(), Failure> {
     #[cfg(feature = "fixture")]
     if cli.fixture {
         let waker = shell.waker();
-        let data = data::Data::fixture_with(move || waker.wake(), games(cli))?;
+        let data = data::Data::fixture_in(move || waker.wake(), games(cli), fixture_state(cli)?)?;
         let app = app::App::new(cli.dev.as_deref(), data)?
             .with_skins(skins::Skins::resolve(true), cli.skin.as_deref())
             .with_prefs(prefs(cli, true))

@@ -256,6 +256,16 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
   state flags, never a value. They come from the same AccessKit tree a screen reader gets.
   The real package carries none of it, which its install check asserts.
 
+  The same build also has `--fixture-state STATE`, which shows the fictional data in a
+  state the plain fixture never reaches. Each state opens on its own route:
+  - `empty`: the library, queue, updates and saves are empty.
+  - `signed-out`: the sign-in page.
+  - `loading`: no source ever arrives, so the app's Loading panel stays up.
+  - `error`: the library and game sources fail with the engine's own error wording.
+  - `long`: texts of 60+ characters, many rows, and the failed download near the top.
+  It takes `--fixture` or `--render-png`. `--render-png` draws only the skin, so it refuses
+  `loading` and `error`. `--fixture-games` sizes only `long`.
+
 ## 6. Performance budgets (measured)
 
 | Measure | vello_gpu (discrete NVIDIA GPU) | vello_gpu (lavapipe) | vello_cpu | compute vello (old path) |

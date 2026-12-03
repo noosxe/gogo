@@ -134,6 +134,58 @@ fn render_png_takes_a_skin_name() {
 }
 
 #[test]
+fn fixture_state_draws_the_skin_states_and_refuses_the_rest() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let png = dir.path().join("out.png");
+    let png = text(&png);
+    for state in ["empty", "signed-out", "long"] {
+        let run = gui(&["--render-png", png, "--fixture-state", state]);
+        assert!(run.status.success(), "{state}: {run:?}");
+    }
+    let run = gui(&[
+        "--render-png",
+        png,
+        "--fixture-state",
+        "long",
+        "--fixture-games",
+        "3",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+
+    for (args, said) in [
+        (
+            &["--fixture-state", "empty"][..],
+            "needs --fixture or --render-png",
+        ),
+        (
+            &[
+                "--render-png",
+                png,
+                "--fixture-state",
+                "empty",
+                "--fixture-games",
+                "3",
+            ],
+            "sizes only the `long` state",
+        ),
+        (
+            &["--render-png", png, "--fixture-state", "loading"],
+            "the window's own",
+        ),
+        (
+            &["--render-png", png, "--fixture-state", "error"],
+            "the window's own",
+        ),
+        (&["--render-png", png, "--fixture-state", "busy"], "busy"),
+    ] {
+        let run = gui(args);
+        assert_eq!(run.status.code(), Some(2), "{args:?}: {run:?}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
 fn skins_are_imported_and_listed_without_a_window() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let home = dir.path().join("home");

@@ -46,6 +46,8 @@ mod reveal;
 mod safety;
 #[cfg(test)]
 mod settings;
+#[cfg(test)]
+mod states;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
