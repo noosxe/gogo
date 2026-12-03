@@ -206,12 +206,18 @@ pub(super) fn clean(text: &str) -> String {
 
 /// The error screen for `error`, under the app's own `title`.
 pub(crate) fn view<E: Classed>(title: &str, error: &E) -> ErrorView {
-    let (class, exit, hint) = match error.class() {
+    of_class(error.class(), title, clean(&error.to_string()))
+}
+
+/// The error screen for a failure of `class`, under the app's own `title`; `message` is
+/// already scrubbed.
+pub(crate) fn of_class(class: Class, title: &str, message: String) -> ErrorView {
+    let (class, exit, hint) = match class {
         Class::Auth => ("Auth", "3", "Sign in again."),
         Class::Network => ("Network", "4", "Check the connection and try again."),
         Class::Other => ("Error", "1", ""),
     };
-    ErrorView::new(class, title, clean(&error.to_string()), hint, exit)
+    ErrorView::new(class, title, message, hint, exit)
 }
 
 /// For an action the app does not carry out yet.

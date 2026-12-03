@@ -34,6 +34,10 @@ mod text;
 mod update_check;
 mod values;
 
+/// The wording of the error screen, for the sources the fictional data fails.
+#[cfg(feature = "fixture")]
+pub(crate) use errors::{Class, of_class};
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
