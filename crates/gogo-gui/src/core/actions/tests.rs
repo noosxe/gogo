@@ -3226,8 +3226,9 @@ fn a_prune_by_id_says_when_the_default_runtime_goes() {
             said.contains("ge-proton V2, the newest of the default runtime"),
             "{said}"
         );
-        app.until("the prune", |_| !version_there("V2")).await;
-        assert!(!version_there("V1"));
+        // The versions go one at a time: wait for the prune's job to be done.
+        app.until("the prune", |d| job_is(d, JobState::Done)).await;
+        assert!(!version_there("V1") && !version_there("V2"));
     });
 }
 
