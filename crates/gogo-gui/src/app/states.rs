@@ -2,8 +2,11 @@
 
 use gogo_gui_model::fixture::FixtureState;
 
-use super::tests::frame;
+use gogo_ui_shell::accesskit::Role;
+
+use super::tests::{bounds, click_at, frame};
 use super::*;
+use crate::dialog;
 
 /// The window in `state`, after the frames it takes to settle.
 pub(super) fn in_state(state: FixtureState) -> App {
@@ -50,6 +53,49 @@ fn error_says_what_failed_in_the_engines_words() {
         said.contains("Check the connection and try again."),
         "{said}"
     );
+}
+
+fn press(app: &mut App, label: &str, ms: u64) {
+    let point = bounds(app, Role::Button, label);
+    click_at(app, point, ms);
+    frame(app);
+}
+
+fn ran(app: &App) -> Vec<&'static str> {
+    let runs = &app.data.backend().runs;
+    runs.iter().map(|r| r.call.name()).collect()
+}
+
+fn on_error(app: &App) -> bool {
+    matches!(app.data.modal(), Some(Modal::Error { .. }))
+}
+
+#[test]
+fn the_library_error_offers_try_again_which_reads_it_again() {
+    let mut app = in_state(FixtureState::Error);
+    assert!(on_error(&app));
+    let focus = app.interaction.focus().map(|t| t.key.clone());
+    assert_eq!(focus.as_deref(), Some(dialog::RETRY));
+    bounds(&mut app, Role::Button, "Close");
+    press(&mut app, "Try again", 1000);
+    assert!(!on_error(&app), "closed");
+    assert_eq!(ran(&app), ["library.refresh"]);
+}
+
+#[test]
+fn after_close_the_library_says_its_read_failed() {
+    let mut app = in_state(FixtureState::Error);
+    press(&mut app, "Close", 1000);
+    assert!(!on_error(&app), "closed");
+    assert!(ran(&app).is_empty(), "Close runs nothing");
+    let said = heard(&mut app);
+    assert!(
+        said.contains("The library could not be read. Try again."),
+        "{said}"
+    );
+    assert!(!said.contains("No games yet"), "{said}");
+    press(&mut app, "Try again", 2000);
+    assert_eq!(ran(&app), ["library.refresh"]);
 }
 
 #[test]

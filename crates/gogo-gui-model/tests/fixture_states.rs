@@ -4,7 +4,7 @@
 use gogo_contract::Value;
 use gogo_gui_model::fake::FakeBackend;
 use gogo_gui_model::fixture::{Fixture, FixtureState, GAME_ID, LONG_GAMES, STATES};
-use gogo_gui_model::{ErrorView, Modal, Model, SourceKey};
+use gogo_gui_model::{ErrorView, Modal, Model, Retry, SourceKey};
 
 fn key(name: &str, args: &[&str]) -> SourceKey {
     SourceKey::new(name, args).unwrap()
@@ -124,7 +124,8 @@ fn held_sources_never_arrive() {
 fn a_failing_source_says_so_and_still_gets_its_value() {
     let mut backend = FakeBackend::with_fixture();
     backend.fixture = Some(FixtureState::Error.fixture(None));
-    let error = ErrorView::new("Network", "The library could not be read", "…", "", "4");
+    let error = ErrorView::new("Network", "The library could not be read", "…", "", "4")
+        .with_retry(Retry::new("library.refresh"));
     backend.source_errors.insert("library", error.clone());
     let mut model = Model::new(backend, || {});
     let library = key("library", &[]);
@@ -137,7 +138,33 @@ fn a_failing_source_says_so_and_still_gets_its_value() {
     model.pump();
     assert_eq!(model.value(&library), Some(&Value::List(Vec::new())));
     match model.modal() {
-        Some(Modal::Error { error: shown, .. }) => assert_eq!(*shown, error),
+        Some(Modal::Error { error: shown, .. }) => {
+            assert_eq!(*shown, error);
+            let retry = shown.retry.as_ref().expect("a retry");
+            assert_eq!(retry.action, "library.refresh");
+        }
         other => panic!("{other:?}"),
     }
+    // Errors that differ only in their retry are not the same error.
+    let without = ErrorView {
+        retry: None,
+        ..error.clone()
+    };
+    assert_ne!(without, error);
+}
+
+#[test]
+fn the_error_state_says_the_library_could_not_be_read() {
+    let stats = |state: FixtureState| {
+        let f = state.fixture(None);
+        match f.var("library.stats") {
+            Some(Value::Map(m)) => m.get("error").cloned(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        stats(FixtureState::Error),
+        Some(Value::str("The library could not be read"))
+    );
+    assert_eq!(stats(FixtureState::Empty), Some(Value::Null));
 }
