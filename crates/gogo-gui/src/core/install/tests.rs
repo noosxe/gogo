@@ -1071,8 +1071,10 @@ async fn a_download_and_a_set_up_of_different_games_run_together() {
     rig.job_is(0, JobState::Running).await;
     rig.start(11).await;
     rig.running(1).await;
+    // The model takes the set-up's Running in on a later pump than the run itself
+    // may start; the download never ends, so it is still running then.
+    rig.job_is(1, JobState::Running).await;
     assert_eq!(rig.statuses()[0].state, JobState::Running);
-    assert_eq!(rig.statuses()[1].state, JobState::Running);
     rig.scratch.end.send(Ok(())).unwrap();
     rig.job_is(1, JobState::Done).await;
 }
