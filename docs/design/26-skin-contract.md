@@ -97,8 +97,14 @@ as `$name` (design 27 §7).
 | Source | Shape | Live | From |
 |---|---|---|---|
 | `library(filter?, sort?)` | `List<GameSummary>`; filter `{ text, os, installed, with_dlc, category }` | event | `list` |
-| `library.stats` | `{ count: Number, installed: Number, disk_bytes: Bytes, updates: Number }` | event | `list` |
+| `library.stats` | `{ count: Number, installed: Number, disk_bytes: Bytes, updates: Number, error: Text? }` | event | `list` |
 | `search(query, categories?, os?, owned?)` | `List<SearchHit{ kind: game\|dlc\|pack\|goodie, id: GameId, title, owned: Bool, os: [Os], art: Art }>` | on demand, debounced | `search` |
+
+`library.stats.error` is the title of the library's read failure ("The library could not
+be read") while the last read failed, else null. It is always a title the app fixes,
+never the failure's message or any other detail of the error. With it, an empty `library` means the
+read failed, not that nothing is owned: a skin says so in place of its empty-library text
+and offers `library.refresh`, which reads again and clears it unless the read fails again.
 
 `GameSummary` = `{ id: GameId, title, art: Art, status: Status, platforms: [Os], runs_via: Text?, size_on_disk:
 Bytes?, playtime: Duration?, last_played: Time?, progress: Fraction? (while a job runs),
@@ -562,7 +568,9 @@ Where each is enforced is in design 25 §4.
 - **S8. Cancel is always there.** Every app dialog has a cancel control and Esc.
   Cancelling never changes anything.
 - **S9. Errors are uniform.** Every refused or failed action shows the app's `error` widget
-  with its class word. Skins can't suppress it; they may show their own as well.
+  with its class word. Skins can't suppress it; they may show their own as well. Where an
+  action may get past the failure (`library.refresh` after a failed library read), the
+  widget offers it as Try again beside Close.
 - **S10. Skin files stay in the skin folder.**
   - Asset references are relative and resolved inside the skin root: no `..`, no absolute
     paths, no symlinks out.
