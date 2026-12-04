@@ -767,8 +767,12 @@ fn a_download_asks_first_and_runs_as_a_job() {
         app.invoke("runner.set_galaxy", &[("setting", Value::str("on"))]);
         let card = app.confirm().await;
         assert!(card.contains("Comet 1.0"), "{card}");
-        app.until("Comet", |_| marker("comet").is_file()).await;
-        assert!(settings().contains("galaxy = \"comet\""), "{}", settings());
+        // Comet is installed first and turned on after, so wait for the setting.
+        app.until("Comet turned on", |_| {
+            settings().contains("galaxy = \"comet\"")
+        })
+        .await;
+        assert!(marker("comet").is_file(), "Comet installed");
         assert_eq!(app.model.jobs().ids().count(), 1, "listed in the queue");
 
         // The game on a runtime of the user's own, and the catalogue's not here: the
