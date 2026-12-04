@@ -469,10 +469,7 @@ async fn too_little_space_refuses_the_plan() {
     let mut rig = Rig::with_space(&server, 10);
     rig.ask(1);
     let error = rig.error().await;
-    assert_eq!(
-        (error.class.as_str(), error.exit_class.as_str()),
-        ("Disk", "6")
-    );
+    assert_eq!((error.class.as_str(), &*error.exit_class), ("Disk", "6"));
     assert!(rig.ids().is_empty());
 }
 
@@ -633,10 +630,7 @@ async fn a_failure_raises_an_alert_without_an_address_and_can_be_retried() {
     rig.start(1).await;
     let error = rig.error().await;
     assert_eq!(rig.status(0).state, JobState::Failed);
-    assert_eq!(
-        (error.class.as_str(), error.exit_class.as_str()),
-        ("CORRUPT", "5")
-    );
+    assert_eq!((error.class.as_str(), &*error.exit_class), ("CORRUPT", "5"));
     let said = format!("{error:?} {:?}", rig.status(0));
     assert!(!said.contains("FAKE-") && !said.contains("http"), "{said}");
     rig.model.dismiss();

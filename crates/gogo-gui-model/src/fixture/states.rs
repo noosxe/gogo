@@ -81,7 +81,8 @@ impl FixtureState {
     /// [`Long`](FixtureState::Long) library and is not read by the other states.
     ///
     /// Under [`Loading`](FixtureState::Loading) and [`Error`](FixtureState::Error) it is
-    /// what the screen holds before or after its sources fail: empty lists.
+    /// what the screen holds before or after its sources fail: empty lists. Under
+    /// [`Error`](FixtureState::Error), `library.stats` also says the library's read failed.
     pub fn fixture(self, games: Option<usize>) -> Fixture {
         let mut f = match self {
             FixtureState::Empty | FixtureState::Loading | FixtureState::Error => {
@@ -90,6 +91,13 @@ impl FixtureState {
             FixtureState::SignedOut => Fixture::new().emptied_lists().signed_out(),
             FixtureState::Long => Fixture::new().long(games.unwrap_or(LONG_GAMES)),
         };
+        if self == FixtureState::Error {
+            f.set_field(
+                "library.stats",
+                "error",
+                text("The library could not be read"),
+            );
+        }
         f.set_route(self.route(), None);
         f
     }

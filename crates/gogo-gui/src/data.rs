@@ -723,6 +723,7 @@ mod fictional {
     use std::collections::HashMap;
 
     use gogo_contract::actions;
+    use gogo_gui_model::Retry;
     use gogo_gui_model::fake::FakeBackend;
     use gogo_gui_model::fixture::{self, Fixture, FixtureState, GAME_ID};
 
@@ -827,7 +828,8 @@ mod fictional {
                     Class::Network,
                     "The library could not be read",
                     "The fictional server did not answer.".to_owned(),
-                ),
+                )
+                .with_retry(Retry::new("library.refresh")),
             ),
             (
                 "game",

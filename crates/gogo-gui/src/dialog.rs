@@ -15,7 +15,7 @@
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 
-use gogo_gui_model::{ConflictFile, ErrorView, Plan, PlanStep, Side, StepKind, Ticket};
+use gogo_gui_model::{ConflictFile, ErrorView, Plan, PlanStep, Retry, Side, StepKind, Ticket};
 use gogo_ui_interact::{Layer, LayerId, LayerKind};
 use gogo_ui_ir::{
     A11y, ActionRef, Align, AppPart, Color, Dim, Direction, DrawnBy, Justify, Kind, Node, NodeId,
@@ -38,6 +38,8 @@ pub(crate) const SUBMIT: &str = "dialog/submit";
 pub(crate) const CANCEL: &str = "dialog/cancel";
 /// Dismisses an error.
 pub(crate) const CLOSE: &str = "dialog/close";
+/// Dismisses an error and runs its [`Retry`].
+pub(crate) const RETRY: &str = "dialog/retry";
 /// The plan card's confirm.
 pub(crate) const CONFIRM: &str = "dialog/confirm";
 /// Submits the typed title.
@@ -308,6 +310,8 @@ pub(crate) struct Dialog {
     /// Everything there is to read is on the card or on one of its pages.
     complete: bool,
     error: bool,
+    /// What the error's Try again runs.
+    retry: Option<Retry>,
     page: usize,
     pages: usize,
 }
@@ -749,7 +753,10 @@ fn heading(content: &Content) -> (String, LayerKind, Option<&'static str>) {
             LayerKind::Dialog,
             Some(CANCEL),
         ),
-        Content::Error(error) => (error.title.clone(), LayerKind::Alert, Some(CLOSE)),
+        Content::Error(error) => {
+            let initial = if error.retry.is_some() { RETRY } else { CLOSE };
+            (error.title.clone(), LayerKind::Alert, Some(initial))
+        }
     }
 }
 
@@ -937,8 +944,12 @@ fn buttons(
     content: &Content,
     complete: bool,
 ) -> Result<(), PanelError> {
-    if let Content::Error(_) = content {
-        return b.button(at, CLOSE, "Close", MAIN);
+    if let Content::Error(error) = content {
+        if error.retry.is_none() {
+            return b.button(at, CLOSE, "Close", MAIN);
+        }
+        b.button(at, CLOSE, "Close", PLAIN)?;
+        return b.button(at, RETRY, "Try again", MAIN);
     }
     b.button(at, CANCEL, "Cancel", PLAIN)?;
     match content {
@@ -1205,6 +1216,10 @@ impl Dialog {
             identity: built.identity,
             complete,
             error: matches!(content, Content::Error(_)),
+            retry: match content {
+                Content::Error(error) => error.retry.as_deref().cloned(),
+                _ => None,
+            },
             page: page_at,
             pages,
         })
@@ -1224,6 +1239,11 @@ impl Dialog {
     /// had time to be read.
     pub(crate) fn is_error(&self) -> bool {
         self.error
+    }
+
+    /// What the error's Try again runs, if it has one.
+    pub(crate) fn retry(&self) -> Option<&Retry> {
+        self.retry.as_ref()
     }
 
     /// The page on screen, and how many there are.

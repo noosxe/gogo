@@ -20,7 +20,7 @@ use gogo::gog::error::{ApiError, AuthError};
 use gogo::gog::library::LibraryProduct;
 use gogo::gog::overview::Overview;
 use gogo_contract::Value;
-use gogo_gui_model::{ErrorView, SourceKey};
+use gogo_gui_model::{ErrorView, Retry, SourceKey};
 use tokio::sync::{OnceCell, watch};
 use zeroize::Zeroizing;
 
@@ -73,6 +73,9 @@ struct Snapshot {
     username: Option<String>,
     signed_in: bool,
     library: Library,
+    /// The title of the library's read failure, kept for `library.stats` until the
+    /// next snapshot.
+    library_error: Option<String>,
     /// What went wrong while reading, until a source takes it.
     failures: Mutex<Vec<ErrorView>>,
 }
@@ -586,10 +589,16 @@ impl Engine {
         *lock(&self.cannot_sign_in) = cannot;
         let mut username = None;
         let mut products = Vec::new();
+        let mut library_error = None;
         if let Some(session) = &session {
             match self.owned_games(session.as_ref()).await {
                 Ok(games) => products = games,
-                Err(e) => failures.push(errors::view("The library could not be read", &e)),
+                Err(e) => {
+                    let view = errors::view("The library could not be read", &e)
+                        .with_retry(Retry::new("library.refresh"));
+                    library_error = Some(view.title.clone());
+                    failures.push(view);
+                }
             }
             match self.parts.account.username(session.as_ref()).await {
                 Ok(name) => username = name,
@@ -613,6 +622,7 @@ impl Engine {
             username,
             signed_in: session.is_some(),
             library: Library { products, machine },
+            library_error,
             failures: Mutex::new(failures),
         }
     }
@@ -722,7 +732,10 @@ impl Engine {
             }
             ("library.stats", _) => {
                 let s = self.snapshot().await;
-                (stats(&s.library), s.take_failures())
+                (
+                    stats(&s.library, s.library_error.as_deref()),
+                    s.take_failures(),
+                )
             }
             ("apps", _) => or_nothing(name, APPS_UNREAD, self.apps().await),
             ("updates", _) => or_nothing(name, APPS_UNREAD, self.updates().await),
@@ -1026,7 +1039,7 @@ fn library(library: &Library) -> Value {
     )
 }
 
-fn stats(library: &Library) -> Value {
+fn stats(library: &Library, error: Option<&str>) -> Value {
     let machine = &library.machine;
     let here = |id: &u64| {
         machine.built.contains_key(id)
@@ -1048,6 +1061,7 @@ fn stats(library: &Library) -> Value {
         ("installed", num(ids().filter(|id| here(id)).count() as u64)),
         ("disk_bytes", num(disk)),
         ("updates", num(updates as u64)),
+        ("error", opt(error.map(str))),
     ])
 }
 
