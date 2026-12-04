@@ -310,6 +310,7 @@ pub static LIBRARY_STATS: Shape = shape(
         f("installed", T::Number),
         f("disk_bytes", T::Bytes),
         f("updates", T::Number),
+        f("error", OPT_TEXT),
     ],
 );
 
