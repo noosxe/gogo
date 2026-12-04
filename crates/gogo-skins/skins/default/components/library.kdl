@@ -9,7 +9,7 @@ component "game-card" params="game" {
             box style="bar" { box style="bar-fill" progress="{game.progress}" }
             text "{fmt.pct(game.progress)} done" style="tile-sub"
         }
-        text "Update {game.update?.to} available" style="tile-sub" when="{game.update}"
+        text "Update {game.update?.to} available" style="tile-sub" when="{game.update}" lines=1
         use "game-actions" game="{game}"
     }
 }

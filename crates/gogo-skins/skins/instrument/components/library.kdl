@@ -11,7 +11,7 @@ component "game-card" params="game" {
             use "status-chip" status="{game.status}"
             row style="lcd" {
                 text "{fmt.pct(game.progress)} done" grow=1 when="{game.progress}"
-                text "Update {game.update?.to}" grow=1 when="{not game.progress and game.update}" lines=1
+                text "Update {game.update?.to}" grow=1 min-w=0 when="{not game.progress and game.update}" lines=1
                 text "OK" grow=1 when="{not game.progress and not game.update and game.status == ready}"
                 text "- - -" grow=1 when="{not game.progress and not game.update and game.status != ready}"
             }
