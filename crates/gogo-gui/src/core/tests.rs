@@ -13,7 +13,7 @@ use gogo::auth::TokenProvider;
 use gogo::gog::endpoints::Endpoints;
 use gogo::gog::error::AuthError;
 use gogo_contract::{Value, actions, shapes, sources};
-use gogo_gui_model::{InputEvent, Invocation, Modal, Model, SourceKey};
+use gogo_gui_model::{InputEvent, Invocation, Modal, Model, Retry, SourceKey};
 use gogo_ui_scene::{ImageKey, ImageStore};
 use image::ImageFormat;
 use wiremock::matchers::{header, header_exists, path};
@@ -480,6 +480,51 @@ async fn a_failed_read_is_empty_and_raises_one_error_without_the_token() {
     value(&mut rig.model, "library.stats", &[]).await;
     value(&mut rig.model, "account", &[]).await;
     rig.model.pump();
+    assert!(rig.model.modal().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_is_in_the_stats_with_a_retry_until_a_refresh_reads_it() {
+    let server = gog().await;
+    Mock::given(path("/account/getFilteredProducts"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(ACCESS))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let mut rig = rig(&server, Arc::new(SignedIn(true)));
+    let stats = value(&mut rig.model, "library.stats", &[]).await;
+    assert_eq!(
+        field(&stats, "error"),
+        &Value::str("The library could not be read")
+    );
+    rig.model.pump();
+    match rig.model.modal() {
+        Some(Modal::Error { error, .. }) => {
+            assert_eq!(error.retry.as_deref(), Some(&Retry::new("library.refresh")));
+        }
+        other => panic!("{:?}", other.map(|m| m.ticket())),
+    }
+    rig.model.dismiss();
+
+    let refresh = actions::action("library.refresh").expect("an action");
+    rig.model.invoke(&Invocation::new(refresh), InputEvent(1));
+    let key = SourceKey::new("library.stats", &[]).expect("a source");
+    let started = Instant::now();
+    loop {
+        rig.model.pump();
+        if let Some(stats) = rig.model.value(&key)
+            && field(stats, "error") == &Value::Null
+        {
+            assert_eq!(field(stats, "count"), &Value::Num(2.0));
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the error never went"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     assert!(rig.model.modal().is_none());
 }
 

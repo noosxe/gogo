@@ -206,10 +206,10 @@ fn junk() -> String {
 async fn gog() -> MockServer {
     let server = MockServer::start().await;
     let json = |body: String| ResponseTemplate::new(200).set_body_raw(body, "application/json");
-    // The first library read fails with a body full of credentials.
+    // The first two library reads fail with a body full of credentials.
     Mock::given(path("/account/getFilteredProducts"))
         .respond_with(json(junk()))
-        .up_to_n_times(1)
+        .up_to_n_times(2)
         .with_priority(1)
         .mount(&server)
         .await;
@@ -646,13 +646,17 @@ async fn s1_no_credential_reaches_anything() {
     ui.until("Sign-in failed").await;
     ui.press("Close");
 
-    // A second try works; the library's first read does not.
+    // A second try works; the library's first two reads do not.
     ui.until("Connect account").await;
     ui.press("Connect account");
     ui.until("Sign in to GOG").await;
     ui.paste(&redirect(CODE));
     ui.until("A code is pasted.").await;
     ui.press("Sign in");
+    ui.until("The library could not be read").await;
+    // The error's Try again reads it again, which fails again: had it not, the page's
+    // Read again below would get the failing read, not the library.
+    ui.press("Try again");
     ui.until("The library could not be read").await;
     ui.press("Close");
     ui.until("made_up_player").await;
