@@ -380,6 +380,7 @@ impl Fixture {
                 ("installed", num(5.0)),
                 ("disk_bytes", num(95_000_000_000.0)),
                 ("updates", num(1.0)),
+                ("error", Value::Null),
             ]),
         );
         let current = map(vec![

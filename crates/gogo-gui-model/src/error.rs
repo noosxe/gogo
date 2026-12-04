@@ -23,8 +23,32 @@ pub struct ErrorView {
     pub message: String,
     /// What the user can do about it; empty if there is nothing to suggest.
     pub hint: String,
-    /// The exit code the CLI would end with (design 07 §2).
-    pub exit_class: String,
+    /// The exit code the CLI would end with (design 07 §2). A `Box<str>`, not a
+    /// `String`: it never changes, and the 8 bytes saved leave room for `retry` within
+    /// clippy's limit for an error type, which every `Result<_, ErrorView>` carries.
+    pub exit_class: Box<str>,
+    /// What may make it work, offered as the error's Try again; none for most errors.
+    /// The app's own: a skin doesn't read it. Boxed: most errors have none.
+    pub retry: Option<Box<Retry>>,
+}
+
+/// An action that may get past a failure: what the error's Try again runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retry {
+    /// The action's name in the contract (design 26 §4).
+    pub action: String,
+    /// Its arguments by name, as text.
+    pub args: Vec<(String, String)>,
+}
+
+impl Retry {
+    /// `action` with no arguments.
+    pub fn new(action: impl Into<String>) -> Self {
+        Retry {
+            action: action.into(),
+            args: Vec::new(),
+        }
+    }
 }
 
 impl ErrorView {
@@ -41,8 +65,16 @@ impl ErrorView {
             title: title.into(),
             message: message.into(),
             hint: hint.into(),
-            exit_class: exit_class.into(),
+            exit_class: exit_class.into().into_boxed_str(),
+            retry: None,
         }
+    }
+
+    /// The same error, with `retry` as its Try again.
+    #[must_use]
+    pub fn with_retry(mut self, retry: Retry) -> Self {
+        self.retry = Some(Box::new(retry));
+        self
     }
 
     /// A call the app refuses as it was made.

@@ -14,9 +14,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use gogo_contract::{Value, actions};
 use gogo_gui_model::{
-    ConflictFile, DWELL, HOLD, Modal, Outcome, Press, PromptAnswer, PromptSpec, Secret, Side,
-    Strength, Ticket,
+    ConflictFile, DWELL, HOLD, Invocation, Modal, Outcome, Press, PromptAnswer, PromptSpec, Secret,
+    Side, Strength, Ticket,
 };
 use gogo_ui_interact::{InputProvenance, Intent, TextEdit};
 use gogo_ui_layout::Viewport;
@@ -485,7 +486,9 @@ impl App {
                     self.data.enter(press(&provenance));
                 }
             }
-            Intent::Dismiss { provenance } => self.leave(drawn, &provenance),
+            Intent::Dismiss { provenance } => {
+                self.leave(drawn, &provenance);
+            }
             Intent::Paste { provenance } if drawn.answerable() => {
                 self.ask_to_paste(ticket, &provenance);
             }
@@ -548,7 +551,11 @@ impl App {
         // Cancelling and turning pages answer nothing, and need no wait (S8); closing an
         // error does ([`App::leave`]).
         match key {
-            dialog::CANCEL | dialog::CLOSE => return self.leave(drawn, provenance),
+            dialog::CANCEL | dialog::CLOSE => {
+                self.leave(drawn, provenance);
+                return;
+            }
+            dialog::RETRY => return self.retry(drawn, provenance),
             dialog::PREVIOUS | dialog::NEXT if self.entry.ticket == Some(ticket) => {
                 let (page, pages) = drawn.page();
                 self.entry.page = if key == dialog::NEXT {
@@ -670,16 +677,41 @@ impl App {
 
     /// Esc, Cancel or Close on the dialog `drawn`. Cancelling is instant, but an error
     /// is dismissed only by a press that [`Shown::takes`] (S9).
-    fn leave(&mut self, drawn: &Dialog, press: &InputProvenance) {
+    /// Whether it closed.
+    fn leave(&mut self, drawn: &Dialog, press: &InputProvenance) -> bool {
         let ticket = drawn.ticket();
         let read = || {
             self.since.is_some_and(|shown| {
                 shown.takes(ticket, press.event().get(), press.at(), press.repeat())
             })
         };
-        if !drawn.is_error() || read() {
+        let closes = !drawn.is_error() || read();
+        if closes {
             self.close(ticket);
         }
+        closes
+    }
+
+    /// Closes the error `drawn` as Close does, then runs its retry like any action a
+    /// skin's control runs. A press too early to close it runs nothing either.
+    fn retry(&mut self, drawn: &Dialog, press: &InputProvenance) {
+        let Some(retry) = drawn.retry().cloned() else {
+            return;
+        };
+        if !self.leave(drawn, press) {
+            return;
+        }
+        let Some(spec) = actions::action(&retry.action) else {
+            tracing::warn!("{}: no such action to try again", retry.action);
+            return;
+        };
+        let invocation = retry
+            .args
+            .iter()
+            .fold(Invocation::new(spec), |i, (name, value)| {
+                i.arg(name, Value::str(value))
+            });
+        self.invoke(&invocation, act::number(press.event()));
     }
 
     /// Cancels the screen of `ticket` and forgets what was put into it.

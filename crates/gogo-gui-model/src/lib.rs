@@ -34,7 +34,7 @@ pub mod source;
 
 pub use backend::{Backend, Run, Subscription};
 pub use call::{Arg, Call, Invocation};
-pub use error::ErrorView;
+pub use error::{ErrorView, Retry};
 pub use failures::Failures;
 pub use jobs::{
     FileProgress, JobControl, JobId, JobKind, JobSink, JobState, JobStatus, JobTable, Jobs,

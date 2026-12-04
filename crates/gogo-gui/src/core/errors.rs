@@ -293,6 +293,6 @@ mod tests {
         assert!(!format!("{v:?}").contains("FAKE-"), "{v:?}");
         let v = view("Not signed in", &AuthError::Unauthorized);
         assert_eq!(v.message, "unauthorized");
-        assert_eq!((v.class.as_str(), v.exit_class.as_str()), ("Auth", "3"));
+        assert_eq!((v.class.as_str(), &*v.exit_class), ("Auth", "3"));
     }
 }
