@@ -3,8 +3,11 @@
 //! game running.
 //!
 //! The launcher does the rest: set-up that is due, its own refusals and, for a normal
-//! launch, its dialog about a game that ended early. A one-off has no dialog, so the
-//! app says when one ends with an error.
+//! launch, its dialog about a game that ended early. The app says when a launcher ends
+//! with an error before it registered, as it may have had no dialog to show or died
+//! before it could; what it refuses after registering (a move in progress, its folder
+//! moved away, a wrapper that never ran the game) stays its own dialog's to tell. A
+//! one-off has no dialog, so the app says when one ends with an error.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -46,6 +49,8 @@ pub(crate) enum Ended {
     Failed,
     /// By a signal: someone closed or stopped it, which is no error.
     Signalled,
+    /// It could not be told how: logged, and not said as a failure.
+    Unknown,
 }
 
 impl Ended {
@@ -106,7 +111,7 @@ impl Started for Child {
     fn ended(&mut self) -> Option<Ended> {
         match self.try_wait() {
             Ok(status) => status.map(|s| Ended::of(s.code())),
-            Err(_) => Some(Ended::Failed),
+            Err(_) => Some(Ended::Unknown),
         }
     }
 }
@@ -212,9 +217,26 @@ impl Player {
             self.engine.end_start(id);
         }
         (self.changed)(id);
-        if exe.is_some() && ended == Ended::Failed {
+        if ended == Ended::Unknown {
+            tracing::warn!("could not tell how the launcher of game {id} ended");
+            return;
+        }
+        if ended != Ended::Failed {
+            return;
+        }
+        if exe.is_some() {
+            tracing::warn!("a one-off run of game {id} ended with an error");
             (self.failed)(ErrorView::failed(
                 "The program ended with an error",
+                "The game's logs say why.",
+            ));
+        } else if !registered {
+            // Many games end with an error code on a normal quit, so only a launcher
+            // that failed before it registered is said. What it refuses after that
+            // is its own dialog's to tell.
+            tracing::warn!("the launcher of game {id} ended with an error before it registered");
+            (self.failed)(ErrorView::failed(
+                "The game did not start",
                 "The game's logs say why.",
             ));
         }

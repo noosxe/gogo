@@ -1053,9 +1053,19 @@ As built: play and file actions (#802):
     watches it.
   - The launcher inherits the app's environment, the user's session, except
     `LD_LIBRARY_PATH` and the app's own `GOGO_GUI_*` variables.
-  - A failed normal launch is the launcher's dialog to tell. A one-off has none, so the
-    app raises an error screen when one exits with an error code; one that a signal
-    ended (someone closed it) is not said.
+  - A game that ends early is the launcher's dialog to tell. A launcher that exits with
+    an error code before the launcher registered gets the app's error screen too ("The
+    game did not start"): it may have no dialog tool, or die before it shows one, so
+    after its own dialog the user may see a second one. After registering, an error
+    exit is not said: many games exit with one on a normal quit, and the launcher's own
+    refusals from then on (a move in progress, the game's folder moved away, a wrapper
+    that never ran the game) stay its dialog's to tell. Telling those apart needs a
+    signal that the game itself started (#974). A one-off has no dialog, so the app
+    raises an error screen when one exits with an error code, before or after
+    registering; `game.play` with an `exe` is a one-off and is said the same way. One
+    that a signal ended (someone closed it) is never said. Both failures are logged
+    with the game's id. When how a launcher ended can't be read, that is logged and
+    not said.
   - The built-in skins list the programs beside the primary one on the game page's Setup
     tab, one Run button each.
 - **Verify and repair** (`core/download/verify.rs`, both platforms). The logic moved
