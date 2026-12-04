@@ -36,7 +36,11 @@ route "library" {
                 text "You are signed out." style="hint" grow=1
                 button "Sign in" style="key-blue" action="nav.go" args="sign-in"
             }
-            text "No games yet. Refresh the library after signing in." style="hint" id="empty" when="{(games | len) == 0}"
+            row style="block" id="unread" when="{stats.error}" {
+                text "{stats.error}. Try again." style="hint" grow=1 min-w=0 text-wrap=#true
+                button "Try again" style="key-blue" action="library.refresh"
+            }
+            text "No games yet. Refresh the library after signing in." style="hint" id="empty" when="{(games | len) == 0 and not stats.error}"
 
             switch "{ui.view}" {
                 case "list" {
