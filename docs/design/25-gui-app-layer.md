@@ -327,7 +327,7 @@ app control is told apart by its `DrawnBy::App` part and tree key.
 
   This covers every screen that is answered: plan cards (modal and inline), the strong
   confirmation and prompts. Cancel and Esc need none of it, except on an **error alert**:
-  closing one (Close, Esc, Enter on Close) takes the same press. An error can appear
+  closing one (Close, Esc, Enter on Close, Try again) takes the same press. An error can appear
   between the two halves of a double Enter or Esc (a confirmation that is then refused, an
   error queued behind a dialog), and the second half would dismiss it unread (S9).
 - **The plan the user confirmed is the plan that runs.** Confirming (after the strong
@@ -398,7 +398,7 @@ cancels none of them: only the user does. Fixed colours (#640).
 | Typed confirmation | alert | the plan, the title to type, a one-line field; the verb is disabled until the trimmed text is the title | Cancel |
 | Hold confirmation | alert | the plan, a hold button, how far the hold is and its state | Cancel |
 | Prompt | dialog | yes or no (No, Yes); one button per choice; a field and OK; the paste-only secret form; per conflicting file the two copies, and Apply once all are decided | Cancel |
-| Error | alert | the class word, title, message, hint, Close | Close |
+| Error | alert | the class word, title, message, hint, Close; Try again when the error has a retry | Try again if there is one, else Close |
 
 - **Presented.** `Model::presented` is called from the shell's presented report, so only for
   a frame that reached the display (GPU or CPU), and only for a dialog that shows all of
@@ -908,7 +908,10 @@ As built (PR F2, sign-in):
   for any answer. The app keeps the parsed code, never the
   pasted text, and the screen and assistive technology are told only whether a code is
   there. Fixed colours: skin tokens are a follow-up.
-- **Error screens** (S9) are drawn the same way, with Close. The other safety screens
+- **Error screens** (S9) are drawn the same way, with Close. An `ErrorView` may carry a
+  retry, an action and its arguments (`library.refresh` for a failed library read): its
+  screen adds Try again, which closes it as Close does and then runs the action like a
+  skin's control. The other safety screens
   came with #614 (§4).
 - **Secrets in memory.** The model's `Secret` and the copies the app makes are wiped on
   drop; gogo-core and gog-warp take the code as an ordinary string.
