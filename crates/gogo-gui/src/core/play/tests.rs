@@ -91,9 +91,47 @@ fn play_starts_the_launcher_once_until_it_has_registered() {
         std::fs::remove_dir_all(game(".launchers")).expect("removed");
         d.invoke("game.play", &[]);
         d.until("a second launch", |_| launched() == 2).await;
-        // A normal launch has the launcher's own dialog.
+        // A game that started and then ends with an error code is not said: many do
+        // on a normal quit, and the launcher has its own dialog for one that ends early.
+        write(&format!(".launchers/{pid}"), &started_at());
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         *EXITS.lock().expect("exits") = Some(Ended::Failed);
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        d.model.pump();
+        assert!(d.model.modal().is_none(), "{:?}", d.model.modal());
+    });
+}
+
+#[test]
+fn a_play_that_fails_before_the_game_starts_is_said() {
+    if !isolated("a_play_that_fails_before_the_game_starts_is_said") {
+        return;
+    }
+    set_up();
+    *EXITS.lock().expect("exits") = Some(Ended::Failed);
+    run(async {
+        let mut d = Driven::new().await;
+        d.invoke("game.play", &[]);
+        let said = d.error().await;
+        assert!(said.starts_with("The game did not start"), "{said}");
+        assert!(said.contains("The game's logs say why."), "{said}");
+        assert!(!said.contains('/'), "no path: {said}");
+        assert_eq!(launched(), 1);
+
+        // It is no longer starting, so it can be started again; a launcher someone
+        // closed before the game started is no error.
+        *EXITS.lock().expect("exits") = Some(Ended::Signalled);
+        d.invoke("game.play", &[]);
+        d.until("a second launch", |_| launched() == 2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        d.model.pump();
+        assert!(d.model.modal().is_none(), "{:?}", d.model.modal());
+
+        // Nor is one whose end could not be read.
+        *EXITS.lock().expect("exits") = Some(Ended::Unknown);
+        d.invoke("game.play", &[]);
+        d.until("a third launch", |_| launched() == 3).await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         d.model.pump();
         assert!(d.model.modal().is_none(), "{:?}", d.model.modal());
     });
