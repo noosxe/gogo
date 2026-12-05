@@ -1059,6 +1059,114 @@ async fn the_shelves_show_when_the_installed_games_cannot_be_read() {
     let runtimes = value(&mut rig.model, "runtimes", &[]).await;
     let users = items(field(&items(&runtimes)[0], "used_by"));
     assert_eq!(field(&users[0], "title"), &Value::str("10"));
+    // And the failure is said, with a Try again.
+    assert_eq!(
+        unread_installed_retry(&mut rig).await,
+        "The installed games could not be read"
+    );
+}
+
+/// Pumps until the error screen is up, and gives its title once its retry is checked.
+async fn unread_installed_retry(rig: &mut Rig) -> String {
+    let started = Instant::now();
+    loop {
+        rig.model.pump();
+        if let Some(Modal::Error { error, .. }) = rig.model.modal() {
+            assert_eq!(error.retry.as_deref(), Some(&Retry::new("library.refresh")));
+            return error.title.to_string();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no error screen came"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_install_records_are_in_the_stats_until_a_refresh_reads_them() {
+    let server = gog().await;
+    let local = Arc::new(Growing {
+        failures: 1,
+        ..Growing::default()
+    });
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), local);
+    let stats = value(&mut rig.model, "library.stats", &[]).await;
+    assert_eq!(
+        field(&stats, "error"),
+        &Value::str("The installed games could not be read")
+    );
+    assert_eq!(
+        unread_installed_retry(&mut rig).await,
+        "The installed games could not be read"
+    );
+    rig.model.dismiss();
+
+    let refresh = actions::action("library.refresh").expect("an action");
+    rig.model.invoke(&Invocation::new(refresh), InputEvent(1));
+    let key = SourceKey::new("library.stats", &[]).expect("a source");
+    let started = Instant::now();
+    loop {
+        rig.model.pump();
+        if let Some(stats) = rig.model.value(&key)
+            && field(stats, "error") == &Value::Null
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the error never went"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(rig.model.modal().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_library_is_what_the_stats_say_when_the_install_records_fail_too() {
+    let server = gog().await;
+    Mock::given(path("/account/getFilteredProducts"))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), Arc::new(Broken));
+    let stats = value(&mut rig.model, "library.stats", &[]).await;
+    assert_eq!(
+        field(&stats, "error"),
+        &Value::str("The library could not be read")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_page_that_reads_the_install_records_says_no_older_failure() {
+    let server = gog().await;
+    // The snapshot's read fails; the page's own read, right after, works.
+    let local = Arc::new(Growing {
+        failures: 1,
+        ..Growing::default()
+    });
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), local);
+    value(&mut rig.model, "game", &["10"]).await;
+    // What the read reports comes just after its value.
+    for _ in 0..40 {
+        rig.model.pump();
+        assert!(rig.model.modal().is_none());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_page_says_when_the_install_records_cannot_be_read() {
+    let server = gog().await;
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), Arc::new(Broken));
+    value(&mut rig.model, "game", &["10"]).await;
+    assert_eq!(
+        unread_installed_retry(&mut rig).await,
+        "The installed games could not be read"
+    );
+    // Said once, not once for the snapshot and again for the page.
+    rig.model.dismiss();
     rig.model.pump();
     assert!(rig.model.modal().is_none());
 }

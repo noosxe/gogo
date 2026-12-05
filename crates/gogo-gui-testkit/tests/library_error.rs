@@ -1,6 +1,7 @@
 //! The library page after its read failed, on every built-in skin (issue #925): it says
 //! so and offers Try again in place of the empty-library text, and that row stays inside
-//! the page and readable, dark and light, narrow and wide.
+//! the page and readable, dark and light, narrow and wide. A failed read of the installed
+//! games (issue #958) is said by the same row.
 
 mod common;
 
@@ -12,6 +13,7 @@ use gogo_skin::{Bound, Mode};
 use gogo_ui_ir::NodeId;
 
 const SAID: &str = "The library could not be read. Try again.";
+const UNREAD_INSTALLED: &str = "The installed games could not be read";
 
 /// The library route over the fixture's error state: no games, the read failed.
 fn scope() -> FixtureScope {
@@ -42,14 +44,14 @@ fn words(bound: &Bound) -> Vec<String> {
     out
 }
 
-/// The row that says the read failed: the parent of its text.
-fn row(bound: &Bound) -> NodeId {
+/// The row that says `said`: the parent of its text.
+fn row(bound: &Bound, said: &str) -> NodeId {
     let tree = &bound.tree;
     let text = tree
         .iter()
         .find(|&id| {
             tree.get(id)
-                .is_some_and(|n| matches!(&n.kind, Kind::Text { text, .. } if *text == SAID))
+                .is_some_and(|n| matches!(&n.kind, Kind::Text { text, .. } if *text == said))
         })
         .expect("the error's text");
     tree.parent(text).expect("its row")
@@ -57,7 +59,23 @@ fn row(bound: &Bound) -> NodeId {
 
 #[test]
 fn a_failed_read_says_so_with_try_again_in_place_of_the_empty_text() {
-    let scope = scope();
+    says_with_try_again(&scope(), SAID);
+}
+
+#[test]
+fn a_failed_read_of_the_installed_games_says_so_with_try_again() {
+    let mut scope = scope();
+    scope.set_field(
+        "library.stats",
+        "error",
+        gogo_skin::Value::str(UNREAD_INSTALLED),
+    );
+    says_with_try_again(&scope, &format!("{UNREAD_INSTALLED}. Try again."));
+}
+
+/// On every skin, dark and light, `said` and Try again show in place of the empty text,
+/// inside the page and readable at 640 and 1280.
+fn says_with_try_again(scope: &FixtureScope, said_row: &str) {
     for skin in [
         gogo_skins::DEFAULT,
         gogo_skins::INSTRUMENT,
@@ -65,15 +83,15 @@ fn a_failed_read_says_so_with_try_again_in_place_of_the_empty_text() {
     ] {
         for mode in [Mode::Dark, Mode::Light] {
             let at = format!("{} {mode:?}", skin.name);
-            let bound = page_in(skin, mode, &scope, &[]);
+            let bound = page_in(skin, mode, scope, &[]);
             let said = words(&bound);
-            assert!(said.iter().any(|w| w == SAID), "{at}: {said:?}");
+            assert!(said.iter().any(|w| w == said_row), "{at}: {said:?}");
             assert!(said.iter().any(|w| w == "Try again"), "{at}: {said:?}");
             assert!(
                 !said.iter().any(|w| w.starts_with("No games yet")),
                 "{at}: {said:?}"
             );
-            let row = row(&bound);
+            let row = row(&bound, said_row);
             for (w, h) in [(640.0, 800.0), (1280.0, 800.0)] {
                 let laid = lay(&bound, w, h);
                 // Only the row's own: slab's header already sticks out at 640.
