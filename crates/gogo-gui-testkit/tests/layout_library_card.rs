@@ -174,21 +174,25 @@ fn check(skin: gogo_skins::BuiltinSkin, viewports: &[(String, Viewport)]) {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-#[test]
-fn the_default_grid_keeps_a_long_update_note_to_one_line_inside_the_card() {
-    let mut viewports = windows(&[640.0, 960.0, 1280.0]);
+/// 640, 800 (where Instrument and Slab once had three columns too narrow for their
+/// cards, issue #971), 960 and 1280 wide, and big screen.
+fn viewports() -> Vec<(String, Viewport)> {
+    let mut viewports = windows(&[640.0, 800.0, 960.0, 1280.0]);
     viewports.extend(big());
-    check(gogo_skins::default(), &viewports);
+    viewports
 }
 
-// Not at 640 wide nor in big screen: there the Instrument and Slab grids' cells are
-// narrower than their cards (issue #971).
+#[test]
+fn the_default_grid_keeps_a_long_update_note_to_one_line_inside_the_card() {
+    check(gogo_skins::default(), &viewports());
+}
+
 #[test]
 fn the_instrument_grid_keeps_a_long_update_note_to_one_line_inside_the_card() {
-    check(gogo_skins::INSTRUMENT, &windows(&[960.0, 1280.0]));
+    check(gogo_skins::INSTRUMENT, &viewports());
 }
 
 #[test]
 fn the_slab_grid_keeps_a_long_update_note_to_one_line_inside_the_card() {
-    check(gogo_skins::SLAB, &windows(&[960.0, 1280.0]));
+    check(gogo_skins::SLAB, &viewports());
 }
