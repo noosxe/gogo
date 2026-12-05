@@ -7,8 +7,10 @@
 //! GOG web default view; `isHidden` is parsed purely defensively.
 
 use serde::Deserialize;
+use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::gog::EMBED_BASE;
+use crate::gog::catalog::Os;
 use crate::gog::error::ApiError;
 
 /// One library row from `getFilteredProducts` (camelCase live shape).
@@ -24,6 +26,123 @@ pub struct LibraryProduct {
     pub is_hidden: bool,
     #[serde(default)]
     pub is_game: bool,
+    /// The systems the store lists the game for, from `worksOn`
+    /// (`{"Windows": bool, "Mac": bool, "Linux": bool}`). Empty when the row has no
+    /// such field or it has another shape: a row is never refused over it.
+    #[serde(default, deserialize_with = "works_on")]
+    pub works_on: Vec<Os>,
+}
+
+/// `worksOn`'s true keys, in the order Windows, Mac, Linux. Anything else is no
+/// systems: values that aren't `true` are skipped, however deep, so the row parses.
+fn works_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Os>, D::Error> {
+    d.deserialize_any(WorksOn)
+}
+
+/// The systems of a `worksOn` object; any other value is none.
+struct WorksOn;
+
+/// Whether a value is `true`; any other value is skipped.
+struct IsTrue(bool);
+
+/// Skips what a sequence or a map holds, without building it.
+fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn skip_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+/// The visitor methods of a value that is not the one wanted: each gives `$none`.
+macro_rules! anything_else {
+    ($none:expr) => {
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            IgnoredAny::deserialize(d)?;
+            Ok($none)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            skip_seq(seq)?;
+            Ok($none)
+        }
+    };
+}
+
+impl<'de> Visitor<'de> for WorksOn {
+    type Value = Vec<Os>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any value")
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Vec<Os>, E> {
+        Ok(Vec::new())
+    }
+
+    anything_else!(Vec::new());
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Vec<Os>, A::Error> {
+        let mut on = [false; 3];
+        while let Some(key) = map.next_key::<String>()? {
+            let slot = ["Windows", "Mac", "Linux"].iter().position(|k| *k == key);
+            let yes = map.next_value::<IsTrue>()?.0;
+            if let Some(slot) = slot {
+                on[slot] |= yes;
+            }
+        }
+        Ok([Os::Windows, Os::Mac, Os::Linux]
+            .into_iter()
+            .zip(on)
+            .filter_map(|(os, yes)| yes.then_some(os))
+            .collect())
+    }
+}
+
+impl<'de> Deserialize<'de> for IsTrue {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(IsTrueVisitor)
+    }
+}
+
+struct IsTrueVisitor;
+
+impl<'de> Visitor<'de> for IsTrueVisitor {
+    type Value = IsTrue;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any value")
+    }
+
+    fn visit_bool<E: de::Error>(self, b: bool) -> Result<IsTrue, E> {
+        Ok(IsTrue(b))
+    }
+
+    anything_else!(IsTrue(false));
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<IsTrue, A::Error> {
+        skip_map(map)?;
+        Ok(IsTrue(false))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -159,6 +278,37 @@ mod tests {
         assert_eq!(parsed.products.len(), 1);
         assert_eq!(parsed.products[0].title, "60 Minutes");
         assert!(!parsed.products[0].is_hidden);
+        assert!(parsed.products[0].works_on.is_empty());
+    }
+
+    #[test]
+    fn works_on_names_the_systems_and_never_refuses_a_row() {
+        let row = |works_on: &str| {
+            let raw = format!(r#"{{"id":1,"title":"A","worksOn":{works_on}}}"#);
+            serde_json::from_str::<LibraryProduct>(&raw)
+                .expect("the row parses")
+                .works_on
+        };
+        assert_eq!(
+            row(r#"{"Windows":true,"Mac":false,"Linux":true}"#),
+            [Os::Windows, Os::Linux]
+        );
+        assert_eq!(row(r#"{"Mac":true}"#), [Os::Mac]);
+        for odd in [
+            "null",
+            "[]",
+            "\"Windows\"",
+            "1",
+            r#"{"Windows":"yes"}"#,
+            r#"{"Windows":{"a":[1,{"b":null}]},"Mac":[true]}"#,
+        ] {
+            assert!(row(odd).is_empty(), "{odd}");
+        }
+        // Deeper than serde_json's recursion limit: skipped, and the row still parses.
+        let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+        assert!(row(&deep).is_empty());
+        let deep = format!(r#"{{"Windows":{deep},"Linux":true}}"#);
+        assert_eq!(row(&deep), [Os::Linux]);
     }
 
     #[tokio::test]

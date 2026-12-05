@@ -429,6 +429,15 @@ impl Engine {
         self.parts.http.clone()
     }
 
+    /// The systems the last library listing names, for the games in `machine` whose
+    /// installers no cached catalog entry says.
+    pub(super) fn add_listed(&self, machine: &mut Machine) {
+        let cell = Arc::clone(&lock(&self.snapshot));
+        if let Some(snapshot) = cell.get() {
+            listed_platforms(machine, &snapshot.library.products);
+        }
+    }
+
     /// [`job_game`](Self::job_game) with the status the game really has.
     pub(super) fn plain_game(&self, id: u64, title: &str) -> Value {
         let cell = Arc::clone(&lock(&self.snapshot));
@@ -588,6 +597,7 @@ impl Engine {
         let old = self.snapshot_in(&cell).await;
         let ids = old.library.products.iter().map(|p| p.id).collect();
         let mut machine = self.records(ids).await;
+        listed_platforms(&mut machine, &old.library.products);
         machine.built = old.library.machine.built.clone();
         let mut current = lock(&self.snapshot);
         // Forgotten meanwhile: the next read is a whole one.
@@ -743,6 +753,7 @@ impl Engine {
         }
         let ids = products.iter().map(|p| p.id).collect();
         let mut machine = self.records(ids).await;
+        listed_platforms(&mut machine, &products);
         machine.built = match self.installed().await {
             Ok(installed) => (*installed).clone(),
             Err(e) => {
@@ -1131,6 +1142,17 @@ fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read
         Err(error) => {
             tracing::warn!("{title}: {}", error.message);
             (values::nothing(source), vec![error])
+        }
+    }
+}
+
+/// The systems the library listing names, for each of `products` whose installers
+/// no cached catalog entry says.
+pub(super) fn listed_platforms(machine: &mut Machine, products: &[LibraryProduct]) {
+    for p in products.iter().filter(|p| !p.works_on.is_empty()) {
+        let known = machine.platforms.entry(p.id).or_default();
+        if known.is_empty() {
+            known.clone_from(&p.works_on);
         }
     }
 }
