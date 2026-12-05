@@ -225,11 +225,21 @@ impl Shared {
         feed.replace(Some(task.abort_handle()));
     }
 
-    /// Read the file list of `product` again, if it is being fed.
-    fn refresh_files(self: &Arc<Self>, product: u64) {
-        let product = product.to_string();
-        self.refresh_where(|key| {
-            key.name() == "game.files" && key.args().first() == Some(&product)
+    /// After a download, a repair or a check of `product` ended: read again what its
+    /// files show, from this machine's records. The library is not fetched again.
+    fn refresh_downloaded(self: &Arc<Self>, product: u64) {
+        let shared = Arc::clone(self);
+        self.runtime.spawn(async move {
+            // Without a library read, there is nothing of it to show again.
+            let library = shared.engine.reread_records().await;
+            let product = product.to_string();
+            shared.refresh_where(|key| {
+                let this = key.args().first() == Some(&product);
+                (key.name() == "game.files" && this)
+                    || (library
+                        && (matches!(key.name(), "library" | "library.stats")
+                            || (key.name() == "game" && this)))
+            });
         });
     }
 
@@ -330,7 +340,7 @@ impl CoreBackend {
         });
         let files = Arc::clone(&shared);
         let downloads = Downloads::new(Arc::clone(&engine), runtime.clone(), move |product| {
-            files.refresh_files(product);
+            files.refresh_downloaded(product);
         });
         let installed = Arc::clone(&shared);
         let writing = tokio::sync::watch::Sender::new(0);

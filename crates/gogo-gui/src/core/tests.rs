@@ -1497,3 +1497,288 @@ async fn a_new_sign_in_that_cannot_be_saved_is_said_again() {
         rig.engine.sign_in(code).await.expect("signed in");
     }
 }
+
+/// Nothing is set up; the download records hold what `bytes` says.
+#[derive(Default)]
+struct Downloaded {
+    bytes: std::sync::Mutex<HashMap<u64, u64>>,
+}
+
+impl Local for Downloaded {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Ok(Installed::new())
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine {
+            downloaded_bytes: self.bytes.lock().expect("bytes").clone(),
+            ..Machine::default()
+        }
+    }
+}
+
+async fn library_reads(server: &MockServer) -> usize {
+    let asked = server.received_requests().await.unwrap_or_default();
+    asked
+        .iter()
+        .filter(|r| r.url.path() == "/account/getFilteredProducts")
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_download_shows_in_the_library_without_asking_gog_again() {
+    let server = gog().await;
+    let local = Arc::new(Downloaded::default());
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), Arc::clone(&local) as _);
+    let stats = value(&mut rig.model, "library.stats", &[]).await;
+    assert_eq!(field(&stats, "installed"), &Value::Num(0.0));
+    let game = value(&mut rig.model, "game", &["11"]).await;
+    assert_eq!(field(&game, "lane"), &Value::str("none"));
+    value(&mut rig.model, "library", &[]).await;
+    let asked = library_reads(&server).await;
+
+    local.bytes.lock().expect("bytes").insert(11, 700);
+    rig.model.backend().shared.refresh_downloaded(11);
+
+    let stats_key = SourceKey::new("library.stats", &[]).expect("a source");
+    let game_key = SourceKey::new("game", &["11"]).expect("a source");
+    let library_key = SourceKey::new("library", &[]).expect("a source");
+    let started = Instant::now();
+    loop {
+        rig.model.pump();
+        let stats = rig.model.value(&stats_key).expect("stats");
+        let game = rig.model.value(&game_key).expect("the game");
+        let library = rig.model.value(&library_key).expect("the library");
+        let row = items(library)
+            .iter()
+            .find(|g| field(g, "id") == &Value::str("11"))
+            .expect("game 11");
+        if field(stats, "installed") == &Value::Num(1.0)
+            && field(stats, "disk_bytes") == &Value::Num(700.0)
+            && field(game, "lane") == &Value::str("installer")
+            && field(row, "size_on_disk") == &Value::Num(700.0)
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the library never showed the download"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(library_reads(&server).await, asked);
+}
+
+/// The download records hold `bytes`. While gated, each read of them tells `arrived`
+/// what it read and waits for a word on `go`. The installed games can't be read.
+struct Gated {
+    bytes: std::sync::Mutex<u64>,
+    gated: AtomicBool,
+    arrived: std::sync::Mutex<std::sync::mpsc::Sender<u64>>,
+    go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+/// What the test holds of a [`Gated`].
+struct Gate {
+    local: Arc<Gated>,
+    arrived: std::sync::mpsc::Receiver<u64>,
+    go: std::sync::mpsc::Sender<()>,
+}
+
+impl Gate {
+    fn new() -> Self {
+        let (arrive, arrived) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let local = Arc::new(Gated {
+            bytes: std::sync::Mutex::new(0),
+            gated: AtomicBool::new(false),
+            arrived: std::sync::Mutex::new(arrive),
+            go: std::sync::Mutex::new(wait),
+        });
+        Gate { local, arrived, go }
+    }
+
+    fn set(&self, bytes: u64) {
+        *self.local.bytes.lock().expect("bytes") = bytes;
+    }
+
+    /// Waits for a gated read and says what it read.
+    async fn arrival(&self) -> u64 {
+        let started = Instant::now();
+        loop {
+            if let Ok(read) = self.arrived.try_recv() {
+                return read;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "no read came");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Local for Gated {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Err(Unreadable)
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        let bytes = *self.bytes.lock().expect("bytes");
+        if self.gated.load(Ordering::SeqCst) {
+            let go = self.go.lock().expect("go");
+            self.arrived
+                .lock()
+                .expect("arrived")
+                .send(bytes)
+                .expect("a test");
+            go.recv().expect("a word");
+        }
+        Machine {
+            downloaded_bytes: HashMap::from([(11, bytes)]),
+            ..Machine::default()
+        }
+    }
+}
+
+fn disk(stats: &Value) -> &Value {
+    field(stats, "disk_bytes")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_ends_while_the_library_is_read_is_in_it() {
+    let server = gog().await;
+    let gate = Gate::new();
+    let rig = rig_on(
+        &server,
+        Arc::new(SignedIn(true)),
+        Arc::clone(&gate.local) as _,
+    );
+    gate.local.gated.store(true, Ordering::SeqCst);
+    let engine = Arc::clone(&rig.engine);
+    let first = tokio::spawn(async move { engine.store_page(10).await });
+    // The library's read has the records from before the download.
+    assert_eq!(gate.arrival().await, 0);
+    gate.set(700);
+    let engine = Arc::clone(&rig.engine);
+    let again = tokio::spawn(async move { engine.reread_records().await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.go.send(()).expect("the first read");
+    first.await.expect("the library read");
+    // The re-read waited for it, and reads the records after.
+    assert_eq!(gate.arrival().await, 700);
+    gate.go.send(()).expect("the re-read");
+    assert!(again.await.expect("the re-read"));
+    gate.local.gated.store(false, Ordering::SeqCst);
+    let key = SourceKey::new("library.stats", &[]).expect("a source");
+    let (stats, _) = rig.engine.read(&key).await;
+    assert_eq!(disk(&stats), &Value::Num(700.0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_library_read_a_reread_reads_nothing() {
+    let server = gog().await;
+    let gate = Gate::new();
+    let rig = rig_on(
+        &server,
+        Arc::new(SignedIn(true)),
+        Arc::clone(&gate.local) as _,
+    );
+    assert!(!rig.engine.reread_records().await);
+    assert_eq!(library_reads(&server).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_newest_records_are_kept_and_the_librarys_failures_too() {
+    let server = gog().await;
+    let gate = Gate::new();
+    let rig = rig_on(
+        &server,
+        Arc::new(SignedIn(true)),
+        Arc::clone(&gate.local) as _,
+    );
+    // The installed games can't be read: the snapshot holds that failure, unsaid.
+    rig.engine.store_page(10).await;
+
+    gate.local.gated.store(true, Ordering::SeqCst);
+    gate.set(500);
+    let engine = Arc::clone(&rig.engine);
+    let older = tokio::spawn(async move { engine.reread_records().await });
+    assert_eq!(gate.arrival().await, 500);
+    gate.set(700);
+    let engine = Arc::clone(&rig.engine);
+    let newer = tokio::spawn(async move { engine.reread_records().await });
+    // Give a second read the chance to start before the first ends.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.go.send(()).expect("the older");
+    assert!(older.await.expect("the older"));
+    assert_eq!(gate.arrival().await, 700);
+    gate.go.send(()).expect("the newer");
+    assert!(newer.await.expect("the newer"));
+    gate.local.gated.store(false, Ordering::SeqCst);
+
+    let key = SourceKey::new("library.stats", &[]).expect("a source");
+    let (stats, failures) = rig.engine.read(&key).await;
+    assert_eq!(disk(&stats), &Value::Num(700.0));
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.title == "The installed games could not be read"),
+        "{failures:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_forgotten_during_a_reread_is_read_whole_again() {
+    let server = gog().await;
+    let gate = Gate::new();
+    let rig = rig_on(
+        &server,
+        Arc::new(SignedIn(true)),
+        Arc::clone(&gate.local) as _,
+    );
+    rig.engine.store_page(10).await;
+    let asked = library_reads(&server).await;
+
+    gate.local.gated.store(true, Ordering::SeqCst);
+    gate.set(500);
+    let engine = Arc::clone(&rig.engine);
+    let again = tokio::spawn(async move { engine.reread_records().await });
+    assert_eq!(gate.arrival().await, 500);
+    rig.engine.forget();
+    gate.set(700);
+    gate.go.send(()).expect("the re-read");
+    assert!(!again.await.expect("the re-read"));
+    gate.local.gated.store(false, Ordering::SeqCst);
+
+    let key = SourceKey::new("library.stats", &[]).expect("a source");
+    let (stats, _) = rig.engine.read(&key).await;
+    assert_eq!(disk(&stats), &Value::Num(700.0));
+    assert_eq!(library_reads(&server).await, asked + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reread_after_a_forget_waits_for_no_older_read_and_asks_gog_nothing() {
+    let server = gog().await;
+    let gate = Gate::new();
+    let rig = rig_on(
+        &server,
+        Arc::new(SignedIn(true)),
+        Arc::clone(&gate.local) as _,
+    );
+    gate.local.gated.store(true, Ordering::SeqCst);
+    let engine = Arc::clone(&rig.engine);
+    let first = tokio::spawn(async move { engine.store_page(10).await });
+    assert_eq!(gate.arrival().await, 0);
+    // A refresh or a sign-out leaves that read behind, and the download ends after.
+    rig.engine.forget();
+    let engine = Arc::clone(&rig.engine);
+    let again = tokio::spawn(async move { engine.reread_records().await });
+    let done = tokio::time::timeout(Duration::from_secs(5), again).await;
+    assert!(
+        !done
+            .expect("not held by the older read")
+            .expect("the re-read"),
+        "nothing to read again"
+    );
+    assert_eq!(library_reads(&server).await, 1);
+    gate.go.send(()).expect("the first read");
+    first.await.expect("the first read");
+}

@@ -668,6 +668,9 @@ As built (PR F3, downloads, `core/download/`):
   saying no puts the job back to paused or cancelled.
 - **Rate limit.** `queue.set_rate_limit` changes the one limiter every download shares, for
   this session.
+- **When a download, a repair or a check ends**, `game.files`, `library`, `library.stats`
+  and the game's `game` are read again from this machine's download records. The library
+  is not fetched from GOG again.
 - **Errors** are a fixed phrase per exit class and the file's name. A file held by another
   gogo fails the job.
 - **Closing the app** cancels every job's token and waits up to 5 s for the files to be
