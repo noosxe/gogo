@@ -1284,3 +1284,216 @@ async fn what_the_doctor_found_goes_with_the_game() {
     let gone = rig.engine.game_doctor(10).await;
     assert_eq!(gone, super::values::nothing("game.doctor"));
 }
+
+/// Signed in; saving a refreshed sign-in fails while `failing` is set, with a store
+/// error that names a made-up file and a made-up token.
+struct Unsaved {
+    failing: AtomicBool,
+    /// When set, a save waits for `release` after saying it began on `entered`.
+    held: AtomicBool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl Unsaved {
+    fn failing() -> Self {
+        Unsaved {
+            failing: AtomicBool::new(true),
+            held: AtomicBool::new(false),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+const STORE_WORDS: &str = "/made/up/tokens.json: FAKE-refresh-0123";
+
+#[async_trait]
+impl Account for Unsaved {
+    async fn session(&self) -> Result<Option<Arc<dyn TokenProvider>>, AuthError> {
+        SignedIn(true).session().await
+    }
+
+    async fn username(&self, t: &dyn TokenProvider) -> Result<Option<String>, AuthError> {
+        SignedIn(true).username(t).await
+    }
+
+    async fn login(&self, _: zeroize::Zeroizing<String>) -> Result<(), AuthError> {
+        Ok(())
+    }
+
+    async fn persist(&self) -> Result<(), AuthError> {
+        if self.held.load(Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        if self.failing.load(Ordering::SeqCst) {
+            Err(AuthError::Store(STORE_WORDS.to_string()))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn sign_out(&self) -> Result<(), AuthError> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_cannot_be_saved_is_said_once_until_a_save_works() {
+    let server = MockServer::start().await;
+    let account = Arc::new(Unsaved::failing());
+    let mut rig = rig_on(
+        &server,
+        Arc::clone(&account) as Arc<dyn Account>,
+        Arc::new(Canned),
+    );
+    rig.engine.persist().await;
+    rig.model.pump();
+    match rig.model.modal() {
+        Some(Modal::Error { error, .. }) => {
+            assert_eq!(error.title, "The sign-in could not be saved");
+            assert_eq!(error.class, "Auth");
+            assert_eq!(
+                error.message,
+                "The token store did not take the refreshed sign-in."
+            );
+            assert!(error.hint.contains("next launch"), "{error:?}");
+            assert!(error.retry.is_none(), "{error:?}");
+            let shown = format!("{error:?}");
+            assert!(
+                !shown.contains("made/up") && !shown.contains("FAKE-"),
+                "{shown}"
+            );
+        }
+        other => panic!("{:?}", other.map(|m| m.ticket())),
+    }
+    rig.model.dismiss();
+
+    // Every later save tries again, and says nothing more.
+    for _ in 0..3 {
+        rig.engine.persist().await;
+    }
+    rig.model.pump();
+    assert!(rig.model.modal().is_none());
+
+    // Once a save worked, a new failure is news again.
+    account.failing.store(false, Ordering::SeqCst);
+    rig.engine.persist().await;
+    account.failing.store(true, Ordering::SeqCst);
+    rig.engine.persist().await;
+    rig.model.pump();
+    match rig.model.modal() {
+        Some(Modal::Error { error, .. }) => {
+            assert_eq!(error.title, "The sign-in could not be saved");
+        }
+        other => panic!("{:?}", other.map(|m| m.ticket())),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unsaved_sign_in_is_said_once_the_errors_can_be_shown() {
+    let server = MockServer::start().await;
+    let mut rig = rig_on(&server, Arc::new(Unsaved::failing()), Arc::new(Canned));
+    // Before the model takes errors, nothing can be said, and nothing counts as said.
+    let failures = rig.engine.detach().expect("attached");
+    rig.engine.persist().await;
+    rig.engine.attach(failures);
+    rig.model.pump();
+    assert!(rig.model.modal().is_none());
+    rig.engine.persist().await;
+    rig.model.pump();
+    match rig.model.modal() {
+        Some(Modal::Error { error, .. }) => {
+            assert_eq!(error.title, "The sign-in could not be saved");
+        }
+        other => panic!("{:?}", other.map(|m| m.ticket())),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_ends_during_a_sign_out_says_nothing() {
+    let server = MockServer::start().await;
+    let account = Arc::new(Unsaved::failing());
+    let mut rig = rig_on(
+        &server,
+        Arc::clone(&account) as Arc<dyn Account>,
+        Arc::new(Canned),
+    );
+    // A sign-out that began while the save ran, and still runs.
+    save_across(&rig, &account, async |engine| {
+        assert!(engine.start_sign_out());
+    })
+    .await;
+    rig.model.pump();
+    assert!(rig.model.modal().is_none());
+}
+
+/// Holds a failing save until `between` has run, then lets it end.
+async fn save_across(rig: &Rig, account: &Unsaved, between: impl AsyncFnOnce(&Engine)) {
+    account.held.store(true, Ordering::SeqCst);
+    let engine = Arc::clone(&rig.engine);
+    let saving = tokio::spawn(async move { engine.persist().await });
+    let soon = Duration::from_secs(10);
+    tokio::time::timeout(soon, account.entered.notified())
+        .await
+        .expect("the save never began");
+    between(&rig.engine).await;
+    account.held.store(false, Ordering::SeqCst);
+    account.release.notify_one();
+    tokio::time::timeout(soon, saving)
+        .await
+        .expect("the save never ended")
+        .expect("the save ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_of_a_sign_in_that_is_gone_says_nothing() {
+    let server = MockServer::start().await;
+    let account = Arc::new(Unsaved::failing());
+    let mut rig = rig_on(
+        &server,
+        Arc::clone(&account) as Arc<dyn Account>,
+        Arc::new(Canned),
+    );
+    // A sign-out that ended while the save ran.
+    save_across(&rig, &account, async |engine| {
+        assert!(engine.start_sign_out());
+        engine.sign_out(false).await.expect("signed out");
+        engine.end_sign_out();
+    })
+    .await;
+    // A sign-in that ended while the save ran.
+    save_across(&rig, &account, async |engine| {
+        let code = zeroize::Zeroizing::new("made-up".to_string());
+        engine.sign_in(code).await.expect("signed in");
+    })
+    .await;
+    rig.model.pump();
+    assert!(rig.model.modal().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_sign_in_that_cannot_be_saved_is_said_again() {
+    let server = MockServer::start().await;
+    let account = Arc::new(Unsaved::failing());
+    let mut rig = rig_on(
+        &server,
+        Arc::clone(&account) as Arc<dyn Account>,
+        Arc::new(Canned),
+    );
+    for _ in 0..2 {
+        rig.engine.persist().await;
+        rig.model.pump();
+        match rig.model.modal() {
+            Some(Modal::Error { error, .. }) => {
+                assert_eq!(error.title, "The sign-in could not be saved");
+            }
+            other => panic!("{:?}", other.map(|m| m.ticket())),
+        }
+        rig.model.dismiss();
+        rig.model.pump();
+        let code = zeroize::Zeroizing::new("made-up".to_string());
+        rig.engine.sign_in(code).await.expect("signed in");
+    }
+}
