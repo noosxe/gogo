@@ -57,7 +57,7 @@ route "library" {
                     }
                 }
                 else {
-                    list "g" in="{games}" columns=3 item-h=396 gap=@space.3 label="Games" id="grid" {
+                    list "g" in="{games}" columns=3 item-w=170 item-h=396 gap=@space.3 label="Games" id="grid" {
                         use "game-card" game="{g}"
                     }
                 }
