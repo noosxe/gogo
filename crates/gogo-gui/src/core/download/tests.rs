@@ -294,7 +294,7 @@ impl Rig {
         self.until(&format!("job {n} at {bytes}"), |m| {
             let id = m.jobs().ids().nth(n);
             id.and_then(|id| m.jobs().status(id))
-                .is_some_and(|s| s.bytes == bytes)
+                .is_some_and(|s| s.bytes == Some(bytes))
         })
         .await;
     }
@@ -534,7 +534,10 @@ async fn a_paused_download_resumes_without_a_card_and_verifies() {
     );
     assert_complete(&rig.scratch.game(1), "aaa");
     let done = rig.status(0);
-    assert_eq!((done.bytes, done.total, done.rate), (15, Some(15), 0));
+    assert_eq!(
+        (done.bytes, done.total, done.rate),
+        (Some(15), Some(15), None)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -801,7 +804,7 @@ async fn a_damaged_file_is_found_and_only_it_is_downloaded_again() {
     rig.invoke(&invocation("game.verify", 1));
     rig.job_is(1, JobState::Done).await;
     assert_eq!(rig.status(1).kind, gogo_gui_model::JobKind::Verify);
-    assert_eq!(rig.status(1).bytes, 2 * SIZE as u64);
+    assert_eq!(rig.status(1).bytes, Some(2 * SIZE as u64));
     assert_eq!(downloads_asked(&server).await, before, "checked offline");
     let said = rig.refused("game.verify_fix", 1).await;
     assert!(said.starts_with("Nothing to repair"), "{said}");

@@ -416,7 +416,7 @@ impl Downloads {
 }
 
 fn progress(status: &mut JobStatus, bytes: u64) {
-    status.bytes = bytes;
+    status.bytes = Some(bytes);
     status.fraction = status
         .total
         .filter(|&total| total > 0)
@@ -438,7 +438,7 @@ impl Control {
             state.status.state = JobState::Queued;
             state.status.error = None;
             state.status.steps = Vec::new();
-            state.status.bytes = 0;
+            state.status.bytes = None;
             state.status.fraction = None;
             sink.report(state.status.clone());
             state.sink = Some(sink);

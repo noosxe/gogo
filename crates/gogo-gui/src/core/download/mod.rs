@@ -116,7 +116,7 @@ impl Job {
 
 fn settle(status: &mut JobStatus, to: JobState) {
     status.state = to;
-    status.rate = 0;
+    status.rate = None;
     status.eta = None;
 }
 
@@ -270,7 +270,7 @@ impl Downloads {
                         .status
                         .total
                         .unwrap_or(0)
-                        .saturating_sub(state.status.bytes)
+                        .saturating_sub(state.status.bytes.unwrap_or(0))
                 }
             })
             .sum()
@@ -337,7 +337,7 @@ impl Downloads {
                 .job_game(planned.request.product, &planned.title),
         );
         status.total = Some(planned.files.iter().map(|f| f.task.total_size).sum());
-        status.bytes = planned.files.iter().map(|f| f.done).sum();
+        status.bytes = Some(planned.files.iter().map(|f| f.done).sum());
         let scope = ctx.job();
         let job = Arc::new(Job {
             request: planned.request,
@@ -431,7 +431,7 @@ impl Downloads {
         if fresh.files.is_empty() {
             job.update(cancel, |s| {
                 settle(s, JobState::Done);
-                s.bytes = s.total.unwrap_or(s.bytes);
+                s.bytes = s.total.or(s.bytes);
                 s.fraction = Some(1.0);
             });
             return false;
@@ -465,7 +465,7 @@ impl Downloads {
         lock(&job.state).files = fresh.files;
         job.update(cancel, |s| {
             s.total = Some(total);
-            s.bytes = total.saturating_sub(left);
+            s.bytes = Some(total.saturating_sub(left));
         });
         true
     }

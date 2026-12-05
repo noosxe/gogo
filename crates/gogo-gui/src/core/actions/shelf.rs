@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::engine::Engine;
 use super::super::install::{answered, digest, saved};
+use super::super::meter::Meter;
 use super::super::{errors, lock};
 use super::Actions;
 
@@ -263,6 +264,7 @@ impl Actions {
         let done = tokio::task::spawn_blocking(move || {
             let preview = &running.agreed.preview;
             let mut reported = Instant::now();
+            let mut meter = Meter::default();
             let mut emit = |event: &ProgressEvent| {
                 let ProgressEvent::WorkProgress {
                     bytes: Some(bytes), ..
@@ -273,7 +275,8 @@ impl Actions {
                 if reported.elapsed() >= PACE {
                     reported = Instant::now();
                     running.update(|s| {
-                        s.bytes = *bytes;
+                        let total = s.total;
+                        meter.at(s, *bytes, total);
                         s.fraction = s
                             .total
                             .filter(|&t| t > 0)

@@ -209,7 +209,7 @@ fn job_values_have_the_contract_shape() {
             state: "downloading".into(),
         }],
         error: Some(ErrorView::failed("t", "m")),
-        rate: 10,
+        rate: Some(10),
         ..status(JobState::Running)
     });
     rig.table.drain();
@@ -233,6 +233,36 @@ fn job_values_have_the_contract_shape() {
     assert_eq!(s["active"], Value::Num(1.0));
     assert_eq!(s["rate"], Value::Num(10.0));
     assert_eq!(s["current"], job);
+}
+
+/// A job that counts no bytes and measures no rate says null, not zero (#960).
+#[test]
+fn figures_a_job_does_not_have_are_null() {
+    let mut rig = Rig::new();
+    let (quiet, sink) = rig.add("a", true);
+    sink.report(status(JobState::Running));
+    rig.table.drain();
+    let Value::Map(job) = rig.table.job_value(&quiet).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!((&job["bytes"], &job["rate"]), (&Value::Null, &Value::Null));
+    let Value::Map(summary) = rig.table.summary_value(None) else {
+        unreachable!()
+    };
+    assert_eq!(summary["rate"], Value::Null);
+
+    // Only the jobs that measure one count toward the queue's rate.
+    let (_, measured) = rig.add("b", true);
+    measured.report(JobStatus {
+        bytes: Some(0),
+        rate: Some(0),
+        ..status(JobState::Running)
+    });
+    rig.table.drain();
+    let Value::Map(summary) = rig.table.summary_value(None) else {
+        unreachable!()
+    };
+    assert_eq!(summary["rate"], Value::Num(0.0));
 }
 
 #[test]

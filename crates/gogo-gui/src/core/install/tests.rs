@@ -823,7 +823,7 @@ async fn the_download_can_be_cancelled_and_the_build_cannot() {
     rig.until("downloading", |r| {
         r.statuses()
             .first()
-            .is_some_and(|s| s.state == JobState::Running && s.bytes == 1 && s.stoppable)
+            .is_some_and(|s| s.state == JobState::Running && s.bytes == Some(1) && s.stoppable)
     })
     .await;
     assert!(!rig.model.refuse_close(), "a download may be left");

@@ -1,49 +1,17 @@
 //! One job's engine events folded into what the job reports: the latest value wins, so
 //! nothing queues however fast the events come (design 25 §3).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gogo::engine::events::ProgressEvent;
 use gogo::engine::task::FileTask;
 use gogo::engine::{LOCKED_SKIP, sidecar};
 use gogo_gui_model::{FileProgress, JobStatus, Step, StepState};
 
+use super::super::meter::{Rate, figures};
 use super::super::text;
-
-/// How far back the rate looks.
-const WINDOW: Duration = Duration::from_secs(5);
-/// The shortest span a rate is worth saying over.
-const LEAST: Duration = Duration::from_secs(1);
-
-/// Bytes per second over the last [`WINDOW`].
-#[derive(Default)]
-struct Rate {
-    samples: VecDeque<(Instant, u64)>,
-}
-
-impl Rate {
-    fn sample(&mut self, at: Instant, bytes: u64) -> u64 {
-        self.samples.push_back((at, bytes));
-        while self.samples.len() > 2
-            && self
-                .samples
-                .front()
-                .is_some_and(|(t, _)| at.duration_since(*t) > WINDOW)
-        {
-            self.samples.pop_front();
-        }
-        let Some(&(from, had)) = self.samples.front() else {
-            return 0;
-        };
-        let span = at.duration_since(from);
-        if span < LEAST {
-            return 0;
-        }
-        (bytes.saturating_sub(had) as f64 / span.as_secs_f64()) as u64
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -226,10 +194,7 @@ impl Progress {
         let bytes: u64 = counted().map(File::bytes).sum();
         let total: u64 = counted().map(|f| f.total).sum();
         let rate = self.rate.sample(at, bytes);
-        status.bytes = bytes;
-        status.total = Some(total);
-        status.rate = rate;
-        status.eta = (rate > 0).then(|| total.saturating_sub(bytes) as f64 / rate as f64);
+        figures(status, Some(bytes), Some(total), rate);
         status.fraction = (total > 0).then(|| bytes as f64 / total as f64);
         status.steps = self
             .files
@@ -252,23 +217,5 @@ impl Progress {
                 state: f.phase.word().to_string(),
             })
             .collect();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_rate_is_over_a_window_and_says_nothing_at_first() {
-        let mut rate = Rate::default();
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        assert_eq!(rate.sample(at(0), 0), 0);
-        assert_eq!(rate.sample(at(500), 500), 0, "too short to say");
-        assert_eq!(rate.sample(at(2000), 2000), 1000);
-        // Old samples leave: only the stall is left after a while.
-        assert_eq!(rate.sample(at(7000), 7000), 1000);
-        assert_eq!(rate.sample(at(12_500), 7000), 0);
     }
 }
