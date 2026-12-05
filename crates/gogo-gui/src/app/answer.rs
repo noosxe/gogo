@@ -51,6 +51,9 @@ pub(super) struct Entry {
     page: usize,
     /// One per conflicting file.
     picks: Vec<Option<Side>>,
+    /// What the sign-in dialog says after "Open the page again", over the prompt's
+    /// own words.
+    pub(super) label: Option<String>,
 }
 
 /// When the dialog on the display got there.
@@ -193,7 +196,7 @@ fn content(modal: &Modal<'_>, entry: &Entry, changed: bool, hold: Hold, focused:
                 value: entry.field_view(focused),
             },
             PromptSpec::Secret { label } => Content::Secret {
-                label: label.clone(),
+                label: entry.label.clone().unwrap_or_else(|| label.clone()),
                 field: entry.field,
                 sign_in: sign_in(*action, job.is_some()),
             },
@@ -589,7 +592,11 @@ impl App {
                 self.entry.code = None;
                 self.entry.field = Field::Empty;
             }
-            dialog::OPEN => self.data.open_sign_in_page(),
+            dialog::OPEN => {
+                if let Some(label) = self.data.open_sign_in_page() {
+                    self.entry.label = Some(label);
+                }
+            }
             dialog::SUBMIT => {
                 // Too soon after the dialog appeared, it is ignored and the secret stays.
                 if let Some(code) = self.entry.code.clone()

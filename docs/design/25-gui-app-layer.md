@@ -919,7 +919,9 @@ As built (PR F2, sign-in):
   its sign-in was signed out or replaced, or after a sign-out has started, raises no
   warning; a sign-out that starts at the same instant may still see it.
 - **The dialog** is the app's own layer: Paste, Clear, Open the page again, Sign in,
-  Cancel (initial focus). Paste only (also the primary modifier and V). The clipboard is
+  Cancel (initial focus). Open the page again puts what the open did in the dialog's
+  words, as the first open does: with no browser started, the page's address to open by
+  hand. Paste only (also the primary modifier and V). The clipboard is
   read only for a press made after the dialog had been up for the dwell time; the shell
   reads it and hands the app at most 4 KiB. That cap is applied after the library has
   read the whole clipboard, the libraries' own copies are not wiped, and the clipboard

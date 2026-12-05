@@ -10,6 +10,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -416,14 +417,15 @@ pub(crate) fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Remembers what it was asked to open, and opens nothing.
+/// Remembers what it was asked to open, and opens nothing. While `.1` is set, it says
+/// no browser could be started.
 #[derive(Default)]
-struct Recorded(Mutex<Vec<String>>);
+struct Recorded(Mutex<Vec<String>>, AtomicBool);
 
 impl Browser for Recorded {
     fn open(&self, url: &str) -> bool {
         self.0.lock().expect("urls").push(url.to_string());
-        true
+        !self.1.load(Ordering::SeqCst)
     }
 
     fn open_file(&self, _: &std::path::Path) -> bool {
@@ -435,35 +437,40 @@ impl Browser for Recorded {
     }
 }
 
-/// The built-in skin's own sign-in page, reached as a user would, opens the app's dialog.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_default_skins_sign_in_route_opens_the_dialog() {
-    let dir = scratch();
-    let server = gog().await;
-    let browser = Arc::new(Recorded::default());
+/// The app on the default skin, signed out, opening pages with `browser`.
+fn signed_out(dir: &Path, server: &MockServer, browser: Arc<Recorded>) -> Driven {
     let engine = Arc::new(Engine::new(Parts {
         account: Exchange::new(),
         local: Arc::new(Nothing),
         http: reqwest::Client::new(),
         endpoints: Endpoints::at(&server.uri()),
         language: "en".to_string(),
-        download_dir: dir.path().join("downloads"),
-        browser: browser.clone(),
+        download_dir: dir.join("downloads"),
+        browser,
         launcher: Arc::new(crate::core::tests::NoLauncher),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
-        config_path: dir.path().join("config.toml"),
+        config_path: dir.join("config.toml"),
         pipelines: Arc::new(crate::core::NoPipelines),
         cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(engine, tokio::runtime::Handle::current(), None);
     let data = Data::core(backend, None, || {});
-    let mut ui = Driven {
+    Driven {
         app: App::new(None, data).expect("the app"),
         now: Duration::from_secs(1),
         seen: String::new(),
-    };
+    }
+}
+
+/// The built-in skin's own sign-in page, reached as a user would, opens the app's dialog.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_skins_sign_in_route_opens_the_dialog() {
+    let dir = scratch();
+    let server = gog().await;
+    let browser = Arc::new(Recorded::default());
+    let mut ui = signed_out(dir.path(), &server, browser.clone());
     // Signed out, the library says so and links to the sign-in page.
     ui.until("You are signed out.").await;
     ui.press("Sign in");
@@ -481,6 +488,33 @@ async fn the_default_skins_sign_in_route_opens_the_dialog() {
     ui.until("A code is pasted.").await;
     ui.press("Cancel");
     ui.until("The app opens the GOG login page").await;
+}
+
+/// "Open the page again" says what the first open says when no browser starts, and
+/// what it says when one does.
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_page_again_says_when_no_browser_started() {
+    let dir = scratch();
+    let server = gog().await;
+    let browser = Arc::new(Recorded::default());
+    let mut ui = signed_out(dir.path(), &server, browser.clone());
+    ui.until("You are signed out.").await;
+    ui.press("Sign in");
+    ui.until("The app opens the GOG login page").await;
+    ui.press("Sign in");
+    ui.until("opened in your browser").await;
+
+    browser.1.store(true, Ordering::SeqCst);
+    ui.press("Open the page again");
+    ui.until("No browser could be started").await;
+    ui.until(&gogo::auth::browser::authorize_url()).await;
+    assert_eq!(browser.0.lock().expect("urls").len(), 2);
+
+    browser.1.store(false, Ordering::SeqCst);
+    ui.press("Open the page again");
+    ui.until("opened in your browser").await;
+    assert!(!Driven::has(&ui.step(), "No browser could be started"));
+    ui.press("Cancel");
 }
 
 /// A press that began before the dialog was on the display reaches nothing on it, however

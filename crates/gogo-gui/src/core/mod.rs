@@ -307,9 +307,14 @@ impl SignIn {
         self.running.load(Ordering::Acquire)
     }
 
-    /// "Open the page again". `false` when no browser could be started.
-    pub(crate) fn open_page(&self) -> bool {
-        self.engine.open_sign_in_page()
+    /// "Open the page again". What the dialog says now: the page's address when no
+    /// browser could be started, as after the first open.
+    pub(crate) fn open_page(&self) -> String {
+        let opened = self.engine.open_sign_in_page();
+        if !opened {
+            tracing::warn!("no browser could be started");
+        }
+        sign_in_label(opened)
     }
 }
 

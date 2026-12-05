@@ -549,13 +549,10 @@ impl Data {
         self.sign_in.as_ref().is_some_and(SignIn::running)
     }
 
-    /// "Open the page again".
-    pub(crate) fn open_sign_in_page(&self) {
-        if let Some(sign_in) = &self.sign_in
-            && !sign_in.open_page()
-        {
-            tracing::warn!("no browser could be started");
-        }
+    /// "Open the page again". What the sign-in dialog says now; `None` on fictional
+    /// data, where there is no page to open.
+    pub(crate) fn open_sign_in_page(&self) -> Option<String> {
+        self.sign_in.as_ref().map(SignIn::open_page)
     }
 
     /// Where a failure with no call waiting for it is reported.
