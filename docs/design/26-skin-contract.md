@@ -181,7 +181,7 @@ pads or a table of contents (§5: these are stock components).
 | `apps` | `List<App{ game: GameSummary, entry_kind: menu\|app_bundle, runtime, renderer, dlc: Number, size: Bytes, last_launch: Time? }>` | event | `apps list` |
 | `runtimes`, `renderers` | `List<CatalogEntry{ id, latest, cached: [Text], used_by: [GameSummary], os: Os }>` | on demand | `runtimes list`, `renderers list` |
 | `doctor.all` | `List<{ game: GameSummary, summary{ok: Number, warn: Number, fail: Number} }>` | on demand | `doctor` for every app |
-| `settings` | `List<Setting{ key, type, value, default, source: file\|env\|default, description, choices: [Text]? }>`; `value` and `default` are text, a number or a yes/no, as `type` says | event | `config get` |
+| `settings` | `List<Setting{ key, type, value, default, source: file\|env\|default, description, choices: [Text]?, restart: Bool }>`; `value` and `default` are text, a number or a yes/no, as `type` says; `value` is the settings file's as last read, and `restart` says this run still uses another value until the app is started again | event | `config get` |
 
 ### 3.6 Plan previews
 

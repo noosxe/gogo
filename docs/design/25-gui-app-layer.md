@@ -1249,6 +1249,30 @@ As built, the machine and settings actions (#804):
 - **`settings.open_file`.** Opens the settings file (`GOGO_CONFIG`, else the platform's)
   with `xdg-open`, or the text editor (`open -t`) on macOS. A missing file is first
   made, holding one comment.
+- **The settings file is read again** when it changes and on `library.refresh`.
+  - Its folder is watched, as for skins: 100 ms of quiet, 1 s at most. Only the file
+    counts, and an editor's rename over it is a change.
+  - A folder missing at start-up is not watched; the watch starts once
+    `settings.open_file` makes it, or at the next `library.refresh`. A refresh also
+    starts the watch again, as removing the folder and making it again ends a watch
+    unseen. There is one watch at a time.
+  - When the watch sees a change, a missing or empty file is not read: an editor can
+    leave it so for a moment while it saves. The rows and the rate stay as they were.
+    `library.refresh` takes the file as it is, so a file emptied or removed to go
+    back to the defaults applies there.
+  - Reading, applying and the app's own writes of the file take turns, so an older
+    read is never applied after a newer write.
+  - What applies at once: the `settings` source, and `download.limit`, which the queue
+    takes as `settings.set` gives it (`GOGO_LIMIT` still wins). The `linux.*` keys are
+    read from the file whenever core needs them, so they apply at their next use.
+  - What waits for a restart: everything else the engine was made with (the download,
+    network, library, snapshot, save-backup, GOG and catalog keys, and the token
+    store). Their rows say `restart: true` while the file's value differs from the one
+    in use (a folder by its path, though two folders outside home both show as
+    `custom path`); the built-in skins show "after restart".
+  - Nothing safety-related moves: the skin-settable keys (S21) are the model's list,
+    and the cloud-writes gate is `GOGO_CLOUD_WRITES`, never the file. A file that no
+    longer loads leaves the rows and the rate as they were, with a warning in the log.
 - **`app.open_url`.** The app makes every address: `login` is the sign-in page, `docs` the
   project's README, `support` its issues page, and `store_page` the game's page in the GOG
   store, `https://www.gog.com/en/game/<slug>`, from the slug the account or the catalogue

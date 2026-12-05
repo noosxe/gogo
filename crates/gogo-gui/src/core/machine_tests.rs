@@ -258,3 +258,177 @@ async fn leftovers_are_not_stopped_where_there_are_no_pipelines() {
     let said = screen(&rig);
     assert!(said.contains("Not available yet"), "{said}");
 }
+
+/// The `settings` row of `key` once `wanted` holds of it.
+async fn row_once(rig: &mut Rig, key: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+    let source = gogo_gui_model::SourceKey::new("settings", &[]).expect("a source");
+    rig.model.watch(&source);
+    let started = std::time::Instant::now();
+    loop {
+        rig.model.pump();
+        let row = match rig.model.value(&source) {
+            Some(Value::List(rows)) => rows
+                .iter()
+                .find(|r| field(r, "key") == &Value::str(key))
+                .cloned(),
+            _ => None,
+        };
+        if let Some(row) = row.as_ref().filter(|r| wanted(r)) {
+            return row.clone();
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{key} never became as wanted: {row:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// A rig whose settings folder is made only after it started, so nothing watches the
+/// file until a refresh.
+fn unwatched(server: &MockServer) -> (Rig, std::path::PathBuf) {
+    let rig = super::tests::rig_at(
+        server,
+        Arc::new(SignedIn(false)),
+        Arc::new(super::tests::Canned),
+        Arc::new(super::install::NoPipelines),
+        Arc::new(super::tests::NoCloud),
+        "later/config.toml",
+    );
+    let file = rig.dir.path().join("later/config.toml");
+    std::fs::create_dir(file.parent().expect("a folder")).expect("made");
+    (rig, file)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_settings_file_is_read_again_on_refresh() {
+    let server = MockServer::start().await;
+    let (mut rig, file) = unwatched(&server);
+    std::fs::write(&file, "[download]\nworkers = 7\nlimit = 2000000\n").expect("an edit");
+    call(&mut rig, "library.refresh", &[], 1);
+    let workers = row_once(&mut rig, "download.workers", |r| {
+        field(r, "value") == &Value::Num(7.0)
+    })
+    .await;
+    // The engine was made with the default.
+    assert_eq!(field(&workers, "restart"), &Value::Bool(true));
+    assert_eq!(field(&workers, "source"), &Value::str("file"));
+    let limit = row_once(&mut rig, "download.limit", |_| true).await;
+    assert_eq!(field(&limit, "value"), &Value::Num(2_000_000.0));
+    assert_eq!(field(&limit, "restart"), &Value::Bool(false));
+    // The queue took the file's limit.
+    assert_eq!(rate(&mut rig).await, Value::Num(2_000_000.0));
+
+    // The refresh watches the folder made after the start.
+    std::fs::write(&file, "[download]\nlimit = 3000000\n").expect("an edit");
+    row_once(&mut rig, "download.limit", |r| {
+        field(r, "value") == &Value::Num(3_000_000.0)
+    })
+    .await;
+}
+
+/// The rows of the `settings` source as the engine holds them.
+fn rows(rig: &Rig) -> Value {
+    rig.engine.settings.lock().expect("not poisoned").clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watched_reload_passes_over_an_empty_file_and_a_mistake() {
+    let server = MockServer::start().await;
+    let (rig, file) = unwatched(&server);
+    let reload = |watched| rig.engine.reload_settings(watched, |_| {});
+    std::fs::write(&file, "[download]\nlimit = 2000000\n").expect("an edit");
+    assert_eq!(reload(true), Some(2_000_000));
+    let read = rows(&rig);
+    // An editor's save half done: empty, then gone.
+    std::fs::write(&file, "").expect("emptied");
+    assert_eq!(reload(true), None);
+    std::fs::remove_file(&file).expect("removed");
+    assert_eq!(reload(true), None);
+    // A mistake is passed over however the reload came.
+    std::fs::write(&file, "[download]\nworkers = 99\n").expect("out of range");
+    assert_eq!(reload(true), None);
+    assert_eq!(reload(false), None);
+    assert_eq!(rows(&rig), read);
+    std::fs::write(&file, "[download]\nlimit = 0\n").expect("fixed");
+    assert_eq!(reload(true), Some(0));
+    assert_ne!(rows(&rig), read);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_emptied_settings_file_is_taken_on_refresh() {
+    let server = MockServer::start().await;
+    let (mut rig, file) = unwatched(&server);
+    std::fs::write(&file, "[download]\nlimit = 2000000\n").expect("an edit");
+    call(&mut rig, "library.refresh", &[], 1);
+    assert_eq!(rate(&mut rig).await, Value::Num(2_000_000.0));
+    // Emptied to go back to the defaults: the watch passes over it...
+    std::fs::write(&file, "").expect("emptied");
+    assert_eq!(rig.engine.reload_settings(true, |_| {}), None);
+    assert_eq!(rate(&mut rig).await, Value::Num(2_000_000.0));
+    // ...and a refresh takes it.
+    call(&mut rig, "library.refresh", &[], 2);
+    let limit = row_once(&mut rig, "download.limit", |r| {
+        field(r, "source") == &Value::str("default")
+    })
+    .await;
+    assert_eq!(field(&limit, "value"), &Value::Num(0.0));
+    assert_eq!(rate(&mut rig).await, Value::Null);
+}
+
+/// A reload that read the file before a write must not apply what it read after the
+/// write: both wait their turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_and_a_write_of_the_limit_take_turns() {
+    let server = MockServer::start().await;
+    let (rig, file) = unwatched(&server);
+    std::fs::write(&file, "[download]\nlimit = 1048576\n").expect("a file");
+    let (told, applied) = std::sync::mpsc::channel();
+    let turn = rig.engine.settings_turn();
+    let (engine, tell) = (Arc::clone(&rig.engine), told.clone());
+    let writer = std::thread::spawn(move || {
+        engine
+            .store_download_limit("2MiB", |r| tell.send(r).expect("heard"))
+            .expect("stored")
+    });
+    let (engine, tell) = (Arc::clone(&rig.engine), told);
+    let reader = std::thread::spawn(move || {
+        engine.reload_settings(true, |r| tell.send(r).expect("heard"));
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Neither went while the turn was held.
+    assert!(applied.try_recv().is_err());
+    let text = std::fs::read_to_string(&file).expect("there");
+    assert!(text.contains("limit = 1048576"), "{text}");
+    drop(turn);
+    assert_eq!(writer.join().expect("no panic"), 2 << 20);
+    reader.join().expect("no panic");
+    // Whichever went first, the last rate applied is the file's.
+    let last = applied.try_iter().last();
+    assert_eq!(last, Some(2 << 20));
+    let Value::List(rows) = rows(&rig) else {
+        panic!("not a list");
+    };
+    let limit = rows
+        .iter()
+        .find(|r| field(r, "key") == &Value::str("download.limit"))
+        .expect("the limit");
+    assert_eq!(field(limit, "value"), &Value::Num(2_097_152.0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_file_saved_by_an_editor_is_read_again() {
+    let server = MockServer::start().await;
+    let mut rig = rig(&server, Arc::new(SignedIn(false)));
+    let file = rig.dir.path().join("config.toml");
+    // Saved as many editors do: a new file renamed over the old one.
+    let new = rig.dir.path().join(".config.toml.swp");
+    std::fs::write(&new, "[download]\nlimit = 3000000\n").expect("an edit");
+    std::fs::rename(&new, &file).expect("saved");
+    let limit = row_once(&mut rig, "download.limit", |r| {
+        field(r, "value") == &Value::Num(3_000_000.0)
+    })
+    .await;
+    assert_eq!(field(&limit, "source"), &Value::str("file"));
+    assert_eq!(rate(&mut rig).await, Value::Num(3_000_000.0));
+}

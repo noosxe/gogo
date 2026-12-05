@@ -53,11 +53,12 @@ route "settings" {
     card title="All settings" id="all" {
         column style="setting-list" {
             each "s" in="{all}" {
-                column style="setting-row" label="{s.key}: {s.value}, from {s.source}. {s.description}" {
+                column style="setting-row" label="{s.key}: {s.value}, from {s.source}{s.restart ? ', after restart' : ''}. {s.description}" {
                     row style="setting-head" wrap=#true {
                         text "{s.key}" style="setting-key" min-w=0
                         text "{s.value}" style="setting-value" min-w=0
                         text "from {s.source}" style="setting-from"
+                        text "after restart" style="setting-from" when="{s.restart}"
                     }
                     text "{s.description}" style="hint" text-wrap=#true
                 }

@@ -268,6 +268,7 @@ fn setting(
         ("source", text(source)),
         ("description", text(about)),
         ("choices", Value::Null),
+        ("restart", Value::Bool(false)),
     ])
 }
 
@@ -331,13 +332,17 @@ fn settings() -> Value {
             "default",
             "Parallel chunk connections per file",
         ),
-        setting(
-            "snapshots.keep_auto",
-            "number",
-            num(8.0),
-            num(5.0),
-            "file",
-            "Automatic snapshots kept per game",
+        // Edited in the file while the app ran.
+        with(
+            setting(
+                "snapshots.keep_auto",
+                "number",
+                num(8.0),
+                num(5.0),
+                "file",
+                "Automatic snapshots kept per game",
+            ),
+            vec![("restart", Value::Bool(true))],
         ),
     ])
 }

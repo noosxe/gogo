@@ -95,7 +95,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
     })?;
     let origins = Origins::read(&loaded.path, |k| std::env::var(k).ok());
     let cfg = loaded.config;
-    let settings = settings::rows(&cfg, &origins);
+    let settings = settings::rows(&cfg, &origins, &cfg);
     let config_path = std::path::absolute(&loaded.path).unwrap_or(loaded.path);
     let store = gogo::auth::store::open(cfg.auth.token_store);
     let download_dir = PathBuf::from(cfg.download.dir.clone().unwrap_or_default());
@@ -292,6 +292,8 @@ pub(crate) struct CoreBackend {
     downloads: Arc<Downloads>,
     installs: Arc<Installs>,
     actions: Arc<Actions>,
+    /// The settings file's watch, while there is one.
+    settings_watch: Option<gogo_ui_shell::Watch>,
 }
 
 /// What the window needs of sign-in beside the model.
@@ -316,6 +318,16 @@ impl SignIn {
         }
         sign_in_label(opened)
     }
+}
+
+/// Read the settings file again: the `settings` source shows it, and the queue takes
+/// its rate limit. The rest of it waits for a restart, as each row's `restart` says.
+/// `watched`: the watch saw a change, so a missing or empty file is passed over.
+fn reload_settings(shared: &Arc<Shared>, downloads: &Downloads, watched: bool) {
+    shared.engine.reload_settings(watched, |rate| {
+        downloads.set_rate_limit(Some(rate));
+    });
+    shared.refresh_where(|key| key.name() == "settings");
 }
 
 /// What the sign-in dialog says. It holds the page's address only when no browser
@@ -379,7 +391,7 @@ impl CoreBackend {
                 },
                 shelved: move || {
                     // Proton's place may just have been written to the settings.
-                    shelved.engine.reload_settings();
+                    shelved.engine.reload_settings(false, |_| {});
                     shelved.refresh_where(|key| {
                         matches!(
                             key.name(),
@@ -408,12 +420,38 @@ impl CoreBackend {
             move |id| played.refresh_setup(id),
             move |error| failed.report(error),
         );
-        CoreBackend {
+        let mut backend = CoreBackend {
             shared,
             player,
             downloads,
             installs,
             actions,
+            settings_watch: None,
+        };
+        backend.watch_settings(false);
+        backend
+    }
+
+    /// Read the settings file again whenever it changes, if its folder is there to
+    /// watch. A folder missing now is watched once `settings.open_file` makes it, or
+    /// at a refresh. `again` replaces a watch there is, as a refresh does: the folder
+    /// may have been removed and made again, which ends a watch without a word.
+    fn watch_settings(&mut self, again: bool) {
+        if self.settings_watch.is_some() && !again {
+            return;
+        }
+        let path = self.shared.engine.config_path().to_path_buf();
+        if !path.parent().is_some_and(std::path::Path::is_dir) {
+            self.settings_watch = None;
+            return;
+        }
+        // One watch at a time: the old one's thread ends as it is dropped.
+        self.settings_watch = None;
+        let (shared, downloads) = (Arc::clone(&self.shared), Arc::clone(&self.downloads));
+        match gogo_ui_shell::watch_file(&path, move || reload_settings(&shared, &downloads, true)) {
+            Ok(watch) => self.settings_watch = Some(watch),
+            // Library > Refresh still reads it again.
+            Err(e) => tracing::warn!("the settings file is not watched: {e}"),
         }
     }
 
@@ -548,8 +586,9 @@ impl CoreBackend {
     /// by the queue at once, and shown by `settings`. Refused while `GOGO_LIMIT` sets
     /// it for this run.
     fn store_limit(&self, value: &str) -> Result<(), ErrorView> {
-        let rate = self.shared.engine.store_download_limit(value)?;
-        self.downloads.set_rate_limit(Some(rate));
+        self.shared.engine.store_download_limit(value, |rate| {
+            self.downloads.set_rate_limit(Some(rate));
+        })?;
         self.shared.refresh_where(|key| key.name() == "settings");
         Ok(())
     }
@@ -759,10 +798,18 @@ impl Backend for CoreBackend {
             }
             "game.open_folder" => self.open_folder(run.call()),
             "settings.set" => self.set_setting(run.call()),
-            "settings.open_file" => self.shared.engine.open_settings_file(),
+            "settings.open_file" => {
+                let opened = self.shared.engine.open_settings_file();
+                // The file, and so its folder, may be new.
+                self.watch_settings(false);
+                opened
+            }
             "app.open_url" => self.open_url(run.call()),
             "game.play" | "exe.run" => self.player.run(run.call()),
             "library.refresh" => {
+                // Watched first, so that no change falls between the read and the watch.
+                self.watch_settings(true);
+                reload_settings(&self.shared, &self.downloads, false);
                 self.shared.refresh();
                 Ok(())
             }
