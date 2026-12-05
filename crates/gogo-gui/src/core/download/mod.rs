@@ -215,7 +215,8 @@ impl Downloads {
         Some(self.rate.load(Ordering::Acquire)).filter(|&r| r > 0)
     }
 
-    /// The limit every download shares, for this session.
+    /// The limit every download shares, as the live limiter takes it. The caller saves
+    /// it in the settings file.
     pub(crate) fn set_rate_limit(&self, rate: Option<u64>) {
         let rate = rate.unwrap_or(0);
         self.rate.store(rate, Ordering::Release);

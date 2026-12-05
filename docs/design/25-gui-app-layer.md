@@ -666,8 +666,10 @@ As built (PR F3, downloads, `core/download/`):
 - **Resume and retry** take a new scope and plan again. The same files or fewer run
   without a card; anything added or changed is shown on the job's plan card (§4), and
   saying no puts the job back to paused or cancelled.
-- **Rate limit.** `queue.set_rate_limit` changes the one limiter every download shares, for
-  this session.
+- **Rate limit.** `queue.set_rate_limit` changes the one limiter every download shares and
+  saves it as `download.limit`, exactly as `settings.set download.limit` does (below): the
+  queue, the status area and Settings show one value, and it is kept across runs. While
+  `GOGO_LIMIT` is set it is refused with the same error; `rate: null` is 0, unlimited.
 - **When a download, a repair or a check ends**, `game.files`, `library`, `library.stats`
   and the game's `game` are read again from this machine's download records. The library
   is not fetched from GOG again.
@@ -1237,10 +1239,11 @@ As built, the machine and settings actions (#804):
   `download.limit`. The value is read as `GOGO_LIMIT` is (bytes per second, units
   allowed, 0 unlimited, at least 32 KiB/s otherwise) and written as an integer into the
   settings file: comments kept, a symlink followed, the file synced and then replaced in
-  one step, and nothing written if the result would not load. The app's writes of the
-  file, this one and the answers a set-up or install stores, take turns. The queue takes the new rate at once and
-  `settings` shows it. While `GOGO_LIMIT` is set the change is refused. The error says
-  what is wrong in fixed words, never the file's text.
+  one step, and nothing written if the result would not load or the file holds that
+  rate already. The app's writes of the file, this one and the answers a set-up or
+  install stores, take turns. The queue takes the new rate at once and `settings` shows
+  it. `queue.set_rate_limit` goes the same way. While `GOGO_LIMIT` is set the change is
+  refused. The error says what is wrong in fixed words, never the file's text.
 - **`settings.open_file`.** Opens the settings file (`GOGO_CONFIG`, else the platform's)
   with `xdg-open`, or the text editor (`open -t`) on macOS. A missing file is first
   made, holding one comment.

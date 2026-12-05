@@ -240,7 +240,6 @@ impl Engine {
     /// would, and into the `settings` source. Returns the rate in bytes per second.
     /// Called on the UI thread, so writes land in the order they were asked for.
     pub(super) fn store_download_limit(&self, value: &str) -> Result<u64, ErrorView> {
-        let env = |name: &str| std::env::var(name).ok();
         let rate = store_limit(&self.parts.config_path, value, env)?;
         self.reload_settings();
         Ok(rate)
@@ -250,7 +249,6 @@ impl Engine {
     /// longer loads leaves the source as it was.
     pub(super) fn reload_settings(&self) {
         let path = &self.parts.config_path;
-        let env = |name: &str| std::env::var(name).ok();
         match Config::load_from(path, env) {
             Ok(loaded) => *lock(&self.settings) = rows(&loaded.config, &Origins::read(path, env)),
             Err(_) => tracing::warn!("the settings file no longer loads"),
@@ -272,17 +270,35 @@ impl Engine {
     }
 }
 
-/// Write the limit to the file at `path`, unless `env` sets it for this run.
+/// The environment the settings are read with. The tests run without the
+/// developer's `GOGO_LIMIT`, which would refuse every change of the limit.
+fn env(name: &str) -> Option<String> {
+    if cfg!(test) && name == "GOGO_LIMIT" {
+        return None;
+    }
+    std::env::var(name).ok()
+}
+
+/// Write the limit to the file at `path`, unless `env` sets it for this run or the
+/// file holds it already.
 fn store_limit(
     path: &Path,
     value: &str,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<u64, ErrorView> {
-    if Origins::read(path, env).of(LIMIT) == Origin::Env {
+    let origins = Origins::read(path, &env);
+    if origins.of(LIMIT) == Origin::Env {
         return Err(ErrorView::usage(
             "The limit was not changed",
             "GOGO_LIMIT sets it for this run.",
         ));
+    }
+    // Already in the file: nothing to write.
+    if origins.of(LIMIT) == Origin::File
+        && let Ok(rate) = gogo::config::parse_rate(value)
+        && Config::load_from(path, &env).is_ok_and(|l| l.config.download.limit == rate)
+    {
+        return Ok(rate);
     }
     gogo::config::store_download_limit(path, value).map_err(unwritten)
 }
@@ -354,6 +370,31 @@ mod tests {
         );
         assert!(!path.exists());
         assert_eq!(store_limit(&path, "0", |_| None).expect("written"), 0);
+    }
+
+    #[test]
+    fn a_limit_the_file_holds_already_is_not_written_again() {
+        let dir = crate::core::tests::scratch();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[download]\nlimit = 1048576\n").expect("a settings file");
+        let before = std::fs::metadata(&path)
+            .expect("there")
+            .modified()
+            .expect("a time");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // The same rate, in other words.
+        assert_eq!(store_limit(&path, "1MiB", |_| None).expect("kept"), 1 << 20);
+        let after = std::fs::metadata(&path)
+            .expect("there")
+            .modified()
+            .expect("a time");
+        assert_eq!(before, after);
+        assert_eq!(
+            store_limit(&path, "2MiB", |_| None).expect("written"),
+            2 << 20
+        );
+        let text = std::fs::read_to_string(&path).expect("there");
+        assert!(text.contains("limit = 2097152"), "{text}");
     }
 
     #[test]
