@@ -534,14 +534,19 @@ impl CoreBackend {
     fn set_setting(&self, call: &Call) -> Result<(), ErrorView> {
         let value = call.arg("value").map(gogo_contract::Value::display);
         match (call.text("key"), value) {
-            (Some("download.limit"), Some(value)) => {
-                let rate = self.shared.engine.store_download_limit(&value)?;
-                self.downloads.set_rate_limit(Some(rate));
-                self.shared.refresh_where(|key| key.name() == "settings");
-                Ok(())
-            }
+            (Some("download.limit"), Some(value)) => self.store_limit(&value),
             _ => Err(errors::unavailable()),
         }
+    }
+
+    /// `download.limit`, from Settings or the queue: saved in the settings file, taken
+    /// by the queue at once, and shown by `settings`. Refused while `GOGO_LIMIT` sets
+    /// it for this run.
+    fn store_limit(&self, value: &str) -> Result<(), ErrorView> {
+        let rate = self.shared.engine.store_download_limit(value)?;
+        self.downloads.set_rate_limit(Some(rate));
+        self.shared.refresh_where(|key| key.name() == "settings");
+        Ok(())
     }
 
     /// `app.open_url`: the pages are fixed by kind (S3).
@@ -744,9 +749,8 @@ impl Backend for CoreBackend {
             "game.setup" | "game.build" => self.installs.run(run, jobs),
             name if Actions::handles(name) => self.actions.run(run, jobs),
             "queue.set_rate_limit" => {
-                self.downloads
-                    .set_rate_limit(download::rate_arg(run.call()));
-                Ok(())
+                let rate = download::rate_arg(run.call()).unwrap_or(0);
+                self.store_limit(&rate.to_string())
             }
             "game.open_folder" => self.open_folder(run.call()),
             "settings.set" => self.set_setting(run.call()),

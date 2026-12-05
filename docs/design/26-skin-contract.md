@@ -415,7 +415,8 @@ that change looks or comfort, never safety. In contract 1.0 these are:
 
 - the GUI's own appearance keys, added with the GUI: `gui.skin`, `gui.mode` (system,
   dark or light), `gui.reduced_motion`, `gui.big_screen`;
-- `download.limit` (05; also reachable through `queue.set_rate_limit`).
+- `download.limit` (05; also reachable through `queue.set_rate_limit`, which saves it the
+  same way).
 
 A setting is **app-only** when it gates an action or weakens a confirmation. Examples are
 the cloud-writes gate on `saves.push`/`saves.sync`, anything that skips a prompt or a plan,

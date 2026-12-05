@@ -41,6 +41,8 @@ pub(super) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
     child
         .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
         .env(MARKER, "1")
+        // A limit set for the developer's runs would refuse the tests' own.
+        .env_remove("GOGO_LIMIT")
         .env("HOME", &home)
         .env("GOGO_HOME", home.join("gogo"))
         .env("XDG_CACHE_HOME", home.join("cache"))

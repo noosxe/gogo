@@ -707,8 +707,13 @@ async fn the_rate_limit_reaches_the_queue_summary() {
     let set = Invocation::new(spec).arg("rate", Value::Num(1_000_000.0));
     assert_eq!(rig.invoke(&set), Outcome::Accepted);
     assert_eq!(rig.downloads.rate_limit(), Some(1_000_000));
+    // Saved, as Settings saves it.
+    let file = rig.scratch.downloads().join("config.toml");
+    let saved = || std::fs::read_to_string(&file).expect("the settings file");
+    assert!(saved().contains("limit = 1000000"), "{}", saved());
     assert_eq!(rig.invoke(&Invocation::new(spec)), Outcome::Accepted);
     assert_eq!(rig.downloads.rate_limit(), None);
+    assert!(saved().contains("limit = 0"), "{}", saved());
 }
 
 #[tokio::test(flavor = "multi_thread")]

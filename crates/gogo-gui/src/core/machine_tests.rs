@@ -76,6 +76,59 @@ async fn the_download_limit_is_written_and_applied() {
     );
 }
 
+fn set_queue_limit(rig: &mut Rig, rate: Option<f64>, event: u64) {
+    let mut invocation =
+        Invocation::new(actions::action("queue.set_rate_limit").expect("an action"));
+    if let Some(rate) = rate {
+        invocation = invocation.arg("rate", Value::Num(rate));
+    }
+    rig.model.invoke(&invocation, InputEvent(event));
+    rig.model.pump();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_queues_limit_is_saved_and_shown_in_settings() {
+    let server = MockServer::start().await;
+    let mut rig = rig(&server, Arc::new(SignedIn(false)));
+    let file = rig.dir.path().join("config.toml");
+    std::fs::write(&file, "# mine\n").expect("a settings file");
+
+    set_queue_limit(&mut rig, Some(10_000_000.0), 1);
+    assert_eq!(rig.model.modal().map(|m| format!("{m:?}")), None);
+    let text = std::fs::read_to_string(&file).expect("kept");
+    assert!(
+        text.contains("# mine") && text.contains("limit = 10000000"),
+        "{text}"
+    );
+    assert_eq!(rate(&mut rig).await, Value::Num(10_000_000.0));
+    assert_eq!(
+        limit(&mut rig).await,
+        (Value::Num(10_000_000.0), Value::str("file"))
+    );
+
+    set_queue_limit(&mut rig, None, 2);
+    assert_eq!(rate(&mut rig).await, Value::Null);
+    // The settings row is fed again on the runtime.
+    let started = std::time::Instant::now();
+    while limit(&mut rig).await.0 != Value::Num(0.0) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the settings never showed 0"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    // Below the floor, as from Settings: refused, and the live limit stays.
+    set_queue_limit(&mut rig, Some(5.0), 3);
+    assert!(screen(&rig).contains("The setting was not saved"));
+    assert_eq!(rate(&mut rig).await, Value::Null);
+    assert!(
+        std::fs::read_to_string(&file)
+            .expect("kept")
+            .contains("limit = 0")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broken_settings_file_is_left_as_it_is() {
     let server = MockServer::start().await;
