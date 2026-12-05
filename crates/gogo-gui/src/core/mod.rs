@@ -613,6 +613,7 @@ impl Backend for CoreBackend {
     }
 
     fn attach(&mut self, failures: Failures) {
+        self.shared.engine.attach(failures.clone());
         *lock(&self.shared.failures) = Some(failures);
     }
 

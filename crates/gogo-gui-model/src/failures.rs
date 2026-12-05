@@ -28,16 +28,21 @@ impl Failures {
     }
 
     /// Show `error`, which must already be free of credentials (design 07 §4). The
-    /// same error twice before a pump counts once.
-    pub fn report(&self, error: ErrorView) {
+    /// same error twice before a pump counts once. `false` when it was dropped: too
+    /// many wait already.
+    pub fn report(&self, error: ErrorView) -> bool {
         {
             let mut waiting = lock(&self.waiting);
-            if waiting.len() >= MAX_WAITING || waiting.contains(&error) {
-                return;
+            if waiting.contains(&error) {
+                return true;
+            }
+            if waiting.len() >= MAX_WAITING {
+                return false;
             }
             waiting.push_back(error);
         }
         self.signal.raise();
+        true
     }
 
     pub(crate) fn take(&self) -> VecDeque<ErrorView> {

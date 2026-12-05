@@ -904,6 +904,13 @@ As built (PR F2, sign-in):
   the answer runs it at once; the exchange runs on the runtime under an app-owned
   "Signing in…" layer, and a failure comes back through `Failures`. Success reads every
   source again.
+- **A refreshed sign-in that can't be saved** is said once, as an error screen with Close
+  (class Auth, "The sign-in could not be saved"), in the app's own words: never the
+  store's message, which can name a file. The session stays signed in, and every later
+  save (after each read and each job) tries again without a word. A save that works, a
+  sign-out or a new sign-in lets the next failure be said again. A save that ends after
+  its sign-in was signed out or replaced, or after a sign-out has started, raises no
+  warning; a sign-out that starts at the same instant may still see it.
 - **The dialog** is the app's own layer: Paste, Clear, Open the page again, Sign in,
   Cancel (initial focus). Paste only (also the primary modifier and V). The clipboard is
   read only for a press made after the dialog had been up for the dwell time; the shell

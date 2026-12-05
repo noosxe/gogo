@@ -20,7 +20,7 @@ use gogo::gog::error::{ApiError, AuthError};
 use gogo::gog::library::LibraryProduct;
 use gogo::gog::overview::Overview;
 use gogo_contract::Value;
-use gogo_gui_model::{ErrorView, Retry, SourceKey};
+use gogo_gui_model::{ErrorView, Failures, Retry, SourceKey};
 use tokio::sync::{OnceCell, watch};
 use zeroize::Zeroizing;
 
@@ -148,6 +148,13 @@ pub(crate) struct Engine {
     purges: Arc<Mutex<u64>>,
     /// Counts the sign-outs: what a check began to read before one is dropped.
     account_epoch: AtomicU64,
+    /// Where errors go that no source or action reports: the model's, once attached.
+    failures: Mutex<Option<Failures>>,
+    /// Counts the sign-ins, which, with `account_epoch`, tell one sign-in from the next.
+    sign_ins: AtomicU64,
+    /// The sign-in the user was told could not be saved; `None` when it was saved or
+    /// nothing was said. Held while that is checked and said.
+    unsaved_told: Mutex<Option<(u64, u64)>>,
 }
 
 /// A game's DLC as GOG lists them, with who owns which. What is installed is not in
@@ -197,6 +204,9 @@ impl Engine {
             signing_out: watch::Sender::new(SigningOut::No),
             purges: Arc::default(),
             account_epoch: AtomicU64::new(0),
+            failures: Mutex::new(None),
+            sign_ins: AtomicU64::new(0),
+            unsaved_told: Mutex::new(None),
         }
     }
 
@@ -412,6 +422,7 @@ impl Engine {
             .await
             .map_err(|e| errors::view("Sign-in failed", &e))?;
         self.signed_in.store(true, Ordering::Release);
+        self.sign_ins.fetch_add(1, Ordering::AcqRel);
         self.forget_all_saves();
         lock(&self.dlc_catalog).clear();
         self.forget();
@@ -531,9 +542,48 @@ impl Engine {
         if self.signing_out() {
             return;
         }
-        if let Err(e) = self.parts.account.persist().await {
-            tracing::warn!("{}", errors::view("The sign-in was not kept", &e).message);
+        let account = self.account();
+        let saved = self.parts.account.persist().await;
+        // A sign-out or sign-in meanwhile: that save is not the user's concern now.
+        let current = || !self.signing_out() && self.account() == account;
+        if !current() {
+            return;
         }
+        let mut told = lock(&self.unsaved_told);
+        match saved {
+            Ok(()) => *told = None,
+            Err(e) => {
+                tracing::warn!("{}", errors::view("The sign-in was not kept", &e).message);
+                // Every later save tries again: the user is told once, until one works.
+                // Checked again here, so that it doesn't slip in as a sign-out starts.
+                if *told != Some(account) && current() && self.report(unsaved(&e)) {
+                    *told = Some(account);
+                }
+            }
+        }
+    }
+
+    /// Which sign-in this is: it changes with every sign-out and sign-in.
+    fn account(&self) -> (u64, u64) {
+        (self.account_epoch(), self.sign_ins.load(Ordering::Acquire))
+    }
+
+    /// Hand the model's error queue to the engine, for what nothing else reports.
+    pub(crate) fn attach(&self, failures: Failures) {
+        *lock(&self.failures) = Some(failures);
+    }
+
+    /// Take the error queue back, as before [`attach`](Self::attach).
+    #[cfg(test)]
+    pub(crate) fn detach(&self) -> Option<Failures> {
+        lock(&self.failures).take()
+    }
+
+    /// Whether `error` is on its way to the user.
+    fn report(&self, error: ErrorView) -> bool {
+        lock(&self.failures)
+            .as_ref()
+            .is_some_and(|failures| failures.report(error))
     }
 
     async fn bearer(&self, session: &dyn TokenProvider) -> Result<String, ApiError> {
@@ -964,6 +1014,23 @@ impl Engine {
 }
 
 const APPS_UNREAD: &str = "The installed games could not be read";
+
+/// What the user is told when a refreshed sign-in could not be saved. Its words are
+/// the app's own: a store's error can name a file or carry the keyring's text.
+fn unsaved(e: &AuthError) -> ErrorView {
+    let message = match e {
+        AuthError::Store(_) => "The token store did not take the refreshed sign-in.",
+        _ => "The refreshed sign-in could not be prepared for saving.",
+    };
+    ErrorView::new(
+        "Auth",
+        "The sign-in could not be saved",
+        message,
+        "You stay signed in until you quit. The app keeps trying to save it; if the \
+         token store still can't take it, you'll have to sign in again at the next launch.",
+        "3",
+    )
+}
 
 /// What the user is told when the install records can't be read. Try again reads
 /// them again with everything else.
