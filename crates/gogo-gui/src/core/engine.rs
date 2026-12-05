@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -89,6 +89,39 @@ impl Snapshot {
 
 type Cell<T> = Arc<OnceCell<Arc<T>>>;
 
+/// A snapshot, and whether it is being taken: a re-read of the records waits only for a
+/// snapshot of its own cell, never one a forget left behind.
+#[derive(Default)]
+struct SnapshotCell {
+    once: OnceCell<Arc<Snapshot>>,
+    /// Reads taking it now.
+    taking: AtomicUsize,
+}
+
+impl std::ops::Deref for SnapshotCell {
+    type Target = OnceCell<Arc<Snapshot>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.once
+    }
+}
+
+/// Counts a snapshot being taken, until it is taken or dropped half way.
+struct Taking<'a>(&'a AtomicUsize);
+
+impl<'a> Taking<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Taking(count)
+    }
+}
+
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 type InstalledCell = Arc<OnceCell<Arc<Installed>>>;
 
 /// How far a sign-out is.
@@ -108,8 +141,11 @@ pub(crate) struct Engine {
     pub(super) store: Arc<tokio::sync::RwLock<()>>,
     /// The `settings` source as it stands.
     pub(super) settings: Mutex<Value>,
-    /// Replaced by [`Engine::forget`].
-    snapshot: Mutex<Cell<Snapshot>>,
+    /// Replaced by [`Engine::forget`], and by [`Engine::reread_records`] with fresher
+    /// records.
+    snapshot: Mutex<Arc<SnapshotCell>>,
+    /// One re-read of the records at a time, so that the newest is the one kept.
+    rereading: tokio::sync::Mutex<()>,
     /// The games set up here, read once for the library and the lists of them.
     /// Replaced by [`Engine::forget`] and [`Engine::forget_installed`].
     installed: Mutex<InstalledCell>,
@@ -187,6 +223,7 @@ impl Engine {
             settings: Mutex::new(parts.settings.clone()),
             parts,
             snapshot: Mutex::default(),
+            rereading: tokio::sync::Mutex::const_new(()),
             installed: Mutex::default(),
             checks: Mutex::default(),
             starting: Mutex::default(),
@@ -521,7 +558,7 @@ impl Engine {
 
     /// Drop what was read, so that the next read asks again.
     pub(crate) fn forget(&self) {
-        *lock(&self.snapshot) = Cell::default();
+        *lock(&self.snapshot) = Arc::default();
         self.forget_installed();
         lock(&self.overviews).clear();
         // Kept, to show if asking again fails.
@@ -534,6 +571,45 @@ impl Engine {
     /// Drop the games read as set up here: the CLI changes them behind the app's back.
     pub(crate) fn forget_installed(&self) {
         *lock(&self.installed) = Arc::default();
+    }
+
+    /// Read this machine's download records into the library again, after a download
+    /// changed them. What GOG said and the games set up here are kept: a download
+    /// changes neither. A snapshot being taken is waited for, as it may have read the
+    /// records before the download wrote them; with none taken or being taken, nothing
+    /// is read, and GOG is never asked. `true` when the library holds the records now.
+    pub(crate) async fn reread_records(&self) -> bool {
+        // One at a time: a later re-read read later records, and must be the one kept.
+        let _one = self.rereading.lock().await;
+        let cell = Arc::clone(&lock(&self.snapshot));
+        if !cell.initialized() && cell.taking.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let old = self.snapshot_in(&cell).await;
+        let ids = old.library.products.iter().map(|p| p.id).collect();
+        let mut machine = self.records(ids).await;
+        machine.built = old.library.machine.built.clone();
+        let mut current = lock(&self.snapshot);
+        // Forgotten meanwhile: the next read is a whole one.
+        if !Arc::ptr_eq(&current, &cell) {
+            return false;
+        }
+        let fresh = Snapshot {
+            username: old.username.clone(),
+            signed_in: old.signed_in,
+            library: Library {
+                products: old.library.products.clone(),
+                machine,
+            },
+            library_error: old.library_error.clone(),
+            // Not said yet: still to be said.
+            failures: Mutex::new(old.take_failures()),
+        };
+        *current = Arc::new(SnapshotCell {
+            once: OnceCell::new_with(Some(Arc::new(fresh))),
+            taking: AtomicUsize::new(0),
+        });
+        true
     }
 
     pub(crate) async fn persist(&self) {
@@ -609,10 +685,16 @@ impl Engine {
 
     async fn snapshot(&self) -> Arc<Snapshot> {
         let cell = Arc::clone(&lock(&self.snapshot));
-        Arc::clone(
-            cell.get_or_init(|| async { Arc::new(self.take_snapshot().await) })
-                .await,
-        )
+        self.snapshot_in(&cell).await
+    }
+
+    /// The snapshot of `cell`, taken now unless it has been or is being taken.
+    async fn snapshot_in(&self, cell: &SnapshotCell) -> Arc<Snapshot> {
+        let taken = cell.get_or_init(|| async {
+            let _taking = Taking::new(&cell.taking);
+            Arc::new(self.take_snapshot().await)
+        });
+        Arc::clone(taken.await)
     }
 
     async fn take_snapshot(&self) -> Snapshot {
@@ -821,23 +903,28 @@ impl Engine {
         let snapshot = self.snapshot().await;
         let overview = self.overview(id).await;
         let mut machine = snapshot.library.machine.clone();
-        let mut failures = snapshot.take_failures();
         let owned = snapshot.library.products.iter().find(|p| p.id == id);
-        if owned.is_none() {
-            machine = self.machine(vec![id]).await;
-        } else {
-            // The CLI builds and removes games behind the app's back.
-            match self.installed().await {
-                Ok(installed) => {
-                    machine.built = (*installed).clone();
-                    // Read now after all: the snapshot's failure is no longer so.
-                    failures.retain(|f| f.title != APPS_UNREAD);
-                }
-                Err(e) => {
-                    let view = unread_installed(&e);
-                    if !failures.contains(&view) {
-                        failures.push(view);
-                    }
+        // The CLI builds and removes games behind the app's back.
+        let installed = match owned {
+            None => {
+                machine = self.machine(vec![id]).await;
+                None
+            }
+            Some(_) => Some(self.installed().await),
+        };
+        // Taken after the last wait: a read dropped half way leaves them to the next.
+        let mut failures = snapshot.take_failures();
+        match installed {
+            None => {}
+            Some(Ok(installed)) => {
+                machine.built = (*installed).clone();
+                // Read now after all: the snapshot's failure is no longer so.
+                failures.retain(|f| f.title != APPS_UNREAD);
+            }
+            Some(Err(e)) => {
+                let view = unread_installed(&e);
+                if !failures.contains(&view) {
+                    failures.push(view);
                 }
             }
         }
