@@ -8,6 +8,8 @@ use gogo::engine::events::{ProgressEvent, step};
 use gogo::gog::depot::DepotEvent;
 use gogo_gui_model::{JobStatus, Step, StepState};
 
+use super::super::meter::Meter;
+
 /// A part of an install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -49,8 +51,10 @@ pub(super) struct Steps {
     list: Vec<(Phase, StepState, Option<Instant>, Option<f64>)>,
     /// The runtime being downloaded, for the `downloading …` steps.
     fetching: Option<Phase>,
-    bytes: u64,
+    /// What the step under way counts; `None` when it counts no bytes.
+    bytes: Option<u64>,
     total: Option<u64>,
+    meter: Meter,
 }
 
 fn runtime(id: &str) -> Phase {
@@ -69,8 +73,9 @@ impl Steps {
                 .map(|&p| (p, StepState::Pending, None, None))
                 .collect(),
             fetching: None,
-            bytes: 0,
+            bytes: None,
             total: None,
+            meter: Meter::default(),
         }
     }
 
@@ -110,15 +115,17 @@ impl Steps {
         }
         self.list[i].1 = StepState::Now;
         self.list[i].2 = Some(now);
-        self.bytes = 0;
+        self.bytes = None;
         self.total = None;
+        // A new step's bytes are its own: no rate across two steps.
+        self.meter = Meter::default();
         true
     }
 
     fn leave(&mut self, phase: Phase, now: Instant) -> bool {
         let i = self.index(phase);
         Self::finish(&mut self.list[i], now);
-        self.bytes = 0;
+        self.bytes = None;
         self.total = None;
         true
     }
@@ -177,7 +184,7 @@ impl Steps {
                     return false;
                 };
                 let news = self.enter(phase, now);
-                self.bytes = bytes.unwrap_or(0);
+                self.bytes = *bytes;
                 self.total = *bytes_total;
                 news
             }
@@ -207,7 +214,7 @@ impl Steps {
                 ..
             } => {
                 let news = self.enter(Phase::Files, now);
-                self.bytes = *downloaded;
+                self.bytes = Some(*downloaded);
                 self.total = Some(*total_download);
                 news
             }
@@ -226,7 +233,7 @@ impl Steps {
                 s.1 = StepState::Failed;
             }
         }
-        self.bytes = 0;
+        self.bytes = None;
         self.total = None;
     }
 
@@ -237,7 +244,12 @@ impl Steps {
         }
     }
 
-    pub(super) fn report(&self, status: &mut JobStatus) {
+    pub(super) fn report(&mut self, status: &mut JobStatus) {
+        self.report_at(Instant::now(), status);
+    }
+
+    /// [`report`](Self::report) as of `at`, which the rate is measured by.
+    fn report_at(&mut self, at: Instant, status: &mut JobStatus) {
         status.steps = self
             .list
             .iter()
@@ -247,12 +259,15 @@ impl Steps {
                 took: *took,
             })
             .collect();
-        status.bytes = self.bytes;
-        status.total = self.total;
+        match self.bytes {
+            Some(bytes) => self.meter.at_time(at, status, bytes, self.total),
+            None => self.meter.none(status),
+        }
         status.fraction = self
             .total
-            .filter(|&t| t > 0)
-            .map(|t| (self.bytes as f64 / t as f64).min(1.0));
+            .zip(self.bytes)
+            .filter(|&(t, _)| t > 0)
+            .map(|(t, bytes)| (bytes as f64 / t as f64).min(1.0));
     }
 }
 
@@ -262,7 +277,7 @@ mod tests {
 
     use super::*;
 
-    fn states(steps: &Steps) -> Vec<(String, StepState)> {
+    fn states(steps: &mut Steps) -> Vec<(String, StepState)> {
         let mut status = JobStatus::queued(JobKind::Setup);
         steps.report(&mut status);
         status
@@ -270,6 +285,51 @@ mod tests {
             .into_iter()
             .map(|s| (s.name, s.state))
             .collect()
+    }
+
+    #[test]
+    fn a_new_step_measures_its_rate_afresh() {
+        let t = Instant::now();
+        let after = |ms| t + std::time::Duration::from_millis(ms);
+        let mut steps = Steps::new(&[Phase::Proton, Phase::Copy, Phase::Finish]);
+        let mut status = JobStatus::queued(JobKind::Setup);
+        steps.apply(
+            &ProgressEvent::RuntimeDownloadStarted {
+                id: "ge-proton".into(),
+                version: "1".into(),
+                bytes: 4000,
+            },
+            t,
+        );
+        let fetched = |bytes| ProgressEvent::WorkProgress {
+            step: "downloading GE-Proton.tar.gz".into(),
+            files: None,
+            files_total: None,
+            bytes: Some(bytes),
+            bytes_total: Some(4000),
+        };
+        steps.apply(&fetched(0), t);
+        steps.report_at(t, &mut status);
+        steps.apply(&fetched(2000), after(2000));
+        steps.report_at(after(2000), &mut status);
+        assert_eq!(status.rate, Some(1000));
+
+        // The copy starts further on than the download got: its rate is its own.
+        steps.apply(
+            &ProgressEvent::WorkProgress {
+                step: step::GAME_FILES.into(),
+                files: Some(1),
+                files_total: None,
+                bytes: Some(5000),
+                bytes_total: Some(9000),
+            },
+            after(2500),
+        );
+        steps.report_at(after(2500), &mut status);
+        assert_eq!(
+            (status.bytes, status.total, status.rate),
+            (Some(5000), Some(9000), None)
+        );
     }
 
     #[test]
@@ -297,15 +357,26 @@ mod tests {
         let mut status = JobStatus::queued(JobKind::Setup);
         steps.report(&mut status);
         assert_eq!(status.fraction, Some(0.5));
+        // Its bytes are said; a rate needs more than one look.
+        assert_eq!(
+            (status.bytes, status.total, status.rate, status.eta),
+            (Some(5), Some(10), None, None)
+        );
         assert!(!format!("{status:?}").contains("somewhere"));
 
         // Unpacking is part of the download.
         assert!(!steps.apply(&started("unpacking /somewhere/x"), t));
         assert!(steps.apply(&started(step::PREFIX), t));
+        // A step that counts no bytes says none (#960).
+        steps.report(&mut status);
+        assert_eq!(
+            (status.bytes, status.total, status.rate, status.fraction),
+            (None, None, None, None)
+        );
         assert!(!steps.apply(&started("some /new/step"), t));
         assert!(steps.apply(&started("winetricks corefonts"), t));
         assert_eq!(
-            states(&steps),
+            states(&mut steps),
             [
                 ("Download GE-Proton", Done),
                 ("Prepare the Wine prefix", Done),
@@ -315,8 +386,8 @@ mod tests {
             .map(|(n, s)| (n.to_string(), s))
         );
         steps.end(false, t);
-        assert_eq!(states(&steps)[2].1, StepState::Failed);
+        assert_eq!(states(&mut steps)[2].1, StepState::Failed);
         steps.end(true, t);
-        assert!(states(&steps).iter().all(|s| s.1 == Done));
+        assert!(states(&mut steps).iter().all(|s| s.1 == Done));
     }
 }

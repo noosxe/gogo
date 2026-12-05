@@ -142,12 +142,12 @@ pub struct JobStatus {
     pub state: JobState,
     /// Its steps, in order.
     pub steps: Vec<Step>,
-    /// Bytes done.
-    pub bytes: u64,
+    /// Bytes done; `None` while the job counts no bytes.
+    pub bytes: Option<u64>,
     /// Bytes in all, if known.
     pub total: Option<u64>,
-    /// Bytes per second.
-    pub rate: u64,
+    /// Bytes per second; `None` while the job measures no rate.
+    pub rate: Option<u64>,
     /// Seconds left.
     pub eta: Option<f64>,
     /// 0.0–1.0.
@@ -169,9 +169,9 @@ impl JobStatus {
             game: None,
             state: JobState::Queued,
             steps: Vec::new(),
-            bytes: 0,
+            bytes: None,
             total: None,
-            rate: 0,
+            rate: None,
             eta: None,
             fraction: None,
             files: Vec::new(),
@@ -207,9 +207,9 @@ impl JobStatus {
             ("game", opt(self.game.clone())),
             ("state", Value::str(self.state.word())),
             ("steps", Value::List(steps.collect())),
-            ("bytes", num(self.bytes)),
+            ("bytes", opt(self.bytes.map(num))),
             ("total", opt(self.total.map(num))),
-            ("rate", num(self.rate)),
+            ("rate", opt(self.rate.map(num))),
             ("eta", opt(self.eta.map(Value::Num))),
             ("fraction", opt(self.fraction.map(Value::Num))),
             ("files", Value::List(files.collect())),
@@ -610,7 +610,10 @@ impl JobTable {
     /// The `queue.summary` source. `rate_limit` is the backend's.
     pub fn summary_value(&self, rate_limit: Option<u64>) -> Value {
         let in_state = |s: JobState| self.listed().filter(move |e| e.status.state == s);
-        let rate: u64 = in_state(JobState::Running).map(|e| e.status.rate).sum();
+        // Null when no running job measures a rate: not a made-up zero.
+        let rate: Option<u64> = in_state(JobState::Running)
+            .filter_map(|e| e.status.rate)
+            .reduce(|a, b| a + b);
         record([
             (
                 "active",
@@ -620,7 +623,7 @@ impl JobTable {
                 "queued",
                 Value::Num(in_state(JobState::Queued).count() as f64),
             ),
-            ("rate", Value::Num(rate as f64)),
+            ("rate", rate.map_or(Value::Null, |r| Value::Num(r as f64))),
             (
                 "rate_limit",
                 rate_limit.map_or(Value::Null, |r| Value::Num(r as f64)),

@@ -144,14 +144,24 @@ Live job sources update at most 10 times a second each, and keep only the newest
 | Source | Shape | Live | From |
 |---|---|---|---|
 | `queue` | `List<Job>` | live | `ProgressEvent`, depot and `Work*` events |
-| `queue.summary` | `{ active: Number, queued: Number, rate: Bytes, rate_limit: Bytes?, current: Job? }` | live | same |
+| `queue.summary` | `{ active: Number, queued: Number, rate: Bytes?, rate_limit: Bytes?, current: Job? }` | live | same |
 | `job(id)` | `Job` | live | same |
 | `job.log(id)` | log lines, **only** through the app-owned `log-view` widget | live | run logs, setup output |
 
 `Job` = `{ id: JobId, kind: download|depot|update|setup|dlc_add|dlc_remove|saves|runtime_install|move|rollback|verify|snapshot|remove,
 game: GameSummary?, state: queued|running|paused|failed|done|cancelled, steps: List<Step{ name,
-state: done|now|pending|failed|asks_first, took: Duration? }>, bytes: Bytes, total: Bytes?, rate: Bytes, eta: Duration?, fraction: Fraction?,
+state: done|now|pending|failed|asks_first, took: Duration? }>, bytes: Bytes?, total: Bytes?, rate: Bytes?, eta: Duration?, fraction: Fraction?,
 files: List<FileProgress{ name, bytes: Bytes, total: Bytes, chunks_done: Number, chunks_total: Number, state }>, error: ErrorView?, stoppable: Bool }`.
+
+A job's `bytes` is null while it counts no bytes (a step that only runs something, a
+saves job), and its `rate` is null while it measures none: a skin hides such a figure,
+never shows it as zero. `eta` is null without a rate. A download, a set-up and a runtime
+install count bytes and a rate while they fetch; a check counts the bytes it reads; an
+update and a DLC change count them while they download, and only bytes while they lay
+the files; a move counts them while it copies, and only `fraction` while it checks the
+copy. A job that has ended has no rate or ETA, and one that is done has all its bytes.
+`queue.summary.rate` is the sum of the running jobs' rates, null when none of them
+measures one.
 
 While `stoppable` is false the job is in a step that must not be cut short: the app refuses
 `job.cancel` and `job.pause` for it and refuses to close its window, and a skin shows

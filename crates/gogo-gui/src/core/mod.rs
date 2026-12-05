@@ -22,6 +22,7 @@ mod local;
 pub(crate) mod local_tests;
 #[cfg(test)]
 mod machine_tests;
+mod meter;
 mod pages;
 pub(crate) mod play;
 mod reads;
