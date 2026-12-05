@@ -34,7 +34,8 @@ route "shell" {
                 }
                 box style="bar" when="{q.current.fraction != null}" { box style="bar-fill" progress="{q.current.fraction}" }
                 row {
-                    text "{fmt.rate(q.rate)}" style="mini-meta" grow=1
+                    text "{fmt.rate(q.rate)}" style="mini-meta" when="{q.rate != null}"
+                    spacer
                     text "{fmt.eta(q.current.eta)}" style="mini-meta" when="{q.current.eta != null}"
                 }
                 text "+{q.queued} queued · rate limit {q.rate_limit ? fmt.rate(q.rate_limit) : 'off'}" style="mini-foot"

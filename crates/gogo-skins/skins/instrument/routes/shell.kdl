@@ -10,7 +10,7 @@ route "shell" {
                 row style="lcd transfer" id="transfer" w=420 max-w="100%" {
                     text "{q.current.game?.title else q.current.kind}" lines=1 grow=1 min-w=100 when="{q.current}"
                     text "{fmt.pct(q.current.fraction)}" when="{q.current and q.current.fraction != null}"
-                    text "{fmt.rate(q.rate)}" when="{q.current}"
+                    text "{fmt.rate(q.rate)}" when="{q.current and q.rate != null}"
                     text "{fmt.eta(q.current.eta)}" when="{q.current and q.current.eta != null}"
                     text "Idle" grow=1 when="{not q.current}"
                     text "{q.active} active" style="lcd-dim"

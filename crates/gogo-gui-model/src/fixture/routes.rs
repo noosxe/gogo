@@ -151,7 +151,15 @@ fn job(j: Job) -> Value {
         ("steps", list(vec![])),
         ("bytes", num(j.bytes)),
         ("total", num(j.total)),
-        ("rate", num(if running { 48_200_000.0 } else { 0.0 })),
+        // Only a running job measures a rate.
+        (
+            "rate",
+            if running {
+                num(48_200_000.0)
+            } else {
+                Value::Null
+            },
+        ),
         ("eta", if running { num(720.0) } else { Value::Null }),
         ("fraction", num(j.bytes / j.total)),
         ("files", list(vec![])),

@@ -10,7 +10,7 @@ route "shell" {
                 row style="transfer" id="transfer" w=330 max-w="100%" when="{q.current}" {
                     text "{q.current.game?.title else q.current.kind}" lines=1 grow=1 min-w=60
                     text "{fmt.pct(q.current.fraction)}" when="{q.current.fraction != null}"
-                    text "{fmt.rate(q.rate)}"
+                    text "{fmt.rate(q.rate)}" when="{q.rate != null}"
                     text "{fmt.eta(q.current.eta)}" when="{q.current.eta != null}"
                 }
                 button style="account" label="Account: {account.username else 'signed in'}" action="account.menu" when="{account.signed_in}" id="account" {
