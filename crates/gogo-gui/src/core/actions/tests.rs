@@ -228,6 +228,7 @@ impl Pipelines for Stub {
             cancel,
             stop,
             fetched,
+            progress,
             emit,
             ..
         } = run;
@@ -245,6 +246,14 @@ impl Pipelines for Stub {
         let fetch = async || {
             std::fs::write(marker("downloading"), b"")?;
             if marker("slow").is_file() {
+                // Past the pace, so that the job reports it.
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                progress(&DepotEvent::Downloading {
+                    downloaded: 3,
+                    written: 3,
+                    total_download: 12,
+                    total_size: 12,
+                });
                 cancel.cancelled().await;
                 return Err(DepotError::Library("cancelled".to_string()));
             }
@@ -2384,6 +2393,12 @@ fn a_download_can_be_stopped_and_is_not_taken_up_by_itself() {
         app.until("the download", |_| marker("downloading").is_file())
             .await;
         assert!(first_job(&app).expect("the job").stoppable);
+        // Its download says its bytes (#960); one look gives no rate yet.
+        app.until("the bytes", |d| {
+            first_job(d).is_some_and(|j| (j.bytes, j.total) == (Some(3), Some(12)))
+        })
+        .await;
+        assert_eq!(first_job(&app).expect("the job").rate, None);
         // While it runs, nothing else changes the game.
         app.invoke("game.update", &[]);
         let said = app.error().await;

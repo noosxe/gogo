@@ -66,6 +66,28 @@ pub(crate) fn figures(
     };
 }
 
+/// A job has ended: nothing comes at a rate any more, and a job that is done has
+/// done all of its total.
+pub(crate) fn ended(status: &mut JobStatus, done: bool) {
+    status.rate = None;
+    status.eta = None;
+    if done {
+        status.bytes = status.total.or(status.bytes);
+    }
+}
+
+/// What the step under way of a run counts, as the run reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Counted {
+    /// No bytes.
+    #[default]
+    Nothing,
+    /// `done` bytes of `total`, reported often enough to measure a rate.
+    Measured { done: u64, total: u64 },
+    /// `done` bytes of `total`, reported too seldom for a rate.
+    Unmeasured { done: u64, total: u64 },
+}
+
 /// One job's figures over time: bytes of a total, and the rate they come at.
 #[derive(Default)]
 pub(crate) struct Meter {
@@ -94,6 +116,15 @@ impl Meter {
     pub(crate) fn unmeasured(&mut self, status: &mut JobStatus, bytes: u64, total: u64) {
         self.rate.reset();
         figures(status, Some(bytes), Some(total), None);
+    }
+
+    /// Say what a run counts now.
+    pub(crate) fn count(&mut self, status: &mut JobStatus, counted: Counted) {
+        match counted {
+            Counted::Nothing => self.none(status),
+            Counted::Measured { done, total } => self.at(status, done, Some(total)),
+            Counted::Unmeasured { done, total } => self.unmeasured(status, done, total),
+        }
     }
 
     /// The job counts no bytes now.
@@ -144,6 +175,14 @@ mod tests {
             (status.bytes, status.total, status.rate, status.eta),
             (None, None, None, None)
         );
+        let mut meter = Meter::default();
+        meter.count(&mut status, Counted::Measured { done: 1, total: 4 });
+        assert_eq!(
+            (status.bytes, status.total, status.rate),
+            (Some(1), Some(4), None)
+        );
+        meter.count(&mut status, Counted::Nothing);
+        assert_eq!((status.bytes, status.total), (None, None));
         Meter::default().unmeasured(&mut status, 3, 10);
         assert_eq!(
             (status.bytes, status.total, status.rate),

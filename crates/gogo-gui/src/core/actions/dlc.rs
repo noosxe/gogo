@@ -41,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::download::Tokens;
 use super::super::engine::Engine;
 use super::super::install::{DlcAsk, DlcDepotRun, DlcInstallerRun};
+use super::super::meter::Counted;
 use super::super::{errors, lock};
 use super::update::Ended;
 use super::{Actions, Agreed, built, refused};
@@ -908,6 +909,8 @@ pub(super) struct Needs {
 pub(super) struct Report {
     pub fraction: Option<f64>,
     pub stoppable: bool,
+    /// The bytes of the step under way.
+    pub counted: Counted,
 }
 
 /// Paces the progress of one run.
@@ -917,11 +920,15 @@ struct Paced<'a> {
 }
 
 impl Paced<'_> {
-    fn at(&self, fraction: f64, stoppable: bool) {
+    fn at(&self, fraction: f64, stoppable: bool, counted: Counted) {
         let mut last = lock(&self.last);
         if last.elapsed() >= PACE {
             *last = Instant::now();
-            self.now(Some(fraction.min(1.0)), stoppable);
+            (self.report)(Report {
+                fraction: Some(fraction.min(1.0)),
+                stoppable,
+                counted,
+            });
         }
     }
 
@@ -930,6 +937,7 @@ impl Paced<'_> {
         (self.report)(Report {
             fraction,
             stoppable,
+            counted: Counted::Nothing,
         });
     }
 }
@@ -1050,6 +1058,10 @@ impl Run<'_> {
                     paced.at(
                         *downloaded as f64 / *total_download as f64,
                         !laying.load(Ordering::Acquire),
+                        Counted::Measured {
+                            done: *downloaded,
+                            total: *total_download,
+                        },
                     );
                 }
             },
@@ -1059,7 +1071,12 @@ impl Run<'_> {
                     // A download that was whole already is only laid.
                     ProgressEvent::GameFilesStarted { .. } => lay(),
                     ProgressEvent::GameFilesProgress { copied, total } if *total > 0 => {
-                        paced.at(*copied as f64 / *total as f64, false);
+                        // At each tenth: too seldom for a rate.
+                        let counted = Counted::Unmeasured {
+                            done: *copied,
+                            total: *total,
+                        };
+                        paced.at(*copied as f64 / *total as f64, false, counted);
                     }
                     _ => {}
                 }
@@ -1114,7 +1131,11 @@ impl Run<'_> {
             }
             if add.download_size > 0 {
                 let done: u64 = files.values().sum();
-                paced.at(done as f64 / add.download_size as f64, true);
+                let counted = Counted::Measured {
+                    done,
+                    total: add.download_size,
+                };
+                paced.at(done as f64 / add.download_size as f64, true, counted);
             }
         };
         let got = self

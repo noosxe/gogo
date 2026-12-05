@@ -20,6 +20,7 @@ use gogo_gui_model::{ErrorView, Plan, PromptAnswer, PromptSpec, StepKind};
 use tokio_util::sync::CancellationToken;
 
 use super::super::errors;
+use super::super::meter::Counted;
 use super::snapshots::{failed, job_line, job_path, step};
 
 pub(super) const ACTIONS: &[&str] = &["game.move"];
@@ -195,6 +196,24 @@ pub(super) struct Progress {
     pub fraction: f64,
     /// A cancel can still take it back.
     pub stoppable: bool,
+    /// The bytes copied; the check of the copy counts none.
+    pub counted: Counted,
+}
+
+/// Where a move is after `event`: the copy is the first half and counts its bytes, the
+/// check of the copy is the second and counts none. `None` for a move of nothing.
+fn progress_of(event: &MoveEvent) -> Option<Progress> {
+    let (done, total, half, last, counted) = match *event {
+        MoveEvent::Copying { done, total } => {
+            (done, total, 0.0, false, Counted::Measured { done, total })
+        }
+        MoveEvent::Verifying { done, total } => (done, total, 0.5, done >= total, Counted::Nothing),
+    };
+    (total > 0).then(|| Progress {
+        fraction: half + (done as f64 / total as f64).min(1.0) / 2.0,
+        stoppable: !last,
+        counted,
+    })
 }
 
 /// Move as agreed, and say what the user should still know. `None`: stopped, and
@@ -223,15 +242,8 @@ pub(super) fn run(
         ));
     }
     let moved = linux::move_game_with(gogid, &agreed.target, &options, backends, &mut |event| {
-        let (done, total, half, last) = match *event {
-            MoveEvent::Copying { done, total } => (done, total, 0.0, false),
-            MoveEvent::Verifying { done, total } => (done, total, 0.5, done >= total),
-        };
-        if total > 0 {
-            progress(Progress {
-                fraction: half + (done as f64 / total as f64).min(1.0) / 2.0,
-                stoppable: !last,
-            });
+        if let Some(at) = progress_of(event) {
+            progress(at);
         }
     });
     match moved {
@@ -253,6 +265,18 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use crate::core::local_tests::{isolated_in, root, tree};
+
+    #[test]
+    fn the_copy_counts_its_bytes_and_the_check_counts_none() {
+        let copying = progress_of(&MoveEvent::Copying { done: 3, total: 12 }).expect("some");
+        assert_eq!(copying.counted, Counted::Measured { done: 3, total: 12 });
+        assert_eq!(copying.fraction, 0.125);
+        assert!(copying.stoppable);
+        let checking = progress_of(&MoveEvent::Verifying { done: 6, total: 12 }).expect("some");
+        assert_eq!(checking.counted, Counted::Nothing);
+        assert_eq!(checking.fraction, 0.75);
+        assert!(progress_of(&MoveEvent::Copying { done: 0, total: 0 }).is_none());
+    }
 
     #[test]
     fn a_stopped_move_is_said_to_have_moved_nothing() {

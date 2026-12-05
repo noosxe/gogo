@@ -10,7 +10,7 @@ use gogo::config::{Config, UmuMode};
 use gogo::engine::events::ProgressEvent;
 use gogo::engine::job::JobScope;
 use gogo::gog::content::{self, Lane};
-use gogo::gog::depot::DepotError;
+use gogo::gog::depot::{DepotError, DepotEvent};
 use gogo::gog::lay::Direction;
 use gogo::linuxapp::dlc::{AddError, Game};
 use gogo::linuxapp::dlc_change::{self as dc, PlanError, PlanOptions, Planned, RunError};
@@ -102,6 +102,7 @@ pub(super) fn depot_run(run: DlcDepotRun<'_>) -> Result<Vec<String>, RunError> {
         cancel,
         limit,
         fetched,
+        progress,
         emit,
         ..
     } = run;
@@ -118,6 +119,16 @@ pub(super) fn depot_run(run: DlcDepotRun<'_>) -> Result<Vec<String>, RunError> {
         Planned::DepotRemove(r) => (r.plan.removing.iter().map(|d| d.id).collect(), false),
         other => panic!("{other:?}"),
     };
+    if add && marker("slow").is_file() {
+        // Past the pace, so that the job reports it.
+        std::thread::sleep(Duration::from_millis(250));
+        progress(&DepotEvent::Downloading {
+            downloaded: 5,
+            written: 5,
+            total_download: 20,
+            total_size: 20,
+        });
+    }
     std::fs::write(marker("downloading"), b"").expect("a marker");
     if !wait_while("slow", || cancel.is_cancelled()) {
         if add {
@@ -456,6 +467,12 @@ fn a_stopped_download_is_finished_or_abandoned() {
         app.until("the download", |_| marker("downloading").is_file())
             .await;
         assert!(first_job(&app).expect("the job").stoppable);
+        // Its download says its bytes (#960); one look gives no rate yet.
+        app.until("the bytes", |d| {
+            first_job(d).is_some_and(|j| (j.bytes, j.total) == (Some(5), Some(20)))
+        })
+        .await;
+        assert_eq!(first_job(&app).expect("the job").rate, None);
         // While it runs, no other DLC change and no update of the game.
         for action in ["dlc.abandon", "dlc.finish", "game.update"] {
             app.invoke(action, &[]);

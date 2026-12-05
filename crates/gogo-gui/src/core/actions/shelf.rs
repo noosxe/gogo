@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::engine::Engine;
 use super::super::install::{answered, digest, saved};
-use super::super::meter::Meter;
+use super::super::meter::{self, Meter};
 use super::super::{errors, lock};
 use super::Actions;
 
@@ -306,24 +306,15 @@ impl Actions {
             )
         })
         .await;
+        let ended = match done {
+            Ok(Ok(installed)) => Ok(installed),
+            Ok(Err(e)) => Err(failure(FAILED, &e)),
+            Err(_) => Err(ErrorView::failed(FAILED, "it stopped")),
+        };
         job.update(|s| {
-            s.stoppable = true;
-            match done {
-                Ok(Ok(true)) => {
-                    s.state = JobState::Done;
-                    s.fraction = Some(1.0);
-                    s.steps = steps(&job.agreed.preview, StepState::Done, StepState::Done);
-                }
-                Ok(Ok(false)) => s.state = JobState::Cancelled,
-                Ok(Err(e)) => {
-                    s.state = JobState::Failed;
-                    s.error = Some(failure(FAILED, &e));
-                }
-                Err(_) => {
-                    s.state = JobState::Failed;
-                    s.error = Some(ErrorView::failed(FAILED, "it stopped"));
-                }
-            }
+            finish(s, ended, || {
+                steps(&job.agreed.preview, StepState::Done, StepState::Done)
+            });
         });
         drop(store);
         (self.shelved)();
@@ -773,4 +764,62 @@ fn default_goes(engine: &Engine, plan: &PrunePlan) -> Vec<String> {
     })
     .into_iter()
     .collect()
+}
+
+/// Write how a runtime install ended into its job's status: `Ok(true)` installed,
+/// `Ok(false)` stopped, else why it failed. `done` gives the steps of one that is done.
+fn finish(s: &mut JobStatus, ended: Result<bool, ErrorView>, done: impl FnOnce() -> Vec<Step>) {
+    s.stoppable = true;
+    meter::ended(s, matches!(ended, Ok(true)));
+    match ended {
+        Ok(true) => {
+            s.state = JobState::Done;
+            s.fraction = Some(1.0);
+            s.steps = done();
+        }
+        Ok(false) => s.state = JobState::Cancelled,
+        Err(error) => {
+            s.state = JobState::Failed;
+            s.error = Some(error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gogo_gui_model::JobKind;
+
+    use super::*;
+
+    /// An install halfway through its download, with figures a rate was measured for.
+    fn fetching() -> JobStatus {
+        JobStatus {
+            state: JobState::Running,
+            bytes: Some(3),
+            total: Some(12),
+            rate: Some(5),
+            eta: Some(2.0),
+            ..JobStatus::queued(JobKind::RuntimeInstall)
+        }
+    }
+
+    #[test]
+    fn an_ended_install_has_no_rate_and_a_done_one_all_its_bytes() {
+        let mut done = fetching();
+        finish(&mut done, Ok(true), Vec::new);
+        assert_eq!(done.state, JobState::Done);
+        assert_eq!(
+            (done.bytes, done.total, done.rate, done.eta),
+            (Some(12), Some(12), None, None)
+        );
+        for ended in [Ok(false), Err(ErrorView::failed("t", "m"))] {
+            let mut stopped = fetching();
+            finish(&mut stopped, ended, Vec::new);
+            assert!(stopped.state.is_terminal());
+            assert_eq!(
+                (stopped.bytes, stopped.rate, stopped.eta),
+                (Some(3), None, None)
+            );
+        }
+    }
 }

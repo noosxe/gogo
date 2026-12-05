@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::engine::Engine;
 use super::super::errors;
 use super::super::install::UpdateRun;
+use super::super::meter::{self, Counted};
 
 pub(super) const ACTIONS: &[&str] = &[
     "game.update",
@@ -656,7 +657,7 @@ pub(super) fn run(
     agreed: &Update,
     limit: Option<u64>,
     cancel: &CancellationToken,
-    report: &(dyn Fn(Option<f64>, bool) + Sync),
+    report: &(dyn Fn(Option<f64>, bool, Counted) + Sync),
 ) -> Ended {
     let mut game = match ready(id) {
         Ok(game) => game,
@@ -669,19 +670,20 @@ pub(super) fn run(
     let laid_already = whole();
     let laying = AtomicBool::new(laid_already);
     if laid_already {
-        report(None, false);
+        report(None, false, Counted::Nothing);
     }
     let last = Mutex::new(Instant::now());
-    let paced = |fraction: f64| {
+    let paced = |done: u64, total: u64, counted: Counted| {
         let mut last = super::super::lock(&last);
         if last.elapsed() >= PACE {
             *last = Instant::now();
-            report(Some(fraction), !laying.load(Ordering::Acquire));
+            let fraction = done as f64 / total as f64;
+            report(Some(fraction), !laying.load(Ordering::Acquire), counted);
         }
     };
     let fetched = || {
         laying.store(true, Ordering::Release);
-        report(Some(0.0), false);
+        report(Some(0.0), false, Counted::Nothing);
     };
     // The record says the download is whole before anything is laid, on every path.
     let stop = || cancel.is_cancelled() && !laying.load(Ordering::Acquire) && !whole();
@@ -701,14 +703,23 @@ pub(super) fn run(
             } = event
                 && *total_download > 0
             {
-                paced(*downloaded as f64 / *total_download as f64);
+                let counted = Counted::Measured {
+                    done: *downloaded,
+                    total: *total_download,
+                };
+                paced(*downloaded, *total_download, counted);
             }
         },
         emit: &mut |event| {
             if let ProgressEvent::GameFilesProgress { copied, total } = event
                 && *total > 0
             {
-                paced(*copied as f64 / *total as f64);
+                // At each tenth: too seldom for a rate.
+                let counted = Counted::Unmeasured {
+                    done: *copied,
+                    total: *total,
+                };
+                paced(*copied, *total, counted);
             }
         },
     });
@@ -722,6 +733,7 @@ pub(super) fn run(
 /// Write how a run ended into its job's status.
 pub(super) fn end(status: &mut JobStatus, ended: Ended) {
     status.stoppable = true;
+    meter::ended(status, matches!(ended, Ended::Done(_)));
     match ended {
         Ended::Cancelled => status.state = JobState::Cancelled,
         Ended::Done(lines) => {
@@ -746,6 +758,30 @@ pub(super) fn end(status: &mut JobStatus, ended: Ended) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ended_run_has_no_rate_and_a_done_one_all_its_bytes() {
+        let running = || JobStatus {
+            state: JobState::Running,
+            bytes: Some(3),
+            total: Some(12),
+            rate: Some(5),
+            eta: Some(2.0),
+            ..JobStatus::queued(gogo_gui_model::JobKind::Update)
+        };
+        let mut done = running();
+        end(&mut done, Ended::Done(Vec::new()));
+        assert_eq!(
+            (done.bytes, done.total, done.rate, done.eta),
+            (Some(12), Some(12), None, None)
+        );
+        let mut stopped = running();
+        end(&mut stopped, Ended::Cancelled);
+        assert_eq!(
+            (stopped.bytes, stopped.rate, stopped.eta),
+            (Some(3), None, None)
+        );
+    }
 
     #[test]
     fn only_a_failed_download_says_to_press_update_again() {

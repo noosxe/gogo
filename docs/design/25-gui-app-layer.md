@@ -656,8 +656,10 @@ As built (PR F3, downloads, `core/download/`):
 - **Turns.** Two jobs download at once, first come first served, and never two of one
   product. The others show `queued`.
 - **Progress** is folded from the job's events, latest value wins, and reported at most
-  every 100 ms, all jobs on the same ticks. The rate is over the last 5 s; there is no ETA
-  without a rate.
+  every 100 ms, all jobs on the same ticks. The rate is over the last 5 s, and null until
+  a second has passed; there is no ETA without a rate. Set-ups, runtime installs, updates,
+  DLC changes and moves fold their byte counts the same way (`core/meter.rs`), and a job
+  or step that counts no bytes reports null figures, not zeros (design 26 §3.4).
 - **Cancel and pause** only cancel the job's token and show the state at once. Core has no
   true pause: both keep the `.part` and sidecars, and a resume fetches the checksum again
   and loses the chunks that were in flight.
