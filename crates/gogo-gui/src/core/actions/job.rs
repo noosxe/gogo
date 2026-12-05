@@ -14,6 +14,7 @@ use gogo_gui_model::{
 use tokio_util::sync::CancellationToken;
 
 use super::super::lock;
+use super::super::meter::{self, Counted, Meter};
 use super::Actions;
 use super::dlc;
 use super::relocate;
@@ -241,6 +242,7 @@ impl Actions {
             let gogid = running.game.to_string();
             if let Op::Move(agreed) = &running.op {
                 let mut reported = Instant::now();
+                let mut meter = Meter::default();
                 let mut progress = |at: relocate::Progress| {
                     // That it can no longer be stopped is said at once.
                     if !at.stoppable || reported.elapsed() >= PACE {
@@ -248,6 +250,7 @@ impl Actions {
                         running.update(|s| {
                             s.fraction = Some(at.fraction);
                             s.stoppable = at.stoppable && !stop.is_cancelled();
+                            meter.count(s, at.counted);
                         });
                     }
                 };
@@ -274,37 +277,13 @@ impl Actions {
                 .map(Some)
         })
         .await;
-        match done {
-            Ok(Ok(None)) => job.update(|s| {
-                s.state = JobState::Cancelled;
-                s.stoppable = true;
-            }),
-            Ok(Ok(Some(said))) => job.update(|s| {
-                s.state = JobState::Done;
-                s.stoppable = true;
-                s.fraction = Some(1.0);
-                // Where saves went is only said here.
-                s.steps = said
-                    .into_iter()
-                    .map(|name| Step {
-                        name,
-                        state: StepState::Done,
-                        took: None,
-                    })
-                    .collect();
-            }),
-            other => {
-                let error = match other {
-                    Ok(Err(e)) => failed(job.op.failure(), &e),
-                    _ => ErrorView::failed(job.op.failure(), "it stopped"),
-                };
-                job.update(|s| {
-                    s.state = JobState::Failed;
-                    s.stoppable = true;
-                    s.error = Some(error);
-                });
-            }
-        }
+        let ended = match done {
+            Ok(Ok(None)) => None,
+            Ok(Ok(Some(said))) => Some(Ok(said)),
+            Ok(Err(e)) => Some(Err(failed(job.op.failure(), &e))),
+            Err(_) => Some(Err(ErrorView::failed(job.op.failure(), "it stopped"))),
+        };
+        job.update(|s| finish(s, ended));
         drop(game);
         if job.op.reshapes() {
             (self.reshaped)(job.game);
@@ -409,10 +388,12 @@ impl Actions {
                     let Op::Dlc(agreed) = &running.op else {
                         return update::Ended::Cancelled;
                     };
+                    let meter = Mutex::new(Meter::default());
                     let report = |at: dlc::Report| {
                         running.update(|s| {
                             s.fraction = at.fraction;
                             s.stoppable = at.stoppable && !stop.is_cancelled();
+                            lock(&meter).count(s, at.counted);
                         });
                     };
                     dlc::Run {
@@ -453,10 +434,12 @@ impl Actions {
                     let Op::Update(agreed) = &running.op else {
                         return update::Ended::Cancelled;
                     };
-                    let report = |fraction: Option<f64>, stoppable: bool| {
+                    let meter = Mutex::new(Meter::default());
+                    let report = |fraction: Option<f64>, stoppable: bool, counted: Counted| {
                         running.update(|s| {
                             s.fraction = fraction;
                             s.stoppable = stoppable && !stop.is_cancelled();
+                            lock(&meter).count(s, counted);
                         });
                     };
                     update::run(&engine, session, id, agreed, limit, &stop, &report)
@@ -559,4 +542,70 @@ fn say(job: &Job, done: Result<Vec<String>, ErrorView>) {
             }
         }
     });
+}
+
+/// Write how a snapshot action (a move among them) ended into its job's status: `None`
+/// when it was stopped, else what it said or why it failed.
+fn finish(s: &mut JobStatus, ended: Option<Result<Vec<String>, ErrorView>>) {
+    s.stoppable = true;
+    meter::ended(s, matches!(ended, Some(Ok(_))));
+    match ended {
+        None => s.state = JobState::Cancelled,
+        Some(Ok(said)) => {
+            s.state = JobState::Done;
+            s.fraction = Some(1.0);
+            // Where saves went is only said here.
+            s.steps = said
+                .into_iter()
+                .map(|name| Step {
+                    name,
+                    state: StepState::Done,
+                    took: None,
+                })
+                .collect();
+        }
+        Some(Err(error)) => {
+            s.state = JobState::Failed;
+            s.error = Some(error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gogo_gui_model::JobKind;
+
+    use super::*;
+
+    /// A move halfway through its copy, with figures a rate was measured for.
+    fn copying() -> JobStatus {
+        JobStatus {
+            state: JobState::Running,
+            bytes: Some(3),
+            total: Some(12),
+            rate: Some(5),
+            eta: Some(2.0),
+            ..JobStatus::queued(JobKind::Move)
+        }
+    }
+
+    #[test]
+    fn an_ended_move_has_no_rate_and_a_done_one_all_its_bytes() {
+        let mut done = copying();
+        finish(&mut done, Some(Ok(vec!["Moved".to_string()])));
+        assert_eq!(done.state, JobState::Done);
+        assert_eq!(
+            (done.bytes, done.total, done.rate, done.eta),
+            (Some(12), Some(12), None, None)
+        );
+        for ended in [None, Some(Err(ErrorView::failed("t", "m")))] {
+            let mut stopped = copying();
+            finish(&mut stopped, ended);
+            assert!(stopped.state.is_terminal());
+            assert_eq!(
+                (stopped.bytes, stopped.rate, stopped.eta),
+                (Some(3), None, None)
+            );
+        }
+    }
 }
