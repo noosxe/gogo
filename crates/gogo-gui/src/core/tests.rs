@@ -126,7 +126,7 @@ impl Browser for NoBrowser {
 }
 
 /// Game 10 is built; nothing else is on this machine.
-struct Canned;
+pub(crate) struct Canned;
 
 impl Local for Canned {
     fn installed(&self) -> Result<Installed, Unreadable> {
@@ -286,6 +286,19 @@ pub(crate) fn rig_cloud(
     pipelines: Arc<dyn super::install::Pipelines>,
     cloud: Arc<dyn super::saves::Cloud>,
 ) -> Rig {
+    rig_at(server, account, local, pipelines, cloud, "config.toml")
+}
+
+/// A rig whose settings file is at `config` in its folder: under a folder not made
+/// yet, nothing watches it until it is made and the library is refreshed.
+pub(crate) fn rig_at(
+    server: &MockServer,
+    account: Arc<dyn Account>,
+    local: Arc<dyn Local>,
+    pipelines: Arc<dyn super::install::Pipelines>,
+    cloud: Arc<dyn super::saves::Cloud>,
+    config: &str,
+) -> Rig {
     let dir = scratch();
     let engine = Arc::new(Engine::new(Parts {
         account,
@@ -298,7 +311,7 @@ pub(crate) fn rig_cloud(
         launcher: Arc::new(NoLauncher),
         config: gogo::config::Config::default(),
         settings: gogo_contract::Value::List(Vec::new()),
-        config_path: dir.path().join("config.toml"),
+        config_path: dir.path().join(config),
         pipelines,
         cloud,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),

@@ -54,7 +54,7 @@ route "settings" {
             col "Key" "{row.key}" mono=#true w=190
             col "Value" "{row.value}" mono=#true w=100
             col "From" "{row.source}" w=90
-            col "What it does" "{row.description}" grow=1
+            col "What it does" "{row.restart ? 'After restart. ' : ''}{row.description}" grow=1
         }
     }
 }

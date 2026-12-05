@@ -141,6 +141,7 @@ impl ModeSetting {
                 "choices",
                 Value::List(choices.into_iter().map(Value::str).collect()),
             ),
+            ("restart", Value::Bool(false)),
         ])
     }
 }
@@ -180,6 +181,7 @@ impl FlagSetting {
             ),
             ("description", Value::str(about)),
             ("choices", Value::Null),
+            ("restart", Value::Bool(false)),
         ])
     }
 }
@@ -216,6 +218,7 @@ impl SkinSetting {
                 "choices",
                 Value::List(self.choices.iter().map(|c| text(c)).collect()),
             ),
+            ("restart", Value::Bool(false)),
         ])
     }
 }

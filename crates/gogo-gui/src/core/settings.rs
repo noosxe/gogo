@@ -29,6 +29,27 @@ struct Setting {
     description: &'static str,
     choices: Option<&'static [&'static str]>,
     value: fn(&Config) -> Value,
+    /// The folder as the configuration holds it, for a row whose `value` hides it:
+    /// two folders can show alike.
+    path: Option<fn(&Config) -> Option<&str>>,
+}
+
+impl Setting {
+    /// [`Setting::path`] set.
+    const fn path(self, path: fn(&Config) -> Option<&str>) -> Setting {
+        Setting {
+            path: Some(path),
+            ..self
+        }
+    }
+
+    /// Whether `config` and `running` hold another value of it.
+    fn differs(&self, config: &Config, running: &Config) -> bool {
+        match self.path {
+            Some(path) => path(config) != path(running),
+            None => (self.value)(config) != (self.value)(running),
+        }
+    }
 }
 
 const fn setting(
@@ -43,6 +64,7 @@ const fn setting(
         description,
         choices: None,
         value,
+        path: None,
     }
 }
 
@@ -58,6 +80,7 @@ const fn choice(
         description,
         choices: Some(choices),
         value,
+        path: None,
     }
 }
 
@@ -105,7 +128,8 @@ fn platform(p: Platform) -> Value {
 const SETTINGS: &[Setting] = &[
     setting("download.dir", "text", "Where downloads go", |c| {
         folder(c.download.dir.as_deref())
-    }),
+    })
+    .path(|c| c.download.dir.as_deref()),
     setting("download.workers", "number", "Connections per file", |c| {
         int(c.download.workers)
     }),
@@ -117,7 +141,8 @@ const SETTINGS: &[Setting] = &[
     }),
     setting("library.dir", "text", "Where new games are built", |c| {
         folder(c.library.dir.as_deref())
-    }),
+    })
+    .path(|c| c.library.dir.as_deref()),
     setting("gog.language", "text", "Installer language", |c| {
         line(&c.gog.language)
     }),
@@ -203,8 +228,16 @@ const LINUX: &[Setting] = &[
     }),
 ];
 
-/// The rows for `config`, whose keys `origins` places.
-pub(crate) fn rows(config: &Config, origins: &Origins) -> Value {
+/// Whether a change of `key` in the settings file applies without a restart: the
+/// queue takes `download.limit` at once, and core reads the `linux.*` keys from the
+/// file each time it needs them. The rest is what the engine was made with.
+fn live(key: &str) -> bool {
+    key == LIMIT || key.starts_with("linux.")
+}
+
+/// The rows for `config`, whose keys `origins` places. A row's `restart` says that
+/// this run still uses `running`'s other value.
+pub(crate) fn rows(config: &Config, origins: &Origins, running: &Config) -> Value {
     // The defaults as loading resolves them: no file, no environment.
     let defaults = Config::load_from(std::path::Path::new(""), |_| None)
         .map(|l| l.config)
@@ -220,6 +253,7 @@ pub(crate) fn rows(config: &Config, origins: &Origins) -> Value {
             Origin::File => "file",
             Origin::Env => "env",
         };
+        let restart = !live(s.key) && s.differs(config, running);
         map([
             ("key", str(s.key)),
             ("type", str(s.ty)),
@@ -231,27 +265,58 @@ pub(crate) fn rows(config: &Config, origins: &Origins) -> Value {
                 "choices",
                 opt(s.choices.map(|c| list(c.iter().map(|&w| str(w))))),
             ),
+            ("restart", Value::Bool(restart)),
         ])
     }))
 }
 
 impl Engine {
     /// `settings.set download.limit`: into the settings file, as `config set`
-    /// would, and into the `settings` source. Returns the rate in bytes per second.
-    /// Called on the UI thread, so writes land in the order they were asked for.
-    pub(super) fn store_download_limit(&self, value: &str) -> Result<u64, ErrorView> {
+    /// would, into the `settings` source, and to `apply`. Returns the rate in bytes
+    /// per second. Called on the UI thread, so writes land in the order they were
+    /// asked for; it waits its turn with reloads (see [`Engine::settings_turn`]).
+    pub(super) fn store_download_limit(
+        &self,
+        value: &str,
+        apply: impl FnOnce(u64),
+    ) -> Result<u64, ErrorView> {
+        let _turn = self.settings_turn();
         let rate = store_limit(&self.parts.config_path, value, env)?;
-        self.reload_settings();
+        self.read_settings(false);
+        apply(rate);
         Ok(rate)
     }
 
-    /// Read the settings file into the `settings` source again. A file that no
-    /// longer loads leaves the source as it was.
-    pub(super) fn reload_settings(&self) {
+    /// Read the settings file into the `settings` source again, and give `apply` the
+    /// download rate limit it gives, `GOGO_LIMIT` first, in one turn with the app's
+    /// writes. A file that no longer loads leaves the source as it was, and gives no
+    /// rate. With `watched`, for a reload the watch started, so does a missing or
+    /// empty file, which an editor may leave for a moment while it saves; a reload
+    /// the user asked for takes it as it is, defaults and all. Returns the rate given.
+    pub(super) fn reload_settings(&self, watched: bool, apply: impl FnOnce(u64)) -> Option<u64> {
+        let _turn = self.settings_turn();
+        let rate = self.read_settings(watched)?;
+        apply(rate);
+        Some(rate)
+    }
+
+    /// [`Engine::reload_settings`] without the turn and the rate's applying.
+    fn read_settings(&self, watched: bool) -> Option<u64> {
         let path = &self.parts.config_path;
+        if watched && !std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
+            tracing::info!("the settings file is missing or empty: kept as last read");
+            return None;
+        }
         match Config::load_from(path, env) {
-            Ok(loaded) => *lock(&self.settings) = rows(&loaded.config, &Origins::read(path, env)),
-            Err(_) => tracing::warn!("the settings file no longer loads"),
+            Ok(loaded) => {
+                let config = &loaded.config;
+                *lock(&self.settings) = rows(config, &Origins::read(path, env), &self.parts.config);
+                Some(config.download.limit)
+            }
+            Err(_) => {
+                tracing::warn!("the settings file no longer loads");
+                None
+            }
         }
     }
 
@@ -341,7 +406,7 @@ mod tests {
             found.map(|(_, v)| (*v).to_string())
         };
         let config = Config::load_from(&path, env).expect("it loads").config;
-        let Value::List(rows) = rows(&config, &Origins::read(&path, env)) else {
+        let Value::List(rows) = rows(&config, &Origins::read(&path, env), &config) else {
             panic!("not a list");
         };
         rows.into_iter()
@@ -415,6 +480,51 @@ mod tests {
             assert_eq!(runtime, &Value::str("custom path"));
         }
         assert!(!rows.keys().any(|k| k.starts_with("gui.")));
+    }
+
+    #[test]
+    fn a_row_says_when_its_new_value_waits_for_a_restart() {
+        let dir = crate::core::tests::scratch();
+        let path = dir.path().join("config.toml");
+        let folders = |dir: &str| format!("[library]\ndir = \"/SENTINEL-{dir}/games\"\n");
+        std::fs::write(
+            &path,
+            format!("[download]\nworkers = 2\nlimit = 0\n{}", folders("a")),
+        )
+        .expect("a file");
+        let running = Config::load_from(&path, |_| None).expect("it loads").config;
+        std::fs::write(
+            &path,
+            format!(
+                "[download]\nworkers = 5\nlimit = 1048576\n{}[linux]\numu = \"system\"\n",
+                folders("b")
+            ),
+        )
+        .expect("a file");
+        let config = Config::load_from(&path, |_| None).expect("it loads").config;
+        let Value::List(rows) = rows(&config, &Origins::read(&path, |_| None), &running) else {
+            panic!("not a list");
+        };
+        let restart = |key: &str| {
+            let row = rows.iter().find(|r| match r {
+                Value::Map(m) => m.get("key") == Some(&Value::str(key)),
+                _ => false,
+            });
+            let Some(Value::Map(row)) = row else {
+                panic!("no row {key}");
+            };
+            row["restart"].clone()
+        };
+        assert_eq!(restart("download.workers"), Value::Bool(true));
+        // Both folders show as "custom path", and still differ.
+        assert_eq!(restart("library.dir"), Value::Bool(true));
+        assert_eq!(restart("download.dir"), Value::Bool(false));
+        // Taken at once, or read when needed.
+        assert_eq!(restart("download.limit"), Value::Bool(false));
+        assert_eq!(restart("snapshots.auto"), Value::Bool(false));
+        if cfg!(target_os = "linux") {
+            assert_eq!(restart("linux.umu"), Value::Bool(false));
+        }
     }
 
     /// The whole allow-list, spelled out: a row is added here on purpose or not at all.

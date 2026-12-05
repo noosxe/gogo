@@ -141,6 +141,9 @@ pub(crate) struct Engine {
     pub(super) store: Arc<tokio::sync::RwLock<()>>,
     /// The `settings` source as it stands.
     pub(super) settings: Mutex<Value>,
+    /// Held while the settings file is read or written and what was read is applied,
+    /// so that an older read is never applied after a newer one.
+    settings_turn: Mutex<()>,
     /// Replaced by [`Engine::forget`], and by [`Engine::reread_records`] with fresher
     /// records.
     snapshot: Mutex<Arc<SnapshotCell>>,
@@ -221,6 +224,7 @@ impl Engine {
         Engine {
             store: Arc::default(),
             settings: Mutex::new(parts.settings.clone()),
+            settings_turn: Mutex::new(()),
             parts,
             snapshot: Mutex::default(),
             rereading: tokio::sync::Mutex::const_new(()),
@@ -263,6 +267,11 @@ impl Engine {
     /// The signed-in session.
     pub(super) async fn session(&self) -> Result<Option<Arc<dyn TokenProvider>>, AuthError> {
         self.parts.account.session().await
+    }
+
+    /// The settings file's turn: see [`Engine::settings_turn`]'s field.
+    pub(super) fn settings_turn(&self) -> MutexGuard<'_, ()> {
+        lock(&self.settings_turn)
     }
 
     /// The settings file.

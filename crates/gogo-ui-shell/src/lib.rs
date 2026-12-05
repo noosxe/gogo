@@ -58,6 +58,7 @@ use winit::raw_window_handle::{
 pub use clipboard::CLIPBOARD_MAX;
 pub use ime::ImeArea;
 pub use run::{Shell, Waker};
+pub use watch::{Watch, WatchError, watch_file};
 pub use zeroize::Zeroizing;
 
 /// An error of an application's renderer.

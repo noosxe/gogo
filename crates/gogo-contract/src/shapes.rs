@@ -731,6 +731,7 @@ pub static SETTING: Shape = shape(
         f("source", T::OneOf(&["file", "env", "default"])),
         f("description", T::Text),
         f("choices", T::Option(&TEXTS)),
+        f("restart", T::Bool),
     ],
 );
 
