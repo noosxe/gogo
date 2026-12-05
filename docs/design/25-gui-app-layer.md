@@ -740,14 +740,19 @@ As built (PR F1, `CoreBackend`, read-only):
 - **`apps` and `updates`** are the installed games as `apps list` reads them, with no
   sign-in and no network. They are read again after `library.refresh`, a sign-in, a
   finished install, and when the `apps`, `saves` or `updates` route is opened, since
-  nothing reports what the CLI changed. A read that fails is not kept. `updates` is the games whose cached builds list has a newer build,
-  then those with no cached list, with `state` `not_checked`: reading it asks GOG nothing,
+  nothing reports what the CLI changed. A read that fails is not kept, and is said
+  wherever the installed games are used (the library and its stats, a game, the lists,
+  the shelves' `used_by`): an error "The installed games could not be read" with Try
+  again (`library.refresh`), never an empty list taken as nothing installed.
+  `updates` is the games whose cached builds list has a newer build, then those with no
+  cached list, with `state` `not_checked`: reading it asks GOG nothing,
   and an empty list means every game was checked. `size` is null and `removes_dlc` false
   until `updates.check` of this session has read them.
 - **`runtimes` and `renderers`** are the catalog entries of this system, without the
   helper tools, with the versions in the store and the games that name them. Nothing
   asks a publisher for the newest release: `latest` says "not checked". Unmanaged Proton
-  builds, named by their folders, are left out.
+  builds, named by their folders, are left out. When the installed games can't be read,
+  the shelves still show, without `used_by`, and the failure is said.
 - **`settings`** is an allow-list of configuration keys, written row by row, with the
   values the app loaded at start and whether each comes from the file, the environment or
   the default. `auth.*`, `mac_app.*` and anything not listed are absent. A folder under

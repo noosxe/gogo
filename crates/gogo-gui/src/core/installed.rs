@@ -5,8 +5,7 @@ use gogo::gog::catalog::Os;
 use gogo::macapp::catalog;
 use gogo_contract::Value;
 
-use super::engine::{Engine, record, summary};
-use super::errors;
+use super::engine::{Engine, Read, record, summary, unread_installed};
 use super::local::{Built, Installed, Machine};
 use super::values::{line, list, map, num, opt, os_word, str};
 use gogo_gui_model::ErrorView;
@@ -87,10 +86,11 @@ impl Engine {
     }
 
     /// The installed games give `used_by` its titles, nothing more: the shelves show
-    /// even when they cannot be read.
-    pub(super) async fn catalog(&self, renderers: bool) -> Value {
+    /// even when they cannot be read, and the failure is said.
+    pub(super) async fn catalog(&self, renderers: bool) -> Read {
+        let mut failures = Vec::new();
         let installed = self.installed().await.unwrap_or_else(|e| {
-            tracing::warn!("{e}");
+            failures.push(unread_installed(&e));
             Default::default()
         });
         let machine = Machine {
@@ -101,7 +101,7 @@ impl Engine {
             catalog::Os::Macos => Os::Mac,
             catalog::Os::Linux => Os::Linux,
         };
-        list(self.shelf(renderers).await.into_iter().map(|entry| {
+        let shelves = list(self.shelf(renderers).await.into_iter().map(|entry| {
             let used_by = entry.used_by.iter().map(|&id| {
                 let title = installed.get(&id).and_then(|b| b.title.clone());
                 let title = title.or_else(|| self.known_title(id));
@@ -115,15 +115,13 @@ impl Engine {
                 ("used_by", list(used_by)),
                 ("os", os_word(os)),
             ])
-        }))
+        }));
+        (shelves, failures)
     }
 
     /// The installed games, and the machine as it concerns them.
     pub(super) async fn here(&self) -> Result<(std::sync::Arc<Installed>, Machine), ErrorView> {
-        let installed = self
-            .installed()
-            .await
-            .map_err(|e| errors::view("The installed games could not be read", &e))?;
+        let installed = self.installed().await.map_err(|e| unread_installed(&e))?;
         let mut machine = self.records(installed.keys().copied().collect()).await;
         machine.built = (*installed).clone();
         Ok((installed, machine))

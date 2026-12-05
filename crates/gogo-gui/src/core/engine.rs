@@ -614,7 +614,10 @@ impl Engine {
         machine.built = match self.installed().await {
             Ok(installed) => (*installed).clone(),
             Err(e) => {
-                tracing::warn!("{e}");
+                let view = unread_installed(&e);
+                // The library's own failure is the one the page says.
+                library_error.get_or_insert_with(|| view.title.clone());
+                failures.push(view);
                 Installed::new()
             }
         };
@@ -739,8 +742,8 @@ impl Engine {
             }
             ("apps", _) => or_nothing(name, APPS_UNREAD, self.apps().await),
             ("updates", _) => or_nothing(name, APPS_UNREAD, self.updates().await),
-            ("runtimes", _) => (self.catalog(false).await, Vec::new()),
-            ("renderers", _) => (self.catalog(true).await, Vec::new()),
+            ("runtimes", _) => self.catalog(false).await,
+            ("renderers", _) => self.catalog(true).await,
             ("settings", _) => (lock(&self.settings).clone(), Vec::new()),
             ("doctor.all", _) => or_nothing(name, APPS_UNREAD, self.doctor_all().await),
             ("game", Some(id)) => self.game(id).await,
@@ -768,22 +771,32 @@ impl Engine {
         let snapshot = self.snapshot().await;
         let overview = self.overview(id).await;
         let mut machine = snapshot.library.machine.clone();
+        let mut failures = snapshot.take_failures();
         let owned = snapshot.library.products.iter().find(|p| p.id == id);
         if owned.is_none() {
             machine = self.machine(vec![id]).await;
-        } else if let Ok(installed) = self.installed().await {
+        } else {
             // The CLI builds and removes games behind the app's back.
-            machine.built = (*installed).clone();
+            match self.installed().await {
+                Ok(installed) => {
+                    machine.built = (*installed).clone();
+                    // Read now after all: the snapshot's failure is no longer so.
+                    failures.retain(|f| f.title != APPS_UNREAD);
+                }
+                Err(e) => {
+                    let view = unread_installed(&e);
+                    if !failures.contains(&view) {
+                        failures.push(view);
+                    }
+                }
+            }
         }
         let page = overview.as_ref().as_ref();
         let title = owned
             .map(|p| p.title.clone())
             .or_else(|| page.and_then(|o| o.title.clone()))
             .unwrap_or_else(|| id.to_string());
-        (
-            game(id, &title, owned, page, &machine),
-            snapshot.take_failures(),
-        )
+        (game(id, &title, owned, page, &machine), failures)
     }
 
     async fn builds(&self, id: u64) -> Result<Value, ErrorView> {
@@ -951,6 +964,12 @@ impl Engine {
 }
 
 const APPS_UNREAD: &str = "The installed games could not be read";
+
+/// What the user is told when the install records can't be read. Try again reads
+/// them again with everything else.
+pub(super) fn unread_installed(e: &Unreadable) -> ErrorView {
+    errors::view(APPS_UNREAD, e).with_retry(Retry::new("library.refresh"))
+}
 
 fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read {
     match read {

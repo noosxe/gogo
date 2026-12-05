@@ -101,10 +101,15 @@ as `$name` (design 27 §7).
 | `search(query, categories?, os?, owned?)` | `List<SearchHit{ kind: game\|dlc\|pack\|goodie, id: GameId, title, owned: Bool, os: [Os], art: Art }>` | on demand, debounced | `search` |
 
 `library.stats.error` is the title of the library's read failure ("The library could not
-be read") while the last read failed, else null. It is always a title the app fixes,
-never the failure's message or any other detail of the error. With it, an empty `library` means the
-read failed, not that nothing is owned: a skin says so in place of its empty-library text
-and offers `library.refresh`, which reads again and clears it unless the read fails again.
+be read") while the last read failed, else that of the installed games' read failure
+("The installed games could not be read", when the games on this machine can't be told
+apart from the others), else null. It is always a title the app fixes,
+never the failure's message or any other detail of the error. A skin says so on the
+library page and offers `library.refresh`, which reads again and clears it unless the
+read fails again. With the library's failure, an empty `library` means the read failed,
+not that nothing is owned, so the skin shows that in place of its empty-library text;
+with the installed games' failure, the games are listed but none can be told to be
+installed.
 
 `GameSummary` = `{ id: GameId, title, art: Art, status: Status, platforms: [Os], runs_via: Text?, size_on_disk:
 Bytes?, playtime: Duration?, last_played: Time?, progress: Fraction? (while a job runs),
