@@ -7,7 +7,7 @@ route "queue" {
         card title="Throughput" grow=1 {
             column style="card-body" {
                 row style="lcd" {
-                    text "{fmt.rate(q.rate)}" style="lcd-big" grow=1
+                    text "{q.rate != null ? fmt.rate(q.rate) : '—'}" style="lcd-big" grow=1
                     text "{q.active} active · {q.queued} queued" style="lcd-dim"
                 }
             }

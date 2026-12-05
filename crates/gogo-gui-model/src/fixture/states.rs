@@ -123,9 +123,11 @@ impl Fixture {
         for field in ["count", "installed", "disk_bytes", "updates"] {
             self.set_field("library.stats", field, num(0.0));
         }
-        for field in ["active", "queued", "rate"] {
+        for field in ["active", "queued"] {
             self.set_field("queue.summary", field, num(0.0));
         }
+        // Nothing runs, so nothing measures a rate.
+        self.set_field("queue.summary", "rate", Value::Null);
         self.set_field("queue.summary", "current", Value::Null);
         for ((name, _), saves) in &mut self.calls {
             if name != "game.saves" {

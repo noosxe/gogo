@@ -8,7 +8,7 @@ route "library" {
                 text "{q.current.game?.title else q.current.kind}" style="strong on-cobalt" lines=2
                 box style="bar" when="{q.current.fraction != null}" { box style="bar-fill" progress="{q.current.fraction}" }
                 text "{fmt.pct(q.current.fraction)}" when="{q.current.fraction != null}"
-                text "{fmt.rate(q.rate)}{q.current.eta != null ? ' · ' : ''}{fmt.eta(q.current.eta)}"
+                text "{fmt.rate(q.rate)}{q.rate != null and q.current.eta != null ? ' · ' : ''}{fmt.eta(q.current.eta)}" when="{q.rate != null or q.current.eta != null}"
                 button "Queue" style="small" action="nav.go" args="queue" label="Open the queue"
             }
             column style="block block-yellow" when="{stats.updates > 0}" id="updates" {

@@ -2,7 +2,7 @@ route "queue" {
     let q="{queue.summary}" jobs="{queue}"
 
     text "Queue" style="h1"
-    text "{q.active} active · {q.queued} queued · {fmt.rate(q.rate)}" style="meta"
+    text "{q.active} active · {q.queued} queued{q.rate != null ? ' · ' : ''}{fmt.rate(q.rate)}" style="meta"
 
     row gap=@space.3 id="rate-limit" {
         text "Rate limit: {q.rate_limit ? fmt.rate(q.rate_limit) : 'off'}" style="hint" grow=1

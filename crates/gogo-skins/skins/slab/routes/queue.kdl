@@ -5,7 +5,7 @@ route "queue" {
         text "Queue" style="page-title"
         chip "{q.active} active" tone="{q.active > 0 ? 'running' : 'queued'}"
         chip "{q.queued} queued" tone="queued"
-        text "{fmt.rate(q.rate)}" style="strong"
+        text "{fmt.rate(q.rate)}" style="strong" when="{q.rate != null}"
     }
 
     row gap=@space.3 wrap=#true id="rate-limit" {

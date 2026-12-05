@@ -31,10 +31,10 @@ component "queue-job" params="job" {
         column gap=6 {
             row style="lcd" {
                 text "{fmt.pct(job.fraction)}" style="lcd-big" when="{job.fraction != null}"
-                text "{fmt.bytes(job.bytes)}"
-                text "of {fmt.bytes(job.total)}" style="lcd-dim" when="{job.total}"
+                text "{fmt.bytes(job.bytes)}" when="{job.bytes != null}"
+                text "of {fmt.bytes(job.total)}" style="lcd-dim" when="{job.bytes != null and job.total}"
                 spacer
-                text "{fmt.rate(job.rate)}{job.eta != null ? ' · ' : ''}{fmt.eta(job.eta)}" when="{job.state == running}"
+                text "{fmt.rate(job.rate)}{job.eta != null ? ' · ' : ''}{fmt.eta(job.eta)}" when="{job.state == running and job.rate != null}"
             }
             box style="bar" when="{job.fraction != null}" { box style="bar-fill" progress="{job.fraction}" }
         }
