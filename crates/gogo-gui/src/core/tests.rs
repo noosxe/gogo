@@ -1782,3 +1782,34 @@ async fn a_reread_after_a_forget_waits_for_no_older_read_and_asks_gog_nothing() 
     gate.go.send(()).expect("the first read");
     first.await.expect("the first read");
 }
+
+/// A game whose catalog entry is cached keeps its installers' systems; any other takes
+/// the library listing's.
+#[test]
+fn platforms_come_from_the_listing_where_no_catalog_entry_is_cached() {
+    use gogo::gog::catalog::Os;
+    use gogo::gog::library::LibraryProduct;
+    let row = |id: u64, works_on: &[Os]| LibraryProduct {
+        id,
+        title: format!("Game {id}"),
+        slug: None,
+        is_hidden: false,
+        is_game: true,
+        works_on: works_on.to_vec(),
+    };
+    let products = [
+        row(1, &[Os::Windows, Os::Mac]),
+        row(2, &[Os::Windows, Os::Linux]),
+        row(3, &[Os::Mac]),
+        row(4, &[]),
+    ];
+    let mut machine = Machine::default();
+    machine.platforms.insert(1, vec![Os::Linux]);
+    machine.platforms.insert(2, Vec::new());
+    machine.platforms.insert(4, Vec::new());
+    super::engine::listed_platforms(&mut machine, &products);
+    assert_eq!(machine.platforms[&1], [Os::Linux]);
+    assert_eq!(machine.platforms[&2], [Os::Windows, Os::Linux]);
+    assert_eq!(machine.platforms[&3], [Os::Mac]);
+    assert!(machine.platforms[&4].is_empty());
+}

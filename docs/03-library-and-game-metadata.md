@@ -46,6 +46,10 @@ unverified; a 2026-10-09 probe of six other candidate params — `hidden`, `show
 excluded by default. This is how the GOG website renders the library; gives
 titles/slugs/covers without per-ID round trips.
 
+gogo also reads a per-product `worksOn` object (`{"Windows": bool, "Mac": bool,
+"Linux": bool}`) for the GUI's platform badges. No capture in this repository records it
+yet, so it is parsed tolerantly: a missing or differently shaped field means no systems.
+
 ### c) Galaxy 2.x library sync (modern, what the Galaxy client uses)
 
 ```

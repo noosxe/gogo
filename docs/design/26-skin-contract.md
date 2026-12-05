@@ -115,6 +115,9 @@ installed.
 Bytes?, playtime: Duration?, last_played: Time?, progress: Fraction? (while a job runs),
 update: UpdateHint? }`. `BuildRef` = `{ version, build_id }`.
 
+`platforms` are the systems a cached catalog entry has installers for, else the ones the
+library listing's `worksOn` names; empty when neither says.
+
 ### 3.3 One game
 
 | Source | Shape | Live | From |
