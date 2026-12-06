@@ -120,6 +120,36 @@ fn about_the_process(e: &std::io::Error) -> bool {
     })
 }
 
+/// `open` with `O_NOFOLLOW` found a link at the last component.
+fn is_link_refusal(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
+}
+
+/// Create the temp file for a save: new (`O_EXCL`), never through a link. A leftover
+/// from an interrupted save is removed once (`unlink` never follows a link: a link
+/// goes, not what it points to; a directory is refused) and the create retried once.
+/// The caller holds the exclusive lock, so no other gogo is writing it.
+fn create_temp(tmp: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(tmp)
+    };
+    let first = match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(tmp).map_err(|e| {
+                anyhow::anyhow!("could not remove the leftover {} ({e})", tmp.display())
+            })?;
+            open()
+        }
+        other => other,
+    };
+    first.map_err(|e| anyhow::anyhow!("could not create {} ({e})", tmp.display()))
+}
+
 /// How many names [`State::set_aside`] tries.
 const SET_ASIDE_TRIES: u32 = 100;
 
@@ -317,7 +347,7 @@ impl State {
             std::fs::create_dir_all(parent)?;
         }
         let tmp = path.with_extension("json.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
+        let mut file = create_temp(&tmp)?;
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&tmp, &path)?;
@@ -343,7 +373,24 @@ impl StateLock {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Ok(std::fs::File::create(path)?)
+        use std::os::unix::fs::OpenOptionsExt;
+        // No truncate (the lock's content is never used) and never through a link.
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&path)
+            .map_err(|e| {
+                if is_link_refusal(&e) {
+                    anyhow::anyhow!(
+                        "{} is a link: gogo will not follow it. Remove it and run again",
+                        path.display()
+                    )
+                } else {
+                    e.into()
+                }
+            })
     }
 
     fn shared() -> anyhow::Result<Self> {
@@ -548,5 +595,81 @@ mod tests {
         assert!(State::load().unwrap().installs.is_empty());
 
         unsafe { std::env::remove_var("GOGO_HOME") };
+    }
+
+    /// A scratch `GOGO_HOME` for one test (env mutex held until dropped).
+    struct Home {
+        dir: tempfile::TempDir,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Home {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let guard = crate::test_util::env_lock();
+            // SAFETY: env mutation under the shared env mutex.
+            unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+            Self { dir, _guard: guard }
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            // SAFETY: still under the shared env mutex.
+            unsafe { std::env::remove_var("GOGO_HOME") };
+        }
+    }
+
+    #[test]
+    fn a_link_at_state_lock_is_refused_and_its_target_untouched() {
+        let home = Home::new();
+        let victim = home.dir.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        std::os::unix::fs::symlink(&victim, home.dir.path().join("state.lock")).unwrap();
+        let e = State::default().save().unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+    }
+
+    #[test]
+    fn the_lock_file_is_not_truncated() {
+        let home = Home::new();
+        let lock = home.dir.path().join("state.lock");
+        std::fs::write(&lock, "kept").unwrap();
+        State::default().save().unwrap();
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_stale_temp_file_is_replaced_not_followed() {
+        let home = Home::new();
+        let tmp = home.dir.path().join("state.json.tmp");
+        // A leftover regular file.
+        std::fs::write(&tmp, "stale").unwrap();
+        State::default().save().unwrap();
+        assert!(!tmp.exists());
+        // A planted link: the link goes, what it points to is untouched.
+        let victim = home.dir.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        State::default().save().unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        // A dangling link is not created through either.
+        let missing = home.dir.path().join("missing");
+        std::os::unix::fs::symlink(&missing, &tmp).unwrap();
+        State::default().save().unwrap();
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn a_directory_at_the_temp_name_is_an_error() {
+        let home = Home::new();
+        let tmp = home.dir.path().join("state.json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let e = State::default().save().unwrap_err();
+        assert!(e.to_string().contains("state.json.tmp"), "{e}");
+        assert!(tmp.is_dir());
+        assert!(!State::path().exists());
     }
 }
