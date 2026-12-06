@@ -79,7 +79,10 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   don't count): a umask of 002 makes every `~/.local` one, and a stow-linked
   `~/.local/state` has to keep working. Root, in a user namespace whose uid map isn't the
   identity (Flatpak, bubblewrap, the Nix build sandbox), is the overflow uid
-  (`/proc/sys/kernel/overflowuid`, else 65534); on a normal host a real `nobody` is no one.
+  (`/proc/sys/kernel/overflowuid`, else 65534); on a normal host a real `nobody` is no one. In a namespace that uid also stands for every
+  other user, so it is trusted only as the owner of a plain folder on the way (`/`, `/home`), never
+  as the owner of a link or of an entry in a sticky folder. Adding someone to the user's
+  per-user group trusts them as much as the user.
   Folders walked through are opened with `O_PATH` on Linux, so a 0711 one works. Otherwise state.json is refused like an
   unreadable one (reads too, so a refusal shows up at once, not at the first save): anyone who can
   create or rename names in such a directory could else point state.json at a file of the user's
@@ -103,7 +106,8 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   is a name in, and for any folder a missing state dir is made in (checked before it is
   made, so a refused walk leaves nothing behind). The folder at the end must be owned by the user and
   not group- or other-writable (0700, 0750 and 0755 are fine), else every command that touches
-  the records refuses with `chmod 700 <path>` (a folder owned by someone else says so). A missing
+  the records refuses with `chmod 700 <path>` (a folder owned by someone else says so). `state.lock` is 0600 (a wider one of the user's is closed), since anyone who can open it can hold
+  it. A missing
   state dir, and any missing parents, are made 0700 whatever the umask; one that exists is left
   as it is. A read that finds no state dir makes nothing.
 - A save whose JSON is over the 64 MiB cap (§2a) is refused before anything is written.
