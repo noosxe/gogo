@@ -958,3 +958,32 @@ fn the_dlc_rows_are_read_again_after_a_change_and_on_opening_the_page() {
 fn dc_game() -> Game {
     gogo::linuxapp::dlc::load_game(ID, None).expect("the game")
 }
+
+#[test]
+fn a_dlc_plan_made_while_the_records_cannot_be_read_says_so() {
+    if !isolated("a_dlc_plan_made_while_the_records_cannot_be_read_says_so") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt as _;
+    depot_game(false);
+    let path = gogo::state::State::path();
+    run(async {
+        let mut app = Driven::new().await;
+        // The first plan makes the download context, with records that read.
+        add_all(&mut app);
+        card(&mut app).await;
+        app.model.dismiss();
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+        std::fs::write(&path, "{}").expect("a records file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("a mode");
+        if std::fs::read(&path).is_ok() {
+            eprintln!("SKIPPED: this user reads a mode 000 file (root)");
+            return;
+        }
+        add_all(&mut app);
+        let said = app.error().await;
+        assert!(said.contains("could not be read"), "{said}");
+    });
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), "{}");
+}
