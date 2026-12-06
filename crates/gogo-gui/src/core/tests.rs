@@ -1175,6 +1175,53 @@ async fn a_game_page_that_reads_the_install_records_says_no_older_failure() {
     }
 }
 
+/// Reads the install records `ok` times, then fails: the library has read them, and a
+/// page that reads them afresh can't.
+struct FailsAfter {
+    ok: usize,
+    reads: AtomicUsize,
+}
+
+impl Local for FailsAfter {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) < self.ok {
+            return Ok(Installed::from([(10, Built::default())]));
+        }
+        Err(Unreadable)
+    }
+
+    fn read(&self, _: &[u64]) -> Machine {
+        Machine::default()
+    }
+}
+
+/// #977: the DLC tab, and the page of a game the library doesn't hold, don't show
+/// "not installed" for what they could not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn tabs_and_an_unlisted_game_say_when_the_install_records_cannot_be_read() {
+    for (name, args) in [("game.dlc", ["10"]), ("game", ["99"])] {
+        let server = gog().await;
+        let local = Arc::new(FailsAfter {
+            ok: 1,
+            reads: AtomicUsize::new(0),
+        });
+        let mut rig = rig_on(&server, Arc::new(SignedIn(true)), local);
+        // The library's read, which works.
+        value(&mut rig.model, "library", &[]).await;
+        rig.model.pump();
+        assert!(rig.model.modal().is_none(), "{name}");
+        let read = value(&mut rig.model, name, &args).await;
+        if name == "game.dlc" {
+            assert!(items(&read).is_empty(), "{name}: {read:?}");
+        }
+        assert_eq!(
+            unread_installed_retry(&mut rig).await,
+            "The installed games could not be read",
+            "{name}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_game_page_says_when_the_install_records_cannot_be_read() {
     let server = gog().await;

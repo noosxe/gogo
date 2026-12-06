@@ -748,8 +748,10 @@ As built (PR F1, `CoreBackend`, read-only):
   sign-in and no network. They are read again after `library.refresh`, a sign-in, a
   finished install, and when the `apps`, `saves` or `updates` route is opened, since
   nothing reports what the CLI changed. A read that fails is not kept, and is said
-  wherever the installed games are used (the library and its stats, a game, the lists,
-  the shelves' `used_by`): an error "The installed games could not be read" with Try
+  wherever the installed games are used (the library and its stats, a game, also one the
+  library doesn't hold, the lists, the shelves' `used_by`, and the builds and DLC tabs of a
+  game, which are empty then, as `this_machine` and `installed` would say "no" without
+  knowing; the files tab reads only the download records): an error "The installed games could not be read" with Try
   again (`library.refresh`), never an empty list taken as nothing installed.
   `updates` is the games whose cached builds list has a newer build, then those with no
   cached list, with `state` `not_checked`: reading it asks GOG nothing,
