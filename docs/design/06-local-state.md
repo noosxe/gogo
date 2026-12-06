@@ -53,17 +53,28 @@ next run. Same procedure for sidecars (04 §5) and the catalog cache.
 
 For state.json the procedure has three more rules, all under the exclusive lock:
 
-- The temp file is created new (`O_EXCL`) and never through a link (`O_NOFOLLOW`). A leftover
-  one is removed once (an unlink never follows a link) and the create retried once; a second
-  failure is an error. `state.lock` is opened without truncating and never through a link: a
-  link there is refused.
-- When state.json is a symlink (a dotfile manager's), it stays one: the save resolves the link
-  and writes the temp file beside the file it points to, so the rename stays in one directory
-  (never across devices) and replaces the target, not the link. A link to nothing or to a
-  non-regular file is refused. The target's own directory must be writable. The lock stays
-  `state.lock` in the state dir, so two gogo processes that reach one target through different
-  links don't exclude each other. The rename gives the target a new inode (hard links to it
-  are not kept).
+- The temp file is created new (`O_EXCL`), mode 0600 or, when state.json exists, its mode
+  (a 0600 file stays 0600), and never through a link (`O_NOFOLLOW`). A leftover one is removed once
+  (an unlink never follows a link) and the create retried once; a second failure is an error.
+  `state.lock` is opened without truncating, never through a link, and without waiting: a link
+  or a non-regular file there is refused with a message.
+- **Links.** state.json is resolved once per read or save, under the lock, by walking the links
+  itself (`readlink`, at most 40 hops; a relative target is relative to the link's directory), and
+  the read and the rename then go through a handle on the directory that holds the file, so a link
+  or directory swapped meanwhile (the lock is advisory: it only keeps other gogo processes out)
+  can't redirect either. A link is followed **only when it is trusted**: gogo's state dir is owned
+  by the user and not group- or other-writable (the sticky bit does not count), and every link on
+  the way is owned by the user. Otherwise state.json is refused like an unreadable one (reads
+  too, so a refusal shows up at once, not at the first save): anyone who can create names in the
+  state dir could else point it at a file of the user's and have the next save replace it. The
+  message says to make the folder private (`chmod 700`) or replace the link with the file;
+  `--reset-records` moves the link itself aside. A trusted link stays one: the temp file is
+  `.<target>.gogo-tmp` beside the file it points to (a name nothing else uses, so a leftover's
+  removal can't touch another file; never across devices) and the rename replaces the target.
+  A link to nothing, to a non-regular file or in a loop is refused. The target's directory must
+  be writable. The lock stays `state.lock` in the state dir, so two gogo processes that reach one
+  target through different links don't exclude each other. The rename gives the target a new inode
+  (hard links to it are not kept).
 - A save whose JSON is over the 64 MiB cap (§2a) is refused before anything is written.
 
 ### 2a. A state.json that can't be read
