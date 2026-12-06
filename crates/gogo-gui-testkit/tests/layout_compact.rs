@@ -1,9 +1,11 @@
-//! Small windows and big screen (issue #881): the default skin's sidebar becomes a
-//! one-row top bar with a More menu.
+//! Small windows and big screen (issues #881, #975): the default skin's sidebar becomes a
+//! one-row top bar with a More menu, and the Slab library header keeps its buttons on
+//! screen.
 
 use gogo_gui_testkit::scenes::{LibraryFrame, big_screen, settled_page};
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
 use gogo_skin::{Mode, Value};
+use gogo_ui_ir::{NodeId, Role};
 use gogo_ui_layout::Viewport;
 
 const ROUTES: [&str; 7] = [
@@ -40,6 +42,18 @@ fn scope_on(route: &str, rate_limit: bool) -> FixtureScope {
 
 fn frame(skin: gogo_skins::BuiltinSkin, scope: &FixtureScope, viewport: Viewport) -> LibraryFrame {
     settled_page(skin, Mode::Light, scope, viewport).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The nodes with `role` that are called `name`.
+fn named(f: &LibraryFrame, role: Role, name: &str) -> Vec<NodeId> {
+    f.tree
+        .iter()
+        .filter(|&id| {
+            f.tree
+                .get(id)
+                .is_some_and(|n| n.a11y.role == role && n.a11y.name.as_deref() == Some(name))
+        })
+        .collect()
 }
 
 fn menu(f: &LibraryFrame) -> (String, Option<bool>) {
@@ -152,5 +166,27 @@ fn the_default_sidebar_gives_way_under_800_by_500() {
             Viewport::new(w, h),
         );
         assert_eq!(f.tree.by_name("nav-more").is_some(), compact, "{w}x{h}");
+    }
+}
+
+#[test]
+fn the_slab_library_header_keeps_search_and_refresh_on_screen() {
+    for (size, viewport) in small() {
+        let f = frame(gogo_skins::SLAB, &scope_on("library", false), viewport);
+        let main = f.tree.by_name("main").expect("the route's container");
+        let pane = f.laid.content(main).expect("placed");
+        for name in ["Search the library", "Refresh the library"] {
+            let found = named(&f, Role::Button, name);
+            assert_eq!(found.len(), 1, "{size}: {name}");
+            let r = f.laid.rect(found[0]).expect("placed");
+            assert!(
+                r.x0 >= pane.x0 - 0.5 && r.x1 <= pane.x1 + 0.5,
+                "{size}: {name} at {}..{}, the pane is {}..{}",
+                r.x0,
+                r.x1,
+                pane.x0,
+                pane.x1
+            );
+        }
     }
 }
