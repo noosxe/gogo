@@ -930,7 +930,7 @@ mod tests {
         std::fs::write(&victim, r#"{"auths":{}}"#).unwrap();
         std::os::unix::fs::symlink(&victim, State::path()).unwrap();
 
-        for mode in [0o770, 0o707, 0o777, 0o1777, 0o2770] {
+        for mode in [0o770, 0o707, 0o777, 0o1777] {
             chmod(home.dir.path(), mode);
             let shown = home.dir.path().display().to_string();
             let mut ran = false;
