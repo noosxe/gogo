@@ -71,6 +71,43 @@ fn open_dir(at: &OwnedFd, path: &std::path::Path) -> Result<OwnedFd, Errno> {
     )
 }
 
+/// Create the temp file `name` in `dir`: new (`O_EXCL`), mode 0600 (then `mode`, if
+/// given), never through a link (`O_NOFOLLOW`). A leftover from an interrupted save
+/// is removed once (an unlink never follows a link; a directory is refused) and the
+/// create retried once; a second failure is an error.
+pub(super) fn create_temp_in(
+    dir: impl std::os::fd::AsFd + Copy,
+    name: &std::ffi::OsStr,
+    mode: Option<Mode>,
+) -> anyhow::Result<std::fs::File> {
+    let shown = std::path::Path::new(name).display();
+    let open = || {
+        rustix::fs::openat(
+            dir,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+    };
+    let fd = match open() {
+        Err(Errno::EXIST) => {
+            rustix::fs::unlinkat(dir, name, AtFlags::empty()).map_err(|e| {
+                anyhow::anyhow!(
+                    "could not remove the leftover {shown} ({})",
+                    std::io::Error::from(e)
+                )
+            })?;
+            open()
+        }
+        other => other,
+    }
+    .map_err(|e| anyhow::anyhow!("could not create {shown} ({})", std::io::Error::from(e)))?;
+    if let Some(mode) = mode {
+        rustix::fs::fchmod(&fd, mode).map_err(std::io::Error::from)?;
+    }
+    Ok(fd.into())
+}
+
 impl Store {
     /// Resolve state.json. A missing file is `exists: false` in the state dir.
     /// The caller holds the state lock (which keeps other gogo processes out; it
@@ -208,38 +245,10 @@ impl Store {
     }
 
     /// The temp file of a save: new (`O_EXCL`), mode of the file it replaces or
-    /// 0600, never through a link. A leftover from an interrupted save is removed
-    /// once (an unlink never follows a link; a directory is refused) and the create
-    /// retried once. The caller holds the state lock.
+    /// 0600, never through a link. See [`create_temp_in`]. The caller holds the
+    /// state lock.
     pub(super) fn create_temp(&self) -> anyhow::Result<std::fs::File> {
-        let shown = std::path::Path::new(&self.tmp).display();
-        let open = || {
-            rustix::fs::openat(
-                &self.dir,
-                self.tmp.as_os_str(),
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-        };
-        let fd = match open() {
-            Err(Errno::EXIST) => {
-                rustix::fs::unlinkat(&self.dir, self.tmp.as_os_str(), AtFlags::empty()).map_err(
-                    |e| {
-                        anyhow::anyhow!(
-                            "could not remove the leftover {shown} ({})",
-                            std::io::Error::from(e)
-                        )
-                    },
-                )?;
-                open()
-            }
-            other => other,
-        }
-        .map_err(|e| anyhow::anyhow!("could not create {shown} ({})", std::io::Error::from(e)))?;
-        if let Some(mode) = self.mode {
-            rustix::fs::fchmod(&fd, mode).map_err(std::io::Error::from)?;
-        }
-        Ok(fd.into())
+        create_temp_in(&self.dir, &self.tmp, self.mode)
     }
 
     /// Put the temp file in place, and (best effort) make the rename durable.
