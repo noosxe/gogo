@@ -267,6 +267,12 @@ pub enum EvalError {
         got: &'static str,
         span: Span,
     },
+    #[error("`{name}` needs text, got {got}")]
+    FmtNeedsText {
+        name: &'static str,
+        got: &'static str,
+        span: Span,
+    },
     #[error("unknown status `{name}`")]
     UnknownStatus { name: String, span: Span },
 }
@@ -282,6 +288,7 @@ impl EvalError {
             | EvalError::Call { span, .. }
             | EvalError::Arity { span, .. }
             | EvalError::FmtNeedsNumber { span, .. }
+            | EvalError::FmtNeedsText { span, .. }
             | EvalError::UnknownStatus { span, .. } => Some(*span),
             _ => None,
         }
@@ -303,6 +310,7 @@ impl EvalError {
             EvalError::NeedsList { .. } => "gogo_skin::eval::needs_list",
             EvalError::StageNeedsNumber { .. } => "gogo_skin::eval::stage_needs_number",
             EvalError::FmtNeedsNumber { .. } => "gogo_skin::eval::fmt_needs_number",
+            EvalError::FmtNeedsText { .. } => "gogo_skin::eval::fmt_needs_text",
             EvalError::UnknownStatus { .. } => "gogo_skin::eval::unknown_status",
         }
     }

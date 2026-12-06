@@ -23,7 +23,7 @@ component "game-cloud-saves" params="entry" {
         each "note" in="{s.notes}" { text "{note}" style="tile-sub" }
         data-table label="Save files of {entry.title}" rows="{s.files}" when="{s.files}" {
             col "File" "{row.display_path}" mono=#true grow=1
-            col "Action" "{row.action}" w=122
+            col "Action" "{fmt.label(row.action)}" w=122
             col "" w=110 { badge "Conflict" tone="warn" when="{row.conflict}" }
         }
         // app-owned (design 26 §5): the choice between the two sides is the app's

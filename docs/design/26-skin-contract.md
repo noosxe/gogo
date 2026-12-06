@@ -41,7 +41,7 @@ flowchart LR
 
 | Type | Meaning | Helpers a skin may call |
 |---|---|---|
-| `Text` | display string, already localised | pipe stages `upper`, `lower`, `trim n` (design 27 §7) |
+| `Text` | display string, already localised | pipe stages `upper`, `lower`, `trim n` (design 27 §7), `fmt.label(x)` → "Runtime install" |
 | `Bytes` | u64 | `fmt.bytes(x)` → "18.6 GB", `fmt.rate(x)` → "48.2 MB/s" |
 | `Time` | instant | `fmt.date`, `fmt.ago` → "2 days ago" |
 | `Duration` | span | `fmt.hours` → "41 h", `fmt.eta` |
@@ -58,6 +58,13 @@ flowchart LR
 | `Masked<T>` | a value, or `•••` with `secret: true`; the clear value is never in the binding scope | |
 | `List<T>` | ordered; a `list` or `data-table` virtualises it (design 27 §5.4) | `where`, `sort`, `take`, `len`, `first` in expressions |
 | `Option<T>` | may be null | `?.` and `else` in expressions |
+
+**Identifiers are not words.** A field that holds one of a fixed set of identifiers (a job's
+`kind` and `state`, a check's `result`, a snapshot's or a file's `kind`, a saves row's
+`action`, an exe's `category`) is shown through `fmt.label(x)`, which gives the app's words
+for it ("runtime_install" is "Runtime install"). The table lives in the app, so every skin
+says the same; an identifier it has no entry for reads with its underscores as spaces and a
+capital first letter, never raw. A skin compares and styles by the identifier itself.
 
 Sizes, times and counts arrive as numbers, never pre-formatted strings. A skin can then
 draw an LCD readout, a bar or a sentence from the same field.

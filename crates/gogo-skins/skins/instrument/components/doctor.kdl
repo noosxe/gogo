@@ -13,7 +13,7 @@ component "doctor-detail" params="game_id" {
             column gap=4 {
                 row gap=@space.3 {
                     led tone="{c.result}"
-                    text "{c.result}" style="status-word"
+                    text "{fmt.label(c.result)}" style="status-word"
                     text "{c.name}" style="snap-label"
                     text "{c.message}" style="hint" grow=1
                 }

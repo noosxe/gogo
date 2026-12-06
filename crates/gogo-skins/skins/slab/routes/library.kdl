@@ -5,7 +5,7 @@ route "library" {
         column w=220 shrink=0 gap=@space.5 id="now" {
             column style="block block-cobalt" when="{q.current}" id="downloading" {
                 text "Downloading" style="block-title"
-                text "{q.current.game?.title else q.current.kind}" style="strong on-cobalt" lines=2
+                text "{q.current.game?.title else fmt.label(q.current.kind)}" style="strong on-cobalt" lines=2
                 box style="bar" when="{q.current.fraction != null}" { box style="bar-fill" progress="{q.current.fraction}" }
                 text "{fmt.pct(q.current.fraction)}" when="{q.current.fraction != null}"
                 text "{fmt.rate(q.rate)}{q.rate != null and q.current.eta != null ? ' · ' : ''}{fmt.eta(q.current.eta)}" when="{q.rate != null or q.current.eta != null}"

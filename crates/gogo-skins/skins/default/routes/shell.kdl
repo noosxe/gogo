@@ -29,7 +29,7 @@ route "shell" {
             let q="{queue.summary}"
             column style="mini" id="transfer" when="{q.current}" {
                 row {
-                    text "{q.current.game?.title else q.current.kind}" weight=700 grow=1
+                    text "{q.current.game?.title else fmt.label(q.current.kind)}" weight=700 grow=1
                     text "{fmt.pct(q.current.fraction)}" style="mini-meta" when="{q.current.fraction != null}"
                 }
                 box style="bar" when="{q.current.fraction != null}" { box style="bar-fill" progress="{q.current.fraction}" }

@@ -158,7 +158,8 @@ fn each_job_state_offers_its_own_controls() {
         ("done", &[]),
     ] {
         let w = words(&bind("queue", &job_in(state), &[]));
-        shows(&w, &["Sample Racer", state]);
+        let label = gogo_contract::label::label(state);
+        shows(&w, &["Sample Racer", &label]);
         for control in ALL {
             let name = format!("{control}Sample Racer");
             assert_eq!(

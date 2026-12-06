@@ -1,12 +1,12 @@
 // One job of the `queue` route: its steps as an ink log, its files as a table.
 
 component "queue-job" params="job" {
-    let name="{job.game?.title else job.kind}"
+    let name="{job.game?.title else fmt.label(job.kind)}"
     column style="block" gap=@space.4 {
         row gap=@space.3 {
             text "{name}" style="game-title"
-            text "{job.kind}" style="mono-lo" grow=1
-            badge "{job.state}" tone="{job.state}"
+            text "{fmt.label(job.kind)}" style="mono-lo" grow=1
+            badge "{fmt.label(job.state)}" tone="{job.state}"
         }
         column gap=6 {
             box style="bar" when="{job.fraction != null}" { box style="bar-fill" progress="{job.fraction}" }
@@ -22,7 +22,7 @@ component "queue-job" params="job" {
                 row gap=@space.3 {
                     text "$" style="log-mark"
                     text "{s.name}" style="log" grow=1
-                    badge "{s.state}" tone="{s.state}"
+                    badge "{fmt.label(s.state)}" tone="{s.state}"
                 }
             }
         }

@@ -23,6 +23,7 @@
 
 pub mod actions;
 pub mod invariants;
+pub mod label;
 pub mod routes;
 pub mod settings;
 pub mod shapes;

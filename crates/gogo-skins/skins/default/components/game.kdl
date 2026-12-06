@@ -57,7 +57,7 @@ component "game.saves" {
         }
         data-table label="Save files" rows="{s.files}" {
             col "File" "{row.display_path}" mono=#true grow=1
-            col "Action" "{row.action}" w=122
+            col "Action" "{fmt.label(row.action)}" w=122
             col "" { badge "Conflict" tone="warn" when="{row.conflict}" }
         }
     }
@@ -77,7 +77,7 @@ component "game.snapshots" {
             row style="snap-row" {
                 dot tone="{s.kind == auto ? 'accent' : 'outline'}"
                 text "{s.label}" style="snap-label" grow=1
-                text "{fmt.date(s.date)} · {s.kind}" style="mono-lo"
+                text "{fmt.date(s.date)} · {fmt.label(s.kind)}" style="mono-lo"
                 button "Roll back…" label="Roll back to {s.label}" action="snapshot.rollback" args="{$id} {s.n} drop_saves=false"
                 button "Delete…" label="Delete snapshot {s.label}" action="snapshot.delete" args="{$id} {s.n}"
             }
@@ -110,7 +110,7 @@ component "game.setup" {
         each "x" in="{game.exes($id) | where primary == false}" {
             row style="snap-row" {
                 text "{x.name}" style="snap-label" grow=1
-                text "{x.category}" style="mono-lo"
+                text "{fmt.label(x.category)}" style="mono-lo"
                 button "Run" style="small" action="exe.run" args="{$id} {x.n}" label="Run {x.name}"
             }
         }
@@ -127,7 +127,7 @@ component "game.files" {
         }
         data-table label="Files" rows="{game.files($id)}" {
             col "Name" "{row.name}" mono=#true grow=1
-            col "Kind" "{row.kind}" w=122
+            col "Kind" "{fmt.label(row.kind)}" w=122
             col "Size" "{fmt.bytes(row.size)}" mono=#true w=122
             col "" { badge "Downloaded" tone="success" when="{row.downloaded}" }
         }

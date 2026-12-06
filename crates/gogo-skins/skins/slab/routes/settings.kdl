@@ -53,7 +53,7 @@ route "settings" {
         data-table label="All settings" rows="{all}" {
             col "Key" "{row.key}" mono=#true w=190
             col "Value" "{row.value}" mono=#true w=100
-            col "From" "{row.source}" w=90
+            col "From" "{fmt.label(row.source)}" w=90
             col "What it does" "{row.restart ? 'After restart. ' : ''}{row.description}" grow=1
         }
     }
