@@ -12,6 +12,7 @@ use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use crate::gog::EMBED_BASE;
 use crate::gog::catalog::Os;
 use crate::gog::error::ApiError;
+use crate::gog::trust::get_with_bearer;
 
 /// One library row from `getFilteredProducts` (camelCase live shape).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -178,7 +179,8 @@ pub(crate) async fn list_games_at(
     loop {
         let url =
             format!("{base}/account/getFilteredProducts?mediaType=1&sortBy=title&page={page}");
-        let resp = ApiError::check(http.get(url).bearer_auth(bearer).send().await?).await?;
+        let request = get_with_bearer(http, &url, bearer)?;
+        let resp = ApiError::check(request.send().await?).await?;
         let parsed: LibraryPage = resp.json().await.map_err(ApiError::decode)?;
 
         // Default query excludes hidden games; filter defensively anyway (A1 decision).
@@ -210,7 +212,8 @@ pub(crate) async fn owned_ids_at(
     base: &str,
 ) -> Result<Vec<u64>, ApiError> {
     let url = format!("{base}/user/data/games");
-    let resp = ApiError::check(http.get(url).bearer_auth(bearer).send().await?).await?;
+    let request = get_with_bearer(http, &url, bearer)?;
+    let resp = ApiError::check(request.send().await?).await?;
     let parsed: OwnedIds = resp.json().await.map_err(ApiError::decode)?;
     Ok(parsed.owned)
 }

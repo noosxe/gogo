@@ -1711,6 +1711,7 @@ async fn mock_installers(owned: &[u64], version: &str) -> wiremock::MockServer {
     use wiremock::{Mock, MockServer, ResponseTemplate};
     let server = MockServer::start().await;
     let uri = server.uri();
+    gogo::gog::trust::allow_mock_server(&uri);
     let entry = |id: &str, downlink: String| {
         serde_json::json!({
             "id": id, "os": "windows", "language": "en", "version": version, "total_size": 2,

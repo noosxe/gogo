@@ -9,6 +9,7 @@
 
 use crate::gog::API_BASE;
 use crate::gog::error::ApiError;
+use crate::gog::trust::get_with_bearer;
 
 use serde::Deserialize;
 
@@ -35,18 +36,15 @@ impl std::fmt::Debug for Downlink {
 ///
 /// `downlink` is the value from [`crate::gog::catalog::FileEntry::downlink`]: either an
 /// absolute URL or an API-relative path (`/products/{pid}/downlink/{kind}/{file_id}`).
+/// An address that isn't one of GOG's API hosts is refused before the token is
+/// attached ([`crate::gog::trust`]).
 pub async fn resolve(
     http: &reqwest::Client,
     bearer: &str,
     downlink: &str,
 ) -> Result<Downlink, ApiError> {
-    let resp = ApiError::check(
-        http.get(normalize(downlink))
-            .bearer_auth(bearer)
-            .send()
-            .await?,
-    )
-    .await?;
+    let request = get_with_bearer(http, &normalize(downlink), bearer)?;
+    let resp = ApiError::check(request.send().await?).await?;
     resp.json().await.map_err(ApiError::from)
 }
 
@@ -81,6 +79,19 @@ mod tests {
             normalize("https://example.com/products/7/downlink/extras/x"),
             "https://example.com/products/7/downlink/extras/x"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_refuses_another_host_without_a_request() {
+        let server = wiremock::MockServer::start().await;
+        let http = crate::gog::http().unwrap();
+        // `localhost`: not covered by the mock-server exception.
+        let address = format!("http://localhost:{}/x", server.address().port());
+        assert!(matches!(
+            resolve(&http, "t", &address).await,
+            Err(ApiError::UntrustedUrl(_))
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

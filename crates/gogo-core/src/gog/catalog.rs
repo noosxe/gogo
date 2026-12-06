@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gog::API_BASE;
 use crate::gog::error::ApiError;
+use crate::gog::trust::get_with_bearer;
 
 /// One product from the catalog. Unknown/extra fields are tolerated.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,7 +138,8 @@ pub(crate) async fn batch_at(
             .collect::<Vec<_>>()
             .join(",");
         let url = format!("{base}/products?ids={ids}&expand=downloads");
-        let resp = ApiError::check(http.get(&url).bearer_auth(bearer).send().await?).await?;
+        let request = get_with_bearer(http, &url, bearer)?;
+        let resp = ApiError::check(request.send().await?).await?;
         let page: Vec<Product> = resp.json().await.map_err(ApiError::decode)?;
         out.extend(page);
     }
@@ -151,7 +153,8 @@ pub(crate) async fn detail_at(
     base: &str,
 ) -> Result<Product, ApiError> {
     let url = format!("{base}/products/{product_id}?expand=downloads,expanded_dlcs");
-    let resp = ApiError::check(http.get(&url).bearer_auth(bearer).send().await?).await?;
+    let request = get_with_bearer(http, &url, bearer)?;
+    let resp = ApiError::check(request.send().await?).await?;
     resp.json().await.map_err(ApiError::decode)
 }
 

@@ -163,4 +163,9 @@ As built, both halves are in `gogo-core` (`auth::sign_out`), shared with the des
 - CDN URLs embed access tokens in their path (`/token=…~dirs=…/`): always redacted in logs and
   error messages; CDN URLs are never written to disk (sidecars carry offsets only — 04 §5).
 - `tokens.json` is `0600`; keyring entries are namespaced under service `gogo`.
+- The account's bearer token goes only to `https://` on `api.gog.com`, `embed.gog.com` or
+  `content-system.gog.com`: whole host names (no `*.gog.com` rule), with no user, password or
+  port in the address. An address can come from catalog data, the on-disk cache included, so
+  every such request is built in `gog::trust`, which refuses anything else
+  (`ApiError::UntrustedUrl`, naming the scheme and host only).
 - No telemetry, no crash reporting, no DNS-visible calls except GOG endpoints.
