@@ -356,7 +356,7 @@ async fn run(s: &Start<'_>, account: &dyn Account) -> Outcome {
     if listening(s.port) {
         return Outcome::Reusing {
             port: s.port,
-            who: holder(&runtime, s.port),
+            who: holder(Some(&runtime), s.port),
         };
     }
     let comet = match &s.comet {
@@ -808,16 +808,38 @@ fn runtime_dir_problem_above(
 }
 
 /// Who holds `port`, for `doctor`: gogo's own Comet, else the process
-/// `ss -ltnp` names, else `None` (it can't be said).
+/// `ss -ltnp` names, else `None` (it can't be said). The registry's `.comet` is
+/// read only from a runtime dir the start would accept (see
+/// [`readable_runtime_subdir`]); from any other it is not read.
 pub fn port_holder(runtime_dir: Option<&std::ffi::OsStr>, port: u16) -> Option<String> {
-    let runtime = PathBuf::from(runtime_dir.filter(|r| !r.is_empty())?).join(RUNTIME_SUBDIR);
-    holder(&runtime, port)
+    port_holder_above(runtime_dir, port, test_boundary().as_deref())
+}
+
+fn port_holder_above(
+    runtime_dir: Option<&std::ffi::OsStr>,
+    port: u16,
+    above: Option<&Path>,
+) -> Option<String> {
+    holder(readable_runtime_subdir(runtime_dir, above).as_deref(), port)
+}
+
+/// `$XDG_RUNTIME_DIR/gogo` when [`private_runtime_subdir`] would take it as it is:
+/// the runtime dir passes [`runtime_dir_problem_above`] and `gogo/` is a real dir of
+/// this user with no group or other access. Read-only: nothing is made or narrowed,
+/// so a too-wide `gogo/` is not read from either.
+fn readable_runtime_subdir(raw: Option<&std::ffi::OsStr>, above: Option<&Path>) -> Option<PathBuf> {
+    if runtime_dir_problem_above(raw, above).is_some() {
+        return None;
+    }
+    let ours = PathBuf::from(raw?).join(RUNTIME_SUBDIR);
+    owned_private_dir(&ours).then_some(ours)
 }
 
 /// Who holds the port, when it can be said: gogo's own Comet (the
-/// registry's `.comet`), else the process `ss -ltnp` names.
-fn holder(runtime: &Path, port: u16) -> Option<String> {
-    if let Some(pid) = owned_comet(&runtime.join(REGISTRY)) {
+/// registry's `.comet`, when `runtime` is given), else the process
+/// `ss -ltnp` names.
+fn holder(runtime: Option<&Path>, port: u16) -> Option<String> {
+    if let Some(pid) = runtime.and_then(|r| owned_comet(&r.join(REGISTRY))) {
         return Some(format!("gogo's comet, pid {pid}"));
     }
     let out = Command::new("ss")

@@ -832,3 +832,78 @@ fn a_parent_must_be_root_or_ours_and_not_open_to_others() {
     assert!(!parent_trusted(1001, 0o755, 1000));
     assert!(!parent_trusted(1001, 0o1777, 1000));
 }
+
+/// A runtime dir under `run_under`'s scratch dir with `gogo/comet/.comet` naming this
+/// process, and the stop for the walk.
+fn registry_of_this_process() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let (top, run) = run_under(0o755);
+    let above = std::fs::canonicalize(top.path()).unwrap();
+    let reg = run.join(RUNTIME_SUBDIR).join(REGISTRY);
+    std::fs::create_dir_all(&reg).unwrap();
+    for d in [run.join(RUNTIME_SUBDIR), reg.clone()] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let me = std::process::id();
+    std::fs::write(
+        reg.join(".comet"),
+        format!("{me} {}\n", proc_start(me).unwrap()),
+    )
+    .unwrap();
+    (top, run, above)
+}
+
+fn names_our_comet(run: &Path, above: &Path) -> bool {
+    port_holder_above(Some(run.as_os_str()), 1, Some(above))
+        .is_some_and(|w| w.starts_with("gogo's comet"))
+}
+
+#[test]
+fn the_doctor_reads_the_port_file_from_a_private_dir() {
+    let (_top, run, above) = registry_of_this_process();
+    assert!(names_our_comet(&run, &above));
+}
+
+#[test]
+fn the_doctor_does_not_read_the_port_file_from_an_untrusted_dir() {
+    // Wide `gogo/`: the start would narrow it, the doctor does not trust it.
+    let (_top, run, above) = registry_of_this_process();
+    let ours = run.join(RUNTIME_SUBDIR);
+    std::fs::set_permissions(&ours, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!names_our_comet(&run, &above));
+    assert_eq!(
+        std::fs::metadata(&ours).unwrap().permissions().mode() & 0o777,
+        0o755,
+        "nothing is narrowed"
+    );
+
+    // `gogo/` a link to a private dir.
+    let (_top, run, above) = registry_of_this_process();
+    let ours = run.join(RUNTIME_SUBDIR);
+    let real = run.join("real");
+    std::fs::rename(&ours, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &ours).unwrap();
+    assert!(!names_our_comet(&run, &above));
+
+    // A parent others can rename in.
+    let (_top, run, above) = registry_of_this_process();
+    std::fs::set_permissions(
+        run.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o775),
+    )
+    .unwrap();
+    assert!(!names_our_comet(&run, &above));
+
+    // A runtime dir reached through a link.
+    let (_top, run, above) = registry_of_this_process();
+    let link = above.join("link");
+    std::os::unix::fs::symlink(run.parent().unwrap(), &link).unwrap();
+    assert!(!names_our_comet(&link.join("run"), &above));
+}
+
+#[test]
+fn the_doctor_makes_nothing_in_the_runtime_dir() {
+    let (top, run) = run_under(0o755);
+    let above = std::fs::canonicalize(top.path()).unwrap();
+    let _ = port_holder_above(Some(run.as_os_str()), 1, Some(&above));
+    assert!(!run.join(RUNTIME_SUBDIR).exists());
+}
