@@ -3,10 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::state::records::InstallRecord;
+use crate::state::store::Store;
 
 pub mod cache;
 pub mod local;
 pub mod records;
+mod store;
 
 /// `GOGO_HOME`, or the directory a test put in its place.
 pub(crate) fn gogo_home() -> Option<std::ffi::OsString> {
@@ -102,6 +104,16 @@ impl std::fmt::Display for Unreadable {
 
 impl std::error::Error for Unreadable {}
 
+/// state.json `why`: an [`Unreadable`] naming the file and how to recover.
+fn unreadable(why: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::Error::new(Unreadable(format!(
+        "{} {why}: gogo will not write over it. Move it aside (or run \
+         `gogo verify --rebuild --reset-records`), then `gogo verify --rebuild` \
+         records the downloaded files again",
+        State::path().display()
+    )))
+}
+
 /// An io error that says nothing about the file (too many open files, no memory,
 /// an interrupted or would-block call): it is not [`Unreadable`], so nothing is
 /// ever moved aside because of it.
@@ -123,31 +135,6 @@ fn about_the_process(e: &std::io::Error) -> bool {
 /// `open` with `O_NOFOLLOW` found a link at the last component.
 fn is_link_refusal(e: &std::io::Error) -> bool {
     e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
-}
-
-/// Create the temp file for a save: new (`O_EXCL`), never through a link. A leftover
-/// from an interrupted save is removed once (`unlink` never follows a link: a link
-/// goes, not what it points to; a directory is refused) and the create retried once.
-/// The caller holds the exclusive lock, so no other gogo is writing it.
-fn create_temp(tmp: &std::path::Path) -> anyhow::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let open = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(tmp)
-    };
-    let first = match open() {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            std::fs::remove_file(tmp).map_err(|e| {
-                anyhow::anyhow!("could not remove the leftover {} ({e})", tmp.display())
-            })?;
-            open()
-        }
-        other => other,
-    };
-    first.map_err(|e| anyhow::anyhow!("could not create {} ({e})", tmp.display()))
 }
 
 /// The most state.json is read or written at: 64 MiB. A record is about half a KiB
@@ -201,43 +188,28 @@ impl State {
         Ok(Self::read_store()?.unwrap_or_default())
     }
 
-    /// Read state.json: `None` when there is none. The file is opened without
-    /// waiting (`O_NONBLOCK`, so a FIFO never blocks), a symlink is followed, and
-    /// the file opened must be a regular file. The caller holds the lock.
+    /// Read state.json: `None` when there is none. A link is followed only when
+    /// it can be trusted (see [`store`]); the file is opened without waiting
+    /// (`O_NONBLOCK`, so a FIFO never blocks) and must be a regular file. The
+    /// caller holds the lock.
     fn read_store() -> anyhow::Result<Option<Self>> {
         Self::read_store_capped(MAX_STORE_BYTES)
     }
 
     /// [`State::read_store`] with the size cap as a parameter (for the tests).
     fn read_store_capped(cap: u64) -> anyhow::Result<Option<Self>> {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
+        Self::read_in(&Store::resolve()?, cap)
+    }
 
-        let path = Self::path();
-        let unreadable = |why: String| {
-            anyhow::Error::new(Unreadable(format!(
-                "{} {why}: gogo will not write over it. Move it aside (or run \
-                 `gogo verify --rebuild --reset-records`), then `gogo verify --rebuild` \
-                 records the downloaded files again",
-                path.display()
-            )))
-        };
-        let mut file = match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY).bits() as i32)
-            .open(&path)
-        {
-            Ok(file) => file,
-            // A link to nothing is not "no state".
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return if std::fs::symlink_metadata(&path).is_ok() {
-                    Err(unreadable("is a link to nothing".into()))
-                } else {
-                    Ok(None)
-                };
-            }
-            Err(e) if about_the_process(&e) => return Err(e.into()),
-            Err(e) => return Err(unreadable(format!("could not be read ({e})"))),
+    /// Read the file `store` resolved to.
+    fn read_in(store: &Store, cap: u64) -> anyhow::Result<Option<Self>> {
+        use std::io::Read;
+
+        if !store.exists {
+            return Ok(None);
+        }
+        let Some(mut file) = store.open()? else {
+            return Ok(None);
         };
         let meta = file.metadata().map_err(|e| {
             if about_the_process(&e) {
@@ -247,7 +219,7 @@ impl State {
             }
         })?;
         if !meta.file_type().is_file() {
-            return Err(unreadable("is not a regular file".into()));
+            return Err(unreadable("is not a regular file"));
         }
         let too_big = || unreadable(format!("is larger than {} MiB", cap >> 20));
         if meta.len() > cap {
@@ -300,11 +272,13 @@ impl State {
     /// not be read is never written over.
     pub fn update(&mut self, change: impl FnOnce(&mut Self)) -> anyhow::Result<()> {
         let _lock = StateLock::exclusive()?;
-        if let Some(on_disk) = Self::read_store()? {
+        // Resolved once: the read and the write are of the same file.
+        let store = Store::resolve()?;
+        if let Some(on_disk) = Self::read_in(&store, MAX_STORE_BYTES)? {
             *self = on_disk;
         }
         change(self);
-        self.write()?;
+        self.write_in(&store, MAX_STORE_BYTES)?;
         self.unsaved = None;
         Ok(())
     }
@@ -359,47 +333,26 @@ impl State {
         anyhow::bail!("could not find a free name for state.json.bad-*; move state.json by hand")
     }
 
-    /// Where a save lands: state.json itself, or, when it is a link, the file the
-    /// link resolves to (the caller holds the lock, so it can't change meanwhile).
-    /// A link that leads to nothing or to something that is not a regular file is
-    /// refused, as reading it is.
-    fn write_target(path: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-        match std::fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                let resolved = std::fs::canonicalize(path).map_err(|e| {
-                    anyhow::anyhow!("{} is a link that can't be followed ({e})", path.display())
-                })?;
-                anyhow::ensure!(
-                    resolved.is_file(),
-                    "{} is a link to something that is not a regular file",
-                    path.display()
-                );
-                Ok(resolved)
-            }
-            Ok(_) => Ok(path.to_path_buf()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
-            Err(e) => Err(e.into()),
-        }
-    }
-
     /// The write itself; the caller holds the exclusive lock.
     fn write(&self) -> anyhow::Result<()> {
         self.write_capped(MAX_STORE_BYTES)
     }
 
-    /// [`State::write`] with the size cap as a parameter (for the tests). A save
-    /// over the cap is refused before anything is touched, so gogo never writes a
-    /// file it would then refuse to read.
+    /// [`State::write`] with the size cap as a parameter (for the tests).
     fn write_capped(&self, cap: u64) -> anyhow::Result<()> {
-        use std::io::Write;
-
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = Self::path().parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // A state.json that is a link (a dotfile manager's) keeps being one: the
-        // temp file goes beside what the link points to, and the rename is there.
-        let dest = Self::write_target(&path)?;
+        self.write_in(&Store::resolve()?, cap)
+    }
+
+    /// Save into the file `store` resolved to: temp beside it, fsync, rename. A
+    /// state.json that is a link stays one, and its target gets the save. A save
+    /// over the cap is refused before anything is touched, so gogo never writes a
+    /// file it would then refuse to read.
+    fn write_in(&self, store: &Store, cap: u64) -> anyhow::Result<()> {
+        use std::io::Write;
+
         let text = serde_json::to_string_pretty(self)?;
         anyhow::ensure!(
             text.len() as u64 <= cap,
@@ -407,24 +360,10 @@ impl State {
              they were not saved",
             cap >> 20
         );
-        let tmp = if dest == path {
-            path.with_extension("json.tmp")
-        } else {
-            let mut name = dest.file_name().unwrap_or_default().to_owned();
-            name.push(".tmp");
-            dest.with_file_name(name)
-        };
-        let mut file = create_temp(&tmp)?;
+        let mut file = store.create_temp()?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        std::fs::rename(&tmp, &dest)?;
-        // Best-effort directory fsync so the rename itself is durable.
-        if let Some(parent) = dest.parent()
-            && let Ok(dir) = std::fs::File::open(parent)
-        {
-            let _ = dir.sync_all();
-        }
-        Ok(())
+        store.commit()
     }
 }
 
@@ -441,12 +380,18 @@ impl StateLock {
             std::fs::create_dir_all(parent)?;
         }
         use std::os::unix::fs::OpenOptionsExt;
-        // No truncate (the lock's content is never used) and never through a link.
-        std::fs::OpenOptions::new()
+        // No truncate (the lock's content is never used), never through a link, and
+        // without waiting on a FIFO that took its place.
+        let file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::NONBLOCK
+                    | rustix::fs::OFlags::NOCTTY)
+                    .bits() as i32,
+            )
             .open(&path)
             .map_err(|e| {
                 if is_link_refusal(&e) {
@@ -454,10 +399,21 @@ impl StateLock {
                         "{} is a link: gogo will not follow it. Remove it and run again",
                         path.display()
                     )
+                } else if e.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) {
+                    anyhow::anyhow!(
+                        "{} is not a regular file. Remove it and run again",
+                        path.display()
+                    )
                 } else {
                     e.into()
                 }
-            })
+            })?;
+        anyhow::ensure!(
+            file.metadata()?.is_file(),
+            "{} is not a regular file. Remove it and run again",
+            path.display()
+        );
+        Ok(file)
     }
 
     fn shared() -> anyhow::Result<Self> {
@@ -765,7 +721,7 @@ mod tests {
         let mut names: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".tmp"))
+            .filter(|n| n.contains("tmp"))
             .collect();
         names.sort();
         names
@@ -934,5 +890,192 @@ mod tests {
         assert!(leftovers(home.dir.path()).is_empty());
         state.write_capped(size).unwrap();
         assert_eq!(State::load().unwrap().installs.len(), 3);
+    }
+
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn chmod(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn mode_of(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_link_is_followed_only_in_a_private_state_dir() {
+        let home = Home::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let victim = elsewhere.path().join("config.json");
+        std::fs::write(&victim, r#"{"auths":{}}"#).unwrap();
+        std::os::unix::fs::symlink(&victim, State::path()).unwrap();
+
+        for mode in [0o770, 0o707, 0o777] {
+            chmod(home.dir.path(), mode);
+            let e = state_with(1).save().unwrap_err();
+            assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
+            assert!(e.to_string().contains("private"), "{e}");
+            assert!(State::load().is_err(), "a read refuses it too");
+            let mut s = State::default();
+            let mut ran = false;
+            assert!(s.update(|_| ran = true).is_err());
+            assert!(!ran);
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), r#"{"auths":{}}"#);
+            assert!(leftovers(elsewhere.path()).is_empty());
+        }
+        // `set_aside` is the way out: it moves the link, not the file.
+        assert!(matches!(State::set_aside().unwrap(), SetAside::Moved(_)));
+        assert!(victim.is_file());
+
+        // A private dir is followed, and a sticky bit does not make it private.
+        std::fs::remove_file(home.dir.path().join("state.lock")).ok();
+        let entries: Vec<_> = std::fs::read_dir(home.dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("state.json.bad")
+            })
+            .collect();
+        for e in entries {
+            std::fs::remove_file(e).unwrap();
+        }
+        std::os::unix::fs::symlink(&victim, State::path()).unwrap();
+        chmod(home.dir.path(), 0o1777);
+        assert!(state_with(1).save().is_err(), "sticky is not private");
+        chmod(home.dir.path(), 0o700);
+        std::fs::write(&victim, r#"{"installs":[]}"#).unwrap();
+        state_with(1).save().unwrap();
+        assert_eq!(State::load().unwrap().installs.len(), 1);
+    }
+
+    #[test]
+    fn a_link_swapped_between_the_read_and_the_write_does_not_redirect_the_write() {
+        let home = Home::new();
+        let real = home.dir.path().join("real.json");
+        let victim = home.dir.path().join("victim.json");
+        std::fs::write(&real, r#"{"installs":[]}"#).unwrap();
+        std::fs::write(&victim, "precious").unwrap();
+        std::os::unix::fs::symlink(&real, State::path()).unwrap();
+
+        let mut state = State::default();
+        state
+            .update(|s| {
+                // Another process (not holding our advisory lock) swaps the link.
+                std::fs::remove_file(State::path()).unwrap();
+                std::os::unix::fs::symlink(&victim, State::path()).unwrap();
+                s.installs = state_with(1).installs;
+            })
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        let saved: State = serde_json::from_slice(&std::fs::read(&real).unwrap()).unwrap();
+        assert_eq!(
+            saved.installs.len(),
+            1,
+            "the file that was read got the save"
+        );
+    }
+
+    #[test]
+    fn a_directory_swapped_for_a_link_meanwhile_does_not_redirect_the_write() {
+        let home = Home::new();
+        let dotfiles = home.dir.path().join("dotfiles");
+        let moved = home.dir.path().join("moved");
+        let other = home.dir.path().join("other");
+        for d in [&dotfiles, &other] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(dotfiles.join("real.json"), r#"{"installs":[]}"#).unwrap();
+        std::fs::write(other.join("real.json"), "precious").unwrap();
+        std::os::unix::fs::symlink("dotfiles/real.json", State::path()).unwrap();
+
+        State::default()
+            .update(|s| {
+                std::fs::rename(&dotfiles, &moved).unwrap();
+                std::os::unix::fs::symlink(&other, &dotfiles).unwrap();
+                s.installs = state_with(1).installs;
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(other.join("real.json")).unwrap(),
+            "precious"
+        );
+        assert!(leftovers(&other).is_empty());
+        let saved: State =
+            serde_json::from_slice(&std::fs::read(moved.join("real.json")).unwrap()).unwrap();
+        assert_eq!(saved.installs.len(), 1);
+    }
+
+    #[test]
+    fn a_loop_of_links_is_refused() {
+        let home = Home::new();
+        std::os::unix::fs::symlink("state.json", State::path()).unwrap();
+        let e = State::load().unwrap_err();
+        assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
+        assert!(state_with(1).save().is_err());
+        drop(home);
+    }
+
+    #[test]
+    fn a_links_temp_file_has_a_name_of_its_own() {
+        let home = Home::new();
+        let target = home.dir.path().join("real.json");
+        std::fs::write(&target, r#"{"installs":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&target, State::path()).unwrap();
+        // Someone else's file by the old, plain name is never touched.
+        let other = home.dir.path().join("real.json.tmp");
+        std::fs::write(&other, "not ours").unwrap();
+        // Our own leftover is replaced.
+        std::fs::write(home.dir.path().join(".real.json.gogo-tmp"), "stale").unwrap();
+        state_with(1).save().unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "not ours");
+        assert!(!home.dir.path().join(".real.json.gogo-tmp").exists());
+        assert_eq!(State::load().unwrap().installs.len(), 1);
+    }
+
+    #[test]
+    fn a_save_keeps_the_mode_of_the_file_it_replaces() {
+        let home = Home::new();
+        state_with(1).save().unwrap();
+        assert_eq!(mode_of(&State::path()), 0o600, "a new file is private");
+        for mode in [0o600, 0o644] {
+            chmod(&State::path(), mode);
+            state_with(2).save().unwrap();
+            assert_eq!(mode_of(&State::path()), mode);
+        }
+        let real = home.dir.path().join("real.json");
+        std::fs::rename(State::path(), &real).unwrap();
+        chmod(&real, 0o640);
+        std::os::unix::fs::symlink(&real, State::path()).unwrap();
+        state_with(3).save().unwrap();
+        assert_eq!(mode_of(&real), 0o640);
+    }
+
+    #[test]
+    fn a_fifo_at_state_lock_is_an_error_not_a_hang() {
+        let home = Home::new();
+        let lock = home.dir.path().join("state.lock");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&lock)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo"
+        );
+        // No reader: the open fails at once. With a reader the open works, and the
+        // handle is not a regular file.
+        assert!(state_with(1).save().is_err());
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(&lock)
+            .unwrap();
+        let e = state_with(1).save().unwrap_err();
+        assert!(e.to_string().contains("not a regular file"), "{e}");
+        assert!(!State::path().exists());
     }
 }
