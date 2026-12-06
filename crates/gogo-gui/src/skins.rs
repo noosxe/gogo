@@ -91,6 +91,18 @@ pub(crate) fn state_folder(fictional: bool) -> Option<PathBuf> {
     (moved || !fictional).then(|| gogo::state::state_dir().join("gui"))
 }
 
+/// A temporary folder that is 0700 whatever the umask and the user's groups: the folder
+/// the settings go in is walked and vetted, and a 0775 parent is refused unless the group
+/// is a per-user one.
+#[cfg(test)]
+pub(crate) fn private_tmp() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .expect("a temporary folder")
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -110,7 +122,7 @@ mod tests {
 
     #[test]
     fn the_choice_is_kept_and_only_a_name_is_read_back() {
-        let tmp = tempfile::tempdir().expect("a temporary folder");
+        let tmp = private_tmp();
         let skins = Skins::new(tmp.path().join("skins"), tmp.path().join("gui"));
         assert_eq!(skins.chosen(), None);
         assert_eq!(skins.choices(), built_in_names());
@@ -140,7 +152,7 @@ mod tests {
     fn a_link_in_a_shared_folder_does_not_redirect_the_state_folder() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let tmp = tempfile::tempdir().expect("a temporary folder");
+        let tmp = private_tmp();
         let (victim, shared) = (tmp.path().join("victim"), tmp.path().join("shared"));
         fs::create_dir(&victim).expect("a folder");
         fs::create_dir(&shared).expect("a folder");

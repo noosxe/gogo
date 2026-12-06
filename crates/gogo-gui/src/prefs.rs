@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_choice_is_kept_for_the_next_run() {
-        let dir = tempfile::tempdir().expect("a folder");
+        let dir = crate::skins::private_tmp();
         let state = dir.path().join("gui");
         let mut prefs = Prefs::load(Some(state.clone()));
         for flag in GuiFlag::ALL {
@@ -233,11 +233,14 @@ mod tests {
 
     #[test]
     fn a_file_that_says_neither_is_no_choice() {
-        let dir = tempfile::tempdir().expect("a folder");
+        let dir = crate::skins::private_tmp();
         std::fs::write(dir.path().join("big-screen"), "yes please\n").expect("written");
+        // A control: the folder is read at all (a refused one would pass this test blind).
+        std::fs::write(dir.path().join("reduced-motion"), "on\n").expect("written");
 
         let prefs = Prefs::load(Some(dir.path().to_owned()));
 
+        assert!(prefs.on(GuiFlag::ReducedMotion) && prefs.kept(GuiFlag::ReducedMotion));
         assert!(!prefs.on(GuiFlag::BigScreen) && !prefs.kept(GuiFlag::BigScreen));
     }
 
@@ -254,7 +257,7 @@ mod tests {
 
     #[test]
     fn big_screen_for_one_run_is_not_kept_and_can_be_turned_off() {
-        let dir = tempfile::tempdir().expect("a folder");
+        let dir = crate::skins::private_tmp();
         let state = dir.path().join("gui");
         let mut prefs = Prefs::load(Some(state.clone())).big_screen_once(true);
         assert!(prefs.on(GuiFlag::BigScreen) && !prefs.kept(GuiFlag::BigScreen));
@@ -309,7 +312,7 @@ mod tests {
 
     #[test]
     fn a_chosen_mode_is_kept_and_the_desktop_can_be_followed_again() {
-        let dir = tempfile::tempdir().expect("a folder");
+        let dir = crate::skins::private_tmp();
         let state = dir.path().join("gui");
         let mut prefs = Prefs::load(Some(state.clone()));
         assert_eq!((prefs.mode_setting(), prefs.mode_kept()), (SYSTEM, false));
@@ -326,7 +329,7 @@ mod tests {
 
     #[test]
     fn a_mode_for_one_run_is_not_kept_and_setting_one_ends_it() {
-        let dir = tempfile::tempdir().expect("a folder");
+        let dir = crate::skins::private_tmp();
         let state = dir.path().join("gui");
         let mut prefs = Prefs::load(Some(state.clone())).mode_once(Some(Mode::Light));
         assert_eq!((prefs.mode_setting(), prefs.mode_kept()), ("light", false));
@@ -339,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_choice_that_can_not_be_written_still_applies() {
-        let dir = tempfile::tempdir().expect("a folder");
+        let dir = crate::skins::private_tmp();
         let blocked = dir.path().join("gui");
         std::fs::write(&blocked, "a file where the folder goes").expect("written");
         let mut prefs = Prefs::load(Some(blocked));
