@@ -175,11 +175,6 @@ impl PrivateDir {
         }))
     }
 
-    /// The handle, for a write of the cache's.
-    pub(super) fn fd(&self) -> &OwnedFd {
-        &self.fd
-    }
-
     /// The path this was opened at (for messages; nothing is opened by it).
     pub fn shown(&self) -> &Path {
         &self.shown
