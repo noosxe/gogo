@@ -1,6 +1,6 @@
 //! The desktop's portals: its folder chooser ([`FolderChooser`]) and its preferences
 //! (design 25 §9). The preferences: on Linux the XDG settings portal's
-//! `org.freedesktop.appearance` `reduced-motion` and `color-scheme`, read at start and
+//! `org.freedesktop.appearance` `reduced-motion`, `color-scheme` and `contrast`, read at start and
 //! followed while the window is open. Elsewhere there are none yet.
 //!
 //! They are read on a thread of their own, so a portal that is slow or missing never holds
@@ -21,11 +21,13 @@ const LIGHT: u8 = 2;
 pub(crate) enum Preference {
     ReducedMotion(bool),
     Mode(Option<Mode>),
+    HighContrast(bool),
 }
 
 #[derive(Debug, Default)]
 struct Heard {
     reduced_motion: AtomicBool,
+    high_contrast: AtomicBool,
     scheme: AtomicU8,
 }
 
@@ -37,6 +39,11 @@ impl Desktop {
     /// Whether the desktop asks for reduced motion.
     pub(crate) fn reduced_motion(&self) -> bool {
         self.0.reduced_motion.load(Ordering::SeqCst)
+    }
+
+    /// Whether the desktop asks for more contrast.
+    pub(crate) fn high_contrast(&self) -> bool {
+        self.0.high_contrast.load(Ordering::SeqCst)
     }
 
     /// The mode the desktop prefers, if it says.
@@ -54,6 +61,9 @@ impl Desktop {
         match heard {
             Preference::ReducedMotion(reduced) => {
                 self.0.reduced_motion.swap(reduced, Ordering::SeqCst) != reduced
+            }
+            Preference::HighContrast(more) => {
+                self.0.high_contrast.swap(more, Ordering::SeqCst) != more
             }
             Preference::Mode(mode) => {
                 let scheme = match mode {
@@ -181,6 +191,7 @@ mod portal {
     pub(super) const NAMESPACE: &str = "org.freedesktop.appearance";
     pub(super) const MOTION: &str = "reduced-motion";
     pub(super) const SCHEME: &str = "color-scheme";
+    pub(super) const CONTRAST: &str = "contrast";
     const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
     const REQUEST: &str = "org.freedesktop.portal.Request";
 
@@ -272,6 +283,8 @@ mod portal {
         match key {
             // Only 1 asks for it.
             MOTION => Some(Preference::ReducedMotion(number == Some(1))),
+            // 0 states no preference, 1 asks for more contrast.
+            CONTRAST => Some(Preference::HighContrast(number == Some(1))),
             SCHEME => Some(Preference::Mode(
                 match number.and_then(|n| n.try_into().ok()) {
                     Some(DARK) => Some(Mode::Dark),
@@ -288,7 +301,7 @@ mod portal {
         let portal = Proxy::new(bus, DESTINATION, PATH, INTERFACE)?;
         // Listening before reading: no change falls between the two.
         let changes = portal.receive_signal_with_args("SettingChanged", &[(0, NAMESPACE)])?;
-        for key in [MOTION, SCHEME] {
+        for key in [MOTION, SCHEME, CONTRAST] {
             let ask = &(NAMESPACE, key);
             // `Read` is the older call, which wraps the value once more.
             let now: zbus::Result<OwnedValue> = portal
@@ -327,7 +340,7 @@ mod tests {
     use zbus::blocking::connection::Builder;
     use zbus::zvariant::{OwnedValue, Value};
 
-    use super::Preference::{Mode as Scheme, ReducedMotion};
+    use super::Preference::{HighContrast, Mode as Scheme, ReducedMotion};
     use super::*;
 
     #[test]
@@ -351,6 +364,10 @@ mod tests {
             assert_eq!(scheme(other), Some(Scheme(None)), "{said}");
         }
         assert_eq!(motion(Value::U32(2)), Some(ReducedMotion(false)));
+        let contrast = |v: Value<'_>| portal::preference(portal::CONTRAST, &v);
+        assert_eq!(contrast(Value::U32(1)), Some(HighContrast(true)));
+        assert_eq!(contrast(Value::U32(0)), Some(HighContrast(false)));
+        assert_eq!(contrast(Value::I32(1)), Some(HighContrast(false)));
         assert_eq!(portal::preference("accent-color", &Value::U32(1)), None);
     }
 
@@ -360,6 +377,9 @@ mod tests {
         assert!(!desktop.hear(ReducedMotion(false)) && !desktop.hear(Scheme(None)));
         assert!(desktop.hear(ReducedMotion(true)) && desktop.reduced_motion());
         assert!(!desktop.hear(ReducedMotion(true)));
+        assert!(!desktop.hear(HighContrast(false)));
+        assert!(desktop.hear(HighContrast(true)) && desktop.high_contrast());
+        assert!(!desktop.hear(HighContrast(true)));
         assert!(desktop.hear(Scheme(Some(Mode::Light))));
         assert!(!desktop.hear(Scheme(Some(Mode::Light))));
         assert_eq!(desktop.mode(), Some(Mode::Light));
@@ -374,6 +394,7 @@ mod tests {
             let value = match (namespace, key) {
                 (portal::NAMESPACE, portal::MOTION) => 0_u32,
                 (portal::NAMESPACE, portal::SCHEME) => 1_u32,
+                (portal::NAMESPACE, portal::CONTRAST) => 0_u32,
                 _ => return Err(zbus::fdo::Error::Failed("no such setting".to_owned())),
             };
             Ok(OwnedValue::from(value))
@@ -408,6 +429,7 @@ mod tests {
         let heard = || told.recv_timeout(Duration::from_secs(10)).expect("heard");
         assert_eq!(heard(), ReducedMotion(false), "as read");
         assert_eq!(heard(), Scheme(Some(Mode::Dark)), "as read");
+        assert_eq!(heard(), HighContrast(false), "as read");
 
         let emit = |body: &(&str, &str, Value<'_>)| {
             server
@@ -432,9 +454,11 @@ mod tests {
             .expect("a signal");
         emit(&(portal::NAMESPACE, portal::MOTION, Value::U32(1)));
         emit(&(portal::NAMESPACE, portal::SCHEME, Value::U32(2)));
+        emit(&(portal::NAMESPACE, portal::CONTRAST, Value::U32(1)));
 
         assert_eq!(heard(), ReducedMotion(true), "as changed");
         assert_eq!(heard(), Scheme(Some(Mode::Light)), "as changed");
+        assert_eq!(heard(), HighContrast(true), "as changed");
     }
 }
 

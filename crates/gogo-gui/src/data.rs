@@ -106,6 +106,8 @@ pub(crate) struct Data {
     skin: Option<SkinSetting>,
     /// The window's on-or-off settings.
     flags: Vec<FlagSetting>,
+    /// Whether the desktop asks for more contrast: what `app.high_contrast` says.
+    high_contrast: bool,
     /// The window's `gui.mode`.
     mode: Option<ModeSetting>,
     /// The `settings` source with the window's rows in it.
@@ -256,6 +258,7 @@ impl Data {
             art,
             skin: None,
             flags: Vec::new(),
+            high_contrast: false,
             mode: None,
             settings: None,
             app: None,
@@ -341,8 +344,9 @@ impl Data {
             Value::List(rows)
         });
         let app = match value("app") {
-            Some(Value::Map(fields)) if !self.flags.is_empty() => {
+            Some(Value::Map(fields)) if !self.flags.is_empty() || self.high_contrast => {
                 let mut fields = fields.clone();
+                fields.insert("high_contrast".to_owned(), Value::Bool(self.high_contrast));
                 for flag in &self.flags {
                     fields.insert(flag.field().to_owned(), Value::Bool(flag.on));
                 }
@@ -357,6 +361,16 @@ impl Data {
     pub(crate) fn offer_skin(&mut self, skin: SkinSetting) {
         if self.skin.as_ref() != Some(&skin) {
             self.skin = Some(skin);
+            self.revision += 1;
+            self.merge_settings();
+        }
+    }
+
+    /// Says whether the desktop asks for more contrast, for the `app` source. Nothing
+    /// changes when it is what was said before.
+    pub(crate) fn offer_high_contrast(&mut self, more: bool) {
+        if self.high_contrast != more {
+            self.high_contrast = more;
             self.revision += 1;
             self.merge_settings();
         }
@@ -812,6 +826,7 @@ mod fictional {
                 sign_in: None,
                 skin: None,
                 flags: Vec::new(),
+                high_contrast: false,
                 mode: None,
                 settings: None,
                 app: None,
