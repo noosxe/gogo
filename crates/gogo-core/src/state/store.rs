@@ -65,21 +65,69 @@ fn io_err(e: Errno) -> anyhow::Error {
 fn refused(why: &str) -> anyhow::Error {
     anyhow::Error::new(super::Unreadable(format!(
         "{} is a link, and gogo follows one only when every link is yours and the folders \
-         on the way are private to you ({why}). Make the folder private (`chmod 700`) or \
-         replace the link with the file itself; `gogo verify --rebuild --reset-records` \
-         moves the link aside",
+         on the way are private to you ({why}). Make the folder private (`chmod 700`, or at \
+         least `chmod go-w`) or replace the link with the file itself; `gogo verify --rebuild \
+         --reset-records` moves the link aside",
         State::path().display()
     )))
 }
 
-fn mine(uid: u32) -> bool {
-    // In a user namespace (a sandboxed test run) root's directories show as the
-    // overflow uid; the tests count it as root, which production never does.
-    #[cfg(test)]
-    if uid == 65534 {
-        return true;
+/// Who is asking: the user's ids, and which uid is root's in disguise.
+#[derive(Clone, Copy)]
+pub(super) struct Me {
+    pub euid: u32,
+    /// The real primary group (what `sg` and `newgrp` don't change).
+    pub gid: u32,
+    /// What root's files show as when this runs in a user namespace.
+    pub overflow: Option<u32>,
+}
+
+/// The uid root's files show as in a user namespace whose map isn't the identity
+/// (Flatpak, bubblewrap, the Nix build sandbox), from the text of `/proc/self/uid_map`
+/// and of `/proc/sys/kernel/overflowuid`. On a normal host `None`: a real `nobody` is
+/// not root.
+pub(super) fn overflow_in_userns(uid_map: &str, overflow: Option<&str>) -> Option<u32> {
+    let mut entries = Vec::new();
+    for line in uid_map.lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<u64> = line
+            .split_whitespace()
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        entries.push(<[u64; 3]>::try_from(f).ok()?);
     }
-    uid == rustix::process::geteuid().as_raw() || uid == 0
+    if entries.is_empty() || entries == [[0, 0, u32::MAX as u64]] {
+        return None;
+    }
+    Some(
+        overflow
+            .and_then(|o| o.trim().parse().ok())
+            .unwrap_or(65534),
+    )
+}
+
+impl Me {
+    pub(super) fn get() -> Self {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        static OVERFLOW: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let overflow = *OVERFLOW.get_or_init(|| {
+            let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
+            let o = std::fs::read_to_string("/proc/sys/kernel/overflowuid").ok();
+            overflow_in_userns(&map, o.as_deref())
+        });
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let overflow = None;
+        Self {
+            euid: rustix::process::geteuid().as_raw(),
+            gid: rustix::process::getgid().as_raw(),
+            overflow,
+        }
+    }
+
+    /// The user, or root.
+    fn mine(self, uid: u32) -> bool {
+        uid == self.euid || uid == 0 || Some(uid) == self.overflow
+    }
 }
 
 /// What `dir` lets others do to the names in it.
@@ -102,45 +150,54 @@ impl Holder {
 
     /// Only the user (or root) can change it: owned by one of them, not group- or
     /// other-writable. A sticky bit doesn't count: others could still add a link.
-    pub(super) fn private(self) -> bool {
-        mine(self.uid) && !self.mode.intersects(Mode::WGRP | Mode::WOTH)
+    pub(super) fn private(self, me: Me) -> bool {
+        me.mine(self.uid) && !self.mode.intersects(Mode::WGRP | Mode::WOTH)
+    }
+
+    /// The user's, and only the user's own group can write it: a umask of 002 (Fedora,
+    /// Gentoo) makes every `~/.local` that way. That group is the user's alone only when
+    /// it is the real primary group and a per-user one (its number is the user's), so
+    /// `newgrp` and a shared `users` group don't count. `entry_uid` is the owner of the
+    /// name looked up in it (a link, or the folder walked into): it must be the user's.
+    fn own_group(self, me: Me, entry_uid: u32) -> bool {
+        self.uid == me.euid
+            && self.gid == me.gid
+            && me.gid == me.euid
+            && !self.mode.contains(Mode::WOTH)
+            && entry_uid == me.euid
+    }
+
+    /// The folder a link is in is one nobody else can add links to.
+    pub(super) fn holds_link(self, me: Me, link_uid: u32) -> bool {
+        self.private(me) || self.own_group(me, link_uid)
     }
 
     /// A plain directory `entry_uid` owns is looked up here and walked into. Besides
     /// a private holder, these will do:
     /// - a sticky one the user or root owns (`/tmp`): others can add names there, but
     ///   can't move or remove a directory that isn't theirs;
-    /// - one the user owns that only the user's own group can write: a umask of 002
-    ///   (Fedora, Gentoo) makes every `~/.local` that way. Anyone else in that group
-    ///   is trusted as much as the user, as the group is theirs.
-    pub(super) fn keeps(self, entry_uid: u32) -> bool {
-        if self.private() {
-            return true;
-        }
-        if mine(self.uid) && self.mode.contains(Mode::SVTX) && mine(entry_uid) {
-            return true;
-        }
-        self.uid == rustix::process::geteuid().as_raw()
-            && self.gid == rustix::process::getegid().as_raw()
-            && !self.mode.contains(Mode::WOTH)
+    /// - the user's own private group's (see [`Holder::own_group`]).
+    pub(super) fn keeps(self, me: Me, entry_uid: u32) -> bool {
+        self.private(me)
+            || (me.mine(self.uid) && self.mode.contains(Mode::SVTX) && me.mine(entry_uid))
+            || self.own_group(me, entry_uid)
     }
 }
 
-fn check_holder(dir: &OwnedFd, goal: Goal, why: &str) -> anyhow::Result<()> {
-    Holder::of(dir)
-        .map_err(|e| goal.io(e))?
-        .private()
-        .then_some(())
-        .ok_or_else(|| goal.refused(why))
+/// Flags to open a folder that is only walked through: on Linux `O_PATH`, which
+/// needs no read permission (a 0711 folder is searchable but not readable).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn walk_flags() -> OFlags {
+    OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC
 }
 
-fn open_dir(at: impl AsFd, path: &std::path::Path) -> Result<OwnedFd, Errno> {
-    rustix::fs::openat(
-        at,
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn walk_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC
+}
+
+fn open_dir(at: impl AsFd, path: &std::path::Path, flags: OFlags) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat(at, path, flags, Mode::empty())
 }
 
 /// Create the temp file `name` in `dir`: new (`O_EXCL`), mode 0600 (then `mode`, if
@@ -209,14 +266,17 @@ impl Goal {
         }
     }
 
-    fn refused(self, why: &str) -> anyhow::Error {
+    /// Refused at `folder`, with how to put it right.
+    fn refused(self, why: &str, folder: &std::path::Path) -> anyhow::Error {
         match self {
-            Goal::Records => refused(why),
+            Goal::Records => refused(&format!("{why}: {}", folder.display())),
             Goal::StateDir { .. } => anyhow::anyhow!(
-                "{} is reached in a way someone else could redirect ({why}). gogo keeps its \
-                 records in a folder only you can change: make the folders on its way private \
-                 (`chmod 700`), or point GOGO_HOME or XDG_STATE_HOME somewhere that is",
-                state_dir().display()
+                "{} is reached in a way someone else could redirect ({why}: {}). gogo keeps its \
+                 records in a folder only you can change: run `chmod go-w {}`, or point \
+                 GOGO_HOME or XDG_STATE_HOME somewhere that is private",
+                state_dir().display(),
+                folder.display(),
+                folder.display()
             ),
         }
     }
@@ -232,20 +292,30 @@ enum Walked {
     Missing,
 }
 
-/// Walk `parts` from `start`, one component at a time, never by pathname. A link is
-/// followed only when it is the user's (or root's) and its folder is closed to others,
-/// and so is every folder a name is looked up in on the way to the next component (see
-/// [`Holder::keeps`]); the folder at the end is for the caller to vet.
-fn walk(start: OwnedFd, parts: Vec<OsString>, goal: Goal) -> anyhow::Result<Walked> {
+/// Walk `parts` from `start` (which is at `at`, for messages), one component at a
+/// time, never by pathname. A link is followed only when it is the user's (or root's)
+/// and its folder is closed to others, and so is every folder a name is looked up in
+/// on the way to the next component (see [`Holder::keeps`]); for the state dir that
+/// includes the folder it is a name in. The folder at the end is for the caller to vet.
+fn walk(
+    start: OwnedFd,
+    mut at: PathBuf,
+    parts: Vec<OsString>,
+    goal: Goal,
+) -> anyhow::Result<Walked> {
+    let me = Me::get();
     let mut dir = start;
     // The components still to walk, and whether each came from a link's target.
     let mut todo: VecDeque<(OsString, bool)> = parts.into_iter().map(|p| (p, false)).collect();
     let mut hops = 0usize;
+    let mut made = 0usize;
     while let Some((name, from_link)) = todo.pop_front() {
         let last = todo.is_empty();
         // `/` and `..` are walked as names of their own (a name never has a `/`).
         if name == "/" {
-            dir = open_dir(&dir, std::path::Path::new("/")).map_err(|e| goal.io(e))?;
+            dir =
+                open_dir(&dir, std::path::Path::new("/"), walk_flags()).map_err(|e| goal.io(e))?;
+            at = PathBuf::from("/");
             continue;
         }
         let st = match rustix::fs::statat(&dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
@@ -254,6 +324,17 @@ fn walk(start: OwnedFd, parts: Vec<OsString>, goal: Goal) -> anyhow::Result<Walk
                 return Ok(Walked::Entry(Store::new(dir, name, hops, None)));
             }
             Err(Errno::NOENT) if !from_link && matches!(goal, Goal::StateDir { create: true }) => {
+                // Only in a folder that keeps what is made in it (checked before
+                // anything is made), and a few times at most.
+                if !Holder::of(&dir).map_err(|e| goal.io(e))?.keeps(me, me.euid) {
+                    return Err(
+                        goal.refused("a folder to make one in can be changed by others", &at)
+                    );
+                }
+                made += 1;
+                if made > 8 {
+                    return Err(goal.bad("keeps changing while it is made"));
+                }
                 match rustix::fs::mkdirat(&dir, name.as_os_str(), Mode::RWXU) {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(e) => return Err(goal.io(e)),
@@ -275,27 +356,44 @@ fn walk(start: OwnedFd, parts: Vec<OsString>, goal: Goal) -> anyhow::Result<Walk
                 return Ok(Walked::Entry(Store::new(dir, name, hops, Some(mode))));
             }
             FileType::Directory => {
-                if !last {
-                    // Looking a name up here and going on: someone who can change
-                    // this folder could swap in another of the user's directories.
-                    if !Holder::of(&dir).map_err(|e| goal.io(e))?.keeps(st.st_uid) {
-                        return Err(goal.refused("a folder on the way can be changed by others"));
-                    }
-                } else if goal == Goal::Records {
+                if goal == Goal::Records && last {
                     return Err(unreadable("is not a regular file"));
                 }
-                dir = rustix::fs::openat(
+                // Looking a name up here and going on (and, for the state dir, the
+                // lookup of the state dir itself): someone who can change this folder
+                // could swap in another of the user's directories.
+                let checked = !last || matches!(goal, Goal::StateDir { .. });
+                if checked
+                    && !Holder::of(&dir)
+                        .map_err(|e| goal.io(e))?
+                        .keeps(me, st.st_uid)
+                {
+                    return Err(goal.refused("a folder on the way can be changed by others", &at));
+                }
+                let flags = if last {
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC
+                } else {
+                    walk_flags()
+                };
+                let next = rustix::fs::openat(
                     &dir,
                     name.as_os_str(),
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    flags | OFlags::NOFOLLOW,
                     Mode::empty(),
                 )
                 .map_err(|e| match e {
                     Errno::LOOP | Errno::NOENT | Errno::NOTDIR => {
-                        goal.refused("a folder changed while it was read")
+                        goal.refused("a folder changed while it was read", &at)
                     }
                     e => goal.io(e),
                 })?;
+                // What was opened is what was looked at.
+                let now = rustix::fs::fstat(&next).map_err(|e| goal.io(e))?;
+                if (now.st_dev, now.st_ino, now.st_uid) != (st.st_dev, st.st_ino, st.st_uid) {
+                    return Err(goal.refused("a folder changed while it was read", &at));
+                }
+                dir = next;
+                at.push(&name);
                 if last {
                     return Ok(Walked::Dir(dir));
                 }
@@ -303,21 +401,22 @@ fn walk(start: OwnedFd, parts: Vec<OsString>, goal: Goal) -> anyhow::Result<Walk
             }
             FileType::Symlink => {}
             _ if goal == Goal::Records => return Err(unreadable("is not a regular file")),
-            _ => return Err(goal.refused("it is not a folder")),
+            _ => return Err(goal.refused("it is not a folder", &at)),
         }
-        // A link: the folder that holds it must be one only we (or root) can
-        // change, and the link must be ours, or someone could have put it there.
-        check_holder(
-            &dir,
-            goal,
-            "a folder holding a link can be changed by others",
-        )?;
+        // A link: the folder that holds it must be one nobody else can add links
+        // to, and the link must be ours, or someone could have put it there.
+        if !Holder::of(&dir)
+            .map_err(|e| goal.io(e))?
+            .holds_link(me, st.st_uid)
+        {
+            return Err(goal.refused("a folder holding a link can be changed by others", &at));
+        }
         hops += 1;
         if hops > MAX_HOPS {
             return Err(goal.bad("is a chain of too many links"));
         }
-        if !mine(st.st_uid) {
-            return Err(goal.refused("a link belongs to someone else"));
+        if !me.mine(st.st_uid) {
+            return Err(goal.refused("a link belongs to someone else", &at));
         }
         let raw =
             rustix::fs::readlinkat(&dir, name.as_os_str(), Vec::new()).map_err(|e| goal.io(e))?;
@@ -325,7 +424,7 @@ fn walk(start: OwnedFd, parts: Vec<OsString>, goal: Goal) -> anyhow::Result<Walk
         let again = rustix::fs::statat(&dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|e| goal.io(e))?;
         if (again.st_dev, again.st_ino, again.st_uid) != (st.st_dev, st.st_ino, st.st_uid) {
-            return Err(goal.refused("a link changed while it was read"));
+            return Err(goal.refused("a link changed while it was read", &at));
         }
         let parts = parts_of(&PathBuf::from(OsString::from_vec(raw.into_bytes())));
         if parts.last().is_none_or(|l| l == "/" || l == "..") && goal == Goal::Records {
@@ -334,7 +433,7 @@ fn walk(start: OwnedFd, parts: Vec<OsString>, goal: Goal) -> anyhow::Result<Walk
             ));
         }
         if parts.is_empty() {
-            return Err(goal.refused("a link is empty"));
+            return Err(goal.refused("a link is empty", &at));
         }
         for part in parts.into_iter().rev() {
             todo.push_front((part, true));
@@ -388,9 +487,15 @@ impl StateDir {
     pub(super) fn open(create: bool) -> anyhow::Result<Option<Self>> {
         let path = state_dir();
         let shown = path.display();
-        let start = open_dir(rustix::fs::CWD, std::path::Path::new("."))
+        // An absolute path starts at `/`, whatever the working directory is.
+        let (from, at) = if path.is_absolute() {
+            ("/", PathBuf::from("/"))
+        } else {
+            (".", PathBuf::new())
+        };
+        let start = open_dir(rustix::fs::CWD, std::path::Path::new(from), walk_flags())
             .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
-        let fd = match walk(start, parts_of(&path), Goal::StateDir { create })? {
+        let fd = match walk(start, at, parts_of(&path), Goal::StateDir { create })? {
             Walked::Dir(fd) => fd,
             Walked::Missing => return Ok(None),
             Walked::Entry(_) => unreachable!("a state dir walk ends at a folder"),
@@ -401,9 +506,14 @@ impl StateDir {
             &shown.to_string(),
             st.st_uid,
             Mode::from_raw_mode(st.st_mode),
-            rustix::process::geteuid().as_raw(),
+            Me::get().euid,
         )?;
         Ok(Some(Self { fd }))
+    }
+
+    /// There is a state dir (that can be trusted: one that can't is an error).
+    pub(super) fn exists() -> anyhow::Result<bool> {
+        Ok(Self::open(false)?.is_some())
     }
 
     pub(super) fn fd(&self) -> &OwnedFd {
@@ -421,8 +531,20 @@ impl Store {
             .file_name()
             .unwrap_or_default()
             .to_os_string();
-        match walk(start, vec![first], Goal::Records)? {
-            Walked::Entry(store) => Ok(store),
+        match walk(start, state_dir(), vec![first], Goal::Records)? {
+            Walked::Entry(mut store) => {
+                // A folder walked through was opened to search, not to read: the
+                // one holding the file is reopened, for the fsync of a save (if it
+                // can't be read, the save is just not made durable).
+                if let Ok(fd) = open_dir(
+                    &store.dir,
+                    std::path::Path::new("."),
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                ) {
+                    store.dir = fd;
+                }
+                Ok(store)
+            }
             _ => unreachable!("a records walk ends at the file"),
         }
     }
@@ -486,10 +608,18 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn holder(uid: u32, mode: u32) -> Holder {
+    fn me(euid: u32, gid: u32) -> Me {
+        Me {
+            euid,
+            gid,
+            overflow: None,
+        }
+    }
+
+    fn holder(uid: u32, gid: u32, mode: u32) -> Holder {
         Holder {
             uid,
-            gid: rustix::process::getegid().as_raw(),
+            gid,
             mode: Mode::from_raw_mode(mode),
         }
     }
@@ -509,35 +639,82 @@ mod tests {
 
     #[test]
     fn who_may_hold_a_directory_on_the_way() {
-        let me = rustix::process::geteuid().as_raw();
-        let other = if me == 4242 { 4243 } else { 4242 };
+        let m = me(1000, 1000);
         for mode in [0o700, 0o755, 0o750] {
-            assert!(holder(me, mode).private() && holder(0, mode).private());
-            assert!(!holder(other, mode).private(), "someone else's");
+            assert!(holder(1000, 5, mode).private(m) && holder(0, 0, mode).private(m));
+            assert!(!holder(4242, 5, mode).private(m), "someone else's");
         }
         for mode in [0o770, 0o707, 0o777, 0o1777, 0o1770] {
-            assert!(!holder(me, mode).private(), "{mode:o} is shared");
+            assert!(!holder(1000, 1000, mode).private(m), "{mode:o} is shared");
         }
         // Sticky and ours (or root's): fine for a directory that is ours or root's.
-        // A umask of 002 makes folders of the user's own group's: fine to walk through,
-        // for the user's. Anyone else's group, or other-writable, is not.
-        assert!(holder(me, 0o775).keeps(me));
-        assert!(!holder(me, 0o775).private());
-        assert!(!holder(me, 0o777).keeps(me));
-        assert!(!holder(other, 0o775).keeps(me));
-        let foreign = Holder {
-            gid: rustix::process::getegid().as_raw() + 1,
-            ..holder(me, 0o775)
-        };
-        assert!(!foreign.keeps(me), "a group that is not the user's");
-        assert!(holder(0, 0o1777).keeps(me));
-        assert!(holder(me, 0o1777).keeps(0));
-        assert!(!holder(0, 0o1777).keeps(other), "their directory in /tmp");
-        assert!(!holder(0, 0o777).keeps(me), "shared, not sticky");
-        assert!(!holder(other, 0o1777).keeps(me), "their sticky directory");
+        assert!(holder(0, 0, 0o1777).keeps(m, 1000));
+        assert!(holder(1000, 5, 0o1777).keeps(m, 0));
         assert!(
-            holder(me, 0o700).keeps(other),
+            !holder(0, 0, 0o1777).keeps(m, 4242),
+            "their directory in /tmp"
+        );
+        assert!(!holder(0, 0, 0o777).keeps(m, 1000), "shared, not sticky");
+        assert!(
+            !holder(4242, 5, 0o1777).keeps(m, 1000),
+            "their sticky directory"
+        );
+        assert!(
+            holder(1000, 5, 0o700).keeps(m, 4242),
             "private: nothing else to check"
+        );
+    }
+
+    #[test]
+    fn only_a_per_user_group_may_write_a_folder_on_the_way() {
+        // A umask of 002 with a per-user group: group number = user number.
+        let m = me(1000, 1000);
+        assert!(holder(1000, 1000, 0o775).keeps(m, 1000));
+        assert!(holder(1000, 1000, 0o775).holds_link(m, 1000));
+        assert!(!holder(1000, 1000, 0o775).private(m));
+        // Another user's entry in it, other-writable, or someone else's folder.
+        assert!(!holder(1000, 1000, 0o775).keeps(m, 4242));
+        assert!(!holder(1000, 1000, 0o775).holds_link(m, 0));
+        assert!(!holder(1000, 1000, 0o777).keeps(m, 1000));
+        assert!(!holder(4242, 1000, 0o775).keeps(m, 1000));
+        // A shared primary group (`users`): not the user's alone.
+        let shared = me(1000, 100);
+        assert!(!holder(1000, 100, 0o775).keeps(shared, 1000));
+        assert!(!holder(1000, 100, 0o775).holds_link(shared, 1000));
+        // The folder's group is one the user only holds for a while (`newgrp`).
+        assert!(!holder(1000, 77, 0o775).keeps(m, 1000));
+    }
+
+    #[test]
+    fn root_in_a_user_namespace_is_the_overflow_uid() {
+        let id = "         0          0 4294967295\n";
+        let overflow = Some("65534\n");
+        assert_eq!(overflow_in_userns(id, overflow), None, "a normal host");
+        assert_eq!(overflow_in_userns("1000 1000 1\n", overflow), Some(65534));
+        assert_eq!(
+            overflow_in_userns("0 1000 1\n", Some("12345\n")),
+            Some(12345)
+        );
+        assert_eq!(overflow_in_userns("0 100000 65536\n", None), Some(65534));
+        // Two lines, or a partial identity map, are not the identity.
+        assert_eq!(
+            overflow_in_userns("0 0 1000\n2000 2000 1\n", overflow),
+            Some(65534)
+        );
+        assert_eq!(overflow_in_userns("0 0 1000\n", overflow), Some(65534));
+        // Nothing to go by: no trust.
+        assert_eq!(overflow_in_userns("", overflow), None);
+        assert_eq!(overflow_in_userns("garbage", overflow), None);
+        assert_eq!(overflow_in_userns("1 2\n", overflow), None);
+        // `mine` counts it only when it was found.
+        let ns = Me {
+            overflow: Some(65534),
+            ..me(1000, 1000)
+        };
+        assert!(ns.mine(65534) && ns.mine(0) && ns.mine(1000) && !ns.mine(4242));
+        assert!(
+            !me(1000, 1000).mine(65534),
+            "a real nobody on a normal host"
         );
     }
 }

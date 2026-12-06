@@ -334,6 +334,22 @@ impl State {
         anyhow::bail!("could not find a free name for state.json.bad-*; move state.json by hand")
     }
 
+    /// Delete state.json (sign-out purge): under the exclusive lock, through the state
+    /// dir handle, by name. A link there is removed itself, never followed. Nothing is
+    /// made when there is no state dir; no file is no error.
+    pub(crate) fn remove_file() -> std::io::Result<()> {
+        use rustix::io::Errno;
+
+        if !StateDir::exists().map_err(std::io::Error::other)? {
+            return Ok(());
+        }
+        let lock = StateLock::exclusive().map_err(std::io::Error::other)?;
+        match rustix::fs::unlinkat(lock.dir.fd(), FILE_NAME, rustix::fs::AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// The write itself; the caller holds the exclusive lock.
     fn write(&self, dir: &StateDir) -> anyhow::Result<()> {
         self.write_capped(dir, MAX_STORE_BYTES)
@@ -1219,10 +1235,46 @@ mod tests {
         assert_eq!(mode_of(&home), 0o700);
         chmod(&shared, 0o707);
         assert!(at_home(&home, State::load).is_err());
-        // The folder the state dir is a name in is not looked through, only into.
+        // The folder that holds the state dir counts too, not only those before it.
         let direct = shared.join("direct");
+        for mode in [0o707, 0o777] {
+            chmod(&shared, mode);
+            let e = at_home(&direct, || State::default().save()).unwrap_err();
+            assert!(e.to_string().contains("can be changed by others"), "{e}");
+            assert!(e.to_string().contains("chmod go-w"), "{e}");
+            assert!(
+                !direct.exists(),
+                "nothing is made in a folder that is refused"
+            );
+        }
+        chmod(&shared, 0o1777);
         at_home(&direct, || State::default().save()).unwrap();
         assert_eq!(mode_of(&direct), 0o700);
+    }
+
+    #[test]
+    fn a_group_writable_parent_is_fine_only_with_a_per_user_group() {
+        let area = tempfile::tempdir().unwrap();
+        let parent = area.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        chmod(&parent, 0o775);
+        let home = parent.join("mid").join("gogo");
+        std::fs::create_dir(parent.join("mid")).unwrap();
+        let me = store::Me::get();
+        let r = at_home(&home, || State::default().save());
+        if me.gid == me.euid {
+            // A per-user group (the way a umask of 002 is used): the walk goes through.
+            r.unwrap();
+            assert!(at_home(&home, State::load).unwrap().installs.is_empty());
+        } else {
+            // A shared group: anyone in it can move `mid`.
+            let e = r.unwrap_err();
+            assert!(e.to_string().contains("on the way"), "{e}");
+            assert!(!home.exists());
+        }
+        // Writable by others as well: never.
+        chmod(&parent, 0o777);
+        assert!(at_home(&home, State::load).is_err());
     }
 
     #[test]
@@ -1270,7 +1322,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_dir_swapped_for_a_link_meanwhile_does_not_redirect_the_save() {
+    fn a_state_dir_swapped_for_a_link_after_it_was_opened_does_not_redirect_the_save() {
         let area = tempfile::tempdir().unwrap();
         let home = area.path().join("gogo");
         let moved = area.path().join("moved");
@@ -1279,19 +1331,65 @@ mod tests {
         chmod(&other, 0o700);
         at_home(&home, || {
             State::default().save().unwrap();
-            State::default()
-                .update(|s| {
-                    // The folder is swapped for a link to another one of the user's.
-                    std::fs::rename(&home, &moved).unwrap();
-                    std::os::unix::fs::symlink(&other, &home).unwrap();
-                    s.installs = state_with(1).installs;
-                })
-                .unwrap();
+            // The lock is taken, and so the state dir opened; then the folder is
+            // swapped for a link to another one of the user's.
+            let lock = StateLock::exclusive().unwrap();
+            std::fs::rename(&home, &moved).unwrap();
+            std::os::unix::fs::symlink(&other, &home).unwrap();
+            state_with(1).write(&lock.dir).unwrap();
+            drop(lock);
+            // The next operation walks the path again, and finds the link: that is
+            // a link to a folder of the user's in a private parent, so it is followed.
+            assert!(State::load().is_ok());
         });
         assert!(leftovers(&other).is_empty());
-        assert!(!other.join("state.lock").exists());
+        assert!(!other.join("state.json").exists());
         let saved: State =
             serde_json::from_slice(&std::fs::read(moved.join("state.json")).unwrap()).unwrap();
         assert_eq!(saved.installs.len(), 1);
+    }
+
+    #[test]
+    fn sign_out_removes_the_records_by_name_through_the_state_dir() {
+        let home = Home::new();
+        // Nothing there, and no state dir: nothing made.
+        let none = home.dir.path().join("none");
+        // SAFETY: env mutation under the shared env mutex (held by `home`).
+        unsafe { std::env::set_var("GOGO_HOME", &none) };
+        State::remove_file().unwrap();
+        assert!(!none.exists());
+        unsafe { std::env::set_var("GOGO_HOME", home.dir.path()) };
+        state_with(1).save().unwrap();
+        State::remove_file().unwrap();
+        assert!(!State::path().exists());
+        State::remove_file().unwrap();
+        // A link there goes, its target stays.
+        let target = home.dir.path().join("target.json");
+        std::fs::write(&target, "kept").unwrap();
+        std::os::unix::fs::symlink(&target, State::path()).unwrap();
+        State::remove_file().unwrap();
+        assert!(std::fs::symlink_metadata(State::path()).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+        // A state dir that can't be trusted is an error, and nothing is removed.
+        std::fs::write(State::path(), "x").unwrap();
+        chmod(home.dir.path(), 0o777);
+        assert!(State::remove_file().is_err());
+        assert!(State::path().exists());
+    }
+
+    #[test]
+    fn a_folder_that_can_only_be_searched_is_walked_through() {
+        let area = tempfile::tempdir().unwrap();
+        let outer = area.path().join("outer");
+        let home = outer.join("gogo");
+        std::fs::create_dir_all(&home).unwrap();
+        chmod(&home, 0o700);
+        chmod(&outer, 0o711);
+        let r = at_home(&home, || {
+            State::default().save()?;
+            State::load()
+        });
+        chmod(&outer, 0o700);
+        r.unwrap();
     }
 }
