@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use gogo::state::{PrivateDir, cache};
 use gogo_ui_scene::{Image, ImageKey, ImageStore, MemoryStore};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use tokio::runtime::Handle;
@@ -372,16 +373,19 @@ impl Shared {
         // none.
         let offline = page.is_none();
         let prefix = format!("{id}-{}-", kind.word());
-        let file = self
-            .disk
-            .as_ref()
-            .zip(address.as_deref())
-            .map(|(dir, a)| dir.join(format!("{prefix}{:016x}.jpg", fnv1a(a))));
-        let kept_in = self.disk.clone().filter(|_| offline);
-        let (wanted, any) = (file.clone(), prefix.clone());
+        let name = address
+            .as_deref()
+            .map(|a| format!("{prefix}{:016x}.jpg", fnv1a(a)));
+        let disk = self.disk.clone();
+        let (wanted, any) = (name.clone(), prefix.clone());
+        let kept_in = disk.clone();
         let kept = tokio::task::spawn_blocking(move || {
-            let file = wanted.or_else(|| kept_of(&kept_in?, &any).next())?;
-            read_kept(&file, kind)
+            let dir = cache::folder_to_read(&kept_in?)?;
+            match wanted {
+                Some(name) => read_kept(&dir, &name, kind),
+                None if offline => any_kept(&dir, &any, kind),
+                None => None,
+            }
         })
         .await;
         // An unreadable cache is ignored.
@@ -392,11 +396,11 @@ impl Shared {
         let purges = self.engine.purges();
         tokio::task::spawn_blocking(move || {
             let image = decode(&bytes, kind.bounds())?;
-            if let Some(file) = &file {
+            if let (Some(dir), Some(name)) = (&disk, &name) {
                 let count = lock(&purges);
                 // A purge since then deleted the cache: it stays deleted.
                 if *count == asked {
-                    keep(file, &prefix, &image);
+                    keep(dir, name, &prefix, &image);
                 }
             }
             pixels(image).ok_or(ArtError::Decode)
@@ -444,35 +448,30 @@ fn fnv1a(text: &str) -> u64 {
 }
 
 /// The kept pictures whose names start with `prefix`.
-fn kept_of(dir: &Path, prefix: &str) -> impl Iterator<Item = PathBuf> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(move |path| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".jpg"))
-        })
+fn kept_of(dir: &PrivateDir, prefix: &str) -> Vec<String> {
+    let mut names = dir.names().unwrap_or_default();
+    names.retain(|n| n.starts_with(prefix) && n.ends_with(".jpg"));
+    names
+}
+
+/// The first kept picture of `prefix` that can be read: one left unusable (a file
+/// others can write, say) does not hide the next.
+fn any_kept(dir: &PrivateDir, prefix: &str, kind: Kind) -> Option<Image> {
+    kept_of(dir, prefix)
+        .iter()
+        .find_map(|name| read_kept(dir, name, kind))
 }
 
 /// A picture from the disk cache, decoded with the same limits as a fetched one.
-fn read_kept(file: &Path, kind: Kind) -> Option<Image> {
-    use std::io::Read as _;
-    let mut bytes = Vec::new();
-    std::fs::File::open(file)
-        .ok()?
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+fn read_kept(dir: &PrivateDir, name: &str, kind: Kind) -> Option<Image> {
+    let bytes = dir.read_head(name, MAX_BYTES + 1).ok()??;
     pixels(decode(&bytes, kind.bounds()).ok()?)
 }
 
-/// Writes the shrunk picture, atomically, and drops the ones of earlier addresses.
-/// Best effort.
-fn keep(file: &Path, prefix: &str, image: &DynamicImage) {
-    let Some(dir) = file.parent() else { return };
+/// Writes the shrunk picture `name` into the cache folder `dir`, atomically, and drops
+/// the ones of earlier addresses. Best effort. Nothing goes by pathname, so a link in
+/// the folder's place gets nothing written into it (`docs/design/06` §2).
+fn keep(dir: &Path, name: &str, prefix: &str, image: &DynamicImage) {
     let mut bytes = Cursor::new(Vec::new());
     if DynamicImage::ImageRgb8(image.to_rgb8())
         .write_to(&mut bytes, ImageFormat::Jpeg)
@@ -480,18 +479,24 @@ fn keep(file: &Path, prefix: &str, image: &DynamicImage) {
     {
         return;
     }
-    let tmp = file.with_extension("tmp");
-    let written = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&tmp, bytes.get_ref()))
-        .and_then(|()| std::fs::rename(&tmp, file));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        tracing::debug!("a picture could not be kept in the cache");
-        return;
-    }
-    for old in kept_of(dir, prefix) {
-        if old != file {
-            let _ = std::fs::remove_file(old);
+    let written = cache::open_folder(dir, true).and_then(|opened| {
+        let Some(opened) = opened else {
+            return Ok(None);
+        };
+        opened.write_atomic(name, bytes.get_ref())?;
+        Ok(Some(opened))
+    });
+    let dir = match written {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::debug!("a picture could not be kept in the cache: {e:#}");
+            return;
+        }
+    };
+    for old in kept_of(&dir, prefix) {
+        if old != name {
+            let _ = dir.remove_file(&old);
         }
     }
 }
@@ -572,16 +577,75 @@ pub(crate) mod tests {
     fn a_new_address_replaces_the_kept_picture() {
         assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
         assert_ne!(fnv1a("a"), fnv1a("b"));
-        let dir = crate::core::tests::scratch();
+        let scratch = crate::core::tests::scratch();
+        let dir = scratch.path().join("gui-cache");
         let image = DynamicImage::new_rgb8(2, 2);
-        let name = |a: &str| dir.path().join(format!("7-cover-{:016x}.jpg", fnv1a(a)));
-        let other = dir.path().join("70-cover-0.jpg");
+        let name = |a: &str| format!("7-cover-{:016x}.jpg", fnv1a(a));
+        keep(&dir, &name("old"), "7-cover-", &image);
+        let other = dir.join("70-cover-0.jpg");
         std::fs::write(&other, "another game's").expect("a write");
-        keep(&name("old"), "7-cover-", &image);
-        keep(&name("new"), "7-cover-", &image);
-        let kept: Vec<_> = kept_of(dir.path(), "7-cover-").collect();
-        assert_eq!(kept, [name("new")]);
+        keep(&dir, &name("new"), "7-cover-", &image);
+        let opened = cache::folder_to_read(&dir).expect("the folder");
+        assert_eq!(kept_of(&opened, "7-cover-"), [name("new")]);
+        assert!(read_kept(&opened, &name("new"), Kind::Cover).is_some());
         assert!(other.is_file());
+    }
+
+    #[test]
+    fn a_refused_kept_picture_does_not_hide_the_next_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = crate::core::tests::scratch();
+        let dir = scratch.path().join("gui-cache");
+        keep(
+            &dir,
+            "7-cover-1.jpg",
+            "7-cover-",
+            &DynamicImage::new_rgb8(2, 2),
+        );
+        let (one, two) = (dir.join("7-cover-1.jpg"), dir.join("7-cover-2.jpg"));
+        std::fs::copy(&one, &two).expect("a copy");
+        let mode = |file: &Path, mode| {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).expect("a mode");
+        };
+        let opened = cache::folder_to_read(&dir).expect("the folder");
+        // Whichever the folder lists first, the usable one is found.
+        for (wide, closed) in [(&one, &two), (&two, &one)] {
+            mode(wide, 0o664);
+            mode(closed, 0o600);
+            assert!(any_kept(&opened, "7-cover-", Kind::Cover).is_some());
+        }
+        mode(&one, 0o664);
+        mode(&two, 0o664);
+        assert!(any_kept(&opened, "7-cover-", Kind::Cover).is_none());
+    }
+
+    #[test]
+    fn a_picture_is_not_written_or_read_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let scratch = crate::core::tests::scratch();
+        let outside = crate::core::tests::scratch();
+        let theirs = outside.path().join("7-cover-0.jpg");
+        std::fs::write(&theirs, encoded(2, 2, ImageFormat::Jpeg)).expect("a write");
+        let dir = scratch.path().join("gui-cache");
+        let image = DynamicImage::new_rgb8(2, 2);
+        // A link in the place of the cache folder.
+        symlink(outside.path(), &dir).expect("a link");
+        keep(&dir, "7-cover-1.jpg", "7-cover-", &image);
+        assert!(cache::folder_to_read(&dir).is_none());
+        assert!(!outside.path().join("7-cover-1.jpg").exists());
+        assert!(theirs.is_file(), "no earlier picture is dropped there");
+        // The control: a real folder takes it. A link at a picture's name is not
+        // read, and a write replaces the link and leaves its target.
+        std::fs::remove_file(&dir).expect("the link");
+        keep(&dir, "7-cover-1.jpg", "7-cover-", &image);
+        assert!(dir.join("7-cover-1.jpg").is_file());
+        let before = std::fs::read(&theirs).expect("a read");
+        symlink(&theirs, dir.join("8-cover-1.jpg")).expect("a link");
+        let opened = cache::folder_to_read(&dir).expect("the folder");
+        assert!(read_kept(&opened, "8-cover-1.jpg", Kind::Cover).is_none());
+        keep(&dir, "8-cover-1.jpg", "8-cover-", &image);
+        assert!(!dir.join("8-cover-1.jpg").is_symlink());
+        assert_eq!(std::fs::read(&theirs).expect("a read"), before);
     }
 
     #[test]

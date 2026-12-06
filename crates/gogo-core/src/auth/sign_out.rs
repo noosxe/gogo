@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use super::store;
 use crate::config::TokenStoreKind;
 use crate::gog::error::AuthError;
+use crate::state::cache::cache_dir;
+use crate::state::{FolderError, PrivateDir};
 
 /// Remove the stored sign-in from each of `kinds`, in turn. One that fails doesn't stop
 /// the rest: every store is tried, and the first failure is returned afterwards. An
@@ -68,25 +70,28 @@ impl Purged {
     pub fn path(self) -> PathBuf {
         match self {
             Purged::DownloadRecords => crate::state::State::path(),
-            Purged::ProductCache => crate::state::cache::cache_dir().join("products"),
-            Purged::VerifyCache => crate::state::cache::cache_dir().join("verify-cache"),
+            Purged::ProductCache => cache_dir().join("products"),
+            Purged::VerifyCache => cache_dir().join("verify-cache"),
             Purged::CometUsername => comet_dir().join("username"),
             Purged::Covers => cover_cache_dir(),
         }
     }
 
     /// Delete it. What isn't there is deleted. No symlink is followed: one in the
-    /// place of a file or folder to delete is removed itself, or left alone.
+    /// place of a file or folder to delete is removed itself, or left alone. The
+    /// caches are deleted through the checked cache dir ([`PrivateDir::open_cache`]),
+    /// so one that can't be trusted is left and reported.
     fn delete(self) -> std::io::Result<()> {
         let path = self.path();
         match self {
             Purged::DownloadRecords => crate::state::State::remove_file(),
-            Purged::ProductCache | Purged::VerifyCache => gone(std::fs::remove_dir_all(path)),
+            Purged::ProductCache => remove_cache_folder("products"),
+            Purged::VerifyCache => remove_cache_folder("verify-cache"),
             // With what a killed write of it left behind.
             Purged::CometUsername => remove_files(&comet_dir(), |name| {
                 name == "username" || name.starts_with(".username.")
             }),
-            Purged::Covers => remove_files(&path, is_cover),
+            Purged::Covers => remove_covers(&path),
         }
     }
 }
@@ -104,7 +109,7 @@ pub fn purge() -> Vec<(Purged, std::io::Error)> {
 pub fn cover_cache_dir() -> PathBuf {
     match crate::state::gogo_home() {
         Some(home) if !home.is_empty() => PathBuf::from(home).join("gui-cache"),
-        _ => crate::state::cache::cache_dir().join("gui"),
+        _ => cache_dir().join("gui"),
     }
 }
 
@@ -112,9 +117,56 @@ fn comet_dir() -> PathBuf {
     crate::state::data_root().join("comet")
 }
 
-/// A name the app gives a picture: `{id}-{cover|background}-{hash}`, `.jpg` once it
-/// is written and `.tmp` before.
+/// Why a folder could not be opened, with no path in it: a purge's failures name none.
+fn pathless(e: anyhow::Error) -> std::io::Error {
+    std::io::Error::other(match e.downcast_ref::<FolderError>() {
+        Some(folder) => folder.pathless.clone(),
+        None => "the folder could not be opened".to_string(),
+    })
+}
+
+/// Delete the folder `name` of the cache dir.
+fn remove_cache_folder(name: &str) -> std::io::Result<()> {
+    match PrivateDir::open_cache(&cache_dir(), false).map_err(pathless)? {
+        Some(cache) => cache.remove_tree(name),
+        None => Ok(()),
+    }
+}
+
+/// Delete the pictures in the folder `dir`. Where it is not a real folder, it is left.
+fn remove_covers(dir: &Path) -> std::io::Result<()> {
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+    else {
+        return Ok(());
+    };
+    let Some(parent) = PrivateDir::open_cache(parent, false).map_err(pathless)? else {
+        return Ok(());
+    };
+    if !parent.is_folder(name) {
+        return Ok(());
+    }
+    match parent.sub(name, false).map_err(pathless)? {
+        Some(covers) => covers.remove_own_files(is_cover),
+        None => Ok(()),
+    }
+}
+
+/// A name the app gives a picture: `{id}-{cover|background}-{hash}.jpg`, or its temp
+/// file before it is written: `.<picture>.<pid>-<n>.tmp`, and `{stem}.tmp` from
+/// earlier versions.
 fn is_cover(name: &str) -> bool {
+    if let Some(temp) = name.strip_prefix('.') {
+        let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        return temp
+            .strip_suffix(".tmp")
+            .and_then(|t| t.rsplit_once('.'))
+            .is_some_and(|(picture, tag)| {
+                tag.split_once('-')
+                    .is_some_and(|(pid, n)| number(pid) && number(n))
+                    && picture.ends_with(".jpg")
+                    && is_cover(picture)
+            });
+    }
     let Some((stem, "jpg" | "tmp")) = name.rsplit_once('.') else {
         return false;
     };
@@ -158,10 +210,12 @@ fn gone(done: std::io::Result<()>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::private_tmp;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 
     /// Runs `test` with `GOGO_HOME` at a directory of its own.
     fn at_home(test: impl FnOnce(&Path)) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tmp();
         let _guard = crate::test_util::env_lock();
         let old = std::env::var_os("GOGO_HOME");
         // SAFETY: env mutation under the shared env mutex.
@@ -176,8 +230,18 @@ mod tests {
         }
     }
 
+    /// Folders are made private whatever the umask: the purge refuses a cache dir
+    /// others can write.
+    fn folders(path: &Path) {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .unwrap();
+    }
+
     fn put(path: &Path) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        folders(path.parent().unwrap());
         std::fs::write(path, "made up").unwrap();
     }
 
@@ -242,6 +306,7 @@ mod tests {
                 "comet/.username.42",
                 "gui-cache/1-cover-00ff.jpg",
                 "gui-cache/1-background-00ff.tmp",
+                "gui-cache/.1-cover-00ff.jpg.42-0.tmp",
             ];
             let kept = [
                 "config.toml",
@@ -251,6 +316,8 @@ mod tests {
                 "comet/data/other",
                 "gui-cache/pipelines.bin",
                 "gui-cache/x-cover-1.jpg",
+                "gui-cache/.1-cover-00ff.jpg.mine.tmp",
+                "gui-cache/.notes.42-0.tmp",
                 "gui-cache/nested/1-cover-00ff.jpg",
                 "cache/umu-id.json",
             ];
@@ -284,7 +351,7 @@ mod tests {
             for name in theirs {
                 put(&outside.path().join(name));
             }
-            std::fs::create_dir_all(home.join("cache")).unwrap();
+            folders(&home.join("cache"));
             let link = |from: &str, to: &str| {
                 symlink(outside.path().join(from), home.join(to)).unwrap();
             };
@@ -296,6 +363,72 @@ mod tests {
             for name in theirs {
                 assert!(outside.path().join(name).is_file(), "{name}");
             }
+        });
+    }
+
+    #[test]
+    fn a_purged_tree_with_links_in_it_leaves_their_targets() {
+        use std::os::unix::fs::symlink;
+        at_home(|home| {
+            let outside = private_tmp();
+            put(&outside.path().join("theirs/1-cover-00ff.jpg"));
+            let theirs = outside.path().join("theirs");
+            for folder in ["cache/products/nested", "cache/verify-cache", "gui-cache"] {
+                folders(&home.join(folder));
+                symlink(&theirs, home.join(folder).join("dir")).unwrap();
+                symlink(
+                    theirs.join("1-cover-00ff.jpg"),
+                    home.join(folder).join("1-cover-00ff.jpg"),
+                )
+                .unwrap();
+            }
+            assert!(purge().is_empty());
+            assert!(theirs.join("1-cover-00ff.jpg").is_file());
+            assert!(!home.join("cache/products").exists());
+            assert!(!home.join("cache/verify-cache").exists());
+            // In the covers' folder only gogo's own plain files go: a link stays.
+            assert!(home.join("gui-cache/1-cover-00ff.jpg").is_symlink());
+        });
+    }
+
+    #[test]
+    fn a_wide_cache_dir_is_closed_and_purged() {
+        at_home(|home| {
+            put(&home.join("cache/products/1.json"));
+            let cache = home.join("cache");
+            std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o775)).unwrap();
+            assert!(purge().is_empty());
+            assert!(!cache.join("products").exists());
+        });
+    }
+
+    #[test]
+    fn a_cache_dir_that_is_refused_is_not_purged_and_is_reported_without_a_path() {
+        use std::os::unix::fs::symlink;
+        at_home(|home| {
+            // A link in a folder others can change: anyone could have put it there.
+            let outside = private_tmp();
+            let theirs = outside.path().join("cache");
+            put(&theirs.join("products/1.json"));
+            let shared = outside.path().join("shared");
+            folders(&shared);
+            symlink(&theirs, shared.join("c")).unwrap();
+            let mode = |m| std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(&shared, mode(0o777)).unwrap();
+            symlink(shared.join("c"), home.join("cache")).unwrap();
+            let failed = purge();
+            let what: Vec<_> = failed.iter().map(|(what, _)| *what).collect();
+            assert_eq!(what, [Purged::ProductCache, Purged::VerifyCache]);
+            let said = failed[0].1.to_string();
+            assert!(said.contains("someone else could redirect"), "{said}");
+            for path in [home, outside.path()] {
+                assert!(!said.contains(path.to_str().unwrap()), "{said}");
+            }
+            assert!(theirs.join("products/1.json").is_file());
+            // The control: where nobody else can make a name, the link is followed.
+            std::fs::set_permissions(&shared, mode(0o700)).unwrap();
+            assert!(purge().is_empty());
+            assert!(!theirs.join("products").exists());
         });
     }
 }

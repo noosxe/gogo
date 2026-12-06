@@ -225,11 +225,18 @@ pub(crate) async fn gog() -> MockServer {
     server
 }
 
-/// A scratch folder under `target/`, removed when dropped.
+/// A scratch folder under `target/`, removed when dropped. It is 0700 whatever the
+/// umask, since gogo refuses a folder others can write.
 pub(crate) fn scratch() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/gui-tests");
     std::fs::create_dir_all(&base).expect("a folder under target");
-    tempfile::tempdir_in(base).expect("a scratch folder")
+    // It is on the way to the leaf, so it must be private too.
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).expect("a mode");
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(base)
+        .expect("a scratch folder")
 }
 
 pub(crate) struct Rig {

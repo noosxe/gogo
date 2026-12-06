@@ -49,9 +49,8 @@ exits 1 only if every planned target is locked.
 
 Every state write: write `file.tmp` → `fsync` → `rename` over target → (best-effort) fsync
 parent dir. A crash never leaves a truncated state.json; a stale `.tmp` is ignored/reaped on
-next run. Same procedure for sidecars (04 §5) and the catalog cache, whose temp file is also
-created new and never through a link (a leftover or a link at its name is replaced, its target
-untouched), with the rename through the handle of the directory it was made in.
+next run. Same procedure for sidecars (04 §5). The caches have their own temp names and
+folder rules (**Caches**, below).
 
 For state.json the procedure has four more rules, all under the exclusive lock:
 
@@ -128,6 +127,42 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, never through a link; a taken name is skipped, never
   removed, so another process's live temp is safe), fsync, rename through the handle, and a removal
   of the temp file when the write fails.
+- **Caches** (the product cache `products/`, `verify-cache/`, the desktop app's covers). No
+  I/O goes by pathname.
+  - The cache dir (`GOGO_HOME/cache`, or `XDG_CACHE_HOME`/gogo, or the default; for covers
+    under `GOGO_HOME`, `GOGO_HOME` itself) is walked from `/` by the state dir's rules: same
+    trust in links and folders on the way, and the folder at the end the user's and not group-
+    or other-writable. It holds no secrets, so read bits are fine.
+  - **gogo closes a wide one itself.** A cache dir or cache subfolder of the user's that group
+    or others can write has just those bits removed (0775 becomes 0755), with `fchmod` on
+    the open, vetted handle, and is then used; a warning names it, once per process. A umask
+    of 002 makes such folders. One that belongs to someone else, or where the `fchmod`
+    fails, is refused: reads miss, with one warning, and writes fail with how to put it
+    right. The state dir is never changed, also where it is a cache's parent (the covers'
+    under `GOGO_HOME`): its rule above stands. When the cache path ends in a trusted link,
+    the folder it points to (the user's) is the one that is tightened.
+  - Each subfolder (`products`, `verify-cache`, `gui`, `gui-cache`) is opened through the
+    parent's handle with `O_NOFOLLOW`, so a link in its place is refused, and is vetted and
+    closed like the cache dir. Whoever can write in it can swap a file for one of their own,
+    and what the cache says is acted on (a product entry holds the addresses a download is
+    asked at). A new one is made 0700. A file that is read must also be the user's and not
+    group- or other-writable (older versions made 0664 ones under a umask of 002), else it
+    is a miss: it could have been planted or rewritten. It is not `chmod`ed, since a handle
+    opened before stays; the next save replaces it with a 0600 one. A product entry that
+    holds another product's id is a miss too, and so is a cached checksum document that
+    names another file than its download record's. A name that is not a single path component (an id from the server
+    with a `/` in it) is refused.
+  - A refused folder is reported once per process, for reads and for writes. The sign-out
+    purge gives the reason without a path, as for its other failures.
+  - A write is the temp file `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, `O_NOFOLLOW`; a
+    taken name is skipped, never removed; a failed write removes it), fsync and a rename
+    through the folder's handle. Temp files of killed writes are not swept; sign-out's purge
+    takes them with the rest.
+  - **Removing a tree** (the sign-out purge of `products/` and `verify-cache/`) goes through
+    the handles too: a link or a file at the name, or anywhere below, is unlinked itself;
+    folders are entered with `O_NOFOLLOW`, at most 64 deep and only on the filesystem the
+    tree's top is on (a mount is left). One that fails does not stop the rest, and the first
+    failure is reported. In the covers' folder only gogo's own plain files are removed.
 - A save whose JSON is over the 64 MiB cap (§2a) is refused before anything is written.
 
 ### 2a. A state.json that can't be read

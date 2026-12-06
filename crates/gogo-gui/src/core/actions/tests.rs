@@ -3020,11 +3020,16 @@ fn update_all_does_not_take_an_offline_installer_game() {
     let kept = gogo::state::cache::product_path(ID.parse().expect("a number"));
     std::fs::create_dir_all(kept.parent().expect("a folder")).expect("the cache");
     std::fs::write(
-        kept,
+        &kept,
         r#"{"id":10,"title":"Made Up","downloads":{"installers":[{"id":"en1","os":"windows",
             "language":"en","version":"9.9","total_size":1,"files":[]}]}}"#,
     )
     .expect("the entry");
+    // An entry others can write is not read, whatever the umask made of this one.
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+    }
     run(async {
         let mut app = Driven::new().await;
         let key = gogo_gui_model::SourceKey::new("updates", &[]).expect("a key");
