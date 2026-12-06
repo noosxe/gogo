@@ -49,9 +49,11 @@ exits 1 only if every planned target is locked.
 
 Every state write: write `file.tmp` → `fsync` → `rename` over target → (best-effort) fsync
 parent dir. A crash never leaves a truncated state.json; a stale `.tmp` is ignored/reaped on
-next run. Same procedure for sidecars (04 §5) and the catalog cache.
+next run. Same procedure for sidecars (04 §5) and the catalog cache, whose temp file is also
+created new and never through a link (a leftover or a link at its name is replaced, its target
+untouched), with the rename through the handle of the directory it was made in.
 
-For state.json the procedure has three more rules, all under the exclusive lock:
+For state.json the procedure has four more rules, all under the exclusive lock:
 
 - The temp file is created new (`O_EXCL`), mode 0600 or, when state.json exists, its mode
   (a 0600 file stays 0600), and never through a link (`O_NOFOLLOW`). A leftover one is removed once
@@ -65,14 +67,19 @@ For state.json the procedure has three more rules, all under the exclusive lock:
   meanwhile (the lock is advisory: it only keeps other gogo processes out) can't redirect either.
   A link, whether it is state.json itself or a directory part of a link's target, is followed
   **only when it is trusted**: it is owned by the user (or root, for `/home -> var/home`), and
-  every directory holding a link, the state dir included, is owned by the user or root and not
-  group- or other-writable (the sticky bit does not count). Otherwise state.json is refused like an
+  every directory holding a link is owned by the user or root and not group- or other-writable
+  (the sticky bit does not count). The same holds for every directory a name is looked up in
+  on the way to the next component, not only those holding a link: a chain through a shared
+  directory is refused, so a directory moved into its place can't send the walk elsewhere.
+  Two exceptions, for a plain directory that is the user's or root's: a sticky directory of the
+  user's or root's (`/tmp`) will do, since others can't move what isn't theirs, and so will a
+  directory of the user's that only the user's own group can write (a umask of 002 makes
+  every `~/.local` one). Otherwise state.json is refused like an
   unreadable one (reads too, so a refusal shows up at once, not at the first save): anyone who can
   create or rename names in such a directory could else point state.json at a file of the user's
   and have the next save replace it. The directory that holds the file itself is exempt: linking
-  state.json into a shared directory hands its contents to whoever can write there. A state dir
-  gogo creates is 0700, whatever the umask; one that exists is left as it is. The message says to
-  make the folder private (`chmod 700`) or replace the link with the file;
+  state.json into a shared directory hands its contents to whoever can write there. The message
+  says to make the folder private (`chmod 700`) or replace the link with the file;
   `--reset-records` moves the link itself aside. A trusted link stays one: the temp file is
   `.<target>.gogo-tmp` beside the file it points to (a name nothing else uses, so a leftover's
   removal can't touch another file; never across devices) and the rename replaces the target.
@@ -80,6 +87,16 @@ For state.json the procedure has three more rules, all under the exclusive lock:
   be writable. The lock stays `state.lock` in the state dir, so two gogo processes that reach one
   target through different links don't exclude each other. The rename gives the target a new inode
   (hard links to it are not kept).
+- **The state dir** (`GOGO_HOME`, or `XDG_STATE_HOME`/gogo, or the default) is reached the same
+  way: its path is walked once per operation, component by component, from `/` (or the working
+  directory, for a relative path), and the lock, the read, the temp file, the rename and the
+  move aside all go through that one handle. A link on the way is followed only when trusted
+  (the rules above), so a name someone else made in a shared parent (`/tmp/x/gogo -> ...`)
+  can't point it at a folder of the user's. The folder at the end must be owned by the user and
+  not group- or other-writable (0700, 0750 and 0755 are fine), else every command that touches
+  the records refuses with `chmod 700 <path>` (a folder owned by someone else says so). A missing
+  state dir, and any missing parents, are made 0700 whatever the umask; one that exists is left
+  as it is. A read that finds no state dir makes nothing.
 - A save whose JSON is over the 64 MiB cap (§2a) is refused before anything is written.
 
 ### 2a. A state.json that can't be read
