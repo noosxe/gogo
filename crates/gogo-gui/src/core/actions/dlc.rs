@@ -800,7 +800,8 @@ async fn session(engine: &Engine) -> Option<Arc<dyn TokenProvider>> {
     engine.session().await.ok().flatten()
 }
 
-/// Read the record of downloads again, as a download job does before it runs.
+/// Read the record of downloads again, as a download job does before it runs. A
+/// run is agreed already, so one that can't be read keeps the records held.
 fn reload(ctx: &AppContext) {
     match gogo::state::State::load() {
         Ok(state) => *ctx.state.lock().expect("state lock") = state,
@@ -869,7 +870,7 @@ impl Actions {
         let ctx = self.downloads.context().await?;
         let engine = Arc::clone(&self.engine);
         tokio::task::spawn_blocking(move || {
-            reload(&ctx);
+            super::super::download::reread(&ctx)?;
             plan_change(&engine, session, &ctx, id, &title, &ask, &answers)
         })
         .await

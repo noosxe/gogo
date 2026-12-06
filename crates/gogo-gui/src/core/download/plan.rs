@@ -239,10 +239,7 @@ async fn compute_repair(
     failed: &[InstallRecord],
     queued: u64,
 ) -> Result<Computed, ErrorView> {
-    match gogo::state::State::load() {
-        Ok(state) => *ctx.state.lock().expect("state lock") = state,
-        Err(_) => tracing::warn!("the record of downloads could not be read again"),
-    }
+    super::reread(ctx)?;
     // A file downloaded again since the check has a new record: it is not fetched
     // twice, so a resumed repair takes up what is left of it.
     let failed: Vec<InstallRecord> = {
@@ -369,10 +366,7 @@ pub(super) async fn compute(
     let left_out = owned.len() - only_dlcs.len();
 
     // Another gogo may have downloaded since this one last looked.
-    match gogo::state::State::load() {
-        Ok(state) => *ctx.state.lock().expect("state lock") = state,
-        Err(_) => tracing::warn!("the record of downloads could not be read again"),
-    }
+    super::reread(ctx)?;
     let mut warnings = Vec::new();
     let mut filters = Filters {
         os: request.os.or(default_os(ctx.cfg.gog.platform)),

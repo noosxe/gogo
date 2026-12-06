@@ -998,3 +998,143 @@ async fn a_job_that_appears_after_the_card_stops_the_sign_out() {
     rig.confirm();
     assert_eq!(rig.error().await.title, "Finish or cancel the queue first");
 }
+
+/// A record file nobody can read. `false` when this user reads it anyway (root).
+fn unreadable_records() -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = gogo::state::State::path();
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+    std::fs::write(&path, "{}").expect("a records file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("a mode");
+    let unreadable = std::fs::read(&path).is_err();
+    if !unreadable {
+        eprintln!("SKIPPED: this user reads a mode 000 file (root)");
+    }
+    unreadable
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_made_while_the_records_cannot_be_read_says_so_and_asks_for_no_file() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa"], "1.0").await;
+    serve(&server, "aaa", [Duration::ZERO; 3]).await;
+    let mut rig = Rig::new(&server);
+    // The first plan makes the download context, with records that read.
+    assert_eq!(rig.ask(1), Outcome::Accepted);
+    rig.card().await;
+    rig.model.dismiss();
+
+    let ctx = rig.downloads.context().await.expect("a context");
+    ctx.state
+        .lock()
+        .expect("state lock")
+        .installs
+        .push(record());
+    if !unreadable_records() {
+        return;
+    }
+    assert_eq!(rig.ask(1), Outcome::Accepted);
+    let error = rig.error().await;
+    assert_eq!(&*error.title, "The download records could not be read");
+    assert_eq!(
+        error.retry.as_deref(),
+        Some(&gogo_gui_model::Retry::new("library.refresh"))
+    );
+    assert!(!rig.scratch.downloads().exists(), "and creates nothing");
+    assert_eq!(downloads_asked(&server).await, 0);
+    assert_eq!(
+        ctx.state.lock().expect("state lock").installs.len(),
+        1,
+        "a plan keeps the records held"
+    );
+}
+
+fn record() -> gogo::state::records::InstallRecord {
+    gogo::state::records::InstallRecord {
+        product_id: 7,
+        dlc_id: None,
+        product_title: None,
+        file_id: "f".into(),
+        entry_id: "f".into(),
+        kind: "installer".into(),
+        version: None,
+        build_id: None,
+        checksum_ts: None,
+        size: 1,
+        path: "Game 7/f.bin".into(),
+        installed_at: "2026-10-09T00:00:00Z".into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_records_that_cannot_be_read_clears_what_is_held_and_writes_nothing() {
+    let server = MockServer::start().await;
+    let rig = Rig::new(&server);
+    let ctx = rig.downloads.context().await.expect("a context");
+    ctx.state
+        .lock()
+        .expect("state lock")
+        .installs
+        .push(record());
+    if !unreadable_records() {
+        return;
+    }
+    let error = rig.downloads.forget_records().expect_err("it can't read");
+    assert_eq!(&*error.title, "The download records could not be read");
+    // The purged account's records are not kept to be written back.
+    assert!(ctx.state.lock().expect("state lock").installs.is_empty());
+    // The file is as it was, never rewritten.
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = gogo::state::State::path();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), "{}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_records_that_can_be_read_replaces_what_is_held() {
+    let server = MockServer::start().await;
+    let rig = Rig::new(&server);
+    let ctx = rig.downloads.context().await.expect("a context");
+    ctx.state
+        .lock()
+        .expect("state lock")
+        .installs
+        .push(record());
+    rig.downloads.forget_records().expect("it reads");
+    assert!(ctx.state.lock().expect("state lock").installs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repair_plan_made_while_the_records_cannot_be_read_says_so() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa", "bbb"], "1.0").await;
+    serve(&server, "aaa", [Duration::ZERO; 3]).await;
+    serve(&server, "bbb", [Duration::ZERO; 3]).await;
+    let mut rig = Rig::new(&server);
+    rig.start(1).await;
+    rig.job_is(0, JobState::Done).await;
+    std::fs::write(rig.scratch.game(1).join("bbb.bin"), vec![0u8; SIZE]).expect("damage");
+    rig.invoke(&invocation("game.verify", 1));
+    rig.job_is(1, JobState::Failed).await;
+    if rig.model.modal().is_some() {
+        rig.close();
+    }
+    let ctx = rig.downloads.context().await.expect("a context");
+    let held = ctx.state.lock().expect("state lock").installs.len();
+    let path = gogo::state::State::path();
+    let before = std::fs::read(&path).expect("the records");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("a mode");
+    if std::fs::read(&path).is_ok() {
+        eprintln!("SKIPPED: this user reads a mode 000 file (root)");
+        return;
+    }
+    let asked_before = downloads_asked(&server).await;
+    rig.invoke(&invocation("game.verify_fix", 1));
+    let error = rig.error().await;
+    assert_eq!(&*error.title, "The download records could not be read");
+    assert_eq!(downloads_asked(&server).await, asked_before);
+    assert_eq!(ctx.state.lock().expect("state lock").installs.len(), held);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+    assert_eq!(std::fs::read(&path).expect("the records"), before);
+}

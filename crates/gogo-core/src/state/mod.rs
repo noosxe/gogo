@@ -131,14 +131,21 @@ impl State {
 
     /// Change the state on disk: re-read it, apply `change` and save, all under
     /// the exclusive lock, so records another process wrote meanwhile survive.
-    /// `self` ends up holding what was saved. A file that cannot be read keeps
-    /// `self` as the base.
+    /// `self` ends up holding what was saved. A missing file keeps `self` as the
+    /// base; a file that exists but cannot be read is an error and nothing is
+    /// written, so a store that could not be read is never written over. (A file
+    /// that reads but is not valid JSON still keeps `self` as the base, as `load`
+    /// treats it as empty.)
     pub fn update(&mut self, change: impl FnOnce(&mut Self)) -> anyhow::Result<()> {
         let _lock = StateLock::exclusive()?;
-        if let Ok(raw) = std::fs::read_to_string(Self::path())
-            && let Ok(on_disk) = serde_json::from_str(&raw)
-        {
-            *self = on_disk;
+        match std::fs::read_to_string(Self::path()) {
+            Ok(raw) => {
+                if let Ok(on_disk) = serde_json::from_str(&raw) {
+                    *self = on_disk;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::Error::new(e).context("state.json could not be read")),
         }
         change(self);
         self.write()
@@ -272,6 +279,32 @@ mod tests {
         // Corrupt state → warn + default, never a hard failure.
         std::fs::write(State::path(), "{not json").unwrap();
         assert!(State::load().unwrap().installs.is_empty());
+
+        unsafe { std::env::remove_var("GOGO_HOME") };
+    }
+
+    #[test]
+    fn update_never_writes_over_a_store_it_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::test_util::env_lock();
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+
+        // No file yet: the in-memory state is the base and is written.
+        let mut state = State::default();
+        state.update(|_| {}).unwrap();
+        assert!(State::path().is_file());
+
+        // A state.json that exists but cannot be read (a dir stands in for it):
+        // an error, and nothing is written over it.
+        std::fs::remove_file(State::path()).unwrap();
+        std::fs::create_dir(State::path()).unwrap();
+        let mut ran = false;
+        let e = state.update(|_| ran = true);
+        assert!(e.is_err());
+        assert!(!ran, "the change is not applied");
+        assert!(State::path().is_dir());
+        assert!(!State::path().with_extension("json.tmp").exists());
 
         unsafe { std::env::remove_var("GOGO_HOME") };
     }

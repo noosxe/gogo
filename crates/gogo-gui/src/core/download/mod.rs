@@ -35,7 +35,8 @@ use self::progress::Progress;
 use self::schedule::Place;
 pub(crate) use self::schedule::Schedule;
 pub(crate) use self::verify::Verdict;
-use super::engine::Engine;
+use super::engine::{Engine, unread_records};
+use super::local::UnreadRecords;
 use super::{errors, lock};
 
 /// Progress is reported at most this often (design 25 §3).
@@ -249,12 +250,18 @@ impl Downloads {
             || self.checking_any()
     }
 
-    /// Read the record of downloads again: a purge deleted it.
-    pub(super) fn forget_records(&self) {
-        if let Some(ctx) = self.ctx.get() {
-            let state = gogo::state::State::load().unwrap_or_default();
-            *ctx.state.lock().expect("state lock") = state;
-        }
+    /// A purging sign-out deleted the record of downloads: read it again. When it
+    /// can't be read, the records held belong to the account that was signed out, and
+    /// must not be written back should the file go missing later (`State::update`
+    /// takes `self` as the base then): they are cleared in memory, nothing is
+    /// written, and the error is the one for records that can't be read.
+    pub(super) fn forget_records(&self) -> Result<(), ErrorView> {
+        let Some(ctx) = self.ctx.get() else {
+            return Ok(());
+        };
+        reread(ctx).inspect_err(|_| {
+            *ctx.state.lock().expect("state lock") = gogo::state::State::default();
+        })
     }
 
     /// What the other live jobs still have to write.
@@ -644,4 +651,14 @@ pub(super) fn rate_arg(call: &Call) -> Option<u64> {
         Some(Value::Num(rate)) if *rate >= 1.0 => Some(*rate as u64),
         _ => None,
     }
+}
+
+/// Read the record of downloads again into `ctx`, before a plan is made from it.
+/// When it can't be read, the records held may be out of date, and a plan made
+/// from them would be wrong without saying so: the error is the one for records
+/// that can't be read, and the records held stay as they are.
+pub(super) fn reread(ctx: &AppContext) -> Result<(), ErrorView> {
+    let state = gogo::state::State::load().map_err(|_| unread_records(&UnreadRecords))?;
+    *ctx.state.lock().expect("state lock") = state;
+    Ok(())
 }

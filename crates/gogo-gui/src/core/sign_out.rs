@@ -141,8 +141,9 @@ impl CoreBackend {
         let downloads = Arc::clone(&self.downloads);
         self.shared.runtime.spawn(async move {
             let done = shared.engine.sign_out(purge).await;
+            let mut unread = None;
             if done.is_ok() && purge {
-                downloads.forget_records();
+                unread = downloads.forget_records().err();
                 if let Some(art) = &shared.art {
                     art.forget();
                 }
@@ -163,6 +164,9 @@ impl CoreBackend {
                             "Signed out, but not everything was deleted",
                             "gogo's log says what is left.",
                         ));
+                    } else if let Some(e) = unread {
+                        // The records held were cleared: they are the account's that was purged.
+                        shared.report(e);
                     }
                 }
                 Err(e) => {
