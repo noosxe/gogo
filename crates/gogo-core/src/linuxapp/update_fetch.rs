@@ -405,17 +405,14 @@ pub async fn check<S: Source>(source: &S, game: &Game) -> Result<Option<Newer>, 
 
 /// What `depot::run`'s DLC check needs when DLC stay: the owned set and the
 /// catalog's titles, read with the access token `token`.
-pub async fn dlc_context(
-    core: &gog_warp::Core,
-    token: &str,
-    product: u64,
-) -> Result<DlcContext, DepotError> {
-    let http = core.reqwest_client();
+pub async fn dlc_context(token: &str, product: u64) -> Result<DlcContext, DepotError> {
+    // Not gog-warp's client: redirects of these requests stay on GOG's API hosts.
+    let http = crate::gog::http_beside_gog_warp().map_err(DepotError::library)?;
     Ok(DlcContext {
-        owned: library::owned_ids(http, token)
+        owned: library::owned_ids(&http, token)
             .await
             .map_err(DepotError::library)?,
-        catalog_dlcs: catalog::detail(http, token, product)
+        catalog_dlcs: catalog::detail(&http, token, product)
             .await
             .map_err(DepotError::library)?
             .expanded_dlcs,

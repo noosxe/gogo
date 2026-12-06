@@ -84,6 +84,16 @@ pub(crate) async fn shutdown(actions: &Actions, downloads: &Downloads, installs:
     installs.wait().await;
 }
 
+/// The client for GOG's APIs. It sends the sign-in, so redirects are held to the
+/// shared rule.
+fn api_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(concat!("gogo/", env!("CARGO_PKG_VERSION")))
+        .timeout(TIMEOUT)
+        .redirect(gogo::gog::trust::redirect_policy())
+        .build()
+}
+
 /// The engine as the user has it configured, shared with the CLI.
 pub(crate) fn parts() -> Result<Parts, SetupError> {
     // The message can quote a line of the file: name the problem by kind only.
@@ -99,11 +109,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
     let config_path = std::path::absolute(&loaded.path).unwrap_or(loaded.path);
     let store = gogo::auth::store::open(cfg.auth.token_store);
     let download_dir = PathBuf::from(cfg.download.dir.clone().unwrap_or_default());
-    let http = reqwest::Client::builder()
-        .user_agent(concat!("gogo/", env!("CARGO_PKG_VERSION")))
-        .timeout(TIMEOUT)
-        .build()
-        .map_err(|_| SetupError::Client)?;
+    let http = api_client().map_err(|_| SetupError::Client)?;
     let pipelines = Arc::new(install::Core {
         snapshots: cfg.snapshots.auto,
         keep_auto: cfg.snapshots.keep_auto,

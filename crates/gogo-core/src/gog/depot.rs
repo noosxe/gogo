@@ -841,9 +841,11 @@ pub async fn first_unowned(
         .obtain_galaxy_token()
         .await
         .map_err(DepotError::library)?;
+    // Not gog-warp's client: redirects of this request stay on GOG's API hosts.
+    let http = crate::gog::http_beside_gog_warp().map_err(DepotError::library)?;
     for id in ids {
         let verdict = dlc::probe_licence(
-            core.reqwest_client(),
+            &http,
             dlc::CONTENT_SYSTEM_BASE,
             token.access_token(),
             *id,
