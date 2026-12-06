@@ -91,6 +91,43 @@ impl PrivateDir {
         }
     }
 
+    /// `name` is a link (not followed).
+    pub fn is_link(&self, name: &str) -> bool {
+        rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| rustix::fs::FileType::from_raw_mode(st.st_mode).is_symlink())
+    }
+
+    /// Remove the plain files in this folder that the user owns and `ours` names.
+    /// Nothing is followed and nothing below the folder is entered; a link or a file
+    /// of someone else's stays. The first failure is returned after the rest were tried.
+    pub fn remove_own_files(&self, ours: impl Fn(&str) -> bool) -> io::Result<()> {
+        let euid = rustix::process::geteuid().as_raw();
+        let mut failed = Ok(());
+        let entries = rustix::fs::Dir::read_from(&self.fd)?;
+        for entry in entries {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if !ours(name) {
+                continue;
+            }
+            let Ok(st) = rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            if rustix::fs::FileType::from_raw_mode(st.st_mode) != rustix::fs::FileType::RegularFile
+                || st.st_uid != euid
+            {
+                continue;
+            }
+            match rustix::fs::unlinkat(&self.fd, name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(e) => failed = Err(e.into()),
+            }
+        }
+        failed
+    }
+
     /// The first `max` bytes of the file `name`, which may be a link: followed only
     /// when it can be trusted (the rules of state.json). `None` when there is no file;
     /// one larger than `max`, or that is not a regular file, is an error. Its
@@ -175,10 +212,20 @@ fn temp_name(name: &OsStr) -> OsString {
 /// write), then fsync and a rename through the same handle, and a best-effort fsync of
 /// the folder. A write that fails after the temp file was made removes it.
 pub(super) fn write_atomic_in(dir: &OwnedFd, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_named(dir, name, bytes, || temp_name(name))
+}
+
+/// [`write_atomic_in`] with the temp names given (for the tests).
+fn write_atomic_named(
+    dir: &OwnedFd,
+    name: &OsStr,
+    bytes: &[u8],
+    mut next_name: impl FnMut() -> OsString,
+) -> io::Result<()> {
     let shown = Path::new(name).display();
     let (tmp, fd) = (0..TEMP_TRIES)
         .find_map(|_| {
-            let tmp = temp_name(name);
+            let tmp = next_name();
             match rustix::fs::openat(
                 dir,
                 &tmp,
@@ -397,16 +444,38 @@ mod tests {
     fn a_taken_temp_name_is_skipped_and_a_full_set_is_an_error() {
         let area = tempfile::tempdir().unwrap();
         let d = open(area.path());
-        // Take the next names this process would pick.
-        let probe = temp_name(OsStr::new("f")).to_string_lossy().into_owned();
-        let (head, n) = probe.rsplit_once('-').unwrap();
-        let n: u64 = n.trim_end_matches(".tmp").parse().unwrap();
-        for i in 1..=2 {
-            std::fs::write(area.path().join(format!("{head}-{}.tmp", n + i)), "other").unwrap();
+        let planted = |n: usize| {
+            for i in 0..n {
+                std::fs::write(area.path().join(format!(".f.t{i}.tmp")), "other").unwrap();
+            }
+        };
+        let names = |from: usize| {
+            let mut i = from;
+            move || {
+                i += 1;
+                OsString::from(format!(".f.t{}.tmp", i - 1))
+            }
+        };
+        // Two names are taken: the third is used, and the others are left alone.
+        planted(2);
+        write_atomic_named(&d.fd, OsStr::new("f"), b"x", names(0)).unwrap();
+        assert_eq!(std::fs::read(area.path().join("f")).unwrap(), b"x");
+        assert_eq!(
+            std::fs::read(area.path().join(".f.t0.tmp")).unwrap(),
+            b"other"
+        );
+        assert_eq!(
+            std::fs::read(area.path().join(".f.t1.tmp")).unwrap(),
+            b"other"
+        );
+        // Every name that is tried is taken: an error, nothing removed, `f` as it was.
+        planted(TEMP_TRIES as usize);
+        let e = write_atomic_named(&d.fd, OsStr::new("f"), b"y", names(0)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(area.path().join("f")).unwrap(), b"x");
+        for i in 0..TEMP_TRIES {
+            assert!(area.path().join(format!(".f.t{i}.tmp")).exists());
         }
-        d.write_atomic("f", b"x").unwrap();
-        // The other writers' files are still there.
-        assert_eq!(names(area.path()).len(), 3);
     }
 
     #[test]
@@ -430,6 +499,70 @@ mod tests {
         d.remove_file("l").unwrap();
         d.remove_file("l").unwrap();
         assert!(area.path().join("f").exists());
+    }
+
+    /// A tracing writer that keeps what it is given.
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+        type Writer = Captured;
+        fn make_writer(&'a self) -> Captured {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn a_lock_that_was_wider_says_so_and_a_private_one_is_silent() {
+        let area = tempfile::tempdir().unwrap();
+        let d = open(area.path());
+        let path = area.path().join("x.lock");
+        let log = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            d.lock_file("x.lock").unwrap();
+            assert!(log.0.lock().unwrap().is_empty(), "a new lock is private");
+            chmod(&path, 0o644);
+            d.lock_file("x.lock").unwrap();
+        });
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("was open to group or others"), "{text}");
+        assert!(text.contains("chmod 700"), "{text}");
+        assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[test]
+    fn own_plain_files_are_removed_by_name_and_links_and_others_stay() {
+        let area = tempfile::tempdir().unwrap();
+        let d = open(area.path());
+        for n in [".t.1.tmp", ".t.2.tmp", "keep"] {
+            std::fs::write(area.path().join(n), "x").unwrap();
+        }
+        let victim = area.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        std::os::unix::fs::symlink(&victim, area.path().join(".t.3.tmp")).unwrap();
+        std::fs::create_dir(area.path().join(".t.4.tmp")).unwrap();
+        d.remove_own_files(|n| n.starts_with(".t.") && n.ends_with(".tmp"))
+            .unwrap();
+        assert_eq!(
+            names(area.path()),
+            [".t.3.tmp", ".t.4.tmp", "keep", "victim"]
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        assert!(d.is_link(".t.3.tmp") && !d.is_link("keep") && !d.is_link("none"));
     }
 
     #[test]

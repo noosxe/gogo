@@ -203,6 +203,12 @@ impl Default for FileStore {
 }
 
 impl TokenStore for FileStore {
+    /// The folder is checked (and made, 0700, when it is missing) before the browser
+    /// opens, so a folder gogo would refuse doesn't waste a sign-in.
+    fn probe(&self) -> Result<(), AuthError> {
+        self.dir(true).map(|_| ())
+    }
+
     fn load(&self) -> Result<Option<String>, AuthError> {
         match self.dir(false)? {
             Some(dir) => self.read(&dir),
@@ -230,8 +236,16 @@ impl TokenStore for FileStore {
         let Some((_lock, dir)) = self.lock(false)? else {
             return Ok(());
         };
+        let name = self.name();
+        if dir.is_link(&name) {
+            tracing::warn!("{name} is a link: the link is removed, the file it points to is left");
+        }
         // By name in the folder: a link there is removed itself, never followed.
-        dir.remove_file(&self.name())
+        dir.remove_file(&name)
+            .map_err(|e| AuthError::Store(format!("tokens remove: {e}")))?;
+        // What a write that was killed left: a temp file holds the tokens too.
+        let (head, tail) = (format!(".{name}."), ".tmp");
+        dir.remove_own_files(|f| f.starts_with(&head) && f.ends_with(tail))
             .map_err(|e| AuthError::Store(format!("tokens remove: {e}")))
     }
 }
@@ -570,6 +584,94 @@ mod tests {
             std::fs::read_to_string(real.join("tokens.json")).unwrap(),
             "precious"
         );
+    }
+
+    #[test]
+    fn probe_refuses_a_folder_gogo_would_refuse_before_any_sign_in() {
+        let area = tempfile::tempdir().unwrap();
+        let dir = area.path().join("d");
+        let store = FileStore::at(dir.join("tokens.json"));
+        // A missing folder is made (0700) by the probe.
+        store.probe().unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+        for mode in [0o770, 0o707, 0o777] {
+            chmod(&dir, mode);
+            let e = store.probe().unwrap_err().to_string();
+            assert!(e.contains("chmod 700"), "{e}");
+        }
+        chmod(&dir, 0o755);
+        store.probe().unwrap();
+    }
+
+    #[test]
+    fn a_link_to_a_file_in_a_folder_others_can_change_is_refused() {
+        let area = tempfile::tempdir().unwrap();
+        let (home, real) = (area.path().join("home"), area.path().join("real"));
+        for d in [&home, &real] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(real.join("tokens.json"), tokens("5")).unwrap();
+        std::os::unix::fs::symlink(real.join("tokens.json"), home.join("tokens.json")).unwrap();
+        let store = FileStore::at(home.join("tokens.json"));
+        // The target's folder is shared (not sticky): someone else could have planted the
+        // file, or its temp name. Neither a read nor a save goes there.
+        chmod(&real, 0o777);
+        let e = store.load().unwrap_err().to_string();
+        assert!(e.contains("not the user's"), "{e}");
+        assert!(!e.contains("user_id"), "{e}");
+        assert!(store.save(&tokens("6")).is_err());
+        assert_eq!(names_in(&real), ["tokens.json"]);
+        assert_eq!(
+            std::fs::read_to_string(real.join("tokens.json")).unwrap(),
+            tokens("5")
+        );
+        // A private folder is fine again.
+        chmod(&real, 0o700);
+        assert_eq!(store.load().unwrap(), Some(tokens("5")));
+    }
+
+    #[test]
+    fn a_link_to_nothing_says_how_to_put_it_right() {
+        let area = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(area.path().join("gone"), area.path().join("tokens.json"))
+            .unwrap();
+        let store = FileStore::at(area.path().join("tokens.json"));
+        for e in [store.load().unwrap_err(), store.save("x").unwrap_err()] {
+            let e = e.to_string();
+            assert!(e.contains("remove the link or create the file"), "{e}");
+        }
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn signing_out_removes_the_tokens_left_in_temp_files_too() {
+        let area = tempfile::tempdir().unwrap();
+        let store = FileStore::at(area.path().join("tokens.json"));
+        store.save(&tokens("5")).unwrap();
+        let victim = area.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        std::fs::write(area.path().join(".tokens.json.99-1.tmp"), tokens("5")).unwrap();
+        std::os::unix::fs::symlink(&victim, area.path().join(".tokens.json.99-2.tmp")).unwrap();
+        std::fs::write(area.path().join(".other.99-1.tmp"), "x").unwrap();
+        store.clear().unwrap();
+        assert_eq!(
+            names_in(area.path()),
+            [
+                ".other.99-1.tmp",
+                ".tokens.json.99-2.tmp",
+                "tokens.json.lock",
+                "victim"
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
     }
 
     #[test]

@@ -119,7 +119,10 @@ For state.json the procedure has four more rules, all under the exclusive lock:
 - **Other files in private folders.** `tokens.json` (02 §3) and the desktop app's settings
   (`<state dir>/gui`: skin, mode, big screen, reduced motion) are reached by the same walk
   (`PrivateDir`: whole path once, same trust rules, same vet of the folder at the end), and each
-  read, lock, write and removal goes by name through that handle. Their writes are a temp file
+  read, lock, write and removal goes by name through that handle. For a file that isn't
+  state.json (tokens.json, a secret) the exemption of the file's folder is dropped: a file reached
+  through a link must be the user's and its folder private (or sticky, with the user's file), else
+  it is refused. Their writes are a temp file
   `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, never through a link; a taken name is skipped, never
   removed, so another process's live temp is safe), fsync, rename through the handle, and a removal
   of the temp file when the write fails.

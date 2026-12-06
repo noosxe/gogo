@@ -88,7 +88,12 @@ Backends, selected by `auth.token_store`:
   walked once by component, refused when group or others can write it, and the read, the
   lock, the temp file, the rename and the removal all go through that handle, never the path
   again. A `tokens.json` that is a link (a dotfile manager's) is followed only when it can be
-  trusted, as state.json is, and the save goes to its target. The folder is not chmod'ed: a
+  trusted, as state.json is, and the save goes to its target. Unlike state.json, the file it
+  leads to must also be the user's and sit in a folder others can't change (private, or sticky
+  with the file the user's): it is a secret, and someone who could change that folder could plant
+  their own and have it used as the user's sign-in. The login flow checks the folder (`probe`)
+  before the browser opens. Sign-out removes the link itself and leaves its target file (and
+  says so), and removes the user's own `.tokens.json.*.tmp` files a killed write left behind. The folder is not chmod'ed: a
   `0755` one stays. The write is a temp file (new, `0600`, a name of its own) and a rename, so
   a file that was wider than 0600 is replaced by a `0600` one, with a warning.
 
