@@ -86,6 +86,10 @@ time-limited, so they are never cached or persisted:
    for `checksum_ts`; the wrapped and unix-timestamp forms stay tolerated))
 ```
 
+- The `downlink` of step 1 comes from catalog data. One that is not on GOG's API hosts is
+  refused before the token is attached (02 §5): the file fails. `verify`, which takes it from
+  the cached catalog entry, logs a warning and fetches no checksum document; `gogo list
+  --refresh` fetches the entries again.
 - `ChecksumDoc` is authoritative: size = `total_size`; layout = `chunks[]` (10 MiB spans,
   last partial). If API `total_size` disagrees with XML `total_size` (observed live,
   docs/11) → trust the XML, log a debug note.

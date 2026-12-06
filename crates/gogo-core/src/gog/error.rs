@@ -31,6 +31,15 @@ pub enum ApiError {
     #[error("request failed: {0}")]
     Http(NetError),
 
+    /// An address the sign-in may not go to ([`crate::gog::trust`]): its scheme
+    /// and host only.
+    #[error(
+        "refused to send the GOG sign-in to {0}, which is not one of GOG's API \
+         addresses; refresh the library (`gogo list --refresh`) to fetch the \
+         catalog data again"
+    )]
+    UntrustedUrl(String),
+
     /// serde's category and position only: its message can quote a value.
     #[error("unexpected API payload: {0}")]
     Json(String),

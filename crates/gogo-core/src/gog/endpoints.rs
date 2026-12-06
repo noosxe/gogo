@@ -30,6 +30,7 @@ impl Endpoints {
     /// exists for tests only.
     #[cfg(feature = "test-util")]
     pub fn at(base: &str) -> Self {
+        crate::gog::trust::allow_mock_server(base);
         Endpoints {
             embed: Cow::Owned(base.to_string()),
             api: Cow::Owned(base.to_string()),

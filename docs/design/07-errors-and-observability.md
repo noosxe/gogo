@@ -24,6 +24,7 @@ pub enum ApiError {
     #[error("server error {status}")] Server { status: u16 },             // → backoff
     #[error("network: {0}")] Network(#[from] reqwest::Error),             // → backoff
     #[error("decode: {0}")] Decode(String),
+    #[error("refused to send the GOG sign-in to {0}, …")] UntrustedUrl(String),  // 02 §5
 }
 
 #[derive(Debug, thiserror::Error)]

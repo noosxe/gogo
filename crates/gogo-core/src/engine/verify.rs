@@ -65,6 +65,11 @@ pub async fn fetch_checksum(
     })?;
     let dl = crate::gog::downlink::resolve(http, token, &downlink)
         .await
+        .inspect_err(|e| {
+            if matches!(e, crate::gog::error::ApiError::UntrustedUrl(_)) {
+                tracing::warn!("{e}");
+            }
+        })
         .ok()?;
     let raw = checksum::fetch_raw(http, &dl.checksum).await.ok()?;
     let _ =

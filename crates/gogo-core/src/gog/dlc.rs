@@ -16,6 +16,7 @@ use gog_warp::content_system::types::Manifest;
 use serde::Serialize;
 
 use crate::gog::catalog::Product;
+use crate::gog::trust::get_with_bearer;
 
 /// Which DLC a depot run takes (design 19 §8). Replaces `with_dlcs: bool`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -624,13 +625,10 @@ pub async fn probe_licence(
         query.push(("type", "depot".into()));
     }
     let url = format!("{base}/products/{product_id}/secure_link");
-    let Ok(resp) = http
-        .get(url)
-        .query(&query)
-        .bearer_auth(access_token)
-        .send()
-        .await
-    else {
+    let Ok(request) = get_with_bearer(http, &url, access_token) else {
+        return Licence::Ok;
+    };
+    let Ok(resp) = request.query(&query).send().await else {
         return Licence::Ok;
     };
     let status = resp.status().as_u16();
