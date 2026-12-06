@@ -51,13 +51,30 @@ Every state write: write `file.tmp` → `fsync` → `rename` over target → (be
 parent dir. A crash never leaves a truncated state.json; a stale `.tmp` is ignored/reaped on
 next run. Same procedure for sidecars (04 §5) and the catalog cache.
 
+For state.json the procedure has three more rules, all under the exclusive lock:
+
+- The temp file is created new (`O_EXCL`) and never through a link (`O_NOFOLLOW`). A leftover
+  one is removed once (an unlink never follows a link) and the create retried once; a second
+  failure is an error. `state.lock` is opened without truncating and never through a link: a
+  link there is refused.
+- When state.json is a symlink (a dotfile manager's), it stays one: the save resolves the link
+  and writes the temp file beside the file it points to, so the rename stays in one directory
+  (never across devices) and replaces the target, not the link. A link to nothing or to a
+  non-regular file is refused. The target's own directory must be writable. The lock stays
+  `state.lock` in the state dir, so two gogo processes that reach one target through different
+  links don't exclude each other. The rename gives the target a new inode (hard links to it
+  are not kept).
+- A save whose JSON is over the 64 MiB cap (§2a) is refused before anything is written.
+
 ### 2a. A state.json that can't be read
 
 A missing state.json is an empty state. One that exists but can't be read — not valid JSON,
-not a regular file (directory, FIFO, a link to nothing), an io error — is **an error, never
+not a regular file (directory, FIFO, a link to nothing), larger than 64 MiB, an io error — is **an error, never
 an empty state**: `State::load` and `State::update` share one reader, so they agree, and
 `update` writes nothing over it. The file is opened without waiting (`O_NONBLOCK`), a symlink
-to a regular file is followed, and the opened file must be regular.
+to a regular file is followed, and the opened file must be regular and at most 64 MiB (a
+pretty-printed record is about half a KiB, so the cap is over a hundred thousand records; the read
+is bounded, so a huge file can't fill memory or hold the lock).
 
 - CLI: a command that reads the records stops with the message (exit 1), which names the file,
   whether it builds its context before or after restoring the session. The CLI never moves it
