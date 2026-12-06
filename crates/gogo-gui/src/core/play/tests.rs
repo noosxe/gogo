@@ -3,8 +3,8 @@ use gogo_gui_model::{Modal, PromptAnswer};
 
 use crate::core::actions::tests::Driven;
 use crate::core::local_tests::{build_game, isolated_in, root, tree};
-use crate::core::play::{Ended, command};
-use crate::core::tests::{EXITS, LAUNCHED};
+use crate::core::play::{Ended, command, made, started_mark};
+use crate::core::tests::{EXITS, LAUNCHED, STARTED};
 
 fn isolated(test: &str) -> bool {
     isolated_in("core::play::tests", test, false)
@@ -135,6 +135,127 @@ fn a_play_that_fails_before_the_game_starts_is_said() {
         d.model.pump();
         assert!(d.model.modal().is_none(), "{:?}", d.model.modal());
     });
+}
+
+/// A launcher that says whether the game ran (#974): an error exit is said exactly
+/// when the file the app named was not made, registered or not.
+#[test]
+fn a_launcher_that_says_the_game_ran_decides_what_is_said() {
+    if !isolated("a_launcher_that_says_the_game_ran_decides_what_is_said") {
+        return;
+    }
+    set_up();
+    write(
+        "launch.sh",
+        "#!/usr/bin/env bash\nLAUNCHER_VERSION=19\nexit 99\n",
+    );
+    run(async {
+        let mut d = Driven::new().await;
+        let pid = std::process::id();
+        let mark = || STARTED.lock().expect("started").clone();
+        let wait = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+
+        // It registers, then fails with no mark: the game never ran. Said, though a
+        // launcher that registered was not before.
+        d.invoke("game.play", &[]);
+        d.until("a launch", |_| launched() == 1).await;
+        let first = mark().expect("the app names a file");
+        assert!(
+            first.starts_with(root().with_file_name("run/gogo-gui")),
+            "{first:?}"
+        );
+        write(&format!(".launchers/{pid}"), &started_at());
+        wait(600).await;
+        *EXITS.lock().expect("exits") = Some(Ended::Failed);
+        let said = d.error().await;
+        assert!(said.starts_with("The game did not start"), "{said}");
+        assert!(!said.contains('/'), "no path: {said}");
+        std::fs::remove_dir_all(game(".launchers")).expect("removed");
+
+        // The same with the mark made: the game ran, and its error code is its own.
+        *EXITS.lock().expect("exits") = None;
+        d.invoke("game.play", &[]);
+        d.until("a second launch", |_| launched() == 2).await;
+        let second = mark().expect("a file");
+        assert_ne!(first, second, "each launch has its own");
+        std::fs::write(&second, "").expect("a mark");
+        write(&format!(".launchers/{pid}"), &started_at());
+        wait(600).await;
+        *EXITS.lock().expect("exits") = Some(Ended::Failed);
+        wait(1500).await;
+        d.model.pump();
+        assert!(d.model.modal().is_none(), "{:?}", d.model.modal());
+        assert!(!second.exists(), "the app removes it");
+        std::fs::remove_dir_all(game(".launchers")).expect("removed");
+
+        // A launcher that failed before it registered, with no mark, is said as well.
+        d.invoke("game.play", &[]);
+        let said = d.error().await;
+        assert!(said.starts_with("The game did not start"), "{said}");
+        assert_eq!(launched(), 3);
+
+        // A one-off is not asked for a mark: any error is said.
+        d.invoke("exe.run", &[("n", Value::Num(2.0))]);
+        let said = d.error().await;
+        assert!(said.starts_with("The program ended"), "{said}");
+        assert_eq!(*STARTED.lock().expect("started"), None);
+    });
+}
+
+/// An older launcher, or no private runtime dir, is not asked for a mark and keeps the
+/// rule of registration.
+#[test]
+fn a_launcher_without_the_mark_is_judged_by_registration() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    let root = std::path::Path::new("/made/up");
+    assert_eq!(started_mark(root, None, 1), None);
+    let dir = tempfile::tempdir().expect("a dir");
+    let run = dir.path().join("run");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&run)
+        .expect("a runtime dir");
+    let script = |text: &str| std::fs::write(dir.path().join("launch.sh"), text).expect("a file");
+    let runtime = || Some(run.clone().into_os_string());
+    for old in ["exit 0\n", "LAUNCHER_VERSION=18\n", "LAUNCHER_VERSION=x\n"] {
+        script(old);
+        assert_eq!(started_mark(dir.path(), runtime(), 1), None, "{old}");
+    }
+    script("LAUNCHER_VERSION=19\n");
+    // Not absolute.
+    assert_eq!(started_mark(dir.path(), Some("run".into()), 1), None);
+    let mark = started_mark(dir.path(), runtime(), 7).expect("a mark");
+    let sub = mark.parent().expect("a dir");
+    assert!(sub.is_dir());
+    assert_eq!(
+        sub.metadata().expect("a mode").permissions().mode() & 0o077,
+        0
+    );
+    assert!(!mark.exists());
+
+    // A runtime dir others can enter (a shared /tmp) gets no mark, nor does one whose
+    // dir of ours is a link someone planted.
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o777)).expect("a mode");
+    assert_eq!(started_mark(dir.path(), runtime(), 7), None);
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).expect("a mode");
+    std::fs::remove_dir_all(run.join("gogo-gui")).expect("removed");
+    std::os::unix::fs::symlink(dir.path(), run.join("gogo-gui")).expect("a link");
+    assert_eq!(started_mark(dir.path(), runtime(), 7), None);
+}
+
+/// A link planted at the mark is no mark, and the app's removing it leaves what it
+/// points at alone.
+#[test]
+fn a_link_at_the_mark_is_not_a_mark() {
+    let dir = tempfile::tempdir().expect("a dir");
+    let target = dir.path().join("target");
+    std::fs::write(&target, "x").expect("a file");
+    let link = dir.path().join("mark");
+    std::os::unix::fs::symlink(&target, &link).expect("a link");
+    assert!(!made(&link));
+    std::fs::write(&link, "").expect("through the link");
+    assert!(!made(&link), "still a link");
+    assert!(made(&target));
 }
 
 #[test]
@@ -275,6 +396,11 @@ fn the_launcher_gets_the_session_and_not_the_apps_own_settings() {
         .collect();
     assert_eq!(
         removed,
-        ["GOGO_GUI_RENDERER", "GOGO_GUI_X", "LD_LIBRARY_PATH"]
+        [
+            "GOGO_GUI_RENDERER",
+            "GOGO_GUI_X",
+            "GOGO_LAUNCHER_STARTED",
+            "LD_LIBRARY_PATH"
+        ]
     );
 }

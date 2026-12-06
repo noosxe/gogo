@@ -489,6 +489,17 @@ impl Drop for Spawned {
 /// basedir spec's 0700; tmpfs); anything else is skipped, never a
 /// disk-backed fallback (decision 5).
 fn private_runtime_dir(raw: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
+    private_runtime_subdir(raw, RUNTIME_SUBDIR)
+}
+
+/// `$XDG_RUNTIME_DIR/<name>` for a caller of another name (the desktop app's
+/// own), made and checked as [`private_runtime_dir`] does: `raw` is the runtime
+/// dir, a real dir of this user nobody else can enter, and so is the result.
+/// Anything else is an error, and the caller goes without.
+pub fn private_runtime_subdir(
+    raw: Option<&std::ffi::OsStr>,
+    name: &str,
+) -> Result<PathBuf, String> {
     let Some(raw) = raw.filter(|r| !r.is_empty()) else {
         return Err("no XDG_RUNTIME_DIR".into());
     };
@@ -496,7 +507,7 @@ fn private_runtime_dir(raw: Option<&std::ffi::OsStr>) -> Result<PathBuf, String>
     if !rt.is_absolute() || !owned_private_dir(&rt) {
         return Err("XDG_RUNTIME_DIR isn't a private dir of this user".into());
     }
-    let ours = rt.join(RUNTIME_SUBDIR);
+    let ours = rt.join(name);
     match std::fs::symlink_metadata(&ours) {
         Err(_) => {
             use std::os::unix::fs::DirBuilderExt as _;
@@ -516,14 +527,14 @@ fn private_runtime_dir(raw: Option<&std::ffi::OsStr>) -> Result<PathBuf, String>
     }
     if !owned_private_dir(&ours) {
         return Err(format!(
-            "XDG_RUNTIME_DIR/{RUNTIME_SUBDIR} isn't a private dir of this user"
+            "XDG_RUNTIME_DIR/{name} isn't a private dir of this user"
         ));
     }
     Ok(ours)
 }
 
 /// A dir (not a symlink to one), ours, with no group or other access.
-fn owned_private_dir(p: &Path) -> bool {
+pub fn owned_private_dir(p: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     let Ok(m) = std::fs::symlink_metadata(p) else {
         return false;

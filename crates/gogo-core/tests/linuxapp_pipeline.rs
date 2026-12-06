@@ -4165,7 +4165,13 @@ fn build_writes_the_launcher_menu_entry_and_icon_and_setup_keeps_them_current() 
     // next setup, which says so; an unchanged one isn't touched.
     std::fs::write(
         &sh,
-        script.replace("LAUNCHER_VERSION=18", "LAUNCHER_VERSION=0"),
+        script.replace(
+            &format!(
+                "LAUNCHER_VERSION={}",
+                gogo::linuxapp::launcher::LAUNCHER_VERSION
+            ),
+            "LAUNCHER_VERSION=0",
+        ),
     )
     .unwrap();
     std::fs::write(&desktop, "[Desktop Entry]\nExec=/old/root/launch.sh\n").unwrap();
@@ -4173,7 +4179,11 @@ fn build_writes_the_launcher_menu_entry_and_icon_and_setup_keeps_them_current() 
     assert_eq!(std::fs::read_to_string(&sh).unwrap(), script);
     assert_eq!(std::fs::read_to_string(&desktop).unwrap(), entry);
     assert!(
-        out.notes.iter().any(|n| n == "launch.sh: launcher 0 -> 18"),
+        out.notes.iter().any(|n| n
+            == &format!(
+                "launch.sh: launcher 0 -> {}",
+                gogo::linuxapp::launcher::LAUNCHER_VERSION
+            )),
         "{:?}",
         out.notes
     );
@@ -4238,7 +4248,10 @@ fn the_launcher_runs_umu_with_the_games_environment_and_logs_the_run() {
     let run = &runs[0];
     for want in [
         format!("# gogo run log: Test Game ({ID})\n"),
-        "# launcher: 18\n".into(),
+        format!(
+            "# launcher: {}\n",
+            gogo::linuxapp::launcher::LAUNCHER_VERSION
+        ),
         format!(
             "# runtime: path:{} (1793687165 GE-Proton10-34)\n",
             w.build.display()
@@ -4467,13 +4480,36 @@ fn the_early_exit_dialog_offers_the_next_renderer_and_its_buttons_work() {
     chmod_x(&bin.join("wl-copy"));
     chmod_x(&bin.join("xdg-open"));
     let stub = w.dialog_stub(&["Try next renderer", "Copy report"]);
+    let mark = w.root.join("started");
+    // The first dialog takes the first run's mark away, so that only the relaunch can
+    // have made the one that is there at the end.
+    let first = w.root.join("first-dialog-done");
+    let taker = w.root.join("dialog-takes-mark");
+    std::fs::write(
+        &taker,
+        format!(
+            "#!/bin/sh\nif [ ! -e \"{first}\" ]; then : > \"{first}\"; rm -f \"{mark}\"; fi\nexec \"{stub}\" \"$@\"\n",
+            first = first.display(),
+            mark = mark.display(),
+            stub = stub.display()
+        ),
+    )
+    .unwrap();
+    chmod_x(&taker);
     let env = [
-        ("GOGO_LAUNCHER_DIALOG", stub.to_str().unwrap()),
+        ("GOGO_LAUNCHER_DIALOG", taker.to_str().unwrap()),
         ("FAKE_GAME_EXIT", "3"),
         ("WAYLAND_DISPLAY", "wayland-0"),
+        (
+            gogo::linuxapp::launcher::STARTED_ENV,
+            mark.to_str().unwrap(),
+        ),
     ];
     let out = w.launch(&env, &[]);
     assert_eq!(out.status.code(), Some(3));
+    // The dialog took the first run's mark; the relaunch was asked for the path again
+    // and made this one (#974).
+    assert!(mark.is_file(), "the relaunch kept the mark's path");
 
     // next-renderer wrote L4; the relaunch ran setup on the stale stamp.
     assert_eq!(
@@ -5919,6 +5955,42 @@ fn a_game_that_quits_cleanly_on_the_wrappers_term_is_exit_0() {
     }
 }
 
+/// `GOGO_LAUNCHER_STARTED` (#974): the file exists exactly when the game ran,
+/// whatever its exit code; nothing asks, nothing is written.
+#[test]
+fn the_launcher_says_the_game_ran_only_when_it_did() {
+    let var = gogo::linuxapp::launcher::STARTED_ENV;
+    let Some(w) = World::launcher("started-mark", false) else {
+        return;
+    };
+    let mark = w.root.join("started");
+    for (code, exit) in [("0", 0), ("3", 3)] {
+        let _ = std::fs::remove_file(&mark);
+        let out = w.launch(
+            &[(var, mark.to_str().unwrap()), ("FAKE_GAME_EXIT", code)],
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(exit), "{out:?}");
+        assert!(mark.is_file(), "exit {code}: no mark");
+    }
+    // Not asked: nothing is written, and the game doesn't see the variable.
+    let _ = std::fs::remove_file(&mark);
+    assert_eq!(w.launch(&[], &[]).status.code(), Some(0));
+    assert!(!mark.exists());
+    // A wrapper that never ran the game.
+    w.wrapped("exit 3\n", &[]);
+    let log = w.wrap_log();
+    let out = w.launch(
+        &[
+            (var, mark.to_str().unwrap()),
+            ("FAKE_WRAP_LOG", log.to_str().unwrap()),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(!mark.exists(), "the wrapper never ran the game");
+}
+
 #[test]
 fn a_wrapper_that_never_runs_the_game_says_so_and_offers_no_renderer() {
     for (name, body, want) in [
@@ -6518,7 +6590,10 @@ fn the_launcher_of_a_library_game_keeps_gogos_data_root() {
     );
     // Logs stay under the data root, not the library's parent.
     assert_eq!(w.runs().len(), 1, "run logs under {:?}", w.logs());
-    assert!(w.launch_log().contains("launcher 18"));
+    assert!(w.launch_log().contains(&format!(
+        "launcher {}",
+        gogo::linuxapp::launcher::LAUNCHER_VERSION
+    )));
     assert!(!w.root.join("big drive/logs").exists());
 
     // Stale config: setup runs with gogo's data root as GOGO_HOME, and from
@@ -7282,6 +7357,30 @@ mod moving {
         // The move is over: the game runs from its new place.
         assert_eq!(w.launch(&[], &[]).status.code(), Some(0));
         assert_eq!(w.game_runs(), 1);
+    }
+
+    /// A launch refused for a move leaves no mark, even over a stale one.
+    #[test]
+    fn a_launch_refused_for_a_move_does_not_say_the_game_ran() {
+        let Some(w) = World::launcher("move-no-mark", false) else {
+            return;
+        };
+        let stub = w.dialog_stub(&["OK"]);
+        let mark = w.root.join("started");
+        std::fs::write(&mark, "").unwrap();
+        let _held = hold(&w, &format!("{ID}.lock"));
+        let out = w.launch(
+            &[
+                ("GOGO_LAUNCHER_DIALOG", stub.to_str().unwrap()),
+                (
+                    gogo::linuxapp::launcher::STARTED_ENV,
+                    mark.to_str().unwrap(),
+                ),
+            ],
+            &[],
+        );
+        assert_refused_for_a_move(&w, &out);
+        assert!(!mark.exists());
     }
 
     /// The lock alone decides: held, a launch is refused at any point of the

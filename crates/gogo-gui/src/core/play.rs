@@ -4,10 +4,12 @@
 //!
 //! The launcher does the rest: set-up that is due, its own refusals and, for a normal
 //! launch, its dialog about a game that ended early. The app says when a launcher ends
-//! with an error before it registered, as it may have had no dialog to show or died
-//! before it could; what it refuses after registering (a move in progress, its folder
-//! moved away, a wrapper that never ran the game) stays its own dialog's to tell. A
-//! one-off has no dialog, so the app says when one ends with an error.
+//! with an error before the game ran, as it may have had no dialog to show or died
+//! before it could. A launcher from version 19 says that the game ran by creating the
+//! file the app names in its environment; with an older one, or no runtime dir to put
+//! the file in, the app goes by whether the launcher had registered. An error exit
+//! after the game ran is not said: many games end so on a normal quit. A one-off has
+//! no dialog, so the app says when one ends with an error.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,7 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gogo::linuxapp::{dlc, exes, game, rollback};
+use gogo::linuxapp::{dlc, exes, galaxy, game, launcher, rollback};
 use gogo::macapp::launch::GameDirs;
 use gogo_contract::Value;
 use gogo_gui_model::{Call, ErrorView};
@@ -31,7 +33,13 @@ mod tests;
 
 /// Starts a game's launcher, behind a trait so that tests start nothing.
 pub(crate) trait Launcher: Send + Sync {
-    fn start(&self, program: &Path, args: &[OsString]) -> std::io::Result<Box<dyn Started>>;
+    /// `started`, when there is one, is where the launcher says the game ran.
+    fn start(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        started: Option<&Path>,
+    ) -> std::io::Result<Box<dyn Started>>;
 }
 
 /// A launcher that was started.
@@ -68,9 +76,18 @@ impl Ended {
 pub(crate) struct SystemLauncher;
 
 impl Launcher for SystemLauncher {
-    fn start(&self, program: &Path, args: &[OsString]) -> std::io::Result<Box<dyn Started>> {
+    fn start(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        started: Option<&Path>,
+    ) -> std::io::Result<Box<dyn Started>> {
         let inherited = std::env::vars_os().map(|(name, _)| name);
-        Ok(Box::new(command(program, args, inherited).spawn()?))
+        let mut command = command(program, args, inherited);
+        if let Some(started) = started {
+            command.env(launcher::STARTED_ENV, started);
+        }
+        Ok(Box::new(command.spawn()?))
     }
 }
 
@@ -91,7 +108,9 @@ fn command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env_remove("LD_LIBRARY_PATH");
+        .env_remove("LD_LIBRARY_PATH")
+        // Only the app asks for the mark, and only where it will look.
+        .env_remove(launcher::STARTED_ENV);
     for name in inherited {
         if name.to_string_lossy().starts_with("GOGO_GUI_") {
             command.env_remove(name);
@@ -193,7 +212,7 @@ impl Player {
 
     async fn start(self: Arc<Self>, id: u64, exe: Option<u64>) {
         let started = self.check_and_start(id, exe).await;
-        let (mut child, root) = match started {
+        let (mut child, root, mark) = match started {
             Ok(started) => started,
             Err(error) => {
                 self.engine.end_start(id);
@@ -216,6 +235,12 @@ impl Player {
         if !registered {
             self.engine.end_start(id);
         }
+        // Read once the launcher has ended: it wrote the mark before it exited.
+        let ran = mark.as_deref().map(|mark| {
+            let ran = made(mark);
+            let _ = std::fs::remove_file(mark);
+            ran
+        });
         (self.changed)(id);
         if ended == Ended::Unknown {
             tracing::warn!("could not tell how the launcher of game {id} ended");
@@ -230,11 +255,12 @@ impl Player {
                 "The program ended with an error",
                 "The game's logs say why.",
             ));
-        } else if !registered {
+        } else if ran.map_or(!registered, |ran| !ran) {
             // Many games end with an error code on a normal quit, so only a launcher
-            // that failed before it registered is said. What it refuses after that
-            // is its own dialog's to tell.
-            tracing::warn!("the launcher of game {id} ended with an error before it registered");
+            // that failed before the game ran is said: by its mark when it makes one,
+            // else (an older launcher) before it registered. What it did not refuse is
+            // its own dialog's to tell.
+            tracing::warn!("the launcher of game {id} ended with an error before the game ran");
             (self.failed)(ErrorView::failed(
                 "The game did not start",
                 "The game's logs say why.",
@@ -251,16 +277,23 @@ impl Player {
         &self,
         id: u64,
         exe: Option<u64>,
-    ) -> Result<(Box<dyn Started>, PathBuf), ErrorView> {
+    ) -> Result<(Box<dyn Started>, PathBuf, Option<PathBuf>), ErrorView> {
         actions::built(&self.engine, id).await?;
         let launcher = self.engine.launcher();
         tokio::task::spawn_blocking(move || {
             let (program, args, root) = ready(id, exe)?;
-            let child = launcher.start(&program, &args).map_err(|e| {
-                tracing::warn!("the launcher did not start: {}", e.kind());
-                ErrorView::failed("The game could not be started", "Run its setup again.")
-            })?;
-            Ok((child, root))
+            // A one-off is said on any error, so it needs no mark.
+            let mark = exe
+                .is_none()
+                .then(|| started_mark(&root, std::env::var_os("XDG_RUNTIME_DIR"), id))
+                .flatten();
+            let child = launcher
+                .start(&program, &args, mark.as_deref())
+                .map_err(|e| {
+                    tracing::warn!("the launcher did not start: {}", e.kind());
+                    ErrorView::failed("The game could not be started", "Run its setup again.")
+                })?;
+            Ok((child, root, mark))
         })
         .await
         .unwrap_or_else(|_| {
@@ -270,6 +303,32 @@ impl Player {
             ))
         })
     }
+}
+
+/// Where a launcher of this version says the game ran: a file of its own in the
+/// session's runtime dir, which a launcher before [`launcher::STARTED_SINCE`], or no
+/// runtime dir, leaves out (the app then goes by registration). Nothing stale is left
+/// there: the file is gone before the launcher starts, and again once it has ended.
+fn started_mark(root: &Path, runtime: Option<OsString>, id: u64) -> Option<PathBuf> {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let script = std::fs::read_to_string(root.join(game::LAUNCH_SH)).ok()?;
+    let version: u32 = launcher::version_of(&script)?.parse().ok()?;
+    if version < launcher::STARTED_SINCE {
+        return None;
+    }
+    // A runtime dir that is a real dir of this user nobody else can enter, and a
+    // dir of ours in it made the same way: anything else, and the app goes without,
+    // for a file in a shared dir could be a link someone planted for the launcher.
+    let dir = galaxy::private_runtime_subdir(runtime.as_deref(), "gogo-gui").ok()?;
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mark = dir.join(format!("started-{id}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_file(&mark);
+    Some(mark)
+}
+
+/// Did the launcher make the file: a regular file, not a link to one?
+fn made(mark: &Path) -> bool {
+    std::fs::symlink_metadata(mark).is_ok_and(|m| m.is_file())
 }
 
 /// The program to start, its arguments and the game's dir; or why it must not start.
