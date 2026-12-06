@@ -158,6 +158,11 @@ pub(crate) type Installed = HashMap<u64, Built>;
 #[error("The install records of this machine could not be read.")]
 pub(crate) struct Unreadable;
 
+/// The download records could not be read. It holds no cause: that one names paths.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("The download records of this machine could not be read.")]
+pub(crate) struct UnreadRecords;
+
 /// A game's files or settings could not be read. It holds no cause: that one names paths.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("This game's files or settings could not be read.")]
@@ -260,7 +265,7 @@ pub(crate) trait Local: Send + Sync {
 
     /// What the download records and caches say about `products`; [`Machine::built`]
     /// is left empty. Reads the disk: call it off the runtime's workers.
-    fn read(&self, products: &[u64]) -> Machine;
+    fn read(&self, products: &[u64]) -> Result<Machine, UnreadRecords>;
 
     /// `linux-app doctor` on the built game `id`; `None` if it could not run. It
     /// starts processes and walks the game's folders: only for a check the user asked
@@ -324,22 +329,18 @@ impl Local for ThisMachine {
             .collect())
     }
 
-    fn read(&self, products: &[u64]) -> Machine {
+    fn read(&self, products: &[u64]) -> Result<Machine, UnreadRecords> {
         let mut machine = Machine::default();
-        match State::load() {
-            Ok(state) => {
-                for r in state.installs {
-                    let there = std::fs::metadata(self.download_dir.join(&r.path))
-                        .is_ok_and(|m| m.is_file() && m.len() == r.size);
-                    if there {
-                        *machine.downloaded_bytes.entry(r.product_id).or_default() += r.size;
-                        machine
-                            .downloaded
-                            .insert((r.product_id, r.dlc_id, r.file_id));
-                    }
-                }
+        let state = State::load().map_err(|_| UnreadRecords)?;
+        for r in state.installs {
+            let there = std::fs::metadata(self.download_dir.join(&r.path))
+                .is_ok_and(|m| m.is_file() && m.len() == r.size);
+            if there {
+                *machine.downloaded_bytes.entry(r.product_id).or_default() += r.size;
+                machine
+                    .downloaded
+                    .insert((r.product_id, r.dlc_id, r.file_id));
             }
-            Err(_) => tracing::warn!("the download records could not be read"),
         }
         let depot_base = gogo::gog::depot::default_cache_dir();
         for &id in products {
@@ -353,7 +354,7 @@ impl Local for ThisMachine {
                 .unwrap_or_default();
             machine.platforms.insert(id, platforms);
         }
-        machine
+        Ok(machine)
     }
 
     fn doctor(&self, id: u64, signed_in: bool) -> Option<Checks> {

@@ -43,7 +43,8 @@ pub(in crate::core) use self::plan::{
 };
 use self::steps::Steps;
 use super::download::{Downloads, Schedule};
-use super::engine::Engine;
+use super::engine::{Engine, unread_records};
+use super::local::UnreadRecords;
 use super::{errors, lock};
 
 /// Progress is reported at most this often (design 25 §3).
@@ -351,12 +352,16 @@ impl Installs {
         let owned = self.engine.owned_ids().await.map_err(view)?;
         let download_dir = self.engine.download_dir().to_path_buf();
         let installer = tokio::task::spawn_blocking(move || {
-            let state = gogo::state::State::load().unwrap_or_default();
-            gogo::gog::lane::downloaded_installer(&state.installs, product, &download_dir)
+            let state = gogo::state::State::load().map_err(|_| UnreadRecords)?;
+            Ok::<_, UnreadRecords>(gogo::gog::lane::downloaded_installer(
+                &state.installs,
+                product,
+                &download_dir,
+            ))
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or(Err(UnreadRecords))
+        .map_err(|e| unread_records(&e))?;
         let title = page.title.clone().unwrap_or_else(|| product.to_string());
         Ok(Asked {
             product,

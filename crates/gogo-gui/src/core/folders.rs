@@ -10,6 +10,9 @@ use gogo::macapp::launch::GameDirs;
 use gogo::state::State;
 use gogo_gui_model::ErrorView;
 
+use super::engine::unread_records;
+use super::local::UnreadRecords;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
@@ -50,17 +53,27 @@ pub(super) fn missing(which: Which) -> ErrorView {
     ErrorView::usage("There is no folder to open", why)
 }
 
-/// The folder, if it is there.
-pub(super) fn find(id: u64, which: Which, download_dir: &Path) -> Option<PathBuf> {
+/// The folder, if it is there. Only the game's downloads need the download records,
+/// and without them the downloads can't be told from none.
+pub(super) fn find(
+    id: u64,
+    which: Which,
+    download_dir: &Path,
+) -> Result<Option<PathBuf>, ErrorView> {
     let gogid = id.to_string();
     let linux = cfg!(target_os = "linux");
     let dir = match which {
-        Which::Game => linux
-            .then(|| Game::find(&gogid, Lane::host()).ok())
-            .flatten()
-            .map(|game| game.layout.game_files)
-            .filter(|dir| dir.is_dir())
-            .or_else(|| downloads(id, download_dir)),
+        Which::Game => {
+            let built = linux
+                .then(|| Game::find(&gogid, Lane::host()).ok())
+                .flatten()
+                .map(|game| game.layout.game_files)
+                .filter(|dir| dir.is_dir());
+            match built {
+                Some(dir) => Some(dir),
+                None => downloads(id, download_dir)?,
+            }
+        }
         Which::Prefix => linux
             .then(|| GameDirs::for_game(&gogid).ok())
             .flatten()
@@ -68,18 +81,20 @@ pub(super) fn find(id: u64, which: Which, download_dir: &Path) -> Option<PathBuf
         Which::Logs => linux.then(|| gogo::state::logs_root().join(&gogid)),
         Which::Saves => linux.then(|| saves(&gogid)).flatten(),
     };
-    dir.filter(|dir| dir.is_dir())
+    Ok(dir.filter(|dir| dir.is_dir()))
 }
 
 /// The folder of the game's downloaded files: the base game's, else a DLC's.
-fn downloads(id: u64, download_dir: &Path) -> Option<PathBuf> {
-    let mut records = State::load().ok()?.installs;
+fn downloads(id: u64, download_dir: &Path) -> Result<Option<PathBuf>, ErrorView> {
+    let mut records = State::load()
+        .map_err(|_| unread_records(&UnreadRecords))?
+        .installs;
     records.retain(|r| r.product_id == id);
     records.sort_by_key(|r| r.dlc_id.is_some());
-    records
+    Ok(records
         .iter()
         .filter_map(|r| Some(download_dir.join(r.path.parent()?)))
-        .find(|dir| dir.is_dir())
+        .find(|dir| dir.is_dir()))
 }
 
 /// The first cloud-save location that is there, by the cached cloud configuration.

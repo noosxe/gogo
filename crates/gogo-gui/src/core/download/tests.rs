@@ -203,8 +203,11 @@ impl super::super::local::Local for Nothing {
         Ok(Default::default())
     }
 
-    fn read(&self, _: &[u64]) -> super::super::local::Machine {
-        super::super::local::Machine::default()
+    fn read(
+        &self,
+        _: &[u64],
+    ) -> Result<super::super::local::Machine, super::super::local::UnreadRecords> {
+        Ok(super::super::local::Machine::default())
     }
 }
 

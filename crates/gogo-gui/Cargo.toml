@@ -50,7 +50,7 @@ zbus.workspace = true
 [dev-dependencies]
 # The tests run on fictional data too.
 gogo-gui = { path = ".", features = ["fixture"] }
-gogo-core = { workspace = true, features = ["test-util"] }
+gogo-core = { workspace = true, features = ["test-util", "test-support"] }
 wiremock.workspace = true
 # The S1 test checks that GOG's client secret reaches nothing either.
 gog-warp.workspace = true

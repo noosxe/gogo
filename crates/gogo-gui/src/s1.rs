@@ -35,7 +35,9 @@ use crate::core::account::{Account, StoredAccount};
 use crate::core::art::ArtStore;
 use crate::core::browser::Browser;
 use crate::core::tests::{NoBrowser, scratch, value};
-use crate::core::{CoreBackend, Engine, Installed, Local, Machine, Parts, Unreadable};
+use crate::core::{
+    CoreBackend, Engine, Installed, Local, Machine, Parts, UnreadRecords, Unreadable,
+};
 use crate::data::Data;
 
 const ACCESS: &str = "FAKE-ACCESS-Qm7x1c9e4b2a";
@@ -192,8 +194,8 @@ impl Local for Nothing {
         Ok(Installed::new())
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 }
 

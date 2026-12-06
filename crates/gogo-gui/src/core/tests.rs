@@ -22,7 +22,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
-use super::local::{Built, Check, Checks, Installed, Local, Machine, Shelved, Unreadable};
+use super::local::{
+    Built, Check, Checks, Installed, Local, Machine, Shelved, UnreadRecords, Unreadable,
+};
 use super::play::{Ended, Launcher, Started};
 use super::{CoreBackend, Engine, Parts};
 use crate::data::Data;
@@ -146,8 +148,8 @@ impl Local for Canned {
         )]))
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 }
 
@@ -877,8 +879,8 @@ impl Local for Two {
         ]))
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 
     fn shelf(&self, renderers: bool) -> Vec<Shelved> {
@@ -963,8 +965,8 @@ impl Local for Broken {
         Err(Unreadable)
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 }
 
@@ -998,8 +1000,8 @@ impl Local for Growing {
         Ok((0..=read as u64).map(|id| (id, Built::default())).collect())
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 }
 
@@ -1054,6 +1056,82 @@ async fn opening_a_route_reads_the_installed_games_again() {
     grown_to(&mut rig.model, 3);
 }
 
+/// Install records that read, and download records that fail `failures` times.
+#[derive(Default)]
+struct NoDownloads {
+    failures: usize,
+    reads: AtomicUsize,
+}
+
+impl Local for NoDownloads {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Ok(Installed::new())
+    }
+
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) < self.failures {
+            return Err(UnreadRecords);
+        }
+        Ok(Machine::default())
+    }
+}
+
+async fn unread_records_title(rig: &mut Rig) -> String {
+    let started = Instant::now();
+    loop {
+        rig.model.pump();
+        if let Some(Modal::Error { error, .. }) = rig.model.modal() {
+            assert_eq!(error.retry.as_deref(), Some(&Retry::new("library.refresh")));
+            return error.title.to_string();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no error screen"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_download_records_are_an_error_on_the_files_tab_not_nothing_downloaded() {
+    let server = gog().await;
+    // The library's own read and the tab's first: the first two reads fail.
+    let local = Arc::new(NoDownloads {
+        failures: 2,
+        ..NoDownloads::default()
+    });
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), local);
+    // The library lists its games all the same, said once.
+    let stats = value(&mut rig.model, "library.stats", &[]).await;
+    assert_eq!(field(&stats, "count"), &Value::Num(2.0));
+    assert_eq!(field(&stats, "error"), &Value::Null);
+    assert_eq!(
+        unread_records_title(&mut rig).await,
+        "The download records could not be read"
+    );
+    rig.model.dismiss();
+    let files = value(&mut rig.model, "game.files", &["10"]).await;
+    assert!(items(&files).is_empty(), "{files:?}");
+    assert_eq!(
+        unread_records_title(&mut rig).await,
+        "The download records could not be read"
+    );
+    rig.model.dismiss();
+    // Try again reads them again: the tab shows the files.
+    let refresh = actions::action("library.refresh").expect("an action");
+    rig.model.invoke(&Invocation::new(refresh), InputEvent(1));
+    let key = SourceKey::new("game.files", &["10"]).expect("a source");
+    let started = Instant::now();
+    loop {
+        rig.model.pump();
+        if rig.model.value(&key).is_some_and(|v| !items(v).is_empty()) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "no files came");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Shelves that can be read on a machine whose install records cannot.
 struct ShelvesOnly;
 
@@ -1062,8 +1140,8 @@ impl Local for ShelvesOnly {
         Err(Unreadable)
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 
     fn shelf(&self, renderers: bool) -> Vec<Shelved> {
@@ -1190,8 +1268,8 @@ impl Local for FailsAfter {
         Err(Unreadable)
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 }
 
@@ -1239,15 +1317,18 @@ async fn a_game_page_says_when_the_install_records_cannot_be_read() {
 
 /// Counts the doctor runs it is asked for.
 #[derive(Default)]
-struct Checked(std::sync::Mutex<Vec<(u64, bool)>>);
+struct Checked(std::sync::Mutex<Vec<(u64, bool)>>, AtomicBool);
 
 impl Local for Checked {
     fn installed(&self) -> Result<Installed, Unreadable> {
         Two.installed()
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(UnreadRecords);
+        }
+        Ok(Machine::default())
     }
 
     fn doctor(&self, id: u64, signed_in: bool) -> Option<Checks> {
@@ -1309,6 +1390,42 @@ async fn the_doctor_runs_only_when_asked() {
     assert_eq!(other, super::values::nothing("game.doctor"));
 }
 
+/// What reads only the installed games doesn't fail for the download records.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doctor_and_the_update_check_do_not_need_the_download_records() {
+    let server = MockServer::start().await;
+    let local = Arc::new(Checked::default());
+    local.1.store(true, Ordering::SeqCst);
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::clone(&local) as _);
+    // The lists that show download sizes do say it.
+    let title = rig.engine.here().await.err().map(|e| e.title);
+    assert_eq!(
+        title.as_deref(),
+        Some("The download records could not be read")
+    );
+    assert!(rig.engine.here_installed().await.is_ok());
+
+    let run = Invocation::new(actions::action("doctor.run").expect("an action"));
+    rig.model.invoke(&run, InputEvent(1));
+    let started = Instant::now();
+    loop {
+        rig.model.pump();
+        if !local.0.lock().expect("runs").is_empty() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "no doctor run");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(*local.0.lock().expect("runs"), [(10, false)]);
+    // Signed out, the update check stops before it reads anything, and not for these.
+    let ended = rig.engine.check_updates(|| {}).await;
+    let title = ended.err().map(|e| e.title);
+    assert_ne!(
+        title.as_deref(),
+        Some("The download records could not be read")
+    );
+}
+
 /// Game 10 is built until it is removed behind the app's back.
 #[derive(Default)]
 struct Removed(AtomicBool);
@@ -1323,8 +1440,8 @@ impl Local for Removed {
         Ok((!gone).then_some((10, built)).into_iter().collect())
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine::default()
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
     }
 
     fn doctor(&self, _: u64, _: bool) -> Option<Checks> {
@@ -1568,6 +1685,8 @@ async fn a_new_sign_in_that_cannot_be_saved_is_said_again() {
 #[derive(Default)]
 struct Downloaded {
     bytes: std::sync::Mutex<HashMap<u64, u64>>,
+    /// The records can't be read.
+    broken: AtomicBool,
 }
 
 impl Local for Downloaded {
@@ -1575,11 +1694,14 @@ impl Local for Downloaded {
         Ok(Installed::new())
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
-        Machine {
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(UnreadRecords);
+        }
+        Ok(Machine {
             downloaded_bytes: self.bytes.lock().expect("bytes").clone(),
             ..Machine::default()
-        }
+        })
     }
 }
 
@@ -1686,7 +1808,7 @@ impl Local for Gated {
         Err(Unreadable)
     }
 
-    fn read(&self, _: &[u64]) -> Machine {
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
         let bytes = *self.bytes.lock().expect("bytes");
         if self.gated.load(Ordering::SeqCst) {
             let go = self.go.lock().expect("go");
@@ -1697,10 +1819,10 @@ impl Local for Gated {
                 .expect("a test");
             go.recv().expect("a word");
         }
-        Machine {
+        Ok(Machine {
             downloaded_bytes: HashMap::from([(11, bytes)]),
             ..Machine::default()
-        }
+        })
     }
 }
 
@@ -1887,4 +2009,57 @@ fn the_builds_listed_follow_the_system_asked_for() {
     assert_eq!(builds_for(Some("windows")), Some(false));
     assert_eq!(builds_for(Some("mac")), Some(true));
     assert_eq!(builds_for(Some("linux")), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lists_that_show_download_sizes_say_when_the_download_records_cannot_be_read() {
+    for name in ["apps", "updates"] {
+        let server = MockServer::start().await;
+        let local = Arc::new(Downloaded::default());
+        local.broken.store(true, Ordering::SeqCst);
+        let mut rig = rig_on(&server, Arc::new(SignedIn(false)), local);
+        assert!(items(&value(&mut rig.model, name, &[]).await).is_empty());
+        assert_eq!(
+            unread_records_title(&mut rig).await,
+            "The download records could not be read",
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlisted_games_page_says_once_when_the_download_records_cannot_be_read() {
+    let server = gog().await;
+    let local = Arc::new(Downloaded::default());
+    local.broken.store(true, Ordering::SeqCst);
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), local);
+    // The library's read fails too: the same failure, listed once for both.
+    value(&mut rig.model, "game", &["99"]).await;
+    assert_eq!(
+        unread_records_title(&mut rig).await,
+        "The download records could not be read"
+    );
+    rig.model.dismiss();
+    rig.model.pump();
+    assert!(rig.model.modal().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reread_that_cannot_read_the_records_leaves_the_library_as_it_was() {
+    let server = gog().await;
+    let local = Arc::new(Downloaded::default());
+    local.bytes.lock().expect("bytes").insert(11, 700);
+    let rig = rig_on(&server, Arc::new(SignedIn(true)), Arc::clone(&local) as _);
+    let key = SourceKey::new("library.stats", &[]).expect("a source");
+    let (stats, _) = rig.engine.read(&key).await;
+    assert_eq!(disk(&stats), &Value::Num(700.0));
+    local.bytes.lock().expect("bytes").insert(11, 900);
+    local.broken.store(true, Ordering::SeqCst);
+    assert!(!rig.engine.reread_records().await);
+    let (stats, _) = rig.engine.read(&key).await;
+    assert_eq!(disk(&stats), &Value::Num(700.0));
+    local.broken.store(false, Ordering::SeqCst);
+    assert!(rig.engine.reread_records().await);
+    let (stats, _) = rig.engine.read(&key).await;
+    assert_eq!(disk(&stats), &Value::Num(900.0));
 }

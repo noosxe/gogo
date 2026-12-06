@@ -59,7 +59,7 @@ impl Engine {
             return Err(signed_out());
         };
         self.forget_installed();
-        let (installed, _) = self.here().await?;
+        let installed = self.here_installed().await?;
         let mut ids: Vec<u64> = installed
             .iter()
             .filter(|(_, built)| built.linux)
