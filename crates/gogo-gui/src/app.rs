@@ -71,8 +71,8 @@ use gogo_ui_layout::Viewport;
 use gogo_ui_scene::DisplayList;
 use gogo_ui_shell::accesskit::{ActionRequest, TreeUpdate};
 use gogo_ui_shell::{
-    Frame, ImeArea, Input, PixelRenderer, RenderError, ShellApp, WindowOptions, WindowRenderer,
-    WindowTarget, Zeroizing,
+    Frame, ImeArea, Input, PixelRenderer, RenderError, ShellApp, WindowIcon, WindowOptions,
+    WindowRenderer, WindowTarget, Zeroizing,
 };
 use gogo_ui_text::EditOp;
 use gogo_ui_text::MonoAlphabet;
@@ -102,6 +102,32 @@ type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// The Wayland app id and X11 class, and the name of the Linux desktop entry and icon.
 const APP_ID: &str = "gogo-gui";
+
+/// The window's icon: the bundled one, 64 px (`assets/linux/README.md` says how it was
+/// made). macOS shows the bundle's icon and draws none of the window's own.
+#[cfg(not(target_os = "macos"))]
+fn window_icon() -> Option<WindowIcon> {
+    const PNG: &[u8] = include_bytes!("../assets/linux/gogo-gui-window.png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(PNG))
+        .read_info()
+        .ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    rgba.truncate(info.buffer_size());
+    // The icon is stored as 8-bit RGBA; any other form is no icon.
+    (info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight).then_some(
+        WindowIcon {
+            rgba,
+            width: info.width,
+            height: info.height,
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn window_icon() -> Option<WindowIcon> {
+    None
+}
 
 #[cfg(target_os = "macos")]
 const PRIMARY: Primary = Primary::Meta;
@@ -1399,6 +1425,7 @@ impl ShellApp for App {
             app_id: APP_ID.to_owned(),
             size: (1280.0, 800.0),
             min_size: Some((f64::from(MIN_SIZE.0), f64::from(MIN_SIZE.1))),
+            icon: window_icon(),
         }
     }
 
@@ -1839,5 +1866,20 @@ pub(super) mod tests {
         key(&mut app, Key::Tab, 10);
         app.draw(SIZE);
         assert!(!app.show(Duration::ZERO));
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod window_icon_tests {
+    use super::*;
+
+    #[test]
+    fn the_window_has_the_bundled_icon() {
+        let icon = window_icon().expect("the icon decodes");
+        assert_eq!((icon.width, icon.height), (64, 64));
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        // The corners of the tile are clear and its middle is not.
+        assert_eq!(icon.rgba[3], 0);
+        assert!(icon.rgba[(32 * 64 + 8) * 4 + 3] == 255);
     }
 }

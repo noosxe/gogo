@@ -78,6 +78,7 @@ impl ShellApp for App {
             app_id: "gogo-ui-shell-example".to_owned(),
             size: (640.0, 400.0),
             min_size: None,
+            icon: None,
         }
     }
 

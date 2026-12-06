@@ -9,7 +9,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{Icon, Window, WindowAttributes, WindowId};
 
 use crate::clipboard::Clipboard;
 use crate::cpu::CpuWindow;
@@ -157,6 +157,12 @@ fn attributes(options: &WindowOptions) -> WindowAttributes {
         .with_visible(false);
     if let Some((width, height)) = options.min_size {
         attributes = attributes.with_min_inner_size(LogicalSize::new(width, height));
+    }
+    // An icon that is not well-formed is no icon.
+    if let Some(icon) = &options.icon
+        && let Ok(icon) = Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height)
+    {
+        attributes = attributes.with_window_icon(Some(icon));
     }
     #[cfg(target_os = "linux")]
     {
@@ -516,6 +522,7 @@ mod tests {
                 app_id: String::new(),
                 size: (1.0, 1.0),
                 min_size: None,
+                icon: None,
             }
         }
 
