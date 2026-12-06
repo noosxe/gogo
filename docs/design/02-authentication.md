@@ -85,14 +85,17 @@ Backends, selected by `auth.token_store`:
   machine-managed, non-portable state, not user-edited config; the XDG basedir spec lists
   credentials under state, and they sit next to `state.json`. Created `0600`;
   a folder gogo makes for it is `0700`. The folder is reached the way the state dir is (06 §2):
-  walked once by component, refused when group or others can write it, and the read, the
-  lock, the temp file, the rename and the removal all go through that handle, never the path
+  walked once by component, the folder itself refused when group or others can write it, and
+  the read, the lock, the temp file, the rename and the removal all go through that handle, never the path
   again. The folder is not chmod'ed: a `0755` one stays. A `tokens.json` that is a link (a dotfile
   manager's) is followed only when it can be trusted, as state.json is, and the save goes to its
   target. Unlike state.json, the file it leads to must also be the user's and sit in a folder that
   a real owner holds (the user or real root, never the overflow uid of a user namespace) and
-  others can't change: private, or sticky with the file the user's. It is a secret, and someone who
-  could change that folder could plant their own and have it used as the user's sign-in. The write
+  others can't change: private; sticky with the file the user's; or the user's own, group-writable
+  only by their per-user group (its number is the user's, and it is their real primary group),
+  with the file the user's. A dotfile-manager link into the Nix store is refused: the target file
+  is root's. It is a secret, and someone who could change that folder could plant their own and
+  have it used as the user's sign-in. The write
   is a temp file (new, `0600`, a name of its own) and a rename, so a file that was wider than 0600
   is replaced by a `0600` one, with a warning. The login flow checks the folder and a linked
   tokens.json (`probe`) before the browser opens, refusing what a save would refuse (including a

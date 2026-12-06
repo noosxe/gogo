@@ -35,12 +35,7 @@ impl PrivateDir {
     /// when it is not there; without it a missing folder is `None`. A folder that
     /// can't be trusted is an error that says how to put it right.
     pub fn open(path: &Path, create: bool) -> anyhow::Result<Option<Self>> {
-        // A bare file name has the working directory for a parent.
-        let path = if path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            path
-        };
+        let path = folder_path(path);
         Ok(open_folder(path, create)?.map(|fd| Self {
             fd,
             shown: path.to_path_buf(),
@@ -51,11 +46,7 @@ impl PrivateDir {
     /// missing folder is `None` only where a save could make it (a link to nothing on
     /// the way, or a parent others can change, is refused as a save would).
     pub fn check(path: &Path) -> anyhow::Result<Option<Self>> {
-        let path = if path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            path
-        };
+        let path = folder_path(path);
         Ok(open_folder_as(path, false, true)?.map(|fd| Self {
             fd,
             shown: path.to_path_buf(),
@@ -226,6 +217,15 @@ impl PrivateDir {
     }
 }
 
+/// A bare file name has the working directory for a parent: `""` is `.`.
+fn folder_path(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    }
+}
+
 /// A name for the temp file of a write of `name`: `.name.<pid>-<n>.tmp`, one nothing
 /// else makes twice (the counter is per process, the pid tells processes apart).
 fn temp_name(name: &OsStr) -> OsString {
@@ -367,7 +367,6 @@ mod tests {
     /// A temporary folder that is 0700 whatever the umask (a 002 one makes 0775, which
     /// gogo refuses as a place for its files).
     fn private_tmp() -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt as _;
         tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()
@@ -418,6 +417,7 @@ mod tests {
         let area = private_tmp();
         let victim = area.path().join("victim");
         std::fs::create_dir(&victim).unwrap();
+        chmod(&victim, 0o700);
         let shared = area.path().join("shared");
         std::fs::create_dir(&shared).unwrap();
         std::os::unix::fs::symlink(&victim, shared.join("gui")).unwrap();

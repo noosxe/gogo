@@ -122,7 +122,8 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   read, lock, write and removal goes by name through that handle. For a file that isn't
   state.json (tokens.json, a secret) the exemption of the file's folder is dropped: a file reached
   through a link must be the user's and its folder held by a real owner (the user or real root,
-  never the overflow uid) and closed to others (or sticky, with the user's file), else
+  never the overflow uid) and closed to others (or sticky, or the user's own with a per-user group that
+  writes it, with the user's file), else
   it is refused. Their writes are a temp file
   `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, never through a link; a taken name is skipped, never
   removed, so another process's live temp is safe), fsync, rename through the handle, and a removal
