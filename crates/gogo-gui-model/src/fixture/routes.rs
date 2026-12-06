@@ -205,7 +205,7 @@ fn queue() -> Value {
     let queued = |id, game| {
         job(Job {
             id,
-            kind: "depot",
+            kind: "download",
             game,
             state: "queued",
             bytes: 0.0,

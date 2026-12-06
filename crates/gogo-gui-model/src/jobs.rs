@@ -58,7 +58,6 @@ words!(
     /// What a job does.
     JobKind {
         Download => "download",
-        Depot => "depot",
         Update => "update",
         Setup => "setup",
         DlcAdd => "dlc_add",

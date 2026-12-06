@@ -142,6 +142,13 @@ library listing's `worksOn` names; empty when neither says.
 | `game.compat(id)` | `{ items: List<CompatValue{ key, value, source }>, protonfix: Text?, checked_at: Time? }` | on demand | `compat` |
 | `game.recipes(id)` | `List<Recipe{ slug, rank: Number, steps: [{verb, applied: Bool, reason}] }>` | on demand | `recipes list/show` |
 
+`game.builds` lists the builds of one system's listing: `os` is `windows` (also when left out,
+since a compatibility app runs the Windows build on either system) or `mac`. GOG lists
+no builds for any other system, so `linux` gives an empty list.
+
+`game.compat` is for skins that want to show the compatibility settings of a game; no
+built-in skin does, as the runner and environment cards carry what a player acts on.
+
 In `game.runner`, `galaxy.setting` is the game's own and `galaxy.on` is whether the next
 launch runs Comet: false when none is installed, as a launch downloads none.
 `galaxy.state` `signed_in` means a GOG session is stored, not that it was checked.
@@ -158,10 +165,12 @@ Live job sources update at most 10 times a second each, and keep only the newest
 | `job(id)` | `Job` | live | same |
 | `job.log(id)` | log lines, **only** through the app-owned `log-view` widget | live | run logs, setup output |
 
-`Job` = `{ id: JobId, kind: download|depot|update|setup|dlc_add|dlc_remove|saves|runtime_install|move|rollback|verify|snapshot|remove,
+`Job` = `{ id: JobId, kind: download|update|setup|dlc_add|dlc_remove|saves|runtime_install|move|rollback|verify|snapshot|remove,
 game: GameSummary?, state: queued|running|paused|failed|done|cancelled, steps: List<Step{ name,
 state: done|now|pending|failed|asks_first, took: Duration? }>, bytes: Bytes?, total: Bytes?, rate: Bytes?, eta: Duration?, fraction: Fraction?,
 files: List<FileProgress{ name, bytes: Bytes, total: Bytes, chunks_done: Number, chunks_total: Number, state }>, error: ErrorView?, stoppable: Bool }`.
+
+A depot download is a job of kind `download`; the game's `lane` says which way it was fetched.
 
 A job's `bytes` is null while it counts no bytes (a step that only runs something, a
 saves job), and its `rate` is null while it measures none: a skin hides such a figure,

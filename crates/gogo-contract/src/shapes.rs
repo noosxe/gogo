@@ -649,7 +649,6 @@ pub static JOB: Shape = shape(
             "kind",
             T::OneOf(&[
                 "download",
-                "depot",
                 "update",
                 "setup",
                 "dlc_add",
