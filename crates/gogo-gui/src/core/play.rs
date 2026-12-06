@@ -285,7 +285,14 @@ impl Player {
             // A one-off is said on any error, so it needs no mark.
             let mark = exe
                 .is_none()
-                .then(|| started_mark(&root, std::env::var_os("XDG_RUNTIME_DIR"), id))
+                .then(|| {
+                    started_mark(
+                        &root,
+                        std::env::var_os("XDG_RUNTIME_DIR"),
+                        id,
+                        runtime_boundary().as_deref(),
+                    )
+                })
                 .flatten();
             let child = launcher
                 .start(&program, &args, mark.as_deref())
@@ -309,7 +316,12 @@ impl Player {
 /// session's runtime dir, which a launcher before [`launcher::STARTED_SINCE`], or no
 /// runtime dir, leaves out (the app then goes by registration). Nothing stale is left
 /// there: the file is gone before the launcher starts, and again once it has ended.
-fn started_mark(root: &Path, runtime: Option<OsString>, id: u64) -> Option<PathBuf> {
+fn started_mark(
+    root: &Path,
+    runtime: Option<OsString>,
+    id: u64,
+    above: Option<&Path>,
+) -> Option<PathBuf> {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let script = std::fs::read_to_string(root.join(game::LAUNCH_SH)).ok()?;
     let version: u32 = launcher::version_of(&script)?.parse().ok()?;
@@ -319,11 +331,41 @@ fn started_mark(root: &Path, runtime: Option<OsString>, id: u64) -> Option<PathB
     // A runtime dir that is a real dir of this user nobody else can enter, and a
     // dir of ours in it made the same way: anything else, and the app goes without,
     // for a file in a shared dir could be a link someone planted for the launcher.
-    let dir = galaxy::private_runtime_subdir(runtime.as_deref(), "gogo-gui").ok()?;
+    let dir = runtime_subdir(runtime.as_deref(), above).ok()?;
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mark = dir.join(format!("started-{id}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_file(&mark);
     Some(mark)
+}
+
+/// The runtime dir's dir of the app's, as [`galaxy::private_runtime_subdir`] makes it.
+#[cfg(not(test))]
+fn runtime_subdir(
+    runtime: Option<&std::ffi::OsStr>,
+    _above: Option<&Path>,
+) -> Result<PathBuf, String> {
+    galaxy::private_runtime_subdir(runtime, "gogo-gui")
+}
+
+/// In a test, the walk of the runtime dir's ancestors stops at `above`: the scratch
+/// home has the machine's own dirs above it.
+#[cfg(test)]
+fn runtime_subdir(
+    runtime: Option<&std::ffi::OsStr>,
+    above: Option<&Path>,
+) -> Result<PathBuf, String> {
+    galaxy::private_runtime_subdir_above(runtime, "gogo-gui", above)
+}
+
+/// Where that walk stops: nowhere, but in a test, which runs in a scratch home.
+#[cfg(not(test))]
+fn runtime_boundary() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(test)]
+fn runtime_boundary() -> Option<PathBuf> {
+    std::env::var_os("GOGO_HOME").and_then(|home| Path::new(&home).parent().map(Path::to_path_buf))
 }
 
 /// Did the launcher make the file: a regular file, not a link to one?

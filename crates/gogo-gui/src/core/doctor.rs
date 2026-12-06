@@ -100,7 +100,7 @@ impl Engine {
         checked: impl Fn(),
     ) -> Result<(), ErrorView> {
         let _running = Running(self);
-        let (installed, _) = self.here().await?;
+        let installed = self.here_installed().await?;
         let signed_in = self.session().await.ok().flatten().is_some();
         let mut ids: Vec<u64> = installed
             .iter()

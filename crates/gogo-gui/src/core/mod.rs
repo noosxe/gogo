@@ -61,7 +61,7 @@ pub(crate) use install::Installs;
 #[cfg(test)]
 pub(crate) use install::NoPipelines;
 #[cfg(test)]
-pub(crate) use local::{Installed, Local, Machine, Unreadable};
+pub(crate) use local::{Installed, Local, Machine, UnreadRecords, Unreadable};
 
 /// How long an API call may take.
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);

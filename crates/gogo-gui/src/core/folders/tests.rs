@@ -40,7 +40,7 @@ fn each_folder_is_found_only_once_it_is_there() {
         return;
     }
     let downloads = root().join("downloads");
-    let find = |which| find(10, which, &downloads);
+    let find = |which| find(10, which, &downloads).expect("the records are there");
     let all = [Which::Game, Which::Prefix, Which::Logs, Which::Saves];
     for which in all {
         assert_eq!(find(which), None, "{which:?}");
@@ -68,6 +68,37 @@ fn each_folder_is_found_only_once_it_is_there() {
     assert_eq!(find(Which::Logs), Some(logs));
     assert_eq!(find(Which::Saves), None, "no configuration cached");
     assert_eq!(tree(&root()), before, "nothing is made or written");
+}
+
+#[test]
+fn unreadable_download_records_are_said_not_taken_for_no_downloads() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !isolated("unreadable_download_records_are_said_not_taken_for_no_downloads") {
+        return;
+    }
+    let downloads = root().join("downloads");
+    let mut state = State::default();
+    state.installs.push(record(None, "made_up/setup.exe"));
+    state.save().expect("a state file");
+    make(&downloads.join("made_up"));
+    let path = State::path();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("a mode");
+    let found = find(10, Which::Game, &downloads);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+    if std::fs::read_to_string(&path).is_err() {
+        return;
+    }
+    // Unless the mode keeps nobody out (root), the records are said to be unread.
+    match found {
+        Err(e) => {
+            assert_eq!(e.title, "The download records could not be read");
+            assert_eq!(
+                e.retry.as_deref(),
+                Some(&gogo_gui_model::Retry::new("library.refresh"))
+            );
+        }
+        Ok(dir) => assert_eq!(dir, Some(downloads.join("made_up"))),
+    }
 }
 
 #[test]

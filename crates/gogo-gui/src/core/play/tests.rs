@@ -208,8 +208,10 @@ fn a_launcher_that_says_the_game_ran_decides_what_is_said() {
 fn a_launcher_without_the_mark_is_judged_by_registration() {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     let root = std::path::Path::new("/made/up");
-    assert_eq!(started_mark(root, None, 1), None);
+    assert_eq!(started_mark(root, None, 1, None), None);
     let dir = tempfile::tempdir().expect("a dir");
+    let above = dir.path().canonicalize().expect("a path");
+    let above = Some(above.as_path());
     let run = dir.path().join("run");
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -219,12 +221,12 @@ fn a_launcher_without_the_mark_is_judged_by_registration() {
     let runtime = || Some(run.clone().into_os_string());
     for old in ["exit 0\n", "LAUNCHER_VERSION=18\n", "LAUNCHER_VERSION=x\n"] {
         script(old);
-        assert_eq!(started_mark(dir.path(), runtime(), 1), None, "{old}");
+        assert_eq!(started_mark(dir.path(), runtime(), 1, above), None, "{old}");
     }
     script("LAUNCHER_VERSION=19\n");
     // Not absolute.
-    assert_eq!(started_mark(dir.path(), Some("run".into()), 1), None);
-    let mark = started_mark(dir.path(), runtime(), 7).expect("a mark");
+    assert_eq!(started_mark(dir.path(), Some("run".into()), 1, above), None);
+    let mark = started_mark(dir.path(), runtime(), 7, above).expect("a mark");
     let sub = mark.parent().expect("a dir");
     assert!(sub.is_dir());
     assert_eq!(
@@ -236,11 +238,32 @@ fn a_launcher_without_the_mark_is_judged_by_registration() {
     // A runtime dir others can enter (a shared /tmp) gets no mark, nor does one whose
     // dir of ours is a link someone planted.
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o777)).expect("a mode");
-    assert_eq!(started_mark(dir.path(), runtime(), 7), None);
+    assert_eq!(started_mark(dir.path(), runtime(), 7, above), None);
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).expect("a mode");
     std::fs::remove_dir_all(run.join("gogo-gui")).expect("removed");
     std::os::unix::fs::symlink(dir.path(), run.join("gogo-gui")).expect("a link");
-    assert_eq!(started_mark(dir.path(), runtime(), 7), None);
+    assert_eq!(started_mark(dir.path(), runtime(), 7, above), None);
+
+    // A runtime dir whose parent others can rename in gets none either, and does once
+    // the parent is closed.
+    let shared = dir.path().join("shared");
+    std::fs::DirBuilder::new()
+        .mode(0o775)
+        .create(&shared)
+        .expect("a parent");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o775)).expect("a mode");
+    let nested = shared.join("run");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&nested)
+        .expect("a runtime dir");
+    let nested_runtime = Some(nested.clone().into_os_string());
+    assert_eq!(
+        started_mark(dir.path(), nested_runtime.clone(), 7, above),
+        None
+    );
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+    assert!(started_mark(dir.path(), nested_runtime, 7, above).is_some());
 }
 
 /// A link planted at the mark is no mark, and the app's removing it leaves what it

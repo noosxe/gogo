@@ -122,7 +122,7 @@ impl Engine {
     /// The installed games, and the machine as it concerns them.
     pub(super) async fn here(&self) -> Result<(std::sync::Arc<Installed>, Machine), ErrorView> {
         let installed = self.installed().await.map_err(|e| unread_installed(&e))?;
-        let mut machine = self.records(installed.keys().copied().collect()).await;
+        let mut machine = self.records(installed.keys().copied().collect()).await?;
         self.add_listed(&mut machine);
         machine.built = (*installed).clone();
         Ok((installed, machine))

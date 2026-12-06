@@ -753,6 +753,11 @@ As built (PR F1, `CoreBackend`, read-only):
   game, which are empty then, as `this_machine` and `installed` would say "no" without
   knowing; the files tab reads only the download records): an error "The installed games could not be read" with Try
   again (`library.refresh`), never an empty list taken as nothing installed.
+  The download records are read the same way: when they can't be, the files tab, the apps
+  and updates lists, opening a game's downloads folder and planning a build, say "The download records could not be read" with Try
+  again (`library.refresh`) instead of "nothing downloaded"; the library and a game's
+  page still list the games, without their downloaded sizes, and say it once. A
+  re-read after a download that can't read them leaves the library as it was.
   `updates` is the games whose cached builds list has a newer build, then those with no
   cached list, with `state` `not_checked`: reading it asks GOG nothing,
   and an empty list means every game was checked. `size` is null and `removes_dlc` false

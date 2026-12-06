@@ -31,7 +31,7 @@ use super::download::Verdict;
 use super::errors;
 use super::folders;
 use super::install::Pipelines;
-use super::local::{Checks, Found, Installed, Local, Machine, Shelved, Unreadable};
+use super::local::{Checks, Found, Installed, Local, Machine, Shelved, UnreadRecords, Unreadable};
 use super::play::Launcher;
 use super::saves::{self, Cloud};
 use super::text;
@@ -457,7 +457,7 @@ impl Engine {
 
     /// Open `which` folder of the game `id`. Call it off the runtime's workers.
     pub(super) fn open_folder(&self, id: u64, which: folders::Which) -> Result<(), ErrorView> {
-        let dir = folders::find(id, which, &self.parts.download_dir)
+        let dir = folders::find(id, which, &self.parts.download_dir)?
             .ok_or_else(|| folders::missing(which))?;
         if self.parts.browser.open_dir(&dir) {
             Ok(())
@@ -605,7 +605,10 @@ impl Engine {
         }
         let old = self.snapshot_in(&cell).await;
         let ids = old.library.products.iter().map(|p| p.id).collect();
-        let mut machine = self.records(ids).await;
+        // Unread: what the library holds stays, and the next refresh says why.
+        let Ok(mut machine) = self.records(ids).await else {
+            return false;
+        };
         listed_platforms(&mut machine, &old.library.products);
         machine.built = old.library.machine.built.clone();
         let mut current = lock(&self.snapshot);
@@ -761,7 +764,8 @@ impl Engine {
             }
         }
         let ids = products.iter().map(|p| p.id).collect();
-        let mut machine = self.records(ids).await;
+        let (mut machine, unread) = self.records_or_none(ids).await;
+        failures.extend(unread);
         listed_platforms(&mut machine, &products);
         machine.built = match self.installed().await {
             Ok(installed) => (*installed).clone(),
@@ -835,24 +839,44 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// What the download records and caches say about `ids`.
-    pub(super) async fn records(&self, ids: Vec<u64>) -> Machine {
+    /// What the download records and caches say about `ids`. Without the download
+    /// records it can't say what is downloaded, so it is an error, not a machine with
+    /// nothing downloaded.
+    pub(super) async fn records(&self, ids: Vec<u64>) -> Result<Machine, ErrorView> {
         let local = Arc::clone(&self.parts.local);
         tokio::task::spawn_blocking(move || local.read(&ids))
             .await
-            .unwrap_or_default()
+            .unwrap_or(Err(UnreadRecords))
+            .map_err(|e| unread_records(&e))
     }
 
-    /// The machine as it stands now, about `ids`. Without the install records the
-    /// machine can't say what is installed, so it is an error, not a machine with
-    /// nothing installed.
-    async fn machine(&self, ids: Vec<u64>) -> Result<Machine, ErrorView> {
-        let mut machine = self.records(ids).await;
-        machine.built = self
+    /// [`Engine::records`] for a page that is better listed without what was
+    /// downloaded than not at all: an empty machine, and why it is.
+    pub(super) async fn records_or_none(&self, ids: Vec<u64>) -> (Machine, Option<ErrorView>) {
+        match self.records(ids).await {
+            Ok(machine) => (machine, None),
+            Err(view) => (Machine::default(), Some(view)),
+        }
+    }
+
+    /// The games set up here, read now, for what has no use for the download records:
+    /// they being unreadable is no reason for it to fail.
+    pub(super) async fn here_installed(&self) -> Result<Arc<Installed>, ErrorView> {
+        self.installed().await.map_err(|e| unread_installed(&e))
+    }
+
+    /// The games set up here as a machine, about `ids`. Without the install records
+    /// the machine can't say what is installed, so it is an error, not a machine with
+    /// nothing installed. The download records are no part of it.
+    async fn machine(&self) -> Result<Machine, ErrorView> {
+        let built = self
             .read_installed()
             .await
             .map_err(|e| unread_installed(&e))?;
-        Ok(machine)
+        Ok(Machine {
+            built,
+            ..Machine::default()
+        })
     }
 
     pub(super) async fn detail(&self, id: u64) -> Result<Option<Product>, ApiError> {
@@ -932,15 +956,23 @@ impl Engine {
         let mut machine = snapshot.library.machine.clone();
         let owned = snapshot.library.products.iter().find(|p| p.id == id);
         // The CLI builds and removes games behind the app's back.
+        let mut unread_records_seen = None;
         let installed = match owned {
             None => {
-                machine = self.records(vec![id]).await;
+                let (records, unread) = self.records_or_none(vec![id]).await;
+                machine = records;
+                unread_records_seen = unread;
                 self.read_installed().await.map(std::sync::Arc::new)
             }
             Some(_) => self.installed().await,
         };
         // Taken after the last wait: a read dropped half way leaves them to the next.
         let mut failures = snapshot.take_failures();
+        if let Some(view) = unread_records_seen
+            && !failures.contains(&view)
+        {
+            failures.push(view);
+        }
         match installed {
             Ok(installed) => {
                 machine.built = (*installed).clone();
@@ -981,7 +1013,7 @@ impl Engine {
             gogo::gog::builds_report::list(session.as_ref(), id, mac, &self.parts.language)
                 .await
                 .map_err(|e| errors::view(title, &e))?;
-        let machine = self.machine(vec![id]).await?;
+        let machine = self.machine().await?;
         let here = machine
             .built
             .get(&id)
@@ -1059,7 +1091,7 @@ impl Engine {
         if infos.is_empty() {
             return Ok(Value::List(Vec::new()));
         }
-        let machine = self.machine(vec![id]).await?;
+        let machine = self.machine().await?;
         let installed = machine.built.get(&id).map(|b| b.dlcs.clone());
         Ok(list(infos.iter().map(|d| {
             let here = installed.as_ref().is_some_and(|ids| ids.contains(&d.id));
@@ -1094,7 +1126,7 @@ impl Engine {
         };
         let tasks = select::for_product(&product, &filters, &self.parts.download_dir);
         // Only the download records: what is installed is no part of this tab.
-        let machine = self.records(vec![id]).await;
+        let machine = self.records(vec![id]).await?;
         let verdict = self.verdict(id);
         Ok(list(tasks.iter().map(|t| {
             let kind = match t.kind {
@@ -1132,6 +1164,7 @@ impl Engine {
 }
 
 const APPS_UNREAD: &str = "The installed games could not be read";
+const RECORDS_UNREAD: &str = "The download records could not be read";
 
 /// What the user is told when a refreshed sign-in could not be saved. Its words are
 /// the app's own: a store's error can name a file or carry the keyring's text.
@@ -1154,6 +1187,12 @@ fn unsaved(e: &AuthError) -> ErrorView {
 /// them again with everything else.
 pub(super) fn unread_installed(e: &Unreadable) -> ErrorView {
     errors::view(APPS_UNREAD, e).with_retry(Retry::new("library.refresh"))
+}
+
+/// What the user is told when the download records can't be read. Try again reads
+/// them again with everything else.
+pub(super) fn unread_records(e: &UnreadRecords) -> ErrorView {
+    errors::view(RECORDS_UNREAD, e).with_retry(Retry::new("library.refresh"))
 }
 
 /// Whether the builds of `os` are the macOS ones (`Some(true)`) or the Windows ones, and
