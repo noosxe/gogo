@@ -168,4 +168,10 @@ As built, both halves are in `gogo-core` (`auth::sign_out`), shared with the des
   port in the address. An address can come from catalog data, the on-disk cache included, so
   every such request is built in `gog::trust`, which refuses anything else
   (`ApiError::UntrustedUrl`, naming the scheme and host only).
+- A redirect of a request that began at one of those addresses is followed only to another of
+  them. reqwest alone is not enough: it drops `Authorization` when a hop changes host and sends
+  it again on a later hop that stays there. Every request gogo makes with the account token
+  uses a client with this rule. The requests gog-warp itself makes use its client, to fixed
+  GOG hosts, and are not covered. Cloud storage has its own client and follows no redirect
+  (design 22).
 - No telemetry, no crash reporting, no DNS-visible calls except GOG endpoints.

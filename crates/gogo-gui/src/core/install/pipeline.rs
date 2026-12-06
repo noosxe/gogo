@@ -510,7 +510,7 @@ impl Pipelines for Core {
                     .bearer()
                     .await
                     .map_err(|e| AddError::Depot(DepotError::library(e)))?;
-                update_fetch::dlc_context(core, &token, product).await?
+                update_fetch::dlc_context(&token, product).await?
             };
             let depot = update_fetch::depot_options(plan, context, limit, true);
             let fetch = async || {

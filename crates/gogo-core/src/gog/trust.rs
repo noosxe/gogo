@@ -1,9 +1,10 @@
 //! Where the GOG sign-in may be sent (design 02 §5).
 //!
 //! An address can come from catalog data, the on-disk cache of it included, so
-//! every request with the account's bearer token is built here.
+//! every request with the account's bearer token is built here, and redirects of
+//! such a request are held to the same rule.
 
-use reqwest::{RequestBuilder, Url};
+use reqwest::{RequestBuilder, Url, redirect};
 
 use crate::gog::error::ApiError;
 
@@ -81,9 +82,41 @@ pub(crate) fn get_with_bearer(
     Ok(http.get(url).bearer_auth(bearer))
 }
 
+/// Whether a redirect to `next` is followed, in a chain that began at `first`.
+fn follows(first: &Url, next: &Url) -> bool {
+    let trusted = |url: &Url| allowed(url) || mock_server(url);
+    !trusted(first) || trusted(next)
+}
+
+/// The redirect rule of every client that sends the token: a chain that began at a
+/// token address never leaves them, and the 3xx comes back as the answer. Other
+/// chains are followed as usual.
+///
+/// reqwest's own rule is not enough: it drops `Authorization` when a hop changes
+/// host, and sends it again on the next hop that stays on that other host.
+pub fn redirect_policy() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        let leaves = attempt
+            .previous()
+            .first()
+            .is_some_and(|first| !follows(first, attempt.url()));
+        if leaves {
+            attempt.stop()
+        } else {
+            redirect::Policy::default().redirect(attempt)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
 
     #[test]
     fn gogs_api_hosts_get_the_token() {
@@ -141,5 +174,59 @@ mod tests {
         for part in ["who", "secret", "81", "path", "hidden"] {
             assert!(!refused.contains(part), "{part}: {refused}");
         }
+    }
+
+    #[test]
+    fn only_a_chain_from_a_token_address_is_held_to_them() {
+        let api = url("https://api.gog.com/a");
+        assert!(follows(&api, &url("https://embed.gog.com/b")));
+        assert!(!follows(&api, &url("https://example.com/b")));
+        assert!(!follows(&api, &url("http://api.gog.com/b")));
+        let cdn = url("https://gog-cdn-fastly.gog.com/a");
+        assert!(follows(&cdn, &url("https://example.com/b")));
+    }
+
+    async fn redirect_to(server: &MockServer, from: &str, to: &str) {
+        Mock::given(path(from))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", to))
+            .mount(server)
+            .await;
+    }
+
+    /// The same server under a name the mock exception does not cover.
+    fn by_name(server: &MockServer) -> String {
+        format!("http://localhost:{}", server.address().port())
+    }
+
+    #[tokio::test]
+    async fn a_later_hop_to_another_host_is_refused() {
+        for http in [crate::gog::http(), crate::gog::http_beside_gog_warp()] {
+            let (first, other) = (MockServer::start().await, MockServer::start().await);
+            redirect_to(&first, "/a", "/b").await;
+            redirect_to(&first, "/b", &format!("{}/c", by_name(&other))).await;
+
+            let address = format!("{}/a", first.uri());
+            let request = get_with_bearer(&http.unwrap(), &address, "t").unwrap();
+            let got = request.send().await.unwrap();
+
+            assert_eq!(got.status().as_u16(), 302);
+            assert_eq!(first.received_requests().await.unwrap().len(), 2);
+            assert!(other.received_requests().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn another_chain_is_followed() {
+        let (first, other) = (MockServer::start().await, MockServer::start().await);
+        redirect_to(&first, "/a", &format!("{}/b", other.uri())).await;
+        Mock::given(path("/b"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&other)
+            .await;
+
+        let http = crate::gog::http().unwrap();
+        let got = http.get(format!("{}/a", by_name(&first))).send().await;
+
+        assert_eq!(got.unwrap().status().as_u16(), 200);
     }
 }

@@ -2070,3 +2070,24 @@ async fn a_reread_that_cannot_read_the_records_leaves_the_library_as_it_was() {
     let (stats, _) = rig.engine.read(&key).await;
     assert_eq!(disk(&stats), &Value::Num(900.0));
 }
+
+#[tokio::test]
+async fn the_api_client_stops_a_later_hop_to_another_host() {
+    let (first, other) = (MockServer::start().await, MockServer::start().await);
+    gogo::gog::trust::allow_mock_server(&first.uri());
+    // `localhost`: not the mock server that was named.
+    let away = format!("http://localhost:{}/c", other.address().port());
+    for (from, to) in [("/a", "/b"), ("/b", away.as_str())] {
+        Mock::given(path(from))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", to))
+            .mount(&first)
+            .await;
+    }
+
+    let client = super::api_client().expect("a client");
+    let request = client.get(format!("{}/a", first.uri())).bearer_auth("t");
+    let got = request.send().await.expect("an answer");
+
+    assert_eq!(got.status().as_u16(), 302);
+    assert!(other.received_requests().await.expect("kept").is_empty());
+}
