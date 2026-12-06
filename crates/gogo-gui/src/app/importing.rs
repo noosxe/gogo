@@ -20,7 +20,7 @@ struct Case {
 
 impl Case {
     fn new() -> Case {
-        let tmp = tempfile::tempdir().expect("a temporary folder");
+        let tmp = crate::skins::private_tmp();
         let skins = Skins::new(tmp.path().join("skins"), tmp.path().join("gui"));
         let mut app = app().with_skins(Some(skins.clone()), None);
         frame(&mut app);
