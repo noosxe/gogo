@@ -1075,18 +1075,24 @@ As built: play and file actions (#802):
   - The launcher inherits the app's environment, the user's session, except
     `LD_LIBRARY_PATH` and the app's own `GOGO_GUI_*` variables.
   - A game that ends early is the launcher's dialog to tell. A launcher that exits with
-    an error code before the launcher registered gets the app's error screen too ("The
-    game did not start"): it may have no dialog tool, or die before it shows one, so
-    after its own dialog the user may see a second one. After registering, an error
-    exit is not said: many games exit with one on a normal quit, and the launcher's own
-    refusals from then on (a move in progress, the game's folder moved away, a wrapper
-    that never ran the game) stay its dialog's to tell. Telling those apart needs a
-    signal that the game itself started (#974). A one-off has no dialog, so the app
-    raises an error screen when one exits with an error code, before or after
-    registering; `game.play` with an `exe` is a one-off and is said the same way. One
-    that a signal ended (someone closed it) is never said. Both failures are logged
-    with the game's id. When how a launcher ended can't be read, that is logged and
-    not said.
+    an error code before the game ran gets the app's error screen too ("The game did not
+    start", logged with the game's id only): it may have no dialog tool, or die before it
+    shows one, so after its own dialog the user may see a second one. For a launcher of
+    version 19 or later (`launch.sh` says which) the app names a file in
+    `$XDG_RUNTIME_DIR/gogo-gui/` (a private dir of the user's, else none is asked for) in
+    `GOGO_LAUNCHER_STARTED`; the launcher creates it once
+    the game ran (design 18 §7.4), so the answer is there when the launcher has ended,
+    whatever the timing of the app's polls. Its refusals after registering (a move in
+    progress, the game's folder moved away, a wrapper that never ran the game) leave no
+    file and are said. An error exit after the file is there is not said: many games
+    exit with one on a normal quit, and a runner that fails after the game step started
+    counts as ran. With an older launcher, or no private `XDG_RUNTIME_DIR`, the app goes by
+    registration: an error exit before the launcher registered is said, one after it is
+    not. A one-off has no dialog, so the app raises an error screen when one exits with
+    an error code, before or after registering, and asks for no file; `game.play` with an
+    `exe` is a one-off and is said the same way. One that a signal ended (someone closed
+    it) is never said. When how a launcher ended can't be read, that is logged and not
+    said.
   - The built-in skins list the programs beside the primary one on the game page's Setup
     tab, one Run button each.
 - **Verify and repair** (`core/download/verify.rs`, both platforms). The logic moved

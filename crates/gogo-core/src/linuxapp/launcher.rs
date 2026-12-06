@@ -23,7 +23,21 @@ use crate::macapp::launch::GameDirs;
 /// Bumped with every change to [`TEMPLATE`] that matters to a game set up
 /// before it. Setup rewrites `launch.sh` whenever its bytes differ, so this
 /// is for people: the run log header and `launch.log` name it.
-pub const LAUNCHER_VERSION: u32 = 18;
+pub const LAUNCHER_VERSION: u32 = 19;
+
+/// The environment variable a caller sets to a path to learn that the game
+/// ran, in a private dir of its own (the launcher won't write through a link):
+/// the launcher removes what is there when it starts, and creates a file once
+/// it has run the game (without a wrapper) or the wrapper has (with one), and
+/// only then. Every refusal of the
+/// launcher (a move in progress, a folder moved away, a DLC change that
+/// stopped, a one-off of the game running) and a wrapper that never ran the
+/// game leave no file. Not set: nothing is written, as with a menu entry.
+/// Launchers before [`STARTED_SINCE`] ignore it. A one-off never writes it.
+pub const STARTED_ENV: &str = "GOGO_LAUNCHER_STARTED";
+
+/// The first [`LAUNCHER_VERSION`] that honours [`STARTED_ENV`].
+pub const STARTED_SINCE: u32 = 19;
 
 /// `launch.sh`'s first word when a wrapper runs it for the game's own step
 /// (design 18 §7.8): the game's environment, then umu-run.
@@ -83,6 +97,7 @@ pub fn launch_sh() -> String {
             "@GAME_DRIVE_OFF@",
             &format!("{}={}", setup::GAME_DRIVE_OFF.0, setup::GAME_DRIVE_OFF.1),
         )
+        .replace("@STARTED_ENV@", STARTED_ENV)
         .replace("@RUN_GAME_ARG@", RUN_GAME_ARG)
         .replace("@RUN_ONE_OFF_ARG@", RUN_ONE_OFF_ARG)
         .replace("@ONE_OFF_ARG@", ONE_OFF_ARG)
@@ -997,6 +1012,13 @@ WATCHDOG=""
 ME_START=""
 GAME_MARK="$LOG_DIR/.run-$$.game"
 LIVE_DIR="$HERE/.launchers"
+# Where to say the game ran (@STARTED_ENV@), if the caller asked. Taken out of
+# the environment: the game, and a wrapper's run of this script, don't see it.
+STARTED_FILE="${@STARTED_ENV@:-}"
+unset @STARTED_ENV@
+# A file from an earlier run of the same path doesn't count (a planted symlink
+# goes too: rm doesn't follow it).
+if [ -n "$STARTED_FILE" ]; then rm -f "$STARTED_FILE"; fi
 ONE_OFF_DIR="$HERE/.one-offs"
 # Field 22 of /proc/<pid>/stat (after the parenthesized name): the start
 # time, which a reused pid doesn't share.
@@ -1359,7 +1381,10 @@ $(last_errors "$log")
                 log "relaunching on $next"
                 # The stamp is stale now: the relaunch runs setup, which
                 # applies the new renderer. Nothing was exported here, so
-                # the environment is the one this launcher started with.
+                # the environment is the one this launcher started with, but
+                # for the mark's path, which the relaunch is asked for again:
+                # it is the same launch, and the caller reads one file.
+                if [ -n "$STARTED_FILE" ]; then export @STARTED_ENV@="$STARTED_FILE"; fi
                 exec "$SELF" ${ARGV[@]+"${ARGV[@]}"}
             fi
             log "next-renderer failed: not relaunching"
@@ -1473,6 +1498,11 @@ if [ -z "$(other_launcher)" ]; then
     done
 fi
 log "prefix idle"
+# The game ran: every refusal, and a wrapper that never ran it, are behind us.
+if [ -n "$STARTED_FILE" ] && [ -z "$ONE_OFF" ]; then
+    # Noclobber: a file or symlink put there since is refused, not written through.
+    ( set -C; : >"$STARTED_FILE" ) 2>/dev/null || log "could not write $STARTED_FILE"
+fi
 # The game step's own record of umu-run's code, which a wrapper may have
 # dropped: the step is gone a moment after umu-run.
 if [ "${#WRAPPER[@]}" -gt 0 ]; then

@@ -37,6 +37,14 @@ pub(super) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
     }
     let scratch = scratch();
     let home = scratch.path().canonicalize().expect("a scratch home");
+    // A runtime dir, as a session has one: the app uses it only if nobody else can enter.
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.join("run"))
+            .expect("a runtime dir");
+    }
     let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
     child
         .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
@@ -49,6 +57,7 @@ pub(super) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
         .env_remove("GOGO_CONFIG")
         .env_remove("GOGO_COMPAT_DIR")
         .env_remove("GOGO_COMET");

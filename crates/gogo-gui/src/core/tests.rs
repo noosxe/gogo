@@ -72,6 +72,8 @@ pub(crate) static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new
 /// while they run. A test that uses them runs in a process of its own.
 pub(crate) static LAUNCHED: std::sync::Mutex<Vec<(PathBuf, Vec<std::ffi::OsString>)>> =
     std::sync::Mutex::new(Vec::new());
+/// The file the last launcher was asked to create when the game ran.
+pub(crate) static STARTED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 pub(crate) static EXITS: std::sync::Mutex<Option<Ended>> = std::sync::Mutex::new(None);
 
 /// Starts nothing. Its launchers have the test's own pid, so that a test can write
@@ -83,7 +85,9 @@ impl Launcher for NoLauncher {
         &self,
         program: &std::path::Path,
         args: &[std::ffi::OsString],
+        started: Option<&std::path::Path>,
     ) -> std::io::Result<Box<dyn Started>> {
+        *STARTED.lock().expect("started") = started.map(std::path::Path::to_path_buf);
         let mut launched = LAUNCHED.lock().expect("launched");
         launched.push((program.to_path_buf(), args.to_vec()));
         Ok(Box::new(Pretend))

@@ -1560,6 +1560,22 @@ the run log as `report.txt` and the button says **Save report**). `GOGO_LAUNCHER
 and `GOGO_LAUNCHER_NO_DIALOG` work as on the Mac, so the tests don't depend on any of
 these tools.
 
+*The mark that the game ran* (`LAUNCHER_VERSION` 19, #974). A caller that wants to know whether the game
+itself ran, as the desktop app does to say a launch that failed, sets `GOGO_LAUNCHER_STARTED=<path>` in
+the launcher's environment. The launcher removes any file at that path when it starts, takes the variable
+out of its environment (the game and a wrapper's step don't see it), and creates the file once the game
+ran: after `wait` on the game step, and with a wrapper only when the wrapper ran the game. Every refusal
+(a move in progress, a folder moved away, a DLC change that stopped, a one-off of the game running,
+a missing `launch.conf`) and a wrapper that never ran the game leave no file. The mark says nothing about
+the exit code: a runner that fails after the game step started (umu-run missing, 127) still counts as ran,
+and its failure is the early-exit dialog's. Without the variable nothing is written, as for a menu entry;
+a one-off never writes it. The file is made with noclobber, so a link put there is refused, and the caller
+puts it in a dir only it can enter (the app: `$XDG_RUNTIME_DIR/gogo-gui`, made and checked as the Galaxy
+registry's dir is: 0700, ours, no links) and checks it is a regular file. The "Try next renderer" relaunch
+is the same launch: the launcher passes the path on again, and the relaunch's own start removes the file,
+so the mark is the last run's. The caller removes the file. Launchers before 19 ignore the variable, so a
+caller reads `LAUNCHER_VERSION` from `launch.sh` first (`launcher::STARTED_SINCE`).
+
 ### 7.5 As built (#177)
 
 The code is in `linuxapp/launcher.rs` (the template, the `.desktop` file, the writes) and
