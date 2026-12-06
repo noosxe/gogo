@@ -87,15 +87,19 @@ Backends, selected by `auth.token_store`:
   a folder gogo makes for it is `0700`. The folder is reached the way the state dir is (06 §2):
   walked once by component, refused when group or others can write it, and the read, the
   lock, the temp file, the rename and the removal all go through that handle, never the path
-  again. A `tokens.json` that is a link (a dotfile manager's) is followed only when it can be
-  trusted, as state.json is, and the save goes to its target. Unlike state.json, the file it
-  leads to must also be the user's and sit in a folder others can't change (private, or sticky
-  with the file the user's): it is a secret, and someone who could change that folder could plant
-  their own and have it used as the user's sign-in. The login flow checks the folder and
-  a linked tokens.json (`probe`: nothing is made, read or written) before the browser opens.
-  Sign-out removes the link itself and leaves its target file (and says so), and removes the
-  user's own `.tokens.json.*.tmp` files a killed write left in the tokens folder (a killed save
-  through a link leaves its temp file beside the target, which sign-out does not sweep).
+  again. The folder is not chmod'ed: a `0755` one stays. A `tokens.json` that is a link (a dotfile
+  manager's) is followed only when it can be trusted, as state.json is, and the save goes to its
+  target. Unlike state.json, the file it leads to must also be the user's and sit in a folder that
+  a real owner holds (the user or real root, never the overflow uid of a user namespace) and
+  others can't change: private, or sticky with the file the user's. It is a secret, and someone who
+  could change that folder could plant their own and have it used as the user's sign-in. The write
+  is a temp file (new, `0600`, a name of its own) and a rename, so a file that was wider than 0600
+  is replaced by a `0600` one, with a warning. The login flow checks the folder and a linked
+  tokens.json (`probe`) before the browser opens, refusing what a save would refuse (including a
+  missing folder that a save could not make), and makes, reads and writes nothing. Sign-out
+  removes the link itself and leaves its target file (and says so), and removes the user's own
+  `.tokens.json.*.tmp` files a killed write left in the tokens folder (a killed save through a
+  link leaves its temp file beside the target, which sign-out does not sweep).
 
 In-memory handling: the blob and extracted tokens are kept in zeroize-on-drop newtypes; no
 `Debug`/`Display` impls on anything token-bearing; JSON dumps of API types are produced from

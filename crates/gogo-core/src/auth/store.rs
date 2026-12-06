@@ -207,7 +207,8 @@ impl TokenStore for FileStore {
     /// opens, so what gogo would refuse doesn't waste a sign-in. Nothing is made, read or
     /// written: a missing folder or file is fine (a save makes the folder).
     fn probe(&self) -> Result<(), AuthError> {
-        match self.dir(false)? {
+        let parent = self.path.parent().unwrap_or(Path::new(""));
+        match PrivateDir::check(parent).map_err(|e| AuthError::Store(format!("tokens dir: {e}")))? {
             Some(dir) => dir
                 .check_file(&self.name())
                 .map_err(|e| AuthError::Store(format!("tokens file: {e}"))),
@@ -337,9 +338,19 @@ pub fn open(kind: crate::config::TokenStoreKind) -> std::sync::Arc<dyn TokenStor
 mod tests {
     use super::*;
 
+    /// A temporary folder that is 0700 whatever the umask (a 002 one makes 0775, which
+    /// gogo refuses as a place for its files).
+    fn private_tmp() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt as _;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
     #[test]
     fn file_store_round_trip_and_clear() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tmp();
         let store = FileStore::at(dir.path().join("tokens.json"));
 
         assert_eq!(store.load().unwrap(), None);
@@ -365,7 +376,7 @@ mod tests {
     #[test]
     fn file_store_tightens_wide_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tmp();
         let path = dir.path().join("tokens.json");
         std::fs::write(&path, "{}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -399,7 +410,7 @@ mod tests {
 
     #[test]
     fn the_file_store_replaces_only_the_same_accounts_tokens() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tmp();
         let store = FileStore::at(dir.path().join("tokens.json"));
         // Nothing held: nothing written, and no file made.
         assert!(!store.replace_for_user(&tokens("5"), "5").unwrap());
@@ -424,7 +435,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tmp();
         let path = dir.path().join("tokens.json");
         let store = std::sync::Arc::new(FileStore::at(&path));
         store.save(&tokens("5")).unwrap();
@@ -471,7 +482,7 @@ mod tests {
 
     #[test]
     fn the_file_store_makes_a_private_folder_and_files_and_leaves_a_readable_one_alone() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         // Missing: not made by a read or a clear, made 0700 by a save.
         let dir = area.path().join("a").join("b");
         let store = FileStore::at(dir.join("tokens.json"));
@@ -495,9 +506,10 @@ mod tests {
 
     #[test]
     fn a_folder_others_can_change_is_refused_and_no_token_is_in_the_message() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let dir = area.path().join("d");
         std::fs::create_dir(&dir).unwrap();
+        chmod(&dir, 0o700);
         let store = FileStore::at(dir.join("tokens.json"));
         store.save(&tokens("5")).unwrap();
         for mode in [0o770, 0o707, 0o777] {
@@ -518,12 +530,14 @@ mod tests {
 
     #[test]
     fn a_link_in_a_shared_parent_does_not_redirect_the_tokens() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let victim = area.path().join("victim");
         std::fs::create_dir(&victim).unwrap();
+        chmod(&victim, 0o700);
         std::fs::write(victim.join("tokens.json"), "precious").unwrap();
         let shared = area.path().join("shared");
         std::fs::create_dir(&shared).unwrap();
+        chmod(&shared, 0o700);
         std::os::unix::fs::symlink(&victim, shared.join("gogo")).unwrap();
         chmod(&shared, 0o777);
         let store = FileStore::at(shared.join("gogo").join("tokens.json"));
@@ -539,10 +553,11 @@ mod tests {
 
     #[test]
     fn a_trusted_link_at_tokens_json_stays_a_link_and_its_target_gets_the_save() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let (home, real) = (area.path().join("home"), area.path().join("real"));
         for d in [&home, &real] {
             std::fs::create_dir(d).unwrap();
+            chmod(d, 0o700);
         }
         std::fs::write(real.join("tokens.json"), tokens("5")).unwrap();
         chmod(&real.join("tokens.json"), 0o644);
@@ -568,10 +583,11 @@ mod tests {
 
     #[test]
     fn a_link_in_a_folder_others_can_change_is_not_followed() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let (home, real) = (area.path().join("home"), area.path().join("real"));
         for d in [&home, &real] {
             std::fs::create_dir(d).unwrap();
+            chmod(d, 0o700);
         }
         std::fs::write(real.join("tokens.json"), "precious").unwrap();
         std::os::unix::fs::symlink(real.join("tokens.json"), home.join("tokens.json")).unwrap();
@@ -594,12 +610,31 @@ mod tests {
 
     #[test]
     fn probe_refuses_what_a_save_would_before_any_sign_in_and_makes_nothing() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let dir = area.path().join("d");
         let store = FileStore::at(dir.join("tokens.json"));
         // A missing folder is fine and is not made.
         store.probe().unwrap();
         assert!(!dir.exists());
+        // But not where a save could not make it: a link to nothing on the way, or a
+        // parent others can change. Nothing is made either.
+        let gone = area.path().join("gone");
+        std::os::unix::fs::symlink(&gone, area.path().join("dangling")).unwrap();
+        let e = FileStore::at(area.path().join("dangling").join("x").join("tokens.json"))
+            .probe()
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("link to nothing"), "{e}");
+        let shared = area.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        chmod(&shared, 0o700);
+        chmod(&shared, 0o777);
+        let e = FileStore::at(shared.join("gogo").join("tokens.json"))
+            .probe()
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("others"), "{e}");
+        assert!(!gone.exists() && !shared.join("gogo").exists());
         store.save(&tokens("5")).unwrap();
         store.probe().unwrap();
         for mode in [0o770, 0o707, 0o777] {
@@ -613,10 +648,11 @@ mod tests {
 
     #[test]
     fn probe_refuses_a_link_a_save_would_refuse() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let (home, real) = (area.path().join("home"), area.path().join("real"));
         for d in [&home, &real] {
             std::fs::create_dir(d).unwrap();
+            chmod(d, 0o700);
         }
         let link = home.join("tokens.json");
         let store = FileStore::at(&link);
@@ -638,10 +674,11 @@ mod tests {
 
     #[test]
     fn a_link_to_a_file_in_a_folder_others_can_change_is_refused() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let (home, real) = (area.path().join("home"), area.path().join("real"));
         for d in [&home, &real] {
             std::fs::create_dir(d).unwrap();
+            chmod(d, 0o700);
         }
         std::fs::write(real.join("tokens.json"), tokens("5")).unwrap();
         std::os::unix::fs::symlink(real.join("tokens.json"), home.join("tokens.json")).unwrap();
@@ -665,7 +702,7 @@ mod tests {
 
     #[test]
     fn a_link_to_nothing_says_how_to_put_it_right() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         std::os::unix::fs::symlink(area.path().join("gone"), area.path().join("tokens.json"))
             .unwrap();
         let store = FileStore::at(area.path().join("tokens.json"));
@@ -686,7 +723,7 @@ mod tests {
 
     #[test]
     fn signing_out_removes_the_tokens_left_in_temp_files_too() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let store = FileStore::at(area.path().join("tokens.json"));
         store.save(&tokens("5")).unwrap();
         let victim = area.path().join("victim");
