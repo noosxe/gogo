@@ -248,7 +248,16 @@ pub(super) fn lock_file_in(
         "{} is not a regular file. Remove it and run again",
         shown.display()
     );
-    close_wide_lock(&file)?;
+    if close_wide_lock(&file)? {
+        // A handle that someone opened while it was wider stays valid: closing the
+        // file doesn't take it back, closing the folder keeps new ones out.
+        tracing::warn!(
+            "{} was open to group or others; it is closed now, but a handle opened \
+             before stays valid. Run `chmod 700 {}` to keep others out of the folder",
+            shown.display(),
+            shown.parent().unwrap_or(shown).display()
+        );
+    }
     Ok(file)
 }
 

@@ -168,8 +168,14 @@ impl Holder {
 
     /// Only the user (or root) can change it: owned by one of them, not group- or
     /// other-writable. A sticky bit doesn't count: others could still add a link.
+    ///
+    /// The overflow uid (root's, in a user namespace, but every other user's too) owns a
+    /// private folder only without the sticky bit: a sticky one is a shared folder
+    /// (`/tmp`) that others can add names to, and it has its own rule in [`Holder::keeps`].
     pub(super) fn private(self, me: Me) -> bool {
-        me.mine(self.uid) && !self.mode.intersects(Mode::WGRP | Mode::WOTH)
+        let owner = me.real_mine(self.uid)
+            || (Some(self.uid) == me.overflow && !self.mode.contains(Mode::SVTX));
+        owner && !self.mode.intersects(Mode::WGRP | Mode::WOTH)
     }
 
     /// The user's, and only the user's own group can write it: a umask of 002 (Fedora,
@@ -816,6 +822,13 @@ mod tests {
         // `/` and `/home` (root's outside): fine as owners of a plain folder.
         assert!(holder(65534, 0, 0o755).private(ns));
         assert!(holder(65534, 0, 0o755).keeps(ns, 1000));
+        // Sticky and overflow-owned (1755): other users' too, so not private.
+        assert!(!holder(65534, 0, 0o1755).private(ns));
+        assert!(!holder(65534, 0, 0o1755).holds_link(ns, 1000));
+        assert!(holder(65534, 0, 0o1755).keeps(ns, 1000));
+        assert!(!holder(65534, 0, 0o1755).keeps(ns, 65534));
+        // The user's and root's own sticky folders are still private without write bits.
+        assert!(holder(1000, 0, 0o1755).private(ns) && holder(0, 0, 0o1755).private(ns));
         // Sticky `/tmp` (overflow-owned): the user's and root's entries only.
         assert!(holder(65534, 0, 0o1777).keeps(ns, 1000));
         assert!(holder(65534, 0, 0o1777).keeps(ns, 0));

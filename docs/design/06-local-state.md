@@ -81,7 +81,11 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   identity (Flatpak, bubblewrap, the Nix build sandbox), is the overflow uid
   (`/proc/sys/kernel/overflowuid`, else 65534); on a normal host a real `nobody` is no one. In a namespace that uid also stands for every
   other user, so it is trusted only as the owner of a plain folder on the way (`/`, `/home`), never
-  as the owner of a link or of an entry in a sticky folder. Adding someone to the user's
+  as the owner of a link, of an entry in a sticky folder, or of a sticky folder that counts as private
+  (a `1755` folder owned by it can be anyone's, so only a folder without the sticky bit is). Inside a
+  namespace an overflow-owned folder may belong to another user, who can then shuffle or rename the
+  user's folders that already sit under it (contained: links, and the state dir itself, must be the
+  user's). Adding someone to the user's
   per-user group trusts them as much as the user.
   Folders walked through are opened with `O_PATH` on Linux, so a 0711 one works. Otherwise state.json is refused like an
   unreadable one (reads too, so a refusal shows up at once, not at the first save): anyone who can
@@ -106,8 +110,10 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   is a name in, and for any folder a missing state dir is made in (checked before it is
   made, so a refused walk leaves nothing behind). The folder at the end must be owned by the user and
   not group- or other-writable (0700, 0750 and 0755 are fine), else every command that touches
-  the records refuses with `chmod 700 <path>` (a folder owned by someone else says so). `state.lock` is 0600 (a wider one of the user's is closed), since anyone who can open it can hold
-  it. A missing
+  the records refuses with `chmod 700 <path>` (a folder owned by someone else says so). `state.lock` is 0600 (a wider one of the user's is closed, with a warning that says to
+  `chmod 700` the folder: a handle someone opened while it was wider stays valid, and only a folder
+  closed to them keeps new ones out), since anyone who can open it can hold it. The state dir check
+  doesn't refuse group and other *read* bits: a `0755` state dir is the default and stays fine. A missing
   state dir, and any missing parents, are made 0700 whatever the umask; one that exists is left
   as it is. A read that finds no state dir makes nothing.
 - **Other files in private folders.** `tokens.json` (02 §3) and the desktop app's settings
