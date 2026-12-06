@@ -175,23 +175,16 @@ pub fn save_checksum(
     write(VERIFY, &checksum_name(product_id, dlc_id, file_id), xml)
 }
 
-/// tmp + fsync + rename (06 §2 atomicity rules), all through the folder's handle. The
-/// temp file is created like state.json's (new, never through a link, a leftover
-/// replaced), so a link put at the temp name can't get its target truncated.
+/// Replace the file `name` of the cache's `folder`, atomically
+/// ([`PrivateDir::write_atomic`]), making the folders when they are missing.
 fn write(folder: &str, name: &str, contents: &str) -> anyhow::Result<()> {
-    use std::io::Write;
-
     super::folder::single_name(name)?;
-    let Some(dir) = open_folder(&cache_dir().join(folder), true)? else {
+    let path = cache_dir().join(folder);
+    let Some(dir) = open_folder(&path, true)? else {
         anyhow::bail!("there is no cache folder to write {name} in");
     };
-    let tmp = std::path::Path::new(name).with_extension("tmp");
-    let tmp = tmp.as_os_str();
-    let mut file = super::store::create_temp_in(dir.fd(), tmp, None)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
-    rustix::fs::renameat(dir.fd(), tmp, dir.fd(), name).map_err(std::io::Error::from)?;
-    Ok(())
+    dir.write_atomic(name, contents.as_bytes())
+        .map_err(|e| anyhow::anyhow!("{} could not be written ({e})", path.join(name).display()))
 }
 
 #[cfg(test)]
@@ -400,6 +393,63 @@ mod tests {
             chmod(dir.path(), 0o755);
             assert!(open_folder(&covers, false).unwrap().is_some());
             assert_eq!(mode_of(&covers), 0o755);
+        });
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_link_at_an_entry_is_not_read_and_a_write_replaces_it() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            save_product(&product(5)).unwrap();
+            let victim = dir.path().join("victim");
+            let theirs = r#"{"id":6,"title":"theirs"}"#;
+            std::fs::write(&victim, theirs).unwrap();
+            symlink(&victim, product_path(6)).unwrap();
+            assert!(load_product(6).is_err());
+            assert!(product_age(6).is_none());
+            save_product(&product(6)).unwrap();
+            assert!(!product_path(6).is_symlink());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), theirs);
+        });
+    }
+
+    #[test]
+    fn a_write_that_cannot_be_renamed_removes_its_temp_file() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            save_product(&product(5)).unwrap();
+            // A folder is in the way of the entry.
+            std::fs::create_dir(product_path(6)).unwrap();
+            let e = save_product(&product(6)).unwrap_err().to_string();
+            assert!(e.contains("6.json could not be written"), "{e}");
+            assert_eq!(names_in(&cache_dir().join(PRODUCTS)), ["5.json", "6.json"]);
+        });
+    }
+
+    #[test]
+    fn two_threads_write_the_same_entry() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    s.spawn(|| {
+                        for _ in 0..50 {
+                            save_product(&product(5)).unwrap();
+                        }
+                    });
+                }
+            });
+            assert_eq!(load_product(5).unwrap().unwrap().id, 5);
+            assert_eq!(names_in(&cache_dir().join(PRODUCTS)), ["5.json"]);
         });
     }
 }
