@@ -14,13 +14,18 @@ mod store;
 pub use folder::PrivateDir;
 pub(crate) use store::FolderError;
 
+/// A variable that names a path. An empty value counts as unset.
+pub(crate) fn path_var(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
 /// `GOGO_HOME`, or the directory a test put in its place.
-pub(crate) fn gogo_home() -> Option<std::ffi::OsString> {
+pub fn gogo_home() -> Option<std::ffi::OsString> {
     #[cfg(feature = "test-util")]
     if let Some(home) = TEST_HOME.get() {
         return Some(home.clone().into_os_string());
     }
-    std::env::var_os("GOGO_HOME")
+    path_var("GOGO_HOME")
 }
 
 #[cfg(feature = "test-util")]
@@ -440,6 +445,42 @@ mod tests {
             Path::new("/tmp/gh")
         );
         assert_eq!(data_root_from(None, None), Path::new(".gogo"));
+    }
+
+    /// Path computation only: nothing is read or created.
+    #[test]
+    fn an_empty_gogo_home_or_gogo_config_counts_as_unset() {
+        let _guard = crate::test_util::env_lock();
+        const NAMES: [&str; 2] = ["GOGO_HOME", "GOGO_CONFIG"];
+        let old = NAMES.map(std::env::var_os);
+        let paths = || {
+            [
+                state_dir(),
+                data_root(),
+                cache::cache_dir(),
+                crate::auth::sign_out::cover_cache_dir(),
+                crate::config::Config::path(),
+                crate::config::Config::default_path(),
+                crate::linuxapp::game::desktop_path("1"),
+            ]
+        };
+        // SAFETY: env mutation under the shared env mutex.
+        let _ = NAMES.map(|name| unsafe { std::env::remove_var(name) });
+        let unset = paths();
+        // SAFETY: as above.
+        let _ = NAMES.map(|name| unsafe { std::env::set_var(name, "") });
+        let (home, empty) = (gogo_home(), paths());
+        for (name, value) in NAMES.into_iter().zip(old) {
+            // SAFETY: as above.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+        assert_eq!(home, None);
+        assert_eq!(empty, unset);
     }
 
     /// macOS: the store doesn't move (design 18 §6) — `state_dir()` there

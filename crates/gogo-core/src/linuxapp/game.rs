@@ -35,7 +35,7 @@ pub const LAUNCH_SH: &str = "launch.sh";
 /// it into `$GOGO_HOME/applications/`, as it does every other dir, so a
 /// scratch home never writes the user's menu.
 pub fn desktop_path(gogid: &str) -> PathBuf {
-    let dir = match std::env::var_os("GOGO_HOME") {
+    let dir = match crate::state::gogo_home() {
         Some(home) => PathBuf::from(home),
         None => dirs::data_dir().unwrap_or_else(crate::state::data_root),
     };

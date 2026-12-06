@@ -14,11 +14,11 @@ file → warning (stderr), ignored — never a hard error (forward compatibility
 
 ## 2. File location
 
-`--config PATH` / `GOGO_CONFIG` wins; else `<config_dir>/gogo/config.toml`. Base dirs follow
-the platform standard (normative table in 06 §1): XDG base dirs on Linux (`$XDG_CONFIG_HOME` →
+`--config PATH` / `GOGO_CONFIG` wins; else `<config_dir>/gogo/config.toml`. Base dirs follow the
+platform standard (normative table in 06 §1): XDG base dirs on Linux (`$XDG_CONFIG_HOME` →
 `~/.config`), `~/Library/Application Support` on macOS. `GOGO_HOME` collapses config/state/cache
-into one flat dir (06 §1). A missing file is not an error (`gogo config path` prints where it
-would be; `gogo config edit` creates it).
+into one flat dir (06 §1). An empty `GOGO_CONFIG` or `GOGO_HOME` counts as unset. A missing file
+is not an error (`gogo config path` prints where it would be; `gogo config edit` creates it).
 
 ## 3. Schema (defaults shown)
 
