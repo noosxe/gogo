@@ -49,3 +49,16 @@ pub use safety::{
     Strength, Ticket, Toast,
 };
 pub use source::{Signal, Slot, SourceKey, SourceStore};
+
+/// The smallest window the app asks for, in logical px.
+pub const MIN_SIZE: (f32, f32) = (640.0, 400.0);
+
+/// What `app.width` and `app.height` say for a page laid out in `width` × `height`
+/// logical px, which is the window's size less the safe area at the app's zoom
+/// (design 26 §3.1): whole px, and never under [`MIN_SIZE`].
+pub fn page_area(width: f32, height: f32) -> (f64, f64) {
+    (
+        f64::from(width.max(MIN_SIZE.0).round()),
+        f64::from(height.max(MIN_SIZE.1).round()),
+    )
+}

@@ -292,6 +292,8 @@ pub static APP: Shape = shape(
         f("reduced_motion", T::Bool),
         f("high_contrast", T::Bool),
         f("big_screen", T::Bool),
+        f("width", T::Number),
+        f("height", T::Number),
         f("locale", T::Text),
     ],
 );

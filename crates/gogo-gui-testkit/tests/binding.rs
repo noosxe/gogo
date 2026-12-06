@@ -821,6 +821,37 @@ fn a_control_whose_name_comes_out_empty_fails_the_route() {
 }
 
 #[test]
+fn a_menu_with_a_blank_label_is_named_by_its_text_or_fails_the_route() {
+    // S14, as for a button: a template that comes out blank is no name.
+    let mut f = base();
+    game_insert(
+        &mut f,
+        "menu \"{g.runs_via}\" label=\"{g.runs_via}\" id=\"extra\" {\n        item \"A\"\n    }",
+    );
+    game_insert(
+        &mut f,
+        "menu \"Shown\" label=\" \" id=\"blank\" {\n        item \"A\"\n    }",
+    );
+    let pkg = skin("default", f);
+    let mut scope = FixtureScope::new();
+    let ui = UiState::defaults(&pkg.manifest);
+    let bound = bind_in(&pkg, "game", &scope, &ui).unwrap();
+    let blank = bound.tree.by_name("blank").unwrap();
+    assert_eq!(
+        bound.tree.get(blank).unwrap().a11y.name.as_deref(),
+        Some("Shown")
+    );
+
+    let Value::Map(mut g) = call(&scope, "game") else {
+        panic!("not a record")
+    };
+    g.insert("runs_via".to_owned(), Value::Null);
+    scope.set_call("game", GAME_ID, Value::Map(g));
+    let err = bind_in(&pkg, "game", &scope, &ui).unwrap_err();
+    assert!(matches!(err.kind(), BindErrorKind::NoName(_)), "{err}");
+}
+
+#[test]
 fn progress_outside_zero_to_one_fails_the_route() {
     let pkg = default_skin();
     let mut scope = FixtureScope::new();

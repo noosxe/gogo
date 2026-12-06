@@ -142,9 +142,9 @@ fn a_narrow_pane_puts_the_cover_above_the_tabs_and_a_wide_one_beside_them() {
 fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
     for skin in SKINS {
         for mode in [Mode::Dark, Mode::Light] {
-            let (bound, card) =
-                scenes::plan_page(skin, mode, 600.0).unwrap_or_else(|e| panic!("{e}"));
             for (size, v, _) in viewports() {
+                let (bound, card) =
+                    scenes::plan_page(skin, mode, v).unwrap_or_else(|e| panic!("{e}"));
                 let laid = lay_in(&bound, v);
                 let mut bad = sticking_out(&bound, &laid);
                 bad.extend(unreadable(&bound, &laid, card));

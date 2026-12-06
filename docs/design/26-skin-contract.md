@@ -90,7 +90,7 @@ Columns: **Source** (name and parameters), **Shape**, **Live** (how it updates),
 | Source | Shape | Live | From |
 |---|---|---|---|
 | `account` | `{ signed_in: Bool, username: Text?, avatar: Art? }` | event | `whoami` |
-| `app` | `{ version, contract, os: Os, reduced_motion: Bool, high_contrast: Bool, big_screen: Bool, locale }` | event (OS setting change) | — |
+| `app` | `{ version, contract, os: Os, reduced_motion: Bool, high_contrast: Bool, big_screen: Bool, width: Number, height: Number, locale }` | event (OS setting change; `width` and `height` on resize and big screen) | — |
 | `ui` | the skin's own declared local state (§6.4) | on write | — |
 | `route` | `{ current: shell\|sign-in\|library\|game\|queue\|updates\|saves\|apps\|runtimes\|doctor\|settings\|about }` | event (navigation) | — |
 
@@ -108,6 +108,13 @@ as `$name` (design 27 §7).
   Linux the settings portal's `reduced-motion` and `contrast` (1 asks for more) and
   changes to them reach the sources; elsewhere there is no such preference yet and both
   are false until the user sets one. `high_contrast` has no setting of its own.
+- `app.width` and `app.height` are the size of the page being drawn, in whole logical px:
+  the window's size less the safe area, at the app's zoom (design 25 §9), never under
+  640×400. They come from the window alone, not from anything the skin lays out, nor from
+  the dev mode's inspector, so one window size always gives one value. While a safety
+  screen is drawn at 1× in big screen (design 25 §9) they say the size of that page, so a
+  skin's layout may change under it. There is no other size here: no scale, physical or
+  monitor size, or safe-area inset.
 - `app.locale` is the language tag of the session (`de-DE`) from `LC_ALL`, `LC_MESSAGES`
   or `LANG`, `en-US` when none names a language. It is read when the app starts and does
   not follow a change.
