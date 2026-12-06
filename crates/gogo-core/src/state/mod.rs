@@ -150,6 +150,11 @@ fn create_temp(tmp: &std::path::Path) -> anyhow::Result<std::fs::File> {
     first.map_err(|e| anyhow::anyhow!("could not create {} ({e})", tmp.display()))
 }
 
+/// The most state.json is read or written at: 64 MiB. A record is about half a KiB
+/// pretty-printed, so this is over a hundred thousand records, many times a big
+/// library's, while a huge file can't fill memory or hold the lock for long.
+const MAX_STORE_BYTES: u64 = 64 << 20;
+
 /// How many names [`State::set_aside`] tries.
 const SET_ASIDE_TRIES: u32 = 100;
 
@@ -200,6 +205,11 @@ impl State {
     /// waiting (`O_NONBLOCK`, so a FIFO never blocks), a symlink is followed, and
     /// the file opened must be a regular file. The caller holds the lock.
     fn read_store() -> anyhow::Result<Option<Self>> {
+        Self::read_store_capped(MAX_STORE_BYTES)
+    }
+
+    /// [`State::read_store`] with the size cap as a parameter (for the tests).
+    fn read_store_capped(cap: u64) -> anyhow::Result<Option<Self>> {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
 
@@ -239,15 +249,26 @@ impl State {
         if !meta.file_type().is_file() {
             return Err(unreadable("is not a regular file".into()));
         }
-        let mut raw = String::new();
-        file.read_to_string(&mut raw).map_err(|e| {
-            if about_the_process(&e) {
-                e.into()
-            } else {
-                unreadable(format!("could not be read ({e})"))
-            }
-        })?;
-        serde_json::from_str(&raw)
+        let too_big = || unreadable(format!("is larger than {} MiB", cap >> 20));
+        if meta.len() > cap {
+            return Err(too_big());
+        }
+        // The length was checked on the handle, but the file can still grow.
+        let mut raw = Vec::new();
+        (&mut file)
+            .take(cap + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| {
+                if about_the_process(&e) {
+                    e.into()
+                } else {
+                    unreadable(format!("could not be read ({e})"))
+                }
+            })?;
+        if raw.len() as u64 > cap {
+            return Err(too_big());
+        }
+        serde_json::from_slice(&raw)
             .map(Some)
             .map_err(|e| unreadable(format!("is not valid JSON ({e})")))
     }
@@ -363,6 +384,13 @@ impl State {
 
     /// The write itself; the caller holds the exclusive lock.
     fn write(&self) -> anyhow::Result<()> {
+        self.write_capped(MAX_STORE_BYTES)
+    }
+
+    /// [`State::write`] with the size cap as a parameter (for the tests). A save
+    /// over the cap is refused before anything is touched, so gogo never writes a
+    /// file it would then refuse to read.
+    fn write_capped(&self, cap: u64) -> anyhow::Result<()> {
         use std::io::Write;
 
         let path = Self::path();
@@ -372,6 +400,13 @@ impl State {
         // A state.json that is a link (a dotfile manager's) keeps being one: the
         // temp file goes beside what the link points to, and the rename is there.
         let dest = Self::write_target(&path)?;
+        let text = serde_json::to_string_pretty(self)?;
+        anyhow::ensure!(
+            text.len() as u64 <= cap,
+            "the download records are larger than {} MiB, more than gogo reads back; \
+             they were not saved",
+            cap >> 20
+        );
         let tmp = if dest == path {
             path.with_extension("json.tmp")
         } else {
@@ -380,7 +415,7 @@ impl State {
             dest.with_file_name(name)
         };
         let mut file = create_temp(&tmp)?;
-        file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+        file.write_all(text.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&tmp, &dest)?;
         // Best-effort directory fsync so the rename itself is durable.
@@ -841,5 +876,63 @@ mod tests {
                 .unwrap()
                 .is_symlink()
         );
+    }
+
+    #[test]
+    fn a_state_file_over_the_cap_is_refused_like_a_corrupt_one() {
+        let home = Home::new();
+        state_with(3).save().unwrap();
+        let size = std::fs::metadata(State::path()).unwrap().len();
+        // At the cap it reads; one byte under it does not.
+        assert_eq!(
+            State::read_store_capped(size)
+                .unwrap()
+                .unwrap()
+                .installs
+                .len(),
+            3
+        );
+        let e = State::read_store_capped(size - 1).unwrap_err();
+        assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
+        assert!(e.to_string().contains("is larger than"), "{e}");
+
+        // A sparse file far over the real cap is refused without being read.
+        std::fs::File::create(State::path())
+            .unwrap()
+            .set_len(MAX_STORE_BYTES + 1)
+            .unwrap();
+        let e = State::load().unwrap_err();
+        assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
+        assert!(State::default().update(|_| {}).is_err());
+        assert_eq!(
+            std::fs::metadata(State::path()).unwrap().len(),
+            MAX_STORE_BYTES + 1,
+            "nothing is written over it"
+        );
+        // set_aside moves it like any unreadable file.
+        assert!(matches!(State::set_aside().unwrap(), SetAside::Moved(_)));
+
+        // Through a link too.
+        let target = home.dir.path().join("big.json");
+        std::fs::File::create(&target)
+            .unwrap()
+            .set_len(MAX_STORE_BYTES + 1)
+            .unwrap();
+        std::os::unix::fs::symlink(&target, State::path()).unwrap();
+        assert!(State::load().is_err());
+    }
+
+    #[test]
+    fn a_save_over_the_cap_is_refused_and_writes_nothing() {
+        let home = Home::new();
+        let state = state_with(3);
+        let size = serde_json::to_string_pretty(&state).unwrap().len() as u64;
+        let e = state.write_capped(size - 1).unwrap_err();
+        assert!(e.downcast_ref::<Unreadable>().is_none());
+        assert!(e.to_string().contains("were not saved"), "{e}");
+        assert!(!State::path().exists());
+        assert!(leftovers(home.dir.path()).is_empty());
+        state.write_capped(size).unwrap();
+        assert_eq!(State::load().unwrap().installs.len(), 3);
     }
 }
