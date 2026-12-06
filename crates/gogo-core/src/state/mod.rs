@@ -338,6 +338,29 @@ impl State {
         anyhow::bail!("could not find a free name for state.json.bad-*; move state.json by hand")
     }
 
+    /// Where a save lands: state.json itself, or, when it is a link, the file the
+    /// link resolves to (the caller holds the lock, so it can't change meanwhile).
+    /// A link that leads to nothing or to something that is not a regular file is
+    /// refused, as reading it is.
+    fn write_target(path: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let resolved = std::fs::canonicalize(path).map_err(|e| {
+                    anyhow::anyhow!("{} is a link that can't be followed ({e})", path.display())
+                })?;
+                anyhow::ensure!(
+                    resolved.is_file(),
+                    "{} is a link to something that is not a regular file",
+                    path.display()
+                );
+                Ok(resolved)
+            }
+            Ok(_) => Ok(path.to_path_buf()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// The write itself; the caller holds the exclusive lock.
     fn write(&self) -> anyhow::Result<()> {
         use std::io::Write;
@@ -346,13 +369,22 @@ impl State {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("json.tmp");
+        // A state.json that is a link (a dotfile manager's) keeps being one: the
+        // temp file goes beside what the link points to, and the rename is there.
+        let dest = Self::write_target(&path)?;
+        let tmp = if dest == path {
+            path.with_extension("json.tmp")
+        } else {
+            let mut name = dest.file_name().unwrap_or_default().to_owned();
+            name.push(".tmp");
+            dest.with_file_name(name)
+        };
         let mut file = create_temp(&tmp)?;
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         file.sync_all()?;
-        std::fs::rename(&tmp, &path)?;
+        std::fs::rename(&tmp, &dest)?;
         // Best-effort directory fsync so the rename itself is durable.
-        if let Some(parent) = path.parent()
+        if let Some(parent) = dest.parent()
             && let Ok(dir) = std::fs::File::open(parent)
         {
             let _ = dir.sync_all();
@@ -671,5 +703,143 @@ mod tests {
         assert!(e.to_string().contains("state.json.tmp"), "{e}");
         assert!(tmp.is_dir());
         assert!(!State::path().exists());
+    }
+
+    fn state_with(n: usize) -> State {
+        let mut state = State::default();
+        for i in 0..n {
+            state.installs.push(InstallRecord {
+                product_id: i as u64,
+                dlc_id: None,
+                product_title: Some("Game".into()),
+                file_id: "en1installer0".into(),
+                entry_id: "en1installer0".into(),
+                kind: "installer".into(),
+                version: Some("1".into()),
+                build_id: None,
+                checksum_ts: Some(9),
+                size: 1,
+                path: "Game/a.exe".into(),
+                installed_at: "2026-10-09T00:00:00Z".into(),
+            });
+        }
+        state
+    }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_symlinked_state_json_stays_a_link_and_its_target_gets_the_save() {
+        let home = Home::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("dotfiles-state.json");
+        std::fs::write(&target, r#"{"installs":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&target, State::path()).unwrap();
+
+        state_with(2).save().unwrap();
+        assert!(
+            std::fs::symlink_metadata(State::path())
+                .unwrap()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_link(State::path()).unwrap(), target);
+        assert_eq!(State::load().unwrap().installs.len(), 2);
+        let on_disk: State = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        assert_eq!(on_disk.installs.len(), 2);
+
+        let mut state = State::default();
+        state.update(|s| s.installs.clear()).unwrap();
+        assert!(
+            std::fs::symlink_metadata(State::path())
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(leftovers(elsewhere.path()).is_empty());
+        assert!(leftovers(home.dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_chain_of_relative_links_resolves_to_the_end() {
+        let home = Home::new();
+        let sub = home.dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("real.json"), r#"{"installs":[]}"#).unwrap();
+        std::os::unix::fs::symlink("real.json", sub.join("hop.json")).unwrap();
+        std::os::unix::fs::symlink("sub/hop.json", State::path()).unwrap();
+
+        state_with(1).save().unwrap();
+        assert!(
+            std::fs::symlink_metadata(State::path())
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::symlink_metadata(sub.join("hop.json"))
+                .unwrap()
+                .is_symlink()
+        );
+        let on_disk: State =
+            serde_json::from_slice(&std::fs::read(sub.join("real.json")).unwrap()).unwrap();
+        assert_eq!(on_disk.installs.len(), 1);
+        assert!(leftovers(&sub).is_empty());
+    }
+
+    #[test]
+    fn a_link_to_nothing_or_to_a_directory_is_not_saved_over() {
+        let home = Home::new();
+        let missing = home.dir.path().join("missing.json");
+        std::os::unix::fs::symlink(&missing, State::path()).unwrap();
+        assert!(state_with(1).save().is_err());
+        assert!(State::default().update(|_| {}).is_err());
+        assert!(!missing.exists());
+        assert!(
+            std::fs::symlink_metadata(State::path())
+                .unwrap()
+                .is_symlink()
+        );
+
+        std::fs::remove_file(State::path()).unwrap();
+        let d = home.dir.path().join("adir");
+        std::fs::create_dir(&d).unwrap();
+        std::os::unix::fs::symlink(&d, State::path()).unwrap();
+        assert!(state_with(1).save().is_err());
+        assert!(d.is_dir());
+        assert!(
+            std::fs::symlink_metadata(State::path())
+                .unwrap()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn set_aside_moves_the_link_itself_and_leaves_its_target() {
+        let home = Home::new();
+        let target = home.dir.path().join("real.json");
+        std::fs::write(&target, "{not json").unwrap();
+        std::os::unix::fs::symlink(&target, State::path()).unwrap();
+        let SetAside::Moved(to) = State::set_aside().unwrap() else {
+            panic!("a corrupt target moves");
+        };
+        assert!(std::fs::symlink_metadata(&to).unwrap().is_symlink());
+        assert!(!State::path().exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{not json");
+
+        // A link to a readable file stays where it is.
+        std::fs::write(&target, r#"{"installs":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&target, State::path()).unwrap();
+        assert_eq!(State::set_aside().unwrap(), SetAside::Readable);
+        assert!(
+            std::fs::symlink_metadata(State::path())
+                .unwrap()
+                .is_symlink()
+        );
     }
 }
