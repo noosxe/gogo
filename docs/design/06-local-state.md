@@ -71,10 +71,16 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   (the sticky bit does not count). The same holds for every directory a name is looked up in
   on the way to the next component, not only those holding a link: a chain through a shared
   directory is refused, so a directory moved into its place can't send the walk elsewhere.
-  Two exceptions, for a plain directory that is the user's or root's: a sticky directory of the
-  user's or root's (`/tmp`) will do, since others can't move what isn't theirs, and so will a
-  directory of the user's that only the user's own group can write (a umask of 002 makes
-  every `~/.local` one). Otherwise state.json is refused like an
+  Two exceptions, for a plain directory or a link that is the user's or root's: a sticky
+  directory of the user's or root's (`/tmp`) will do for a directory, since others can't move
+  what isn't theirs; and a directory of the user's that only the user's own group can write
+  will do for a directory or a link of the user's, when that group is a per-user one (its number
+  is the user's, and it is the real primary group, so `newgrp` and a shared `users` group
+  don't count): a umask of 002 makes every `~/.local` one, and a stow-linked
+  `~/.local/state` has to keep working. Root, in a user namespace whose uid map isn't the
+  identity (Flatpak, bubblewrap, the Nix build sandbox), is the overflow uid
+  (`/proc/sys/kernel/overflowuid`, else 65534); on a normal host a real `nobody` is no one.
+  Folders walked through are opened with `O_PATH` on Linux, so a 0711 one works. Otherwise state.json is refused like an
   unreadable one (reads too, so a refusal shows up at once, not at the first save): anyone who can
   create or rename names in such a directory could else point state.json at a file of the user's
   and have the next save replace it. The directory that holds the file itself is exempt: linking
@@ -90,9 +96,12 @@ For state.json the procedure has four more rules, all under the exclusive lock:
 - **The state dir** (`GOGO_HOME`, or `XDG_STATE_HOME`/gogo, or the default) is reached the same
   way: its path is walked once per operation, component by component, from `/` (or the working
   directory, for a relative path), and the lock, the read, the temp file, the rename and the
-  move aside all go through that one handle. A link on the way is followed only when trusted
+  move aside all go through that one handle; so does the sign-out purge, which
+  deletes state.json by name under the lock. A link on the way is followed only when trusted
   (the rules above), so a name someone else made in a shared parent (`/tmp/x/gogo -> ...`)
-  can't point it at a folder of the user's. The folder at the end must be owned by the user and
+  can't point it at a folder of the user's. The same rules hold for the folder the state dir
+  is a name in, and for any folder a missing state dir is made in (checked before it is
+  made, so a refused walk leaves nothing behind). The folder at the end must be owned by the user and
   not group- or other-writable (0700, 0750 and 0755 are fine), else every command that touches
   the records refuses with `chmod 700 <path>` (a folder owned by someone else says so). A missing
   state dir, and any missing parents, are made 0700 whatever the umask; one that exists is left

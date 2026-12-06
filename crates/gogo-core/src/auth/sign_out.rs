@@ -80,7 +80,7 @@ impl Purged {
     fn delete(self) -> std::io::Result<()> {
         let path = self.path();
         match self {
-            Purged::DownloadRecords => gone(std::fs::remove_file(path)),
+            Purged::DownloadRecords => crate::state::State::remove_file(),
             Purged::ProductCache | Purged::VerifyCache => gone(std::fs::remove_dir_all(path)),
             // With what a killed write of it left behind.
             Purged::CometUsername => remove_files(&comet_dir(), |name| {
