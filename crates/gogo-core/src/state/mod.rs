@@ -1135,16 +1135,43 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_directory_in_a_shared_one_on_the_way_is_refused() {
+        let home = Home::new();
+        let shared = home.dir.path().join("shared");
+        let inner = shared.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("state.json"), r#"{"installs":[]}"#).unwrap();
+        // No link in the shared dir itself, only a name looked up in it.
+        std::os::unix::fs::symlink("shared/inner/state.json", State::path()).unwrap();
+        for mode in [0o770, 0o707, 0o777] {
+            chmod(&shared, mode);
+            let e = state_with(1).save().unwrap_err();
+            assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
+            assert!(State::load().is_err());
+        }
+        assert_eq!(
+            std::fs::read_to_string(inner.join("state.json")).unwrap(),
+            r#"{"installs":[]}"#
+        );
+        // Private: followed. The final directory itself may be shared.
+        chmod(&shared, 0o700);
+        chmod(&inner, 0o777);
+        state_with(1).save().unwrap();
+        assert_eq!(State::load().unwrap().installs.len(), 1);
+    }
+
+    #[test]
     fn an_absolute_target_through_private_dirs_is_followed_and_a_shared_final_dir_is_fine() {
         let home = Home::new();
         let area = tempfile::tempdir().unwrap();
         let real = area.path().join("real");
         std::fs::create_dir(&real).unwrap();
         std::fs::write(real.join("state.json"), r#"{"installs":[]}"#).unwrap();
+        std::fs::create_dir(area.path().join("sub")).unwrap();
         std::os::unix::fs::symlink(&real, area.path().join("via")).unwrap();
         std::os::unix::fs::symlink(
             area.path()
-                .join("via")
+                .join("sub")
                 .join("..")
                 .join("via")
                 .join("state.json"),

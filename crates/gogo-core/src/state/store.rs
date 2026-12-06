@@ -9,9 +9,11 @@
 //! holds for links in a path too, not only the last one: the path is walked one
 //! component at a time, never by pathname. Anyone else who could create names in such
 //! a directory could otherwise point state.json at a file of the user's and have the
-//! next save replace it. The directory that holds the file itself is not checked:
-//! linking state.json into a shared directory hands its contents to whoever can write
-//! there.
+//! next save replace it. The same goes for a plain directory the walk looks a name up
+//! in and goes on from, except that a sticky one the user or root owns (`/tmp`) will
+//! do for a directory of the user's or root's. The directory that holds the file itself
+//! is not checked: linking state.json into a shared directory hands its contents to
+//! whoever can write there.
 
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
@@ -54,12 +56,60 @@ fn io_err(e: Errno) -> anyhow::Error {
 /// state.json is a link that gogo won't follow, and how to put that right.
 fn refused(why: &str) -> anyhow::Error {
     anyhow::Error::new(super::Unreadable(format!(
-        "{} is a link, and gogo follows one only when every link is yours and the folder \
-         holding it is private to you ({why}). Make the folder private (`chmod 700`) or \
+        "{} is a link, and gogo follows one only when every link is yours and the folders \
+         on the way are private to you ({why}). Make the folder private (`chmod 700`) or \
          replace the link with the file itself; `gogo verify --rebuild --reset-records` \
          moves the link aside",
         State::path().display()
     )))
+}
+
+fn mine(uid: u32) -> bool {
+    // In a user namespace (a sandboxed test run) root's directories show as the
+    // overflow uid; the tests count it as root, which production never does.
+    #[cfg(test)]
+    if uid == 65534 {
+        return true;
+    }
+    uid == rustix::process::geteuid().as_raw() || uid == 0
+}
+
+/// What `dir` lets others do to the names in it.
+#[derive(Clone, Copy)]
+pub(super) struct Holder {
+    pub uid: u32,
+    pub mode: Mode,
+}
+
+impl Holder {
+    fn of(dir: &OwnedFd) -> Result<Self, Errno> {
+        let d = rustix::fs::fstat(dir)?;
+        Ok(Self {
+            uid: d.st_uid,
+            mode: Mode::from_raw_mode(d.st_mode),
+        })
+    }
+
+    /// Only the user (or root) can change it: owned by one of them, not group- or
+    /// other-writable. A sticky bit doesn't count: others could still add a link.
+    pub(super) fn private(self) -> bool {
+        mine(self.uid) && !self.mode.intersects(Mode::WGRP | Mode::WOTH)
+    }
+
+    /// A plain directory `entry_uid` owns is looked up here and walked into. Besides
+    /// a private holder, a sticky one the user or root owns will do (`/tmp`): others
+    /// can add names there, but can't move or remove a directory that isn't theirs.
+    pub(super) fn keeps(self, entry_uid: u32) -> bool {
+        self.private() || (mine(self.uid) && self.mode.contains(Mode::SVTX) && mine(entry_uid))
+    }
+}
+
+fn check_holder(dir: &OwnedFd, why: &str) -> anyhow::Result<()> {
+    Holder::of(dir)
+        .map_err(io_err)?
+        .private()
+        .then_some(())
+        .ok_or_else(|| refused(why))
 }
 
 fn open_dir(at: &OwnedFd, path: &std::path::Path) -> Result<OwnedFd, Errno> {
@@ -116,8 +166,6 @@ impl Store {
         use std::collections::VecDeque;
         use std::path::Component;
 
-        let euid = rustix::process::geteuid().as_raw();
-        let mine = |uid: u32| uid == euid || uid == 0;
         let mut dir = rustix::fs::openat(
             rustix::fs::CWD,
             state_dir(),
@@ -150,6 +198,11 @@ impl Store {
                     return Ok(Self::new(dir, name, hops, Some(mode)));
                 }
                 FileType::Directory if !last => {
+                    // Looking a name up here and going on: someone who can change
+                    // this folder could swap in another of the user's directories.
+                    if !Holder::of(&dir).map_err(io_err)?.keeps(st.st_uid) {
+                        return Err(refused("a folder on the way can be changed by others"));
+                    }
                     dir = rustix::fs::openat(
                         &dir,
                         name.as_os_str(),
@@ -169,11 +222,7 @@ impl Store {
             }
             // A link: the folder that holds it must be one only we (or root) can
             // change, and the link must be ours, or someone could have put it there.
-            let d = rustix::fs::fstat(&dir).map_err(io_err)?;
-            if !mine(d.st_uid) || Mode::from_raw_mode(d.st_mode).intersects(Mode::WGRP | Mode::WOTH)
-            {
-                return Err(refused("a folder holding a link can be changed by others"));
-            }
+            check_holder(&dir, "a folder holding a link can be changed by others")?;
             hops += 1;
             if hops > MAX_HOPS {
                 return Err(unreadable("is a chain of too many links"));
@@ -262,5 +311,40 @@ impl Store {
         .map_err(std::io::Error::from)?;
         let _ = rustix::fs::fsync(&self.dir);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn holder(uid: u32, mode: u32) -> Holder {
+        Holder {
+            uid,
+            mode: Mode::from_raw_mode(mode),
+        }
+    }
+
+    #[test]
+    fn who_may_hold_a_directory_on_the_way() {
+        let me = rustix::process::geteuid().as_raw();
+        let other = if me == 4242 { 4243 } else { 4242 };
+        for mode in [0o700, 0o755, 0o750] {
+            assert!(holder(me, mode).private() && holder(0, mode).private());
+            assert!(!holder(other, mode).private(), "someone else's");
+        }
+        for mode in [0o770, 0o707, 0o777, 0o1777, 0o1770] {
+            assert!(!holder(me, mode).private(), "{mode:o} is shared");
+        }
+        // Sticky and ours (or root's): fine for a directory that is ours or root's.
+        assert!(holder(0, 0o1777).keeps(me));
+        assert!(holder(me, 0o1777).keeps(0));
+        assert!(!holder(0, 0o1777).keeps(other), "their directory in /tmp");
+        assert!(!holder(0, 0o777).keeps(me), "shared, not sticky");
+        assert!(!holder(other, 0o1777).keeps(me), "their sticky directory");
+        assert!(
+            holder(me, 0o700).keeps(other),
+            "private: nothing else to check"
+        );
     }
 }
