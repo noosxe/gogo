@@ -500,12 +500,38 @@ pub fn private_runtime_subdir(
     raw: Option<&std::ffi::OsStr>,
     name: &str,
 ) -> Result<PathBuf, String> {
+    runtime_subdir_checked(raw, name, test_boundary().as_deref())
+}
+
+/// [`private_runtime_subdir`] looking at the ancestors below `above` only, for a
+/// test whose scratch dir has the machine's own dirs above it. Production passes
+/// `None`: nothing in the environment or a config reaches this.
+/// Only built for tests (this crate's, and a dependent's with `test-support`): a
+/// release build has no way to pass a stop.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn private_runtime_subdir_above(
+    raw: Option<&std::ffi::OsStr>,
+    name: &str,
+    above: Option<&Path>,
+) -> Result<PathBuf, String> {
+    runtime_subdir_checked(raw, name, above)
+}
+
+fn runtime_subdir_checked(
+    raw: Option<&std::ffi::OsStr>,
+    name: &str,
+    above: Option<&Path>,
+) -> Result<PathBuf, String> {
     let Some(raw) = raw.filter(|r| !r.is_empty()) else {
         return Err("no XDG_RUNTIME_DIR".into());
     };
     let rt = PathBuf::from(raw);
     if !rt.is_absolute() || !owned_private_dir(&rt) {
         return Err("XDG_RUNTIME_DIR isn't a private dir of this user".into());
+    }
+    if let Some(why) = parents_below(&rt, above) {
+        return Err(why);
     }
     let ours = rt.join(name);
     match std::fs::symlink_metadata(&ours) {
@@ -531,6 +557,57 @@ pub fn private_runtime_subdir(
         ));
     }
     Ok(ours)
+}
+
+/// The tests' stop for the ancestor walk: their scratch dir's, set per test thread.
+#[cfg(all(test, target_os = "linux"))]
+fn test_boundary() -> Option<PathBuf> {
+    tests::BOUNDARY.with(|b| b.borrow().clone())
+}
+
+/// Outside the tests there is no stop: the walk goes up to `/`.
+#[cfg(not(all(test, target_os = "linux")))]
+fn test_boundary() -> Option<PathBuf> {
+    None
+}
+
+/// Why `rt`'s place in the tree can't be trusted, `None` if it can: its canonical
+/// path must be the one given (no link in it), and every ancestor must be root's or
+/// ours and not group- or other-writable without the sticky bit. Only the ancestors
+/// below `above` are looked at, if given (a test's scratch dir, whose own parents
+/// are the machine's).
+fn parents_below(rt: &Path, above: Option<&Path>) -> Option<String> {
+    match std::fs::canonicalize(rt) {
+        Ok(c) if c == rt => {}
+        _ => return Some("XDG_RUNTIME_DIR isn't a canonical path".into()),
+    }
+    ancestors_untrusted(rt, above)
+}
+
+/// The ancestors of `rt`, each looked at without following a link: one swapped for a
+/// link meanwhile is no dir of its own and is refused.
+fn ancestors_untrusted(rt: &Path, above: Option<&Path>) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let euid = rustix::process::geteuid().as_raw();
+    for a in rt.ancestors().skip(1) {
+        if above.is_some_and(|x| a == x) {
+            break;
+        }
+        let Ok(m) = std::fs::symlink_metadata(a) else {
+            return Some("a parent of XDG_RUNTIME_DIR can't be read".into());
+        };
+        if !m.is_dir() || !parent_trusted(m.uid(), m.mode(), euid) {
+            return Some("a parent of XDG_RUNTIME_DIR can be changed by others".into());
+        }
+    }
+    None
+}
+
+/// A parent dir is safe when it is root's or ours, and no one else can rename in it:
+/// not group- or other-writable, or with the sticky bit. Someone else's dir lets its
+/// owner rename `rt` whatever its mode.
+fn parent_trusted(uid: u32, mode: u32, euid: u32) -> bool {
+    (uid == 0 || uid == euid) && (mode & 0o022 == 0 || mode & 0o1000 != 0)
 }
 
 /// A dir (not a symlink to one), ours, with no group or other access.
@@ -702,12 +779,24 @@ pub fn listening(port: u16) -> bool {
 /// Why Comet's runtime dir isn't usable, for `doctor`; `None` when it is.
 /// Read-only: [`private_runtime_dir`] also makes `gogo/` there.
 pub fn runtime_dir_problem(raw: Option<&std::ffi::OsStr>) -> Option<String> {
+    runtime_dir_problem_above(raw, test_boundary().as_deref())
+}
+
+/// [`runtime_dir_problem`] with the ancestors above `above` left out, as
+/// [`private_runtime_subdir_above`] has it.
+fn runtime_dir_problem_above(
+    raw: Option<&std::ffi::OsStr>,
+    above: Option<&Path>,
+) -> Option<String> {
     let Some(raw) = raw.filter(|r| !r.is_empty()) else {
         return Some("no XDG_RUNTIME_DIR".into());
     };
     let rt = PathBuf::from(raw);
     if !rt.is_absolute() || !owned_private_dir(&rt) {
         return Some("XDG_RUNTIME_DIR isn't a private dir of this user".into());
+    }
+    if let Some(why) = parents_below(&rt, above) {
+        return Some(why);
     }
     // As the start has it: a missing `gogo/` is made, a too-wide one of ours
     // narrowed; only a link, a non-dir or someone else's is refused.
