@@ -103,8 +103,15 @@ impl PrivateDir {
     pub fn remove_own_files(&self, ours: impl Fn(&str) -> bool) -> io::Result<()> {
         let euid = rustix::process::geteuid().as_raw();
         let mut failed = Ok(());
-        let entries = rustix::fs::Dir::read_from(&self.fd)?;
-        for entry in entries {
+        // A fresh handle: a dup of the kept one would share its read position, and a
+        // second sweep would be handed a stream that was already consumed.
+        let fresh = rustix::fs::openat(
+            &self.fd,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        for entry in rustix::fs::Dir::new(fresh)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
@@ -176,6 +183,13 @@ impl PrivateDir {
             )
         })?;
         Ok(wider)
+    }
+
+    /// Resolve `name` as a read or write would, and refuse what they would refuse (a link
+    /// that can't be trusted, one to nothing); a missing file is fine. Reads and writes
+    /// nothing.
+    pub(crate) fn check_file(&self, name: &str) -> anyhow::Result<()> {
+        self.resolve(name).map(|_| ())
     }
 
     fn resolve(&self, name: &str) -> anyhow::Result<Store> {
@@ -563,6 +577,10 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
         assert!(d.is_link(".t.3.tmp") && !d.is_link("keep") && !d.is_link("none"));
+        // A second sweep on the same handle sees the folder again.
+        std::fs::write(area.path().join(".t.5.tmp"), "x").unwrap();
+        d.remove_own_files(|n| n.ends_with("5.tmp")).unwrap();
+        assert!(!area.path().join(".t.5.tmp").exists());
     }
 
     #[test]
