@@ -202,13 +202,15 @@ impl Holder {
     /// its name (a private folder, or a sticky one the user or root owns, where only its
     /// owner can replace it).
     ///
-    /// Stricter than [`Holder::keeps`] for a sticky folder: the folder's owner can rename
-    /// or remove any name in it, so for a secret it must be the user or real root, never
-    /// the overflow uid (which in a user namespace is any other user too).
+    /// Stricter than [`Holder::keeps`]: whoever owns the folder can rename or remove any
+    /// name in it, so for a secret its owner must be the user or real root, never the
+    /// overflow uid (which in a user namespace is any other user too).
     pub(super) fn holds_file(self, me: Me, file_uid: u32) -> bool {
+        // The folder's owner is the user or real root, never the overflow uid.
         file_uid == me.euid
-            && (self.private(me)
-                || (self.mode.contains(Mode::SVTX) && me.real_mine(self.uid))
+            && me.real_mine(self.uid)
+            && (!self.mode.intersects(Mode::WGRP | Mode::WOTH)
+                || self.mode.contains(Mode::SVTX)
                 || self.own_group(me, file_uid))
     }
 
@@ -290,6 +292,9 @@ enum Goal<'a> {
     /// missing and `create`. `shown` is its path.
     Folder {
         create: bool,
+        /// Apply every refusal a creating walk would, but make nothing (a missing
+        /// folder is then `Missing`).
+        check: bool,
         shown: &'a std::path::Path,
     },
 }
@@ -315,9 +320,21 @@ impl Goal<'_> {
         matches!(self, Goal::Folder { create: true, .. })
     }
 
+    /// A folder walk that vets as a creating one would, without making anything.
+    fn checks(self) -> bool {
+        matches!(self, Goal::Folder { check: true, .. })
+    }
+
     /// A folder walk that only looks.
     fn looks(self) -> bool {
-        matches!(self, Goal::Folder { create: false, .. })
+        matches!(
+            self,
+            Goal::Folder {
+                create: false,
+                check: false,
+                ..
+            }
+        )
     }
 
     fn io(self, e: Errno) -> anyhow::Error {
@@ -413,13 +430,16 @@ fn walk(
             Err(Errno::NOENT) if goal.records() && hops == 0 => {
                 return Ok(Walked::Entry(Store::new(dir, name, hops, None, None)));
             }
-            Err(Errno::NOENT) if !from_link && goal.makes() => {
+            Err(Errno::NOENT) if !from_link && (goal.makes() || goal.checks()) => {
                 // Only in a folder that keeps what is made in it (checked before
                 // anything is made), and a few times at most.
                 if !Holder::of(&dir).map_err(|e| goal.io(e))?.keeps(me, me.euid) {
                     return Err(
                         goal.refused("a folder to make one in can be changed by others", &at)
                     );
+                }
+                if !goal.makes() {
+                    return Ok(Walked::Missing);
                 }
                 made += 1;
                 if made > 8 {
@@ -599,6 +619,17 @@ fn vet(shown: &str, uid: u32, mode: Mode, euid: u32) -> anyhow::Result<()> {
 /// (and any missing parent, 0700) when it is not there; without it a missing one is
 /// `None`. The handle is the only way in: nothing after this uses the path.
 pub(super) fn open_folder(path: &std::path::Path, create: bool) -> anyhow::Result<Option<OwnedFd>> {
+    open_folder_as(path, create, false)
+}
+
+/// [`open_folder`], or with `check`: nothing is made, but a missing folder is refused
+/// where a creating walk would refuse it (a link to nothing on the way, a parent others
+/// can change), so a save that follows can't fail for those.
+pub(super) fn open_folder_as(
+    path: &std::path::Path,
+    create: bool,
+    check: bool,
+) -> anyhow::Result<Option<OwnedFd>> {
     let shown = path.display();
     // An absolute path starts at `/`, whatever the working directory is.
     let (from, at) = if path.is_absolute() {
@@ -610,6 +641,7 @@ pub(super) fn open_folder(path: &std::path::Path, create: bool) -> anyhow::Resul
         .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
     let goal = Goal::Folder {
         create,
+        check,
         shown: path,
     };
     let fd = match walk(start, at, parts_of(path), goal)? {
@@ -862,8 +894,17 @@ mod tests {
         assert!(!holder(65534, 0, 0o1777).holds_file(ns, 1000));
         assert!(holder(0, 0, 0o1777).holds_file(ns, 1000));
         assert!(holder(1000, 0, 0o1777).holds_file(ns, 1000));
-        // A plain private folder it owns is fine, as for the walk.
-        assert!(holder(65534, 0, 0o755).holds_file(ns, 1000));
+        // Nor a plain private one: the overflow uid never owns a folder holding a secret.
+        assert!(
+            holder(65534, 0, 0o755).private(ns) && !holder(65534, 0, 0o755).holds_file(ns, 1000)
+        );
+        assert!(
+            holder(0, 0, 0o755).holds_file(ns, 1000) && holder(1000, 0, 0o700).holds_file(ns, 1000)
+        );
+        assert!(
+            !holder(0, 0, 0o777).holds_file(ns, 1000),
+            "shared, not sticky"
+        );
     }
 
     #[test]

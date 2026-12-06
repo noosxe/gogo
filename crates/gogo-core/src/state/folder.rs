@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::store::{Store, open_folder};
+use super::store::{Store, open_folder, open_folder_as};
 
 /// How many names a write tries for its temp file before it gives up.
 const TEMP_TRIES: u32 = 8;
@@ -42,6 +42,21 @@ impl PrivateDir {
             path
         };
         Ok(open_folder(path, create)?.map(|fd| Self {
+            fd,
+            shown: path.to_path_buf(),
+        }))
+    }
+
+    /// Vet `path` as [`PrivateDir::open`] with `create` would, but make nothing: a
+    /// missing folder is `None` only where a save could make it (a link to nothing on
+    /// the way, or a parent others can change, is refused as a save would).
+    pub fn check(path: &Path) -> anyhow::Result<Option<Self>> {
+        let path = if path.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            path
+        };
+        Ok(open_folder_as(path, false, true)?.map(|fd| Self {
             fd,
             shown: path.to_path_buf(),
         }))
@@ -140,21 +155,30 @@ impl PrivateDir {
     /// one larger than `max`, or that is not a regular file, is an error. Its
     /// failures are plain errors that name the file.
     pub(crate) fn read_linked(&self, name: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
-        let store = self.resolve(name)?;
-        if !store.exists {
-            return Ok(None);
-        }
         let shown = self.shown.join(name);
-        let Some(file) = store.open_raw().map_err(|e| {
-            anyhow::anyhow!(
-                "{} could not be read ({})",
-                shown.display(),
-                io::Error::from(e)
-            )
-        })?
-        else {
-            return Ok(None);
+        // A save in another process may rename a new file in between the walk and the
+        // open (the read takes no lock): the file is then not the one looked at. Look
+        // again once.
+        let mut tries = 0;
+        let (store, file) = loop {
+            let store = self.resolve(name)?;
+            if !store.exists {
+                return Ok(None);
+            }
+            match store.open_raw() {
+                Ok(Some(file)) => break (store, file),
+                Ok(None) => return Ok(None),
+                Err(Errno::STALE) if tries == 0 => tries += 1,
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "{} could not be read ({})",
+                        shown.display(),
+                        io::Error::from(e)
+                    ));
+                }
+            }
         };
+        drop(store);
         let too_big = || anyhow::anyhow!("{} is larger than {max} bytes", shown.display());
         let meta = file.metadata()?;
         anyhow::ensure!(meta.is_file(), "{} is not a regular file", shown.display());
@@ -340,6 +364,16 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
 
+    /// A temporary folder that is 0700 whatever the umask (a 002 one makes 0775, which
+    /// gogo refuses as a place for its files).
+    fn private_tmp() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt as _;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
     fn chmod(p: &Path, mode: u32) {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
     }
@@ -363,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_made_private_and_a_missing_one_is_not_made_by_a_look() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let dir = area.path().join("a").join("b");
         assert!(PrivateDir::open(&dir, false).unwrap().is_none());
         assert!(!area.path().join("a").exists());
@@ -381,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_link_in_a_shared_parent_does_not_redirect_the_folder() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let victim = area.path().join("victim");
         std::fs::create_dir(&victim).unwrap();
         let shared = area.path().join("shared");
@@ -399,7 +433,7 @@ mod tests {
 
     #[test]
     fn a_write_is_atomic_private_and_leaves_nothing_behind() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let d = open(area.path());
         d.write_atomic("f", b"one").unwrap();
         d.write_atomic("f", b"two").unwrap();
@@ -414,7 +448,7 @@ mod tests {
 
     #[test]
     fn temp_names_are_unique_and_a_planted_name_is_never_touched_or_followed() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let d = open(area.path());
         let (a, b) = (temp_name(OsStr::new("f")), temp_name(OsStr::new("f")));
         assert_ne!(a, b);
@@ -433,7 +467,7 @@ mod tests {
 
     #[test]
     fn writers_in_parallel_never_remove_each_others_temp_files() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let dir = std::sync::Arc::new(open(area.path()));
         let threads: Vec<_> = (0..8)
             .map(|t| {
@@ -456,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_taken_temp_name_is_skipped_and_a_full_set_is_an_error() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let d = open(area.path());
         let planted = |n: usize| {
             for i in 0..n {
@@ -494,7 +528,7 @@ mod tests {
 
     #[test]
     fn reads_are_by_name_capped_and_never_follow_a_link_or_wait_on_a_fifo() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let d = open(area.path());
         assert_eq!(d.read_head("none", 8).unwrap(), None);
         std::fs::write(area.path().join("f"), "0123456789").unwrap();
@@ -538,7 +572,7 @@ mod tests {
 
     #[test]
     fn a_lock_that_was_wider_says_so_and_a_private_one_is_silent() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let d = open(area.path());
         let path = area.path().join("x.lock");
         let log = Captured::default();
@@ -560,7 +594,7 @@ mod tests {
 
     #[test]
     fn own_plain_files_are_removed_by_name_and_links_and_others_stay() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let d = open(area.path());
         for n in [".t.1.tmp", ".t.2.tmp", "keep"] {
             std::fs::write(area.path().join(n), "x").unwrap();
@@ -585,7 +619,7 @@ mod tests {
 
     #[test]
     fn a_lock_that_was_wider_is_closed_and_said_so() {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tmp();
         let d = open(area.path());
         let path = area.path().join("x.lock");
         d.lock_file("x.lock").unwrap();
