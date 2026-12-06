@@ -1138,3 +1138,31 @@ async fn a_repair_plan_made_while_the_records_cannot_be_read_says_so() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
     assert_eq!(std::fs::read(&path).expect("the records"), before);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_whose_records_cannot_be_saved_is_done_with_a_warning() {
+    let server = MockServer::start().await;
+    product(&server, 1, &["aaa"], "1.0").await;
+    // The last chunk is slow: the records go bad before it arrives.
+    serve(
+        &server,
+        "aaa",
+        [Duration::ZERO, Duration::ZERO, Duration::from_millis(1500)],
+    )
+    .await;
+    let mut rig = Rig::new(&server);
+    rig.start(1).await;
+    rig.job_has(0, 10).await;
+    // The records go bad while it runs: nothing may write over them.
+    let records = gogo::state::State::path();
+    std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+    std::fs::write(&records, "{not json").unwrap();
+    rig.job_is(0, JobState::Done).await;
+
+    assert_complete(&rig.scratch.game(1), "aaa");
+    assert_eq!(std::fs::read_to_string(&records).unwrap(), "{not json");
+    let done = rig.status(0);
+    let last = done.steps.last().expect("a step");
+    assert_eq!(last.state, gogo_gui_model::StepState::Failed);
+    assert!(last.name.contains("could not be saved"), "{}", last.name);
+}

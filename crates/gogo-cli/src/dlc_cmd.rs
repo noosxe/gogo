@@ -139,10 +139,7 @@ struct AddArgs {
 async fn build_ctx() -> Result<Arc<AppContext>, AppError> {
     let built = AppContext::build(crate::load_config_from_env()?, true)
         .await
-        .map_err(|e| {
-            eprintln!("gogo: {e}");
-            AppError::Usage
-        })?;
+        .map_err(crate::build_failed)?;
     Ok(Arc::new(built))
 }
 

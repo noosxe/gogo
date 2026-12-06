@@ -38,13 +38,16 @@ impl AppContext {
     /// fallback. Keyring configured but unavailable fails loudly here.
     pub async fn build(cfg: Config, with_session: bool) -> anyhow::Result<Self> {
         let http = crate::gog::http()?;
+        // The records first: ones that can't be read are the error, whether or not a
+        // session is there (design 06 §2a).
+        let state = crate::state::State::load()?;
         let session: Option<Arc<dyn crate::auth::TokenProvider>> = if with_session {
             let store = crate::auth::store::open(cfg.auth.token_store);
             Some(Arc::new(crate::auth::Session::restore(store).await?))
         } else {
             None
         };
-        Self::assemble(cfg, http, session)
+        Self::with_state(cfg, http, session, state)
     }
 
     /// Assemble from parts (frontends that restore the session themselves keep typed
@@ -55,6 +58,15 @@ impl AppContext {
         session: Option<Arc<dyn crate::auth::TokenProvider>>,
     ) -> anyhow::Result<Self> {
         let state = crate::state::State::load()?;
+        Self::with_state(cfg, http, session, state)
+    }
+
+    fn with_state(
+        cfg: Config,
+        http: reqwest::Client,
+        session: Option<Arc<dyn crate::auth::TokenProvider>>,
+        state: crate::state::State,
+    ) -> anyhow::Result<Self> {
         let limiter = Arc::new(GlobalLimiter::new(cfg.download.limit));
         let (events, _rx) = crate::engine::events::channel();
         Ok(Self {

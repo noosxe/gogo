@@ -17,10 +17,7 @@ use crate::{AppError, cli};
 pub async fn run(args: cli::BuildsArgs) -> Result<i32, AppError> {
     let built = AppContext::build(crate::load_config_from_env()?, true)
         .await
-        .map_err(|e| {
-            eprintln!("gogo: {e}");
-            AppError::Usage
-        })?;
+        .map_err(crate::build_failed)?;
     // One spinner per phase (#422); nothing off a terminal or under --json.
     let act = crate::depot_progress::Activity::new(crate::depot_mode(false, args.json));
     let token = act

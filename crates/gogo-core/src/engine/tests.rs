@@ -525,6 +525,67 @@ async fn unrecorded_matching_file_is_adopted() {
 }
 
 #[tokio::test]
+async fn a_record_that_cannot_be_saved_is_kept_in_memory_and_said_once() {
+    let _env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let ctx = test_ctx(root.path()).await;
+    let server = MockServer::start().await;
+    let good0 = b"hello".to_vec();
+    let xml = checksum_xml("x.bin", &[(md5_hex(&good0).as_str(), 0, 4)]);
+    mount_downlink_and_checksum(&server, &format!("{}/cdn", server.uri()), &xml).await;
+    std::fs::write(root.path().join("x.bin"), &good0).unwrap();
+
+    // The records file is there and is not JSON: nothing may write over it.
+    std::fs::create_dir_all(crate::state::State::path().parent().unwrap()).unwrap();
+    std::fs::write(crate::state::State::path(), "{not json").unwrap();
+    let mut events = ctx.events.subscribe();
+
+    // Two files of one run are refused: still said once.
+    let tasks: Vec<_> = [1, 2]
+        .into_iter()
+        .map(|product_id| {
+            let mut task = task_for(format!("{}/downlink", server.uri()), 5);
+            task.product_id = product_id;
+            task.dir = root.path().to_path_buf();
+            task.status = Status::PendingAdoption;
+            task
+        })
+        .collect();
+    let summary = execute(&ctx, tasks).await;
+
+    assert!(summary.records_unsaved);
+    assert_eq!(summary.failed, 0, "the file is kept, the run did not fail");
+    assert_eq!(ctx.state.lock().unwrap().installs.len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(crate::state::State::path()).unwrap(),
+        "{not json"
+    );
+    let warned = |events: &mut tokio::sync::broadcast::Receiver<_>| {
+        let mut warns = 0;
+        while let Ok(event) = events.try_recv() {
+            if matches!(event, crate::engine::events::ProgressEvent::Warn { ref message } if message.contains("could not be recorded"))
+            {
+                warns += 1;
+            }
+        }
+        warns
+    };
+    assert_eq!(warned(&mut events), 1);
+
+    // Another job, once the file is fixed: it saves, and says nothing.
+    std::fs::remove_file(crate::state::State::path()).unwrap();
+    let mut events = ctx.events.subscribe();
+    let mut task = task_for(format!("{}/downlink", server.uri()), 5);
+    task.product_id = 3;
+    task.dir = root.path().to_path_buf();
+    task.status = Status::PendingAdoption;
+    let summary = execute(&ctx, vec![task]).await;
+    assert!(!summary.records_unsaved);
+    assert_eq!(warned(&mut events), 0);
+    assert_eq!(ctx.state.lock().unwrap().unsaved(), None);
+}
+
+#[tokio::test]
 async fn disk_preflight_fails_class_6_nothing_written() {
     let _env = TestEnv::new();
     let root = tempfile::tempdir().unwrap();

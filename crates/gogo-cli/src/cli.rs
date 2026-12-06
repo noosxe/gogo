@@ -136,6 +136,10 @@ pub enum Command {
         /// (for files downloaded elsewhere or records that were lost).
         #[arg(long)]
         rebuild: bool,
+        /// With `--rebuild`: first move a state.json that can't be read aside as
+        /// `state.json.bad-<time>` and start the records fresh.
+        #[arg(long, requires = "rebuild")]
+        reset_records: bool,
     },
     /// Download a game's files straight from GOG's content servers (its
     /// depot build, as GOG Galaxy does) into the user cache directory.

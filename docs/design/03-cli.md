@@ -113,6 +113,9 @@ corrupt. `--fix` re-downloads corrupt files (aliases into the download pipeline)
 
 `--rebuild` walks the download dir and adopts verified files into records (fresh state or a
 new machine with copied files — 06 §5).
+`--rebuild --reset-records` first moves a state.json that can't be read aside as
+`state.json.bad-<time>` (06 §2a); a readable one is left. Exit 1 also means the files arrived
+but their records could not be saved (06 §2a).
 
 ### `gogo config <subcommand>`
 `path` — print the config file location (creating nothing).
