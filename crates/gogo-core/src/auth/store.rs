@@ -9,7 +9,9 @@
 //! [`TokenStore::probe`] before the browser ever opens. Switching backends never
 //! migrates tokens — re-login. `logout` clears the configured backend.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::state::PrivateDir;
 
 use crate::gog::error::AuthError;
 
@@ -115,11 +117,17 @@ impl TokenStore for KeyringStore {
 }
 
 /// `tokens.json` under the state dir (06 §1): machine-managed state, not config.
-/// Created `0600`, parents `0700`; wider existing permissions are tightened (with a
-/// warning) before writing.
+/// Created `0600`, in a folder only the user can change. The folder is walked once per
+/// operation and everything after goes through that handle (design 06 §2): a link or a
+/// folder someone else swapped in can't redirect a read, a write or a removal. A
+/// `tokens.json` that is a link (a dotfile manager's) is followed only when it can be
+/// trusted, like state.json; the write then goes to its target.
 pub struct FileStore {
     path: PathBuf,
 }
+
+/// The most a tokens file can hold when read: a few KiB are written.
+const MAX_TOKENS_BYTES: u64 = 1 << 20;
 
 impl FileStore {
     /// Default location: `<state_dir>/tokens.json`.
@@ -134,56 +142,56 @@ impl FileStore {
         Self { path: path.into() }
     }
 
-    /// Hold the lock that orders every change of the tokens file between processes (a
-    /// sibling `tokens.json.lock`, since the file itself is replaced by renaming). It is
-    /// released when the returned file is dropped.
-    fn lock(&self) -> Result<std::fs::File, AuthError> {
-        use std::os::unix::fs::PermissionsExt;
+    fn name(&self) -> String {
+        self.path.file_name().map_or_else(
+            || "tokens.json".into(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    }
 
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AuthError::Store(format!("tokens dir create: {e}")))?;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(self.path.with_extension("json.lock"))
+    /// The folder holding the file, walked and vetted; `create` makes it (0700). The
+    /// error names the folder, never what is in the file.
+    fn dir(&self, create: bool) -> Result<Option<PrivateDir>, AuthError> {
+        let parent = self.path.parent().unwrap_or(Path::new(""));
+        PrivateDir::open(parent, create).map_err(|e| AuthError::Store(format!("tokens dir: {e}")))
+    }
+
+    /// Hold the lock that orders every change of the tokens file between processes (a
+    /// sibling `tokens.json.lock`, since the file itself is replaced by renaming), in
+    /// the folder it was taken in. It is released when the returned file is dropped.
+    fn lock(&self, create: bool) -> Result<Option<(std::fs::File, PrivateDir)>, AuthError> {
+        let Some(dir) = self.dir(create)? else {
+            return Ok(None);
+        };
+        let lock = dir
+            .lock_file(&format!("{}.lock", self.name()))
             .map_err(|e| AuthError::Store(format!("tokens lock open: {e}")))?;
         lock.lock()
             .map_err(|e| AuthError::Store(format!("tokens lock: {e}")))?;
-        Ok(lock)
+        Ok(Some((lock, dir)))
+    }
+
+    /// The blob in `dir`, `None` when there is none.
+    fn read(&self, dir: &PrivateDir) -> Result<Option<String>, AuthError> {
+        let raw = dir
+            .read_linked(&self.name(), MAX_TOKENS_BYTES)
+            .map_err(|e| AuthError::Store(format!("tokens file read: {e}")))?;
+        raw.map(|raw| {
+            String::from_utf8(raw)
+                .map_err(|_| AuthError::Store("tokens file read: not valid UTF-8".into()))
+        })
+        .transpose()
     }
 
     /// [`TokenStore::save`] by whoever holds the lock.
-    fn write(&self, blob: &str) -> Result<(), AuthError> {
-        use std::os::unix::fs::PermissionsExt;
-
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AuthError::Store(format!("tokens dir create: {e}")))?;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    fn write(&self, dir: &PrivateDir, blob: &str) -> Result<(), AuthError> {
+        let wider = dir
+            .write_linked(&self.name(), blob.as_bytes())
+            .map_err(|e| AuthError::Store(format!("tokens write: {e}")))?;
+        if wider {
+            // Tighten an existing too-wide file (02 §3): the new file is 0600.
+            tracing::warn!("tokens file had group/other bits set — replaced by a 0600 one");
         }
-
-        // Tighten an existing too-wide file before writing (02 §3).
-        if self.path.is_file() {
-            let mode = std::fs::metadata(&self.path)
-                .map(|m| m.permissions().mode())
-                .unwrap_or(0);
-            if mode & 0o077 != 0 {
-                tracing::warn!("tokens file had group/other bits set — tightening to 0600");
-                let _ =
-                    std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-            }
-        }
-
-        // Atomic: temp + rename, temp created with 0600.
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, blob).map_err(|e| AuthError::Store(format!("tokens write: {e}")))?;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        std::fs::rename(&tmp, &self.path)
-            .map_err(|e| AuthError::Store(format!("tokens rename: {e}")))?;
         Ok(())
     }
 }
@@ -196,33 +204,35 @@ impl Default for FileStore {
 
 impl TokenStore for FileStore {
     fn load(&self) -> Result<Option<String>, AuthError> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(blob) => Ok(Some(blob)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(AuthError::Store(format!("tokens file read: {e}"))),
+        match self.dir(false)? {
+            Some(dir) => self.read(&dir),
+            None => Ok(None),
         }
     }
 
     fn save(&self, blob: &str) -> Result<(), AuthError> {
-        let _lock = self.lock()?;
-        self.write(blob)
+        let (_lock, dir) = self.lock(true)?.expect("a folder that was asked for");
+        self.write(&dir, blob)
     }
 
     fn replace_for_user(&self, blob: &str, user_id: &str) -> Result<bool, AuthError> {
-        let _lock = self.lock()?;
-        match self.load()?.as_deref().and_then(blob_user_id) {
-            Some(held) if held == user_id => self.write(blob).map(|()| true),
+        let Some((_lock, dir)) = self.lock(false)? else {
+            return Ok(false);
+        };
+        match self.read(&dir)?.as_deref().and_then(blob_user_id) {
+            Some(held) if held == user_id => self.write(&dir, blob).map(|()| true),
             _ => Ok(false),
         }
     }
 
     fn clear(&self) -> Result<(), AuthError> {
-        let _lock = self.lock()?;
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(AuthError::Store(format!("tokens remove: {e}"))),
-        }
+        // Nothing is made to remove nothing.
+        let Some((_lock, dir)) = self.lock(false)? else {
+            return Ok(());
+        };
+        // By name in the folder: a link there is removed itself, never followed.
+        dir.remove_file(&self.name())
+            .map_err(|e| AuthError::Store(format!("tokens remove: {e}")))
     }
 }
 
@@ -319,15 +329,13 @@ mod tests {
             Some("{\"access_token\":\"x\"}")
         );
 
-        // 0600, parent 0700.
+        // 0600; a folder that exists is not chmod'ed (a made one is 0700, see below).
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(dir.path().join("tokens.json"))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
-        let pmode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
-        assert_eq!(pmode & 0o777, 0o700);
 
         store.clear().unwrap();
         assert_eq!(store.load().unwrap(), None);
@@ -410,7 +418,7 @@ mod tests {
         ];
         for (name, op) in ops {
             store.save(&tokens("5")).unwrap();
-            let holder = store.lock().unwrap();
+            let holder = store.lock(true).unwrap();
             let (done, finished) = mpsc::channel();
             let thread = {
                 let store = std::sync::Arc::clone(&store);
@@ -429,6 +437,139 @@ mod tests {
                 .unwrap_or_else(|_| panic!("{name} never got the lock"));
             thread.join().unwrap();
         }
+    }
+
+    fn chmod(p: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn the_file_store_makes_a_private_folder_and_files_and_leaves_a_readable_one_alone() {
+        let area = tempfile::tempdir().unwrap();
+        // Missing: not made by a read or a clear, made 0700 by a save.
+        let dir = area.path().join("a").join("b");
+        let store = FileStore::at(dir.join("tokens.json"));
+        assert_eq!(store.load().unwrap(), None);
+        store.clear().unwrap();
+        assert!(!area.path().join("a").exists());
+        store.save(&tokens("5")).unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&dir.join("tokens.json")), 0o600);
+        assert_eq!(mode_of(&dir.join("tokens.json.lock")), 0o600);
+        // A folder that exists is not chmod'ed (closed to others is enough).
+        chmod(&dir, 0o755);
+        store.save(&tokens("6")).unwrap();
+        assert_eq!(mode_of(&dir), 0o755);
+        assert_eq!(store.load().unwrap(), Some(tokens("6")));
+        // A lock an older version made wide is closed.
+        chmod(&dir.join("tokens.json.lock"), 0o644);
+        store.save(&tokens("7")).unwrap();
+        assert_eq!(mode_of(&dir.join("tokens.json.lock")), 0o600);
+    }
+
+    #[test]
+    fn a_folder_others_can_change_is_refused_and_no_token_is_in_the_message() {
+        let area = tempfile::tempdir().unwrap();
+        let dir = area.path().join("d");
+        std::fs::create_dir(&dir).unwrap();
+        let store = FileStore::at(dir.join("tokens.json"));
+        store.save(&tokens("5")).unwrap();
+        for mode in [0o770, 0o707, 0o777] {
+            chmod(&dir, mode);
+            for e in [
+                store.load().unwrap_err(),
+                store.save(&tokens("secret-blob")).unwrap_err(),
+                store.clear().unwrap_err(),
+            ] {
+                let e = e.to_string();
+                assert!(e.contains("chmod 700"), "{e}");
+                assert!(!e.contains("secret-blob") && !e.contains("user_id"), "{e}");
+            }
+        }
+        chmod(&dir, 0o700);
+        assert_eq!(store.load().unwrap(), Some(tokens("5")));
+    }
+
+    #[test]
+    fn a_link_in_a_shared_parent_does_not_redirect_the_tokens() {
+        let area = tempfile::tempdir().unwrap();
+        let victim = area.path().join("victim");
+        std::fs::create_dir(&victim).unwrap();
+        std::fs::write(victim.join("tokens.json"), "precious").unwrap();
+        let shared = area.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::os::unix::fs::symlink(&victim, shared.join("gogo")).unwrap();
+        chmod(&shared, 0o777);
+        let store = FileStore::at(shared.join("gogo").join("tokens.json"));
+        assert!(store.save(&tokens("5")).is_err());
+        assert!(store.load().is_err());
+        assert!(store.clear().is_err());
+        assert_eq!(
+            std::fs::read_to_string(victim.join("tokens.json")).unwrap(),
+            "precious"
+        );
+        assert!(!victim.join("tokens.json.lock").exists());
+    }
+
+    #[test]
+    fn a_trusted_link_at_tokens_json_stays_a_link_and_its_target_gets_the_save() {
+        let area = tempfile::tempdir().unwrap();
+        let (home, real) = (area.path().join("home"), area.path().join("real"));
+        for d in [&home, &real] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(real.join("tokens.json"), tokens("5")).unwrap();
+        chmod(&real.join("tokens.json"), 0o644);
+        std::os::unix::fs::symlink(real.join("tokens.json"), home.join("tokens.json")).unwrap();
+        let store = FileStore::at(home.join("tokens.json"));
+        assert_eq!(store.load().unwrap(), Some(tokens("5")));
+        store.save(&tokens("6")).unwrap();
+        assert!(
+            std::fs::symlink_metadata(home.join("tokens.json"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(real.join("tokens.json")).unwrap(),
+            tokens("6")
+        );
+        assert_eq!(mode_of(&real.join("tokens.json")), 0o600);
+        // Clearing removes the link itself and leaves its target.
+        store.clear().unwrap();
+        assert!(!home.join("tokens.json").exists() && real.join("tokens.json").exists());
+        assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn a_link_in_a_folder_others_can_change_is_not_followed() {
+        let area = tempfile::tempdir().unwrap();
+        let (home, real) = (area.path().join("home"), area.path().join("real"));
+        for d in [&home, &real] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(real.join("tokens.json"), "precious").unwrap();
+        std::os::unix::fs::symlink(real.join("tokens.json"), home.join("tokens.json")).unwrap();
+        // The folder holding the link can be changed by others: refused, even for the
+        // lock and the file alike. (A folder that is 0777 is refused as the folder
+        // itself, so the link is one level down.)
+        let inner = home.join("in");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::rename(home.join("tokens.json"), inner.join("tokens.json")).unwrap();
+        std::os::unix::fs::symlink("in/tokens.json", home.join("tokens.json")).unwrap();
+        chmod(&inner, 0o777);
+        let store = FileStore::at(home.join("tokens.json"));
+        // `in` holds a link and is shared: the link at `in/tokens.json` is not followed.
+        assert!(store.load().is_err());
+        assert_eq!(
+            std::fs::read_to_string(real.join("tokens.json")).unwrap(),
+            "precious"
+        );
     }
 
     #[test]

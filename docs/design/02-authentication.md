@@ -83,9 +83,14 @@ Backends, selected by `auth.token_store`:
   `token_store` never migrates tokens: re-login on the new backend.
 - **`file`**: `$XDG_STATE_HOME/gogo/tokens.json` (platform dirs per 06 §1) — tokens are
   machine-managed, non-portable state, not user-edited config; the XDG basedir spec lists
-  credentials under state, and they sit next to `state.json`. Created `0600`,
-  parent dirs `0700`. Before writing: if the existing file's permissions are wider than 0600,
-  tighten and warn.
+  credentials under state, and they sit next to `state.json`. Created `0600`;
+  a folder gogo makes for it is `0700`. The folder is reached the way the state dir is (06 §2):
+  walked once by component, refused when group or others can write it, and the read, the
+  lock, the temp file, the rename and the removal all go through that handle, never the path
+  again. A `tokens.json` that is a link (a dotfile manager's) is followed only when it can be
+  trusted, as state.json is, and the save goes to its target. The folder is not chmod'ed: a
+  `0755` one stays. The write is a temp file (new, `0600`, a name of its own) and a rename, so
+  a file that was wider than 0600 is replaced by a `0600` one, with a warning.
 
 In-memory handling: the blob and extracted tokens are kept in zeroize-on-drop newtypes; no
 `Debug`/`Display` impls on anything token-bearing; JSON dumps of API types are produced from

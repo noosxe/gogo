@@ -2,8 +2,7 @@
 //! `gui.mode` (design 25 §9). Each is a file in the GUI's state folder, beside the chosen
 //! skin. Until the user chooses, reduced motion and the mode follow the desktop.
 
-use std::fs::File;
-use std::io::{self, Read as _};
+use std::io;
 use std::path::PathBuf;
 
 use gogo_gui_model::GuiFlag;
@@ -43,11 +42,9 @@ pub(crate) struct Prefs {
 
 /// The first few bytes of a setting's file, without the line's end.
 fn read(state: &std::path::Path, name: &str) -> Option<String> {
-    let mut text = String::new();
-    File::open(state.join(name))
-        .and_then(|f| f.take(8).read_to_string(&mut text))
-        .ok()?;
-    Some(text.trim().to_owned())
+    let dir = gogo::state::PrivateDir::open(state, false).ok()??;
+    let raw = dir.read_head(name, 8).ok()??;
+    Some(String::from_utf8(raw).ok()?.trim().to_owned())
 }
 
 fn index(flag: GuiFlag) -> usize {

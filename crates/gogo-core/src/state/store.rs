@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::{State, about_the_process, state_dir, unreadable};
+use super::{about_the_process, state_dir, unreadable};
 
 /// Links followed before giving up (a loop, or a silly chain).
 const MAX_HOPS: usize = 40;
@@ -61,15 +61,24 @@ fn io_err(e: Errno) -> anyhow::Error {
     }
 }
 
-/// state.json is a link that gogo won't follow, and how to put that right.
-fn refused(why: &str) -> anyhow::Error {
-    anyhow::Error::new(super::Unreadable(format!(
+/// A file that is a link that gogo won't follow, and how to put that right.
+fn refused(shown: &std::path::Path, state_json: bool, why: &str) -> anyhow::Error {
+    let rest = if state_json {
+        "`gogo verify --rebuild --reset-records` moves the link aside"
+    } else {
+        "or remove the link and let gogo write the file again"
+    };
+    let msg = format!(
         "{} is a link, and gogo follows one only when every link is yours and the folders \
          on the way are private to you ({why}). Make the folder private (`chmod 700`, or at \
-         least `chmod go-w`) or replace the link with the file itself; `gogo verify --rebuild \
-         --reset-records` moves the link aside",
-        State::path().display()
-    )))
+         least `chmod go-w`) or replace the link with the file itself; {rest}",
+        shown.display()
+    );
+    if state_json {
+        anyhow::Error::new(super::Unreadable(msg))
+    } else {
+        anyhow::anyhow!(msg)
+    }
 }
 
 /// Who is asking: the user's ids, and which uid is root's in disguise.
@@ -247,43 +256,82 @@ pub(super) fn create_temp_in(
 }
 
 /// What a walk is after, and how its failures read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Goal {
-    /// state.json, in the state dir: the file a read or save works on.
-    Records,
-    /// The state dir itself, made (0700) when it is missing and `create`.
-    StateDir { create: bool },
+#[derive(Clone, Copy)]
+enum Goal<'a> {
+    /// A file in a folder, resolved through the links on the way: `shown` is the
+    /// file. state.json (`state_json`) reads its failures as [`super::Unreadable`].
+    Records {
+        shown: &'a std::path::Path,
+        state_json: bool,
+    },
+    /// A folder (the state dir, or another private one), made (0700) when it is
+    /// missing and `create`. `shown` is its path.
+    Folder {
+        create: bool,
+        shown: &'a std::path::Path,
+    },
 }
 
-impl Goal {
+impl Goal<'_> {
+    fn records(self) -> bool {
+        matches!(self, Goal::Records { .. })
+    }
+
+    /// A folder walk that makes what is missing.
+    fn makes(self) -> bool {
+        matches!(self, Goal::Folder { create: true, .. })
+    }
+
+    /// A folder walk that only looks.
+    fn looks(self) -> bool {
+        matches!(self, Goal::Folder { create: false, .. })
+    }
+
     fn io(self, e: Errno) -> anyhow::Error {
         match self {
-            Goal::Records => io_err(e),
-            Goal::StateDir { .. } => anyhow::anyhow!(
-                "could not open {} ({})",
-                state_dir().display(),
-                std::io::Error::from(e)
-            ),
+            Goal::Records {
+                state_json: true, ..
+            } => io_err(e),
+            Goal::Records { shown, .. } => {
+                let e = std::io::Error::from(e);
+                if about_the_process(&e) {
+                    e.into()
+                } else {
+                    anyhow::anyhow!("{} could not be read ({e})", shown.display())
+                }
+            }
+            Goal::Folder { shown, .. } => {
+                anyhow::anyhow!(
+                    "could not open {} ({})",
+                    shown.display(),
+                    std::io::Error::from(e)
+                )
+            }
         }
     }
 
     /// The path is not one that can be walked (a loop, a link to nothing).
     fn bad(self, why: &str) -> anyhow::Error {
         match self {
-            Goal::Records => unreadable(why),
-            Goal::StateDir { .. } => anyhow::anyhow!("{} {why}", state_dir().display()),
+            Goal::Records {
+                state_json: true, ..
+            } => unreadable(why),
+            Goal::Records { shown, .. } => anyhow::anyhow!("{} {why}", shown.display()),
+            Goal::Folder { shown, .. } => anyhow::anyhow!("{} {why}", shown.display()),
         }
     }
 
     /// Refused at `folder`, with how to put it right.
     fn refused(self, why: &str, folder: &std::path::Path) -> anyhow::Error {
         match self {
-            Goal::Records => refused(&format!("{why}: {}", folder.display())),
-            Goal::StateDir { .. } => anyhow::anyhow!(
+            Goal::Records { shown, state_json } => {
+                refused(shown, state_json, &format!("{why}: {}", folder.display()))
+            }
+            Goal::Folder { shown, .. } => anyhow::anyhow!(
                 "{} is reached in a way someone else could redirect ({why}: {}). gogo keeps its \
-                 records in a folder only you can change: run `chmod go-w {}`, or point \
+                 files in a folder only you can change: run `chmod go-w {}`, or point \
                  GOGO_HOME or XDG_STATE_HOME somewhere that is private",
-                state_dir().display(),
+                shown.display(),
                 folder.display(),
                 folder.display()
             ),
@@ -329,10 +377,10 @@ fn walk(
         }
         let st = match rustix::fs::statat(&dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) => st,
-            Err(Errno::NOENT) if goal == Goal::Records && hops == 0 => {
+            Err(Errno::NOENT) if goal.records() && hops == 0 => {
                 return Ok(Walked::Entry(Store::new(dir, name, hops, None)));
             }
-            Err(Errno::NOENT) if !from_link && matches!(goal, Goal::StateDir { create: true }) => {
+            Err(Errno::NOENT) if !from_link && goal.makes() => {
                 // Only in a folder that keeps what is made in it (checked before
                 // anything is made), and a few times at most.
                 if !Holder::of(&dir).map_err(|e| goal.io(e))?.keeps(me, me.euid) {
@@ -351,13 +399,11 @@ fn walk(
                 todo.push_front((name, from_link));
                 continue;
             }
-            Err(Errno::NOENT) if !from_link && matches!(goal, Goal::StateDir { .. }) => {
+            Err(Errno::NOENT) if !from_link && !goal.records() => {
                 return Ok(Walked::Missing);
             }
             // A link to nothing: for a load, no state dir yet.
-            Err(Errno::NOENT | Errno::NOTDIR)
-                if from_link && matches!(goal, Goal::StateDir { create: false }) =>
-            {
+            Err(Errno::NOENT | Errno::NOTDIR) if from_link && goal.looks() => {
                 return Ok(Walked::Missing);
             }
             Err(Errno::NOENT | Errno::NOTDIR) => {
@@ -366,18 +412,18 @@ fn walk(
             Err(e) => return Err(goal.io(e)),
         };
         match FileType::from_raw_mode(st.st_mode) {
-            FileType::RegularFile if last && goal == Goal::Records => {
+            FileType::RegularFile if last && goal.records() => {
                 let mode = Mode::from_raw_mode(st.st_mode) & PERMS;
                 return Ok(Walked::Entry(Store::new(dir, name, hops, Some(mode))));
             }
             FileType::Directory => {
-                if goal == Goal::Records && last {
-                    return Err(unreadable("is not a regular file"));
+                if goal.records() && last {
+                    return Err(goal.bad("is not a regular file"));
                 }
                 // Looking a name up here and going on (and, for the state dir, the
                 // lookup of the state dir itself): someone who can change this folder
                 // could swap in another of the user's directories.
-                let checked = !last || matches!(goal, Goal::StateDir { .. });
+                let checked = !last || !goal.records();
                 if checked
                     && !Holder::of(&dir)
                         .map_err(|e| goal.io(e))?
@@ -416,7 +462,7 @@ fn walk(
                 continue;
             }
             FileType::Symlink => {}
-            _ if goal == Goal::Records => return Err(unreadable("is not a regular file")),
+            _ if goal.records() => return Err(goal.bad("is not a regular file")),
             _ => return Err(goal.refused("it is not a folder", &at)),
         }
         // A link: the folder that holds it must be one nobody else can add links
@@ -443,10 +489,8 @@ fn walk(
             return Err(goal.refused("a link changed while it was read", &at));
         }
         let parts = parts_of(&PathBuf::from(OsString::from_vec(raw.into_bytes())));
-        if parts.last().is_none_or(|l| l == "/" || l == "..") && goal == Goal::Records {
-            return Err(unreadable(
-                "is a link to something that is not a regular file",
-            ));
+        if parts.last().is_none_or(|l| l == "/" || l == "..") && goal.records() {
+            return Err(goal.bad("is a link to something that is not a regular file"));
         }
         if parts.is_empty() {
             return Err(goal.refused("a link is empty", &at));
@@ -457,8 +501,8 @@ fn walk(
     }
     match goal {
         // Only a `/` was left: the root itself.
-        Goal::StateDir { .. } => Ok(Walked::Dir(dir)),
-        Goal::Records => Err(unreadable("is not a regular file")),
+        Goal::Folder { .. } => Ok(Walked::Dir(dir)),
+        Goal::Records { .. } => Err(goal.bad("is not a regular file")),
     }
 }
 
@@ -474,21 +518,56 @@ fn parts_of(path: &std::path::Path) -> Vec<OsString> {
         .collect()
 }
 
-/// The state dir must be the user's and closed to group and others.
+/// The folder must be the user's and closed to group and others.
 fn vet(shown: &str, uid: u32, mode: Mode, euid: u32) -> anyhow::Result<()> {
     if uid != euid {
         anyhow::bail!(
-            "{shown} belongs to another user, and gogo keeps its records only in a folder \
+            "{shown} belongs to another user, and gogo keeps its files only in a folder \
              that is yours: point GOGO_HOME or XDG_STATE_HOME at one that is"
         );
     }
     if mode.intersects(Mode::WGRP | Mode::WOTH) {
         anyhow::bail!(
-            "{shown} can be changed by your group or by others, and gogo keeps its records \
+            "{shown} can be changed by your group or by others, and gogo keeps its files \
              only in a folder that is yours alone. Run `chmod 700 {shown}`"
         );
     }
     Ok(())
+}
+
+/// Walk to the folder at `path` and vet it: reached by component from `/` (or the
+/// working directory, for a relative path), links followed only when trusted, the
+/// folder at the end the user's and closed to group and others. `create` makes it
+/// (and any missing parent, 0700) when it is not there; without it a missing one is
+/// `None`. The handle is the only way in: nothing after this uses the path.
+pub(super) fn open_folder(path: &std::path::Path, create: bool) -> anyhow::Result<Option<OwnedFd>> {
+    let shown = path.display();
+    // An absolute path starts at `/`, whatever the working directory is.
+    let (from, at) = if path.is_absolute() {
+        ("/", PathBuf::from("/"))
+    } else {
+        (".", PathBuf::new())
+    };
+    let start = open_dir(rustix::fs::CWD, std::path::Path::new(from), walk_flags())
+        .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
+    let goal = Goal::Folder {
+        create,
+        shown: path,
+    };
+    let fd = match walk(start, at, parts_of(path), goal)? {
+        Walked::Dir(fd) => fd,
+        Walked::Missing => return Ok(None),
+        Walked::Entry(_) => unreachable!("a folder walk ends at a folder"),
+    };
+    let st = rustix::fs::fstat(&fd)
+        .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
+    vet(
+        &shown.to_string(),
+        st.st_uid,
+        Mode::from_raw_mode(st.st_mode),
+        Me::get().euid,
+    )?;
+    Ok(Some(fd))
 }
 
 /// The state dir, opened once: every operation on the records (the lock, the read,
@@ -498,33 +577,9 @@ pub(super) struct StateDir {
 }
 
 impl StateDir {
-    /// Walk to the state dir and vet it. `create` makes it (and any missing parent,
-    /// 0700) when it is not there; without it a missing one is `None`.
+    /// Walk to the state dir and vet it (see [`open_folder`]).
     pub(super) fn open(create: bool) -> anyhow::Result<Option<Self>> {
-        let path = state_dir();
-        let shown = path.display();
-        // An absolute path starts at `/`, whatever the working directory is.
-        let (from, at) = if path.is_absolute() {
-            ("/", PathBuf::from("/"))
-        } else {
-            (".", PathBuf::new())
-        };
-        let start = open_dir(rustix::fs::CWD, std::path::Path::new(from), walk_flags())
-            .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
-        let fd = match walk(start, at, parts_of(&path), Goal::StateDir { create })? {
-            Walked::Dir(fd) => fd,
-            Walked::Missing => return Ok(None),
-            Walked::Entry(_) => unreachable!("a state dir walk ends at a folder"),
-        };
-        let st = rustix::fs::fstat(&fd)
-            .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
-        vet(
-            &shown.to_string(),
-            st.st_uid,
-            Mode::from_raw_mode(st.st_mode),
-            Me::get().euid,
-        )?;
-        Ok(Some(Self { fd }))
+        Ok(open_folder(&state_dir(), create)?.map(|fd| Self { fd }))
     }
 
     /// There is a state dir (that can be trusted: one that can't is an error).
@@ -542,12 +597,23 @@ impl Store {
     /// holds the state lock (which keeps other gogo processes out; it is advisory,
     /// so everything after this goes through `dir`).
     pub(super) fn resolve(state: &StateDir) -> anyhow::Result<Self> {
-        let start = state.fd().try_clone()?;
-        let first = super::State::path()
-            .file_name()
-            .unwrap_or_default()
-            .to_os_string();
-        match walk(start, state_dir(), vec![first], Goal::Records)? {
+        let path = super::State::path();
+        Self::resolve_in(state.fd(), &state_dir(), &path, true)
+    }
+
+    /// Resolve the file `shown` (its folder is `dir`, at `at`) through the links on the
+    /// way, by the same rules. `state_json` reads its failures as an unreadable
+    /// state.json. A missing file is `exists: false`.
+    pub(super) fn resolve_in(
+        dir: &OwnedFd,
+        at: &std::path::Path,
+        shown: &std::path::Path,
+        state_json: bool,
+    ) -> anyhow::Result<Self> {
+        let start = dir.try_clone()?;
+        let first = shown.file_name().unwrap_or_default().to_os_string();
+        let goal = Goal::Records { shown, state_json };
+        match walk(start, at.to_path_buf(), vec![first], goal)? {
             Walked::Entry(mut store) => {
                 // A folder walked through was opened to search, not to read: the
                 // one holding the file is reopened, for the fsync of a save (if it
@@ -587,6 +653,12 @@ impl Store {
     /// Open the file for reading without waiting (a FIFO that took its place
     /// never blocks) and without following a link that took its place.
     pub(super) fn open(&self) -> anyhow::Result<Option<std::fs::File>> {
+        self.open_raw().map_err(io_err)
+    }
+
+    /// [`Store::open`] with the errno left to the caller (a file that isn't state.json
+    /// words its own errors).
+    pub(super) fn open_raw(&self) -> Result<Option<std::fs::File>, Errno> {
         match rustix::fs::openat(
             &self.dir,
             self.name.as_os_str(),
@@ -595,7 +667,7 @@ impl Store {
         ) {
             Ok(fd) => Ok(Some(fd.into())),
             Err(Errno::NOENT) => Ok(None),
-            Err(e) => Err(io_err(e)),
+            Err(e) => Err(e),
         }
     }
 

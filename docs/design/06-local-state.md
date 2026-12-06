@@ -110,6 +110,13 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   it. A missing
   state dir, and any missing parents, are made 0700 whatever the umask; one that exists is left
   as it is. A read that finds no state dir makes nothing.
+- **Other files in private folders.** `tokens.json` (02 §3) and the desktop app's settings
+  (`<state dir>/gui`: skin, mode, big screen, reduced motion) are reached by the same walk
+  (`PrivateDir`: whole path once, same trust rules, same vet of the folder at the end), and each
+  read, lock, write and removal goes by name through that handle. Their writes are a temp file
+  `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, never through a link; a taken name is skipped, never
+  removed, so another process's live temp is safe), fsync, rename through the handle, and a removal
+  of the temp file when the write fails.
 - A save whose JSON is over the 64 MiB cap (§2a) is refused before anything is written.
 
 ### 2a. A state.json that can't be read

@@ -1,7 +1,6 @@
 //! The installed skins, and which one is chosen (design 25 §9, design 27 §10).
 
-use std::fs::{self, File};
-use std::io::{self, Read as _, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use gogo_skin::SkinFolder;
@@ -45,10 +44,11 @@ impl Skins {
     /// The name chosen before, installed or not. `None` when there is none that is shaped
     /// like a skin's name.
     pub(crate) fn chosen(&self) -> Option<String> {
-        let mut text = String::new();
-        File::open(self.state.join(CHOICE))
-            .and_then(|f| f.take(128).read_to_string(&mut text))
-            .ok()?;
+        let raw = gogo::state::PrivateDir::open(&self.state, false)
+            .ok()??
+            .read_head(CHOICE, 128)
+            .ok()??;
+        let text = String::from_utf8(raw).ok()?;
         let name = text.trim();
         named(name).then(|| name.to_owned())
     }
@@ -76,26 +76,15 @@ pub(crate) fn named(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Writes `line` to the file `name` in the GUI's state folder, atomically. `Ok` means it
-/// is kept: a folder that can't be synced afterwards is only logged.
+/// Writes `line` to the file `name` in the GUI's state folder, atomically, through a
+/// handle on the folder that was walked and checked once (so a link in a shared parent
+/// can't send it elsewhere). `Ok` means it is kept: a folder that can't be synced
+/// afterwards is only logged.
 pub(crate) fn keep(state: &Path, name: &str, line: &str) -> io::Result<()> {
-    fs::create_dir_all(state)?;
-    let new = state.join(format!(".{name}.{}", std::process::id()));
-    let written = File::create(&new)
-        .and_then(|mut file| {
-            writeln!(file, "{line}")?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&new, state.join(name)));
-    if let Err(e) = written {
-        // There may be nothing to remove.
-        let _ = fs::remove_file(&new);
-        return Err(e);
-    }
-    if let Err(e) = File::open(state).and_then(|dir| dir.sync_all()) {
-        tracing::warn!("{name} is saved, but its folder was not synced: {e}");
-    }
-    Ok(())
+    let dir = gogo::state::PrivateDir::open(state, true)
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other("the folder is not there"))?;
+    dir.write_atomic(name, format!("{line}\n").as_bytes())
 }
 
 /// The GUI's state folder (design 25 §9). A `fictional` run has one only under
@@ -107,6 +96,8 @@ pub(crate) fn state_folder(fictional: bool) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     /// A built-in's name can't be installed over, so it can't be shadowed either.
@@ -144,5 +135,28 @@ mod tests {
             fs::write(skins.state.join(CHOICE), bad).expect("a write");
             assert_eq!(skins.chosen(), None, "{bad:?}");
         }
+    }
+
+    /// A link in a folder others can write is not followed: nothing is kept in, or read
+    /// from, the folder it points at.
+    #[test]
+    fn a_link_in_a_shared_folder_does_not_redirect_the_state_folder() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().expect("a temporary folder");
+        let (victim, shared) = (tmp.path().join("victim"), tmp.path().join("shared"));
+        fs::create_dir(&victim).expect("a folder");
+        fs::create_dir(&shared).expect("a folder");
+        fs::write(victim.join(CHOICE), "other").expect("a write");
+        std::os::unix::fs::symlink(&victim, shared.join("gui")).expect("a link");
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).expect("a mode");
+        let skins = Skins::new(tmp.path().join("skins"), shared.join("gui"));
+        assert!(skins.choose("mine").is_err());
+        assert_eq!(skins.chosen(), None);
+        assert_eq!(
+            fs::read_to_string(victim.join(CHOICE)).expect("read"),
+            "other"
+        );
+        assert_eq!(fs::read_dir(&victim).expect("the folder").count(), 1);
     }
 }
