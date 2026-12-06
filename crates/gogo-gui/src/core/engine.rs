@@ -843,14 +843,16 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// The machine as it stands now, about `ids`.
-    async fn machine(&self, ids: Vec<u64>) -> Machine {
+    /// The machine as it stands now, about `ids`. Without the install records the
+    /// machine can't say what is installed, so it is an error, not a machine with
+    /// nothing installed.
+    async fn machine(&self, ids: Vec<u64>) -> Result<Machine, ErrorView> {
         let mut machine = self.records(ids).await;
-        match self.read_installed().await {
-            Ok(installed) => machine.built = installed,
-            Err(e) => tracing::warn!("{e}"),
-        }
-        machine
+        machine.built = self
+            .read_installed()
+            .await
+            .map_err(|e| unread_installed(&e))?;
+        Ok(machine)
     }
 
     pub(super) async fn detail(&self, id: u64) -> Result<Option<Product>, ApiError> {
@@ -932,21 +934,20 @@ impl Engine {
         // The CLI builds and removes games behind the app's back.
         let installed = match owned {
             None => {
-                machine = self.machine(vec![id]).await;
-                None
+                machine = self.records(vec![id]).await;
+                self.read_installed().await.map(std::sync::Arc::new)
             }
-            Some(_) => Some(self.installed().await),
+            Some(_) => self.installed().await,
         };
         // Taken after the last wait: a read dropped half way leaves them to the next.
         let mut failures = snapshot.take_failures();
         match installed {
-            None => {}
-            Some(Ok(installed)) => {
+            Ok(installed) => {
                 machine.built = (*installed).clone();
                 // Read now after all: the snapshot's failure is no longer so.
                 failures.retain(|f| f.title != APPS_UNREAD);
             }
-            Some(Err(e)) => {
+            Err(e) => {
                 let view = unread_installed(&e);
                 if !failures.contains(&view) {
                     failures.push(view);
@@ -980,7 +981,7 @@ impl Engine {
             gogo::gog::builds_report::list(session.as_ref(), id, mac, &self.parts.language)
                 .await
                 .map_err(|e| errors::view(title, &e))?;
-        let machine = self.machine(vec![id]).await;
+        let machine = self.machine(vec![id]).await?;
         let here = machine
             .built
             .get(&id)
@@ -1058,7 +1059,7 @@ impl Engine {
         if infos.is_empty() {
             return Ok(Value::List(Vec::new()));
         }
-        let machine = self.machine(vec![id]).await;
+        let machine = self.machine(vec![id]).await?;
         let installed = machine.built.get(&id).map(|b| b.dlcs.clone());
         Ok(list(infos.iter().map(|d| {
             let here = installed.as_ref().is_some_and(|ids| ids.contains(&d.id));
@@ -1092,7 +1093,8 @@ impl Engine {
             only_dlcs: None,
         };
         let tasks = select::for_product(&product, &filters, &self.parts.download_dir);
-        let machine = self.machine(vec![id]).await;
+        // Only the download records: what is installed is no part of this tab.
+        let machine = self.records(vec![id]).await;
         let verdict = self.verdict(id);
         Ok(list(tasks.iter().map(|t| {
             let kind = match t.kind {
