@@ -1,12 +1,12 @@
 // One job of the `queue` route.
 
 component "queue-job" params="job" {
-    let name="{job.game?.title else job.kind}"
+    let name="{job.game?.title else fmt.label(job.kind)}"
     column style="panel" gap=@space.3 {
         row gap=@space.3 {
             text "{name}" style="tile-title"
-            text "{job.kind}" style="mono-lo" grow=1
-            badge "{job.state}" tone="{job.state == failed ? 'error' : 'neutral'}"
+            text "{fmt.label(job.kind)}" style="mono-lo" grow=1
+            badge "{fmt.label(job.state)}" tone="{job.state == failed ? 'error' : 'neutral'}"
         }
         column gap=4 {
             box style="bar" when="{job.fraction != null}" { box style="bar-fill" progress="{job.fraction}" }
@@ -21,7 +21,7 @@ component "queue-job" params="job" {
             each "s" in="{job.steps}" {
                 row gap=@space.3 {
                     text "{s.name}" style="hint" grow=1
-                    text "{s.state}" style="mono-lo"
+                    text "{fmt.label(s.state)}" style="mono-lo"
                 }
             }
         }

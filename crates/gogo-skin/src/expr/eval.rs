@@ -416,6 +416,17 @@ fn builtin(
                     .map_or(Value::Null, |t| Value::Str(format::ago(s.now() - t))))
             }));
         }
+        "fmt.label" => {
+            return Some(one_arg("fmt.label", args, span).and_then(|v| match v {
+                Value::Null => Ok(Value::Null),
+                Value::Str(w) => Ok(Value::Str(gogo_contract::label::label(w))),
+                v => Err(EvalError::FmtNeedsText {
+                    name: "fmt.label",
+                    got: v.type_name(),
+                    span,
+                }),
+            }));
+        }
         "status.word" => {
             return Some(
                 status_arg("status.word", args, span).map(|st| Value::Str(st.word().to_string())),

@@ -20,13 +20,13 @@ component "step-pad" params="step" {
 }
 
 component "queue-job" params="job" {
-    let name="{job.game?.title else job.kind}"
+    let name="{job.game?.title else fmt.label(job.kind)}"
     column style="block" gap=@space.4 {
         row gap=@space.3 {
             led tone="{job.state}"
             text "{name}" style="game-title"
-            text "{job.kind}" style="label" grow=1
-            badge "{job.state}" tone="{job.state}"
+            text "{fmt.label(job.kind)}" style="label" grow=1
+            badge "{fmt.label(job.state)}" tone="{job.state}"
         }
         column gap=6 {
             row style="lcd" {

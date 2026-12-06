@@ -91,7 +91,7 @@ impl ValueType {
     /// expressions (`fmt.bytes(x)`, `?.`).
     pub const fn helpers(self) -> &'static [&'static str] {
         match self {
-            Self::Text => &["upper", "lower", "trim n"],
+            Self::Text => &["upper", "lower", "trim n", "fmt.label(x)"],
             Self::Bytes => &["fmt.bytes(x)", "fmt.rate(x)"],
             Self::Time => &["fmt.date", "fmt.ago"],
             Self::Duration => &["fmt.hours", "fmt.eta"],

@@ -247,6 +247,15 @@ fn tokens_and_formatters() {
         ev("fmt.pct('x')"),
         Err(EvalError::FmtNeedsNumber { .. })
     ));
+    assert_eq!(
+        ev("fmt.label('runtime_install')").unwrap(),
+        Value::str("Runtime install")
+    );
+    assert_eq!(ev("fmt.label(g.update)").unwrap(), Value::Null);
+    assert!(matches!(
+        ev("fmt.label(3)"),
+        Err(EvalError::FmtNeedsText { .. })
+    ));
     assert!(matches!(ev("fmt.bytes()"), Err(EvalError::Arity { .. })));
     assert!(matches!(
         ev("fmt.bytes(1, 2)"),

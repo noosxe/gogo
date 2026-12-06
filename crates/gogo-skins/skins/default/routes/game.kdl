@@ -108,7 +108,7 @@ route "game" {
                                 row style="snap-row" {
                                     dot tone="{s.kind == auto ? 'accent' : 'outline'}"
                                     text "{s.label}" style="snap-label" grow=1
-                                    text "{fmt.date(s.date)} · {s.kind}" style="mono-lo"
+                                    text "{fmt.date(s.date)} · {fmt.label(s.kind)}" style="mono-lo"
                                 }
                             }
                         }

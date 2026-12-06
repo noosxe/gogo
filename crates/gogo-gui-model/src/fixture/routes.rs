@@ -186,6 +186,7 @@ fn queue() -> Value {
                     step("Check the build", "done", Some(3.0)),
                     step("Download", "now", None),
                     step("Install", "pending", None),
+                    step("Confirm", "asks_first", None),
                 ]),
             ),
             (

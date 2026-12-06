@@ -14,7 +14,7 @@ component "doctor-detail" params="game_id" {
                 row gap=@space.3 {
                     dot tone="{c.result == ok ? 'success' : (c.result == warn ? 'warn' : 'error')}"
                     text "{c.name}" style="snap-label"
-                    text "{c.result}" style="mono-lo"
+                    text "{fmt.label(c.result)}" style="mono-lo"
                     text "{c.message}" style="hint" grow=1
                 }
                 text "{c.hint}" style="tile-sub" when="{c.hint != ''}"

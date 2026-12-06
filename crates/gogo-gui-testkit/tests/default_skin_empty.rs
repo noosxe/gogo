@@ -5,6 +5,7 @@
 
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
+use gogo_skin::expr::Scope;
 use gogo_skin::ir::{Kind, Tree};
 use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
 
@@ -482,7 +483,7 @@ fn the_shell_names_a_job_that_has_no_game_by_its_kind() {
     job.insert("kind".to_owned(), Value::str("runtime_install"));
     scope.set_field("queue.summary", "current", Value::Map(job));
     let w = shell(&scope);
-    has(&w, "runtime_install");
+    has(&w, "Runtime install");
     lacks(&w, "min left");
     lacks(&w, "%");
 }
@@ -494,4 +495,85 @@ fn a_signed_in_account_with_no_name_has_no_empty_line() {
     let sign_in = shown("sign-in", None, &scope, "");
     assert!(!sign_in.iter().any(String::is_empty), "{sign_in:#?}");
     has(&shell(&scope), "Signed in");
+}
+
+/// The words of a contract identifier, as the contract spells them.
+const IDENTIFIERS: [&str; 26] = [
+    "download",
+    "update",
+    "setup",
+    "dlc_add",
+    "dlc_remove",
+    "saves",
+    "runtime_install",
+    "move",
+    "rollback",
+    "verify",
+    "snapshot",
+    "remove",
+    "queued",
+    "running",
+    "paused",
+    "failed",
+    "cancelled",
+    "ok",
+    "warn",
+    "fail",
+    "installer",
+    "patch",
+    "lang_pack",
+    "asks_first",
+    "pending",
+    "now",
+];
+
+#[track_caller]
+fn no_identifiers(what: &str, w: &[String]) {
+    // Only words that are nothing but lowercase letters and underscores: a file name or a
+    // variable such as `DXVK_HUD` is shown as it is.
+    let spelled =
+        |p: &str| p.contains('_') && p.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    for word in w {
+        assert!(
+            !IDENTIFIERS.contains(&word.as_str()) && !word.split(' ').any(spelled),
+            "{what}: raw `{word}` in {w:#?}"
+        );
+    }
+}
+
+#[test]
+fn no_skin_shows_a_contract_identifier_where_there_are_words_for_it() {
+    let scope = FixtureScope::new();
+    for skin in gogo_skins::builtin() {
+        let pkg = gogo_gui_testkit::built_in(*skin);
+        let mode = pkg.manifest.drawn_mode(None);
+        for route in ["queue", "doctor", "saves", "updates", "runtimes"] {
+            let on = scope.clone().on(route, None);
+            no_identifiers(route, &words(&bind_in(&pkg, mode, route, &on, None)));
+        }
+        for tab in ["overview", "saves", "snapshots", "setup", "files"] {
+            no_identifiers(tab, &game_tab(skin, &scope, tab));
+        }
+    }
+}
+
+#[test]
+fn every_skin_says_not_checked_for_an_update_nobody_checked() {
+    let mut scope = FixtureScope::new().on("updates", None);
+    let Some(Value::List(rows)) = scope.var("updates").cloned() else {
+        panic!("the fixture has updates");
+    };
+    let unchecked = rows.into_iter().map(|row| {
+        let Value::Map(mut m) = row else { panic!() };
+        m.insert("state".to_owned(), Value::str("not_checked"));
+        m.insert("to".to_owned(), Value::str(""));
+        Value::Map(m)
+    });
+    scope.set_var("updates", Value::List(unchecked.collect()));
+    for skin in gogo_skins::builtin() {
+        let pkg = gogo_gui_testkit::built_in(*skin);
+        let mode = pkg.manifest.drawn_mode(None);
+        let w = words(&bind_in(&pkg, mode, "updates", &scope, None));
+        has(&w, "not checked");
+    }
 }
