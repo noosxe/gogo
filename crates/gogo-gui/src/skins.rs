@@ -87,7 +87,7 @@ pub(crate) fn keep(state: &Path, name: &str, line: &str) -> io::Result<()> {
 /// The GUI's state folder (design 25 §9). A `fictional` run has one only under
 /// `GOGO_HOME`, so that it never reads or changes the real one.
 pub(crate) fn state_folder(fictional: bool) -> Option<PathBuf> {
-    let moved = std::env::var_os("GOGO_HOME").is_some_and(|h| !h.is_empty());
+    let moved = gogo::state::gogo_home().is_some();
     (moved || !fictional).then(|| gogo::state::state_dir().join("gui"))
 }
 

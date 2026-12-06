@@ -295,7 +295,7 @@ impl Kind {
         match self {
             Kind::Private => "GOGO_HOME or XDG_STATE_HOME",
             // With `GOGO_HOME` set, every cache is under it whatever the XDG one says.
-            Kind::Cache if super::gogo_home().is_some_and(|h| !h.is_empty()) => "GOGO_HOME",
+            Kind::Cache if super::gogo_home().is_some() => "GOGO_HOME",
             Kind::Cache => "GOGO_HOME or XDG_CACHE_HOME",
         }
     }

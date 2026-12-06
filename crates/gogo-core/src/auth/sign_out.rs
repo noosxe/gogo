@@ -108,8 +108,8 @@ pub fn purge() -> Vec<(Purged, std::io::Error)> {
 /// Where the desktop app keeps decoded covers (design 25 §9).
 pub fn cover_cache_dir() -> PathBuf {
     match crate::state::gogo_home() {
-        Some(home) if !home.is_empty() => PathBuf::from(home).join("gui-cache"),
-        _ => cache_dir().join("gui"),
+        Some(home) => PathBuf::from(home).join("gui-cache"),
+        None => cache_dir().join("gui"),
     }
 }
 

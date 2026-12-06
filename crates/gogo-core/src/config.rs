@@ -675,12 +675,12 @@ impl Config {
 
     /// `GOGO_CONFIG` if set (05 §2).
     fn env_config_path() -> Option<PathBuf> {
-        std::env::var_os("GOGO_CONFIG").map(PathBuf::from)
+        crate::state::path_var("GOGO_CONFIG").map(PathBuf::from)
     }
 
     /// Platform default config path; `GOGO_HOME` collapses dirs (06 §1).
     pub fn default_path() -> PathBuf {
-        if let Some(home) = std::env::var_os("GOGO_HOME") {
+        if let Some(home) = crate::state::gogo_home() {
             return PathBuf::from(home).join("config.toml");
         }
         match dirs::config_dir() {
