@@ -309,7 +309,10 @@ wgpu's GL backend needs a loadable `libEGL.so.1` on the library path.
     build time. The entry, the icon, the Wayland app id and the X11 class are all named
     `gogo-gui`, which is how a desktop shows the window under its launcher entry; a unit
     test holds them together. The install check runs `desktop-file-validate`. The app
-    sets no window icon of its own, and there is no AppStream metainfo yet.
+    also sets the window icon itself, from a bundled 64 px PNG made from the SVG
+    (`assets/linux/README.md`); only X11 and Windows use it, Wayland takes the entry's icon
+    and macOS the bundle's, so the call is not made on macOS. There is no AppStream
+    metainfo yet.
   - `gogo-gui-fixture` is the same built with `fixture`; its command `gogo-gui-fixture`
     always passes `--fixture`. `nix run .#gogo-gui-fixture` gives a host pass a window on
     fictional data. Its install check draws a golden with the installed binary. It is

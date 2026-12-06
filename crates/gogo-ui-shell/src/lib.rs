@@ -120,6 +120,20 @@ pub struct WindowOptions {
     pub size: (f64, f64),
     /// The smallest size, in logical px.
     pub min_size: Option<(f64, f64)>,
+    /// The window's icon. Only X11 and Windows use it: Wayland takes the icon of the
+    /// desktop entry named by `app_id`, and macOS that of the bundle.
+    pub icon: Option<WindowIcon>,
+}
+
+/// A window icon: `width` x `height` pixels of 8-bit RGBA, row after row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowIcon {
+    /// The pixels.
+    pub rgba: Vec<u8>,
+    /// Pixels per row.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
 }
 
 /// One frame to draw.
