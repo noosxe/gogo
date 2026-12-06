@@ -203,10 +203,16 @@ impl Default for FileStore {
 }
 
 impl TokenStore for FileStore {
-    /// The folder is checked (and made, 0700, when it is missing) before the browser
-    /// opens, so a folder gogo would refuse doesn't waste a sign-in.
+    /// The folder, and a `tokens.json` that is a link, are checked before the browser
+    /// opens, so what gogo would refuse doesn't waste a sign-in. Nothing is made, read or
+    /// written: a missing folder or file is fine (a save makes the folder).
     fn probe(&self) -> Result<(), AuthError> {
-        self.dir(true).map(|_| ())
+        match self.dir(false)? {
+            Some(dir) => dir
+                .check_file(&self.name())
+                .map_err(|e| AuthError::Store(format!("tokens file: {e}"))),
+            None => Ok(()),
+        }
     }
 
     fn load(&self) -> Result<Option<String>, AuthError> {
@@ -587,13 +593,15 @@ mod tests {
     }
 
     #[test]
-    fn probe_refuses_a_folder_gogo_would_refuse_before_any_sign_in() {
+    fn probe_refuses_what_a_save_would_before_any_sign_in_and_makes_nothing() {
         let area = tempfile::tempdir().unwrap();
         let dir = area.path().join("d");
         let store = FileStore::at(dir.join("tokens.json"));
-        // A missing folder is made (0700) by the probe.
+        // A missing folder is fine and is not made.
         store.probe().unwrap();
-        assert_eq!(mode_of(&dir), 0o700);
+        assert!(!dir.exists());
+        store.save(&tokens("5")).unwrap();
+        store.probe().unwrap();
         for mode in [0o770, 0o707, 0o777] {
             chmod(&dir, mode);
             let e = store.probe().unwrap_err().to_string();
@@ -601,6 +609,31 @@ mod tests {
         }
         chmod(&dir, 0o755);
         store.probe().unwrap();
+    }
+
+    #[test]
+    fn probe_refuses_a_link_a_save_would_refuse() {
+        let area = tempfile::tempdir().unwrap();
+        let (home, real) = (area.path().join("home"), area.path().join("real"));
+        for d in [&home, &real] {
+            std::fs::create_dir(d).unwrap();
+        }
+        let link = home.join("tokens.json");
+        let store = FileStore::at(&link);
+        // To nothing.
+        std::os::unix::fs::symlink(real.join("tokens.json"), &link).unwrap();
+        let e = store.probe().unwrap_err().to_string();
+        assert!(e.contains("remove the link or create the file"), "{e}");
+        // To a file in a folder others can change.
+        std::fs::write(real.join("tokens.json"), tokens("5")).unwrap();
+        chmod(&real, 0o777);
+        let e = store.probe().unwrap_err().to_string();
+        assert!(e.contains("not the user's"), "{e}");
+        // To a file in a private folder: fine. Nothing was written either way.
+        chmod(&real, 0o700);
+        store.probe().unwrap();
+        assert_eq!(names_in(&real), ["tokens.json"]);
+        assert_eq!(names_in(&home), ["tokens.json"]);
     }
 
     #[test]

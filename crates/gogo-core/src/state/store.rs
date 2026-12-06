@@ -50,6 +50,8 @@ pub(super) struct Store {
     pub exists: bool,
     /// Its permission bits, if it exists: a save keeps them.
     pub mode: Option<Mode>,
+    /// Which file the walk looked at (device, inode): what is opened is checked against it.
+    ident: Option<(u64, u64)>,
 }
 
 fn io_err(e: Errno) -> anyhow::Error {
@@ -199,8 +201,15 @@ impl Holder {
     /// A file the user owns is looked up here: nobody else can put a file of their own at
     /// its name (a private folder, or a sticky one the user or root owns, where only its
     /// owner can replace it).
+    ///
+    /// Stricter than [`Holder::keeps`] for a sticky folder: the folder's owner can rename
+    /// or remove any name in it, so for a secret it must be the user or real root, never
+    /// the overflow uid (which in a user namespace is any other user too).
     pub(super) fn holds_file(self, me: Me, file_uid: u32) -> bool {
-        file_uid == me.euid && self.keeps(me, file_uid)
+        file_uid == me.euid
+            && (self.private(me)
+                || (self.mode.contains(Mode::SVTX) && me.real_mine(self.uid))
+                || self.own_group(me, file_uid))
     }
 
     /// A plain directory `entry_uid` owns is looked up here and walked into. Besides
@@ -402,7 +411,7 @@ fn walk(
         let st = match rustix::fs::statat(&dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) => st,
             Err(Errno::NOENT) if goal.records() && hops == 0 => {
-                return Ok(Walked::Entry(Store::new(dir, name, hops, None)));
+                return Ok(Walked::Entry(Store::new(dir, name, hops, None, None)));
             }
             Err(Errno::NOENT) if !from_link && goal.makes() => {
                 // Only in a folder that keeps what is made in it (checked before
@@ -457,7 +466,13 @@ fn walk(
                     ));
                 }
                 let mode = Mode::from_raw_mode(st.st_mode) & PERMS;
-                return Ok(Walked::Entry(Store::new(dir, name, hops, Some(mode))));
+                return Ok(Walked::Entry(Store::new(
+                    dir,
+                    name,
+                    hops,
+                    Some(mode),
+                    Some((st.st_dev as u64, st.st_ino as u64)),
+                )));
             }
             FileType::Directory => {
                 if goal.records() && last {
@@ -674,7 +689,13 @@ impl Store {
         }
     }
 
-    fn new(dir: OwnedFd, name: OsString, hops: usize, mode: Option<Mode>) -> Self {
+    fn new(
+        dir: OwnedFd,
+        name: OsString,
+        hops: usize,
+        mode: Option<Mode>,
+        ident: Option<(u64, u64)>,
+    ) -> Self {
         let mut tmp = OsString::new();
         if hops == 0 {
             tmp.push(&name);
@@ -690,6 +711,7 @@ impl Store {
             tmp,
             exists: mode.is_some(),
             mode,
+            ident,
         }
     }
 
@@ -708,7 +730,14 @@ impl Store {
             OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
-            Ok(fd) => Ok(Some(fd.into())),
+            Ok(fd) => {
+                // What was opened is what the walk looked at (the lock is advisory).
+                let now = rustix::fs::fstat(&fd)?;
+                if self.ident != Some((now.st_dev as u64, now.st_ino as u64)) {
+                    return Err(Errno::STALE);
+                }
+                Ok(Some(fd.into()))
+            }
             Err(Errno::NOENT) => Ok(None),
             Err(e) => Err(e),
         }
@@ -820,6 +849,21 @@ mod tests {
             !holder(4242, 5, 0o1777).holds_file(m, 1000),
             "someone else's sticky folder"
         );
+    }
+
+    #[test]
+    fn a_secret_in_a_sticky_folder_needs_a_real_owner_of_the_folder() {
+        let ns = Me {
+            overflow: Some(65534),
+            ..me(1000, 1000)
+        };
+        // The overflow uid may own /tmp for the walk, but not hold a secret in it.
+        assert!(holder(65534, 0, 0o1777).keeps(ns, 1000));
+        assert!(!holder(65534, 0, 0o1777).holds_file(ns, 1000));
+        assert!(holder(0, 0, 0o1777).holds_file(ns, 1000));
+        assert!(holder(1000, 0, 0o1777).holds_file(ns, 1000));
+        // A plain private folder it owns is fine, as for the walk.
+        assert!(holder(65534, 0, 0o755).holds_file(ns, 1000));
     }
 
     #[test]

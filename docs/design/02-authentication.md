@@ -91,11 +91,11 @@ Backends, selected by `auth.token_store`:
   trusted, as state.json is, and the save goes to its target. Unlike state.json, the file it
   leads to must also be the user's and sit in a folder others can't change (private, or sticky
   with the file the user's): it is a secret, and someone who could change that folder could plant
-  their own and have it used as the user's sign-in. The login flow checks the folder (`probe`)
-  before the browser opens. Sign-out removes the link itself and leaves its target file (and
-  says so), and removes the user's own `.tokens.json.*.tmp` files a killed write left behind. The folder is not chmod'ed: a
-  `0755` one stays. The write is a temp file (new, `0600`, a name of its own) and a rename, so
-  a file that was wider than 0600 is replaced by a `0600` one, with a warning.
+  their own and have it used as the user's sign-in. The login flow checks the folder and
+  a linked tokens.json (`probe`: nothing is made, read or written) before the browser opens.
+  Sign-out removes the link itself and leaves its target file (and says so), and removes the
+  user's own `.tokens.json.*.tmp` files a killed write left in the tokens folder (a killed save
+  through a link leaves its temp file beside the target, which sign-out does not sweep).
 
 In-memory handling: the blob and extracted tokens are kept in zeroize-on-drop newtypes; no
 `Debug`/`Display` impls on anything token-bearing; JSON dumps of API types are produced from
