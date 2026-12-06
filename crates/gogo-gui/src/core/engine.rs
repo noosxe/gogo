@@ -907,7 +907,12 @@ impl Engine {
             ("game.exes", Some(id)) => self.exes(id).await,
             ("game.compat", Some(id)) => self.compat(id).await,
             ("game.builds", Some(id)) => {
-                or_nothing(name, "The builds could not be read", self.builds(id).await)
+                let os = key.args().get(1).map(String::as_str);
+                or_nothing(
+                    name,
+                    "The builds could not be read",
+                    self.builds(id, os).await,
+                )
             }
             ("game.dlc", Some(id)) => {
                 or_nothing(name, "The DLC could not be read", self.dlc(id).await)
@@ -956,8 +961,13 @@ impl Engine {
         (game(id, &title, owned, page, &machine), failures)
     }
 
-    async fn builds(&self, id: u64) -> Result<Value, ErrorView> {
+    async fn builds(&self, id: u64, os: Option<&str>) -> Result<Value, ErrorView> {
         let title = "The builds could not be read";
+        // One listing, of the system asked for. GOG lists builds of Windows and macOS
+        // only: any other system has none.
+        let Some(mac) = builds_for(os) else {
+            return Ok(Value::List(Vec::new()));
+        };
         let session = self.parts.account.session().await;
         let Some(session) = session.map_err(|e| errors::view(title, &e))? else {
             return Ok(Value::List(Vec::new()));
@@ -966,9 +976,8 @@ impl Engine {
         self.bearer(session.as_ref())
             .await
             .map_err(|e| errors::view(title, &e))?;
-        // Windows builds on both systems: they are what a compatibility app runs.
         let builds =
-            gogo::gog::builds_report::list(session.as_ref(), id, false, &self.parts.language)
+            gogo::gog::builds_report::list(session.as_ref(), id, mac, &self.parts.language)
                 .await
                 .map_err(|e| errors::view(title, &e))?;
         let machine = self.machine(vec![id]).await;
@@ -1143,6 +1152,17 @@ fn unsaved(e: &AuthError) -> ErrorView {
 /// them again with everything else.
 pub(super) fn unread_installed(e: &Unreadable) -> ErrorView {
     errors::view(APPS_UNREAD, e).with_retry(Retry::new("library.refresh"))
+}
+
+/// Whether the builds of `os` are the macOS ones (`Some(true)`) or the Windows ones, and
+/// `None` for a system GOG lists no builds for. Without `os`, Windows: what a
+/// compatibility app runs, on either system.
+pub(super) fn builds_for(os: Option<&str>) -> Option<bool> {
+    match os {
+        None | Some("windows") => Some(false),
+        Some("mac") => Some(true),
+        Some(_) => None,
+    }
 }
 
 fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read {

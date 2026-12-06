@@ -422,6 +422,8 @@ async fn the_library_and_a_game_come_from_the_engine() {
     // No live session in a test: nothing, and no error.
     let builds = value(model, "game.builds", &["10"]).await;
     assert!(items(&builds).is_empty());
+    let linux = value(model, "game.builds", &["10", "linux"]).await;
+    assert!(items(&linux).is_empty());
     assert!(
         model.modal().is_none(),
         "{:?}",
@@ -1825,4 +1827,13 @@ fn platforms_come_from_the_listing_where_no_catalog_entry_is_cached() {
     assert_eq!(machine.platforms[&2], [Os::Windows, Os::Linux]);
     assert_eq!(machine.platforms[&3], [Os::Mac]);
     assert!(machine.platforms[&4].is_empty());
+}
+
+#[test]
+fn the_builds_listed_follow_the_system_asked_for() {
+    use super::engine::builds_for;
+    assert_eq!(builds_for(None), Some(false));
+    assert_eq!(builds_for(Some("windows")), Some(false));
+    assert_eq!(builds_for(Some("mac")), Some(true));
+    assert_eq!(builds_for(Some("linux")), None);
 }
