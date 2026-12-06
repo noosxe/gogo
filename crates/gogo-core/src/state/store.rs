@@ -3,10 +3,15 @@
 //! directory swapped meanwhile can't send a read or the rename somewhere else.
 //!
 //! A state.json that is a symlink (a dotfile manager's) is followed only when it
-//! can't be someone else's doing: gogo's state dir is private to the user (not
-//! group- or other-writable) and every link on the way belongs to the user. Anyone
-//! else who can create names in the state dir could otherwise point state.json at a
-//! file of the user's and have the next save replace it.
+//! can't be someone else's doing: every link on the way belongs to the user (or
+//! root, for `/home -> var/home` and the like) and sits in a directory that only the
+//! user or root can change (not group- or other-writable, sticky doesn't count). That
+//! holds for links in a path too, not only the last one: the path is walked one
+//! component at a time, never by pathname. Anyone else who could create names in such
+//! a directory could otherwise point state.json at a file of the user's and have the
+//! next save replace it. The directory that holds the file itself is not checked:
+//! linking state.json into a shared directory hands its contents to whoever can write
+//! there.
 
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
@@ -49,12 +54,11 @@ fn io_err(e: Errno) -> anyhow::Error {
 /// state.json is a link that gogo won't follow, and how to put that right.
 fn refused(why: &str) -> anyhow::Error {
     anyhow::Error::new(super::Unreadable(format!(
-        "{} is a link, and gogo follows one only when its folder {} is private to you and \
-         every link is yours ({why}). Make the folder private (`chmod 700`) or replace the \
-         link with the file itself; `gogo verify --rebuild --reset-records` moves the link \
-         aside",
-        State::path().display(),
-        state_dir().display()
+        "{} is a link, and gogo follows one only when every link is yours and the folder \
+         holding it is private to you ({why}). Make the folder private (`chmod 700`) or \
+         replace the link with the file itself; `gogo verify --rebuild --reset-records` \
+         moves the link aside",
+        State::path().display()
     )))
 }
 
@@ -72,7 +76,11 @@ impl Store {
     /// The caller holds the state lock (which keeps other gogo processes out; it
     /// is advisory, so everything after this goes through `dir`).
     pub(super) fn resolve() -> anyhow::Result<Self> {
+        use std::collections::VecDeque;
+        use std::path::Component;
+
         let euid = rustix::process::geteuid().as_raw();
+        let mine = |uid: u32| uid == euid || uid == 0;
         let mut dir = rustix::fs::openat(
             rustix::fs::CWD,
             state_dir(),
@@ -80,9 +88,17 @@ impl Store {
             Mode::empty(),
         )
         .map_err(io_err)?;
-        let mut name = State::path().file_name().unwrap_or_default().to_os_string();
+        let first = State::path().file_name().unwrap_or_default().to_os_string();
+        // The components still to walk; a link's target goes in front of them.
+        let mut todo: VecDeque<OsString> = VecDeque::from([first]);
         let mut hops = 0usize;
-        loop {
+        while let Some(name) = todo.pop_front() {
+            let last = todo.is_empty();
+            // `/` and `..` are walked as names of their own (a name never has a `/`).
+            if name == "/" {
+                dir = open_dir(&dir, std::path::Path::new("/")).map_err(io_err)?;
+                continue;
+            }
             let st = match rustix::fs::statat(&dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(st) => st,
                 Err(Errno::NOENT) if hops == 0 => return Ok(Self::new(dir, name, hops, None)),
@@ -92,26 +108,40 @@ impl Store {
                 Err(e) => return Err(io_err(e)),
             };
             match FileType::from_raw_mode(st.st_mode) {
-                FileType::RegularFile => {
+                FileType::RegularFile if last => {
                     let mode = Mode::from_raw_mode(st.st_mode) & PERMS;
                     return Ok(Self::new(dir, name, hops, Some(mode)));
+                }
+                FileType::Directory if !last => {
+                    dir = rustix::fs::openat(
+                        &dir,
+                        name.as_os_str(),
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        Mode::empty(),
+                    )
+                    .map_err(|e| match e {
+                        Errno::LOOP | Errno::NOENT | Errno::NOTDIR => {
+                            refused("a folder changed while it was read")
+                        }
+                        e => io_err(e),
+                    })?;
+                    continue;
                 }
                 FileType::Symlink => {}
                 _ => return Err(unreadable("is not a regular file")),
             }
-            if hops == 0 {
-                let d = rustix::fs::fstat(&dir).map_err(io_err)?;
-                if d.st_uid != euid
-                    || Mode::from_raw_mode(d.st_mode).intersects(Mode::WGRP | Mode::WOTH)
-                {
-                    return Err(refused("the folder can be changed by others"));
-                }
+            // A link: the folder that holds it must be one only we (or root) can
+            // change, and the link must be ours, or someone could have put it there.
+            let d = rustix::fs::fstat(&dir).map_err(io_err)?;
+            if !mine(d.st_uid) || Mode::from_raw_mode(d.st_mode).intersects(Mode::WGRP | Mode::WOTH)
+            {
+                return Err(refused("a folder holding a link can be changed by others"));
             }
             hops += 1;
             if hops > MAX_HOPS {
                 return Err(unreadable("is a chain of too many links"));
             }
-            if st.st_uid != euid {
+            if !mine(st.st_uid) {
                 return Err(refused("a link belongs to someone else"));
             }
             let raw = rustix::fs::readlinkat(&dir, name.as_os_str(), Vec::new()).map_err(io_err)?;
@@ -122,20 +152,25 @@ impl Store {
                 return Err(refused("a link changed while it was read"));
             }
             let target = PathBuf::from(OsString::from_vec(raw.into_bytes()));
-            let Some(file) = target.file_name() else {
+            let parts: Vec<OsString> = target
+                .components()
+                .filter_map(|c| match c {
+                    Component::RootDir => Some(OsString::from("/")),
+                    Component::ParentDir => Some(OsString::from("..")),
+                    Component::Normal(n) => Some(n.to_os_string()),
+                    _ => None,
+                })
+                .collect();
+            if parts.last().is_none_or(|l| l == "/" || l == "..") {
                 return Err(unreadable(
                     "is a link to something that is not a regular file",
                 ));
-            };
-            name = file.to_os_string();
-            // Relative to the link's own directory; an absolute target ignores it.
-            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-                dir = open_dir(&dir, parent).map_err(|e| match e {
-                    Errno::NOENT | Errno::NOTDIR => unreadable("is a link to nothing"),
-                    e => io_err(e),
-                })?;
+            }
+            for part in parts.into_iter().rev() {
+                todo.push_front(part);
             }
         }
+        Err(unreadable("is not a regular file"))
     }
 
     fn new(dir: OwnedFd, name: OsString, hops: usize, mode: Option<Mode>) -> Self {

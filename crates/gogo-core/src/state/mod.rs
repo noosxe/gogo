@@ -137,6 +137,17 @@ fn is_link_refusal(e: &std::io::Error) -> bool {
     e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
 }
 
+/// Create `dir` (and any missing parents) private to the user, whatever the umask
+/// (a group-writable state dir would make a symlinked state.json refused). One that
+/// exists is left as it is.
+fn private_dir_all(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
 /// The most state.json is read or written at: 64 MiB. A record is about half a KiB
 /// pretty-printed, so this is over a hundred thousand records, many times a big
 /// library's, while a huge file can't fill memory or hold the lock for long.
@@ -341,7 +352,7 @@ impl State {
     /// [`State::write`] with the size cap as a parameter (for the tests).
     fn write_capped(&self, cap: u64) -> anyhow::Result<()> {
         if let Some(parent) = Self::path().parent() {
-            std::fs::create_dir_all(parent)?;
+            private_dir_all(parent)?;
         }
         self.write_in(&Store::resolve()?, cap)
     }
@@ -377,7 +388,7 @@ impl StateLock {
     fn lock_file() -> anyhow::Result<std::fs::File> {
         let path = state_dir().join("state.lock");
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            private_dir_all(parent)?;
         }
         use std::os::unix::fs::OpenOptionsExt;
         // No truncate (the lock's content is never used), never through a link, and
@@ -1014,7 +1025,9 @@ mod tests {
         std::os::unix::fs::symlink("state.json", State::path()).unwrap();
         let e = State::load().unwrap_err();
         assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
-        assert!(state_with(1).save().is_err());
+        assert!(e.to_string().contains("too many links"), "{e}");
+        let e = state_with(1).save().unwrap_err();
+        assert!(e.to_string().contains("too many links"), "{e}");
         drop(home);
     }
 
@@ -1077,5 +1090,96 @@ mod tests {
         let e = state_with(1).save().unwrap_err();
         assert!(e.to_string().contains("not a regular file"), "{e}");
         assert!(!State::path().exists());
+    }
+
+    #[test]
+    fn a_symlinked_directory_in_a_shared_dir_is_refused() {
+        let home = Home::new();
+        let area = tempfile::tempdir().unwrap();
+        let shared = area.path().join("shared");
+        let real = area.path().join("real");
+        let victim_dir = area.path().join("victim");
+        for d in [&shared, &real, &victim_dir] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(real.join("state.json"), r#"{"installs":[]}"#).unwrap();
+        std::fs::write(victim_dir.join("state.json"), r#"{"auths":{}}"#).unwrap();
+        // The user's own link, through a directory name in a shared dir that
+        // someone else can repoint.
+        std::os::unix::fs::symlink(&real, shared.join("gogo")).unwrap();
+        std::os::unix::fs::symlink(shared.join("gogo").join("state.json"), State::path()).unwrap();
+        for mode in [0o770, 0o775, 0o777] {
+            chmod(&shared, mode);
+            let e = state_with(1).save().unwrap_err();
+            assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
+            assert!(State::load().is_err());
+        }
+        assert_eq!(
+            std::fs::read_to_string(real.join("state.json")).unwrap(),
+            r#"{"installs":[]}"#
+        );
+        // Private again: the same path is followed.
+        chmod(&shared, 0o700);
+        state_with(1).save().unwrap();
+        assert!(real.join("state.json").is_file());
+        let saved: State =
+            serde_json::from_slice(&std::fs::read(real.join("state.json")).unwrap()).unwrap();
+        assert_eq!(saved.installs.len(), 1);
+        // Swapping the name for another dir changes nothing about the check, and the
+        // victim was never written.
+        assert_eq!(
+            std::fs::read_to_string(victim_dir.join("state.json")).unwrap(),
+            r#"{"auths":{}}"#
+        );
+        drop(home);
+    }
+
+    #[test]
+    fn an_absolute_target_through_private_dirs_is_followed_and_a_shared_final_dir_is_fine() {
+        let home = Home::new();
+        let area = tempfile::tempdir().unwrap();
+        let real = area.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("state.json"), r#"{"installs":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&real, area.path().join("via")).unwrap();
+        std::os::unix::fs::symlink(
+            area.path()
+                .join("via")
+                .join("..")
+                .join("via")
+                .join("state.json"),
+            State::path(),
+        )
+        .unwrap();
+        // The dir that holds the file itself may be anyone's.
+        chmod(&real, 0o777);
+        state_with(2).save().unwrap();
+        assert_eq!(State::load().unwrap().installs.len(), 2);
+        assert!(
+            std::fs::symlink_metadata(State::path())
+                .unwrap()
+                .is_symlink()
+        );
+        drop(home);
+    }
+
+    #[test]
+    fn a_state_dir_gogo_creates_is_private_whatever_the_umask() {
+        let _guard = crate::test_util::env_lock();
+        let area = tempfile::tempdir().unwrap();
+        let home = area.path().join("a").join("gogo");
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", &home) };
+        let old = rustix::process::umask(rustix::fs::Mode::empty());
+        let saved = State::default().save();
+        rustix::process::umask(old);
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        saved.unwrap();
+        assert_eq!(mode_of(&home), 0o700);
+        // An existing dir is left as it is.
+        std::fs::create_dir(area.path().join("b")).unwrap();
+        chmod(&area.path().join("b"), 0o775);
+        private_dir_all(&area.path().join("b")).unwrap();
+        assert_eq!(mode_of(&area.path().join("b")), 0o775);
     }
 }
