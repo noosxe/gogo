@@ -121,10 +121,21 @@ struct World {
     home: PathBuf,
 }
 
+thread_local! {
+    /// Where the ancestor walk stops in this test: its scratch dir. What is above it is
+    /// the machine's, whoever owns it (a build sandbox maps root to nobody). Per
+    /// thread: a test calls the check on its own thread.
+    pub(super) static BOUNDARY: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl World {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let runtime = tmp.path().join("run");
+        // Canonical, so a link in TMPDIR is no failure of the walk.
+        let top = std::fs::canonicalize(tmp.path()).unwrap();
+        BOUNDARY.with(|b| *b.borrow_mut() = Some(top.clone()));
+        let runtime = top.join("run");
         std::fs::create_dir(&runtime).unwrap();
         std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = tmp.path().join("home");
@@ -715,4 +726,109 @@ async fn a_name_unfit_for_argv_is_not_used() {
     .unwrap();
     assert_eq!(c.username, PLACEHOLDER_USER);
     assert!(!tmp.path().join(USERNAME_CACHE).exists());
+}
+
+/// A 0700 `run` dir under `p`, which has `mode`, under a scratch dir `top`. Only
+/// what is below `top` is looked at: the machine's own dirs above are not the test's.
+fn run_under(parent_mode: u32) -> (tempfile::TempDir, std::path::PathBuf) {
+    let top = tempfile::tempdir().unwrap();
+    let top_dir = std::fs::canonicalize(top.path()).unwrap();
+    let parent = top_dir.join("p");
+    std::fs::create_dir(&parent).unwrap();
+    let run = parent.join("run");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(parent_mode)).unwrap();
+    (top, run)
+}
+
+fn below(top: &tempfile::TempDir, run: &std::path::Path) -> Option<String> {
+    let top = std::fs::canonicalize(top.path()).unwrap();
+    parents_below(run, Some(&top))
+}
+
+#[test]
+fn a_runtime_dir_under_a_private_parent_is_accepted() {
+    let (top, run) = run_under(0o755);
+    assert_eq!(below(&top, &run), None);
+}
+
+#[test]
+fn a_runtime_dir_under_a_writable_parent_without_sticky_is_refused() {
+    for mode in [0o775, 0o757, 0o777] {
+        let (top, run) = run_under(mode);
+        let e = below(&top, &run).unwrap();
+        assert!(e.contains("parent"), "{e}");
+    }
+}
+
+#[test]
+fn a_runtime_dir_under_a_sticky_writable_parent_is_accepted() {
+    let (top, run) = run_under(0o1777);
+    assert_eq!(below(&top, &run), None);
+}
+
+#[test]
+fn a_runtime_dir_reached_through_a_link_or_dots_is_refused() {
+    let (top, run) = run_under(0o755);
+    let top_dir = std::fs::canonicalize(top.path()).unwrap();
+    let link = top_dir.join("link");
+    std::os::unix::fs::symlink(run.parent().unwrap(), &link).unwrap();
+    let via = link.join("run");
+    let e = parents_below(&via, Some(&top_dir)).unwrap();
+    assert!(e.contains("canonical"), "{e}");
+    let dots = run.parent().unwrap().join("..").join("p").join("run");
+    assert!(parents_below(&dots, Some(&top_dir)).is_some());
+}
+
+#[test]
+fn an_ancestor_that_is_a_link_is_refused_by_the_ancestor_walk_itself() {
+    // As if swapped for a link to a safe dir after the canonical check: the walk
+    // looks at the link, not at what it points to.
+    let (top, run) = run_under(0o755);
+    let top_dir = std::fs::canonicalize(top.path()).unwrap();
+    let link = top_dir.join("link");
+    std::os::unix::fs::symlink(run.parent().unwrap(), &link).unwrap();
+    let via = link.join("run");
+    assert_eq!(
+        ancestors_untrusted(&run, Some(&top_dir)),
+        None,
+        "the real path is fine"
+    );
+    let e = ancestors_untrusted(&via, Some(&top_dir)).unwrap();
+    assert!(e.contains("parent"), "{e}");
+}
+
+#[test]
+fn a_refused_parent_is_refused_by_both_entry_points() {
+    let (top, run) = run_under(0o775);
+    // The machine's own dirs above `top` can be refused too; either way it is refused.
+    let above = std::fs::canonicalize(top.path()).unwrap();
+    let rt = Some(run.as_os_str());
+    let e = private_runtime_subdir_above(rt, "x", Some(&above)).unwrap_err();
+    assert!(e.contains("parent"), "{e}");
+    assert!(!run.join("x").exists());
+    assert!(runtime_dir_problem_above(rt, Some(&above)).is_some());
+    // And the same dir under a parent that is fine is taken, by both.
+    std::fs::set_permissions(
+        run.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(private_runtime_subdir_above(rt, "x", Some(&above)).is_ok());
+    assert_eq!(runtime_dir_problem_above(rt, Some(&above)), None);
+}
+
+#[test]
+fn a_parent_must_be_root_or_ours_and_not_open_to_others() {
+    // (uid, mode, euid)
+    assert!(parent_trusted(0, 0o755, 1000));
+    assert!(parent_trusted(0, 0o1777, 1000));
+    assert!(parent_trusted(1000, 0o755, 1000));
+    assert!(parent_trusted(1000, 0o1777, 1000));
+    assert!(!parent_trusted(1000, 0o775, 1000));
+    assert!(!parent_trusted(0, 0o757, 1000));
+    // Someone else's: its owner can rename in it.
+    assert!(!parent_trusted(1001, 0o755, 1000));
+    assert!(!parent_trusted(1001, 0o1777, 1000));
 }

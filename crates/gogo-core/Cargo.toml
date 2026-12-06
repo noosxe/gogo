@@ -14,6 +14,9 @@ path = "src/lib.rs"
 [features]
 # Test doubles for other crates' tests (the snapshot fake backend).
 test-util = []
+# `galaxy::private_runtime_subdir_above`, for another crate's tests: a stop for the
+# ancestor walk that a release build must not have. Only dev-dependencies turn it on.
+test-support = []
 
 [dependencies]
 tokio.workspace = true
