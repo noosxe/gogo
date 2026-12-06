@@ -72,18 +72,30 @@ pub fn save_checksum(
     atomic_write(&checksum_path(product_id, dlc_id, file_id), xml)
 }
 
-/// tmp + fsync + rename (06 §2 atomicity rules).
+/// tmp + fsync + rename (06 §2 atomicity rules). The temp file is created like
+/// state.json's (new, never through a link, a leftover replaced) and the rename goes
+/// through the same directory handle, so a link put at the temp name can't get its
+/// target truncated.
 fn atomic_write(path: &std::path::Path, contents: &str) -> anyhow::Result<()> {
     use std::io::Write;
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        anyhow::bail!("{} has no file name", path.display());
+    };
+    std::fs::create_dir_all(parent)?;
+    let dir = rustix::fs::openat(
+        rustix::fs::CWD,
+        parent,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
     let tmp = path.with_extension("tmp");
-    let mut file = std::fs::File::create(&tmp)?;
+    let tmp = tmp.file_name().unwrap_or(name);
+    let mut file = super::store::create_temp_in(&dir, tmp, None)?;
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    rustix::fs::renameat(&dir, tmp, &dir, name).map_err(std::io::Error::from)?;
     Ok(())
 }
 
@@ -139,5 +151,36 @@ mod tests {
         // SAFETY: see above.
         unsafe { std::env::remove_var("GOGO_HOME") };
         drop(guard);
+    }
+
+    #[test]
+    fn a_link_at_the_temp_name_is_replaced_and_its_target_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        let out = dir.path().join("sub").join("5.json");
+        std::fs::create_dir(out.parent().unwrap()).unwrap();
+        let tmp = out.with_extension("tmp");
+
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        atomic_write(&out, "{\"a\":1}").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "{\"a\":1}");
+        assert!(!tmp.exists());
+
+        // A dangling link is not created through either.
+        let missing = dir.path().join("missing");
+        std::os::unix::fs::symlink(&missing, &tmp).unwrap();
+        atomic_write(&out, "{\"a\":2}").unwrap();
+        assert!(!missing.exists());
+
+        // A stale regular leftover is replaced; a directory there is an error.
+        std::fs::write(&tmp, "stale").unwrap();
+        atomic_write(&out, "{\"a\":3}").unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "{\"a\":3}");
+        std::fs::create_dir(&tmp).unwrap();
+        let e = atomic_write(&out, "x").unwrap_err();
+        assert!(e.to_string().contains("5.tmp"), "{e}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "{\"a\":3}");
     }
 }
