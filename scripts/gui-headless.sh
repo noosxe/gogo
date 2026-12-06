@@ -40,7 +40,9 @@
 #   command palette: Ctrl K, a search, Enter, and Esc. A screenshot of each
 #   (1-start, 2-tab, 3-route, 3-scrolled, 3-top, 4-back, 5-focus, 6-snapshots,
 #   7-prompt, 8-typed, 9-card, 10-done, 11-palette, 12-search, 13-chosen,
-#   14-again, 15-closed). Takes run's options.
+#   14-again, 15-closed). On the default skin it then works the compact top bar's
+#   More menu by keyboard in a 640x400 window (16-compact, 17-more, 18-closed).
+#   Takes run's options.
 #
 # idle [options] -- GOGO_GUI
 #   the idle check: starts GOGO_GUI on fictional data and counts the frames it
@@ -629,6 +631,37 @@ scenario_input() {
     shot_changed 15-closed 14-again || return 1
     stop_app
     grep -F "gui: route" "$OUT/app.log" >&2
+    # Only the default skin has the compact top bar so far.
+    [ "${SKIN:-default}" != default ] || input_more "$@"
+}
+
+# The compact top bar's More menu by keyboard, in a 640x400 window: Tab reaches it
+# after Updates, Enter opens it, Down and Up move in it, and Esc closes it with focus
+# back on the menu's button.
+input_more() { # command…
+    local more="More pages, Doctor has 1"
+    resize_output 640x400 1
+    start_app "$@" --fixture
+    wait_log "gui: frame presented" || return 1
+    wait_shown 16-compact || return 1
+    for _ in $(seq 10); do
+        key Tab
+        ! target --timeout 1 --flag focused Button Updates >/dev/null 2>&1 || break
+    done
+    wait_target --flag focused Button Updates || return 1
+    key Tab
+    wait_target --flag focused Button "$more" || return 1
+    key Return
+    wait_target --layer popup --flag focused MenuItem "Cloud saves" || return 1
+    key Down
+    wait_target --layer popup --flag focused MenuItem "Installed apps" || return 1
+    key Up
+    wait_target --layer popup --flag focused MenuItem "Cloud saves" || return 1
+    shot_changed 17-more 16-compact || return 1
+    key Escape
+    wait_target --flag focused Button "$more" || return 1
+    shot_changed 18-closed 17-more || return 1
+    stop_app
 }
 
 # From anywhere: the cloud saves route, Back up's card closed with Esc, then Pull's

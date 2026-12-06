@@ -1,0 +1,24 @@
+// The navigation entries the sidebar and the compact top bar both show. `wide` is the
+// sidebar's: the count goes to the entry's far end. The top bar packs the entry tighter.
+
+component "nav-library" params="icon wide" {
+    button "Library" icon="{icon}" style="nav" gap="{wide ? 10 : 5}" padding="{wide ? '0 10' : '0 7'}" action="nav.go" args="library" on="{route.current == library}" id="nav-library" {
+        spacer when="{wide}"
+        // Where the rate limit marker needs the room, the top bar leaves this one out.
+        badge "{library.stats.count}" style="count" when="{wide or not queue.summary.rate_limit}"
+    }
+}
+
+component "nav-queue" params="icon wide" {
+    button "Queue" icon="{icon}" style="nav" gap="{wide ? 10 : 5}" padding="{wide ? '0 10' : '0 7'}" action="nav.go" args="queue" on="{route.current == queue}" id="nav-queue" {
+        spacer when="{wide}"
+        badge "{queue.summary.active}" style="count"
+    }
+}
+
+component "nav-updates" params="icon wide" {
+    button "Updates" icon="{icon}" style="nav" gap="{wide ? 10 : 5}" padding="{wide ? '0 10' : '0 7'}" action="nav.go" args="updates" on="{route.current == updates}" id="nav-updates" {
+        spacer when="{wide}"
+        badge "{library.stats.updates}" style="count" color=@warn
+    }
+}

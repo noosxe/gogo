@@ -30,6 +30,8 @@ mod clipboard;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]
+mod compact;
+#[cfg(test)]
 mod dev;
 #[cfg(test)]
 mod idle;

@@ -837,6 +837,23 @@ fn a_screen_that_changed_geometry_starts_its_dwell_again() {
 }
 
 #[test]
+fn a_screen_drawn_at_1x_gives_the_skin_that_page_s_size() {
+    // Zoomed 1.75 times where the card fits; where it doesn't, the whole frame is drawn
+    // at 1×, so a skin may pick another layout under the same dialog.
+    for (size, says) in [(ZOOMED, (987.0, 617.0)), (FALLEN_BACK, (1280.0, 800.0))] {
+        let mut app = read_card(size, true);
+        assert_eq!(super::compact::area(&mut app), says, "{size:?}");
+        assert_eq!(screen(&app), "card");
+        window_at(&mut app, size, 2000);
+        assert_eq!(
+            super::compact::area(&mut app),
+            says,
+            "{size:?}, drawn again"
+        );
+    }
+}
+
+#[test]
 fn a_screen_redrawn_in_another_mode_starts_its_dwell_again() {
     // Default is drawn dark where nothing asks for a mode.
     let mut app = read_card(FALLEN_BACK, false);

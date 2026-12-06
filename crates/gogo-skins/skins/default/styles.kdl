@@ -24,6 +24,12 @@ style "account" {
 }
 style "dot-ok" { fill @success }
 
+// ---- the compact top bar, in place of the sidebar in a small window
+style "topbar" { shrink 0; fill @bg1; border-bottom 1 @border; padding 8 10; gap 2; wrap #true }
+style "brand-top" { font-size 18; weight 800; tracking -0.02; padding 0 6 0 0 }
+style "top-search" { h 34; border 1 @outline; radius 8; padding 0 10; color @text-lo; font-size 13; weight 400; fill "transparent"; key-hint #false }
+style "marker" { font-size 11; weight 700; color @warn; border 1 @warn; radius 9; padding 0 7 }
+
 // ---- main column
 style "outlet" { padding 22 32; gap 20 }
 style "crumb" { font-size 13; color @text-lo; text-wrap #true }
