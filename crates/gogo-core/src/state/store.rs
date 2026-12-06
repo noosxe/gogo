@@ -196,6 +196,13 @@ impl Holder {
         me.real_mine(link_uid) && (self.private(me) || self.own_group(me, link_uid))
     }
 
+    /// A file the user owns is looked up here: nobody else can put a file of their own at
+    /// its name (a private folder, or a sticky one the user or root owns, where only its
+    /// owner can replace it).
+    pub(super) fn holds_file(self, me: Me, file_uid: u32) -> bool {
+        file_uid == me.euid && self.keeps(me, file_uid)
+    }
+
     /// A plain directory `entry_uid` owns is looked up here and walked into. Besides
     /// a private holder, these will do:
     /// - a sticky one the user or root owns (`/tmp`): others can add names there, but
@@ -281,6 +288,17 @@ enum Goal<'a> {
 impl Goal<'_> {
     fn records(self) -> bool {
         matches!(self, Goal::Records { .. })
+    }
+
+    /// The records walk of state.json.
+    fn state_json(self) -> bool {
+        matches!(
+            self,
+            Goal::Records {
+                state_json: true,
+                ..
+            }
+        )
     }
 
     /// A folder walk that makes what is missing.
@@ -413,12 +431,31 @@ fn walk(
                 return Ok(Walked::Missing);
             }
             Err(Errno::NOENT | Errno::NOTDIR) => {
-                return Err(goal.bad("is a link to nothing"));
+                let hint = if goal.records() && !goal.state_json() {
+                    ": remove the link or create the file it points to"
+                } else {
+                    ""
+                };
+                return Err(goal.bad(&format!("is a link to nothing{hint}")));
             }
             Err(e) => return Err(goal.io(e)),
         };
         match FileType::from_raw_mode(st.st_mode) {
             FileType::RegularFile if last && goal.records() => {
+                // The file a link led to, for a file that isn't state.json (a secret):
+                // someone who can change its folder could plant their own, and gogo
+                // would use it as the user's.
+                if hops > 0
+                    && !goal.state_json()
+                    && !Holder::of(&dir)
+                        .map_err(|e| goal.io(e))?
+                        .holds_file(me, st.st_uid)
+                {
+                    return Err(goal.refused(
+                        "the file a link points to is not the user's, or its folder can be changed by others",
+                        &at,
+                    ));
+                }
                 let mode = Mode::from_raw_mode(st.st_mode) & PERMS;
                 return Ok(Walked::Entry(Store::new(dir, name, hops, Some(mode))));
             }
@@ -756,6 +793,32 @@ mod tests {
         assert!(
             holder(1000, 5, 0o700).keeps(m, 4242),
             "private: nothing else to check"
+        );
+    }
+
+    #[test]
+    fn a_file_a_link_leads_to_must_be_the_users_in_a_folder_that_keeps_it() {
+        let m = me(1000, 1000);
+        assert!(holder(1000, 5, 0o700).holds_file(m, 1000));
+        assert!(
+            holder(0, 0, 0o1777).holds_file(m, 1000),
+            "sticky /tmp, their own file"
+        );
+        assert!(
+            !holder(1000, 5, 0o700).holds_file(m, 4242),
+            "someone else's file"
+        );
+        assert!(
+            !holder(1000, 5, 0o700).holds_file(m, 0),
+            "root's file is not a secret of the user's"
+        );
+        assert!(
+            !holder(0, 0, 0o777).holds_file(m, 1000),
+            "shared, not sticky"
+        );
+        assert!(
+            !holder(4242, 5, 0o1777).holds_file(m, 1000),
+            "someone else's sticky folder"
         );
     }
 

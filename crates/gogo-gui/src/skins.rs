@@ -44,10 +44,7 @@ impl Skins {
     /// The name chosen before, installed or not. `None` when there is none that is shaped
     /// like a skin's name.
     pub(crate) fn chosen(&self) -> Option<String> {
-        let raw = gogo::state::PrivateDir::open(&self.state, false)
-            .ok()??
-            .read_head(CHOICE, 128)
-            .ok()??;
+        let raw = crate::prefs::read_setting(&self.state, CHOICE, 128)?;
         let text = String::from_utf8(raw).ok()?;
         let name = text.trim();
         named(name).then(|| name.to_owned())

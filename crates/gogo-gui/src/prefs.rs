@@ -40,10 +40,29 @@ pub(crate) struct Prefs {
     desktop_mode: Option<Mode>,
 }
 
+/// The first `max` bytes of the file `name` in the GUI's state folder, `None` when
+/// there is none. A folder or file that is refused or can't be read is `None` too (the
+/// default applies), but it is logged: it is not the same as nothing being there.
+pub(crate) fn read_setting(state: &std::path::Path, name: &str, max: usize) -> Option<Vec<u8>> {
+    let dir = match gogo::state::PrivateDir::open(state, false) {
+        Ok(dir) => dir?,
+        Err(e) => {
+            tracing::warn!("the GUI's settings are not read: {e}");
+            return None;
+        }
+    };
+    match dir.read_head(name, max) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::warn!("the setting {name} is not read ({e})");
+            None
+        }
+    }
+}
+
 /// The first few bytes of a setting's file, without the line's end.
 fn read(state: &std::path::Path, name: &str) -> Option<String> {
-    let dir = gogo::state::PrivateDir::open(state, false).ok()??;
-    let raw = dir.read_head(name, 8).ok()??;
+    let raw = read_setting(state, name, 8)?;
     Some(String::from_utf8(raw).ok()?.trim().to_owned())
 }
 
