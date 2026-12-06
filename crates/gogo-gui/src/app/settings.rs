@@ -51,7 +51,7 @@ fn kept_app(state: &std::path::Path) -> App {
 
 #[test]
 fn the_settings_route_sets_each_and_the_next_run_has_it() {
-    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let tmp = crate::skins::private_tmp();
     for (flag, label, field) in [
         (GuiFlag::BigScreen, "Big screen", "big_screen"),
         (GuiFlag::ReducedMotion, "Reduced motion", "reduced_motion"),
@@ -96,7 +96,7 @@ fn a_value_that_is_neither_true_nor_false_changes_nothing_and_says_so() {
 
 #[test]
 fn a_choice_that_can_not_be_saved_applies_and_says_so() {
-    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let tmp = crate::skins::private_tmp();
     let blocked = tmp.path().join("gui");
     std::fs::write(&blocked, "a file where the folder goes").expect("a write");
     let mut app = app().with_prefs(Prefs::load(Some(blocked)));
@@ -321,7 +321,7 @@ fn row(value: &str, source: &str) -> (Option<Value>, Option<Value>) {
 
 #[test]
 fn the_settings_route_sets_the_mode_and_the_next_run_has_it() {
-    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let tmp = crate::skins::private_tmp();
     let mut app = kept_app(tmp.path());
     assert_eq!(mode_row(&app), row("system", "default"));
     assert_eq!(app.page.mode(), Mode::Dark, "Default lists dark first");

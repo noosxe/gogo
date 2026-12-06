@@ -13,7 +13,7 @@ use crate::skins::{self, DEFAULT, Skins};
 
 /// A skin folder with the Default skin installed once more, as `mine`.
 pub(super) fn installed() -> (tempfile::TempDir, Skins) {
-    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let tmp = crate::skins::private_tmp();
     let source = tmp.path().join("source");
     for (path, data) in gogo_skins::default().files {
         let full = source.join(path);

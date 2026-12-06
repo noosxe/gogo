@@ -93,9 +93,9 @@ Backends, selected by `auth.token_store`:
   a real owner holds (the user or real root, never the overflow uid of a user namespace) and
   others can't change: private; sticky with the file the user's; or the user's own, group-writable
   only by their per-user group (its number is the user's, and it is their real primary group),
-  with the file the user's. A dotfile-manager link into the Nix store is refused: the target file
-  is root's. It is a secret, and someone who could change that folder could plant their own and
-  have it used as the user's sign-in. The write
+  with the file the user's. A dotfile-manager link into the Nix store is refused for a user other
+  than root: the target file is root's. It is a secret, and someone who could change that folder
+  could plant their own and have it used as the user's sign-in. The write
   is a temp file (new, `0600`, a name of its own) and a rename, so a file that was wider than 0600
   is replaced by a `0600` one, with a warning. The login flow checks the folder and a linked
   tokens.json (`probe`) before the browser opens, refusing what a save would refuse (including a
