@@ -1,36 +1,113 @@
 //! Catalog cache files (`docs/design/06` §3): one product JSON per id under the cache
 //! dir, plus the verify-cache of checksum XMLs. Contains no secrets.
 //!
+//! I/O never goes by pathname (`docs/design/06` §2): the cache dir is walked and
+//! vetted as [`PrivateDir::open_cache`] does, its subfolders are opened through that
+//! handle and files by name in those. A folder of the user's that others can write is
+//! closed to them first; one that can't be trusted gives misses (said once) and fails
+//! writes with how to put it right.
+//!
 //! Review A5: the verify-cache is keyed `{product_id}-{dlc_id|base}-{file_id}.xml` —
 //! exactly like `InstallRecord` identity — so a DLC file and a base-game file can
 //! never collide.
 
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
 use crate::gog::catalog::Product;
+use crate::state::PrivateDir;
+use crate::state::store::unsaid;
+
+const PRODUCTS: &str = "products";
+const VERIFY: &str = "verify-cache";
+
+/// The most read of one cache file.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Cache base dir (`docs/design/06` §1; `GOGO_HOME` flattens).
-pub fn cache_dir() -> std::path::PathBuf {
+pub fn cache_dir() -> PathBuf {
     if let Some(home) = crate::state::gogo_home() {
-        return std::path::PathBuf::from(home).join("cache");
+        return PathBuf::from(home).join("cache");
     }
     dirs::cache_dir()
         .map(|d| d.join("gogo"))
-        .unwrap_or_else(|| std::path::PathBuf::from(".gogo-cache"))
+        .unwrap_or_else(|| PathBuf::from(".gogo-cache"))
+}
+
+/// The cache folder at `path`: its parent is walked and vetted as a cache dir, and
+/// the folder is opened through that handle, never through a link. `None` when it is
+/// not there and `create` is off.
+pub fn open_folder(path: &Path, create: bool) -> anyhow::Result<Option<PrivateDir>> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        anyhow::bail!("{} is not a folder in a cache", path.display());
+    };
+    match PrivateDir::open_cache(parent, create)? {
+        Some(root) => root.sub(name, create),
+        None => Ok(None),
+    }
+}
+
+/// [`open_folder`] for a reader: a folder that can't be used is a miss, and why is
+/// said once.
+pub fn folder_to_read(path: &Path) -> Option<PrivateDir> {
+    open_folder(path, false).unwrap_or_else(|e| {
+        let why = format!("{e:#}");
+        if unsaid(&format!("read: {why}")) {
+            tracing::warn!("the cache is not used: {why}");
+        }
+        None
+    })
+}
+
+/// Whether `e`, of a failed cache write, is one not reported yet in this process: a
+/// folder that is refused fails every write the same way, and once is enough.
+pub fn first_report(e: &anyhow::Error) -> bool {
+    unsaid(&format!("write: {e:#}"))
+}
+
+/// The file `name` of the cache's `folder`, `None` when there is none.
+fn read(folder: &str, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    super::folder::single_name(name)?;
+    match folder_to_read(&cache_dir().join(folder)) {
+        Some(dir) => read_in(&dir, name),
+        None => Ok(None),
+    }
+}
+
+/// The file `name` of the cache folder `dir`.
+fn read_in(dir: &PrivateDir, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let raw = dir.read_head(name, MAX_BYTES + 1)?;
+    anyhow::ensure!(
+        raw.as_ref().is_none_or(|r| r.len() <= MAX_BYTES),
+        "{} is larger than {MAX_BYTES} bytes",
+        dir.shown().join(name).display()
+    );
+    Ok(raw)
 }
 
 /// Cache path for one product (`<cache>/products/<id>.json`).
-pub fn product_path(product_id: u64) -> std::path::PathBuf {
-    cache_dir()
-        .join("products")
-        .join(format!("{product_id}.json"))
+pub fn product_path(product_id: u64) -> PathBuf {
+    cache_dir().join(PRODUCTS).join(product_name(product_id))
 }
 
-/// Read cached product JSON, if any.
+fn product_name(product_id: u64) -> String {
+    format!("{product_id}.json")
+}
+
+/// When the cached product was written (its age counts from then), if there is one.
+pub fn product_age(product_id: u64) -> Option<SystemTime> {
+    folder_to_read(&cache_dir().join(PRODUCTS))?.modified(&product_name(product_id))
+}
+
+/// Read cached product JSON, if any. One that is another product's (files swapped
+/// while the folder was open to others) is none.
 pub fn load_product(product_id: u64) -> anyhow::Result<Option<Product>> {
-    let path = product_path(product_id);
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => Ok(serde_json::from_str(&raw)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+    match read(PRODUCTS, &product_name(product_id))? {
+        Some(raw) => {
+            Ok(serde_json::from_slice::<Option<Product>>(&raw)?.filter(|p| p.id == product_id))
+        }
+        None => Ok(None),
     }
 }
 
@@ -46,20 +123,46 @@ pub fn load_typed_product(product_id: u64) -> Option<Product> {
 
 /// Write product JSON atomically after a successful batch fetch.
 pub fn save_product(product: &Product) -> anyhow::Result<()> {
-    atomic_write(&product_path(product.id), &serde_json::to_string(product)?)
+    write(
+        PRODUCTS,
+        &product_name(product.id),
+        &serde_json::to_string(product)?,
+    )
 }
 
 /// Verify-cache path for one file's checksum XML (A5 keying).
-pub fn checksum_path(product_id: u64, dlc_id: Option<u64>, file_id: &str) -> std::path::PathBuf {
-    cache_dir().join("verify-cache").join(format!(
+pub fn checksum_path(product_id: u64, dlc_id: Option<u64>, file_id: &str) -> PathBuf {
+    cache_dir()
+        .join(VERIFY)
+        .join(checksum_name(product_id, dlc_id, file_id))
+}
+
+fn checksum_name(product_id: u64, dlc_id: Option<u64>, file_id: &str) -> String {
+    format!(
         "{product_id}-{}-{file_id}.xml",
         crate::state::records::InstallRecord::dlc_key(dlc_id)
-    ))
+    )
+}
+
+/// Every cached checksum XML, by file name. The folder is opened once.
+pub fn checksums() -> impl Iterator<Item = (String, String)> {
+    let dir = folder_to_read(&cache_dir().join(VERIFY));
+    let mut names = dir
+        .as_ref()
+        .and_then(|d| d.names().ok())
+        .unwrap_or_default();
+    // A write's temp file starts with a dot.
+    names.retain(|n| n.ends_with(".xml") && !n.starts_with('.'));
+    names.into_iter().filter_map(move |name| {
+        let xml = read_in(dir.as_ref()?, &name).ok()??;
+        Some((name, String::from_utf8(xml).ok()?))
+    })
 }
 
 /// Read the cached checksum XML (raw), if any — parsed by `gog::checksum::parse`.
 pub fn load_checksum(product_id: u64, dlc_id: Option<u64>, file_id: &str) -> Option<String> {
-    std::fs::read_to_string(checksum_path(product_id, dlc_id, file_id)).ok()
+    let xml = read(VERIFY, &checksum_name(product_id, dlc_id, file_id)).ok()??;
+    String::from_utf8(xml).ok()
 }
 
 /// Store the last checksum XML so `gogo verify` works offline (06 §3).
@@ -69,118 +172,234 @@ pub fn save_checksum(
     file_id: &str,
     xml: &str,
 ) -> anyhow::Result<()> {
-    atomic_write(&checksum_path(product_id, dlc_id, file_id), xml)
+    write(VERIFY, &checksum_name(product_id, dlc_id, file_id), xml)
 }
 
-/// tmp + fsync + rename (06 §2 atomicity rules). The temp file is created like
-/// state.json's (new, never through a link, a leftover replaced) and the rename goes
-/// through the same directory handle, so a link put at the temp name can't get its
-/// target truncated.
-fn atomic_write(path: &std::path::Path, contents: &str) -> anyhow::Result<()> {
+/// tmp + fsync + rename (06 §2 atomicity rules), all through the folder's handle. The
+/// temp file is created like state.json's (new, never through a link, a leftover
+/// replaced), so a link put at the temp name can't get its target truncated.
+fn write(folder: &str, name: &str, contents: &str) -> anyhow::Result<()> {
     use std::io::Write;
 
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        anyhow::bail!("{} has no file name", path.display());
+    super::folder::single_name(name)?;
+    let Some(dir) = open_folder(&cache_dir().join(folder), true)? else {
+        anyhow::bail!("there is no cache folder to write {name} in");
     };
-    std::fs::create_dir_all(parent)?;
-    let dir = rustix::fs::openat(
-        rustix::fs::CWD,
-        parent,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(std::io::Error::from)?;
-    let tmp = path.with_extension("tmp");
-    let tmp = tmp.file_name().unwrap_or(name);
-    let mut file = super::store::create_temp_in(&dir, tmp, None)?;
+    let tmp = std::path::Path::new(name).with_extension("tmp");
+    let tmp = tmp.as_os_str();
+    let mut file = super::store::create_temp_in(dir.fd(), tmp, None)?;
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
-    rustix::fs::renameat(&dir, tmp, &dir, name).map_err(std::io::Error::from)?;
+    rustix::fs::renameat(dir.fd(), tmp, dir.fd(), name).map_err(std::io::Error::from)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{Captured, private_tmp};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     fn product(id: u64) -> Product {
-        serde_json::from_str(&format!(r#"{{"id":{id},"title":"T"}}"#)).unwrap()
+        serde_json::from_str(&format!(r#"{{"id":{id},"title":"T","game_type":"game"}}"#)).unwrap()
+    }
+
+    /// Runs `test` with `GOGO_HOME` at `home`.
+    fn with_home(home: &Path, test: impl FnOnce()) {
+        let _guard = crate::test_util::env_lock();
+        let old = std::env::var_os("GOGO_HOME");
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", home) };
+        test();
+        // SAFETY: see above.
+        unsafe {
+            match old {
+                Some(old) => std::env::set_var("GOGO_HOME", old),
+                None => std::env::remove_var("GOGO_HOME"),
+            }
+        }
+    }
+
+    fn chmod(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn private_dir(p: &Path) {
+        std::fs::create_dir(p).unwrap();
+        chmod(p, 0o700);
     }
 
     #[test]
     fn product_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        // Redirect the cache dir via GOGO_HOME for this test (cache_dir reads env once
-        // per call; tests that touch it are serialized by the env mutex below).
-        let guard = crate::test_util::env_lock();
-        // SAFETY: env mutation under the shared env mutex.
-        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
-        assert!(load_product(5).unwrap().is_none());
-        save_product(&product(5)).unwrap();
-        let loaded = load_product(5).unwrap().unwrap();
-        assert_eq!(loaded.id, 5);
-        assert_eq!(
-            product_path(5),
-            dir.path().join("cache").join("products").join("5.json")
-        );
-        // SAFETY: see above.
-        unsafe { std::env::remove_var("GOGO_HOME") };
-        drop(guard);
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            assert!(load_product(5).unwrap().is_none());
+            assert!(product_age(5).is_none());
+            assert!(!cache_dir().exists(), "a read makes nothing");
+            save_product(&product(5)).unwrap();
+            assert_eq!(load_product(5).unwrap().unwrap().id, 5);
+            assert!(product_age(5).is_some());
+            assert_eq!(
+                product_path(5),
+                dir.path().join("cache").join("products").join("5.json")
+            );
+        });
+    }
+
+    #[test]
+    fn another_products_entry_is_a_miss() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            save_product(&product(5)).unwrap();
+            save_product(&product(6)).unwrap();
+            std::fs::rename(product_path(6), product_path(5)).unwrap();
+            assert!(load_product(5).unwrap().is_none());
+            assert!(load_typed_product(5).is_none());
+        });
     }
 
     #[test]
     fn verify_cache_keys_dlc_and_base_apart() {
-        let dir = tempfile::tempdir().unwrap();
-        let guard = crate::test_util::env_lock();
-        // SAFETY: env mutation under the shared env mutex.
-        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            let base = checksum_path(7, None, "en1installer0");
+            let dlc = checksum_path(7, Some(8), "en1installer0");
+            assert_ne!(base, dlc, "A5: base and DLC files must not collide");
+            assert!(base.to_string_lossy().contains("7-base-en1installer0.xml"));
+            assert!(dlc.to_string_lossy().contains("7-8-en1installer0.xml"));
 
-        let base = checksum_path(7, None, "en1installer0");
-        let dlc = checksum_path(7, Some(8), "en1installer0");
-        assert_ne!(base, dlc, "A5: base and DLC files must not collide");
-        assert!(base.to_string_lossy().contains("7-base-en1installer0.xml"));
-        assert!(dlc.to_string_lossy().contains("7-8-en1installer0.xml"));
-
-        save_checksum(7, Some(8), "en1installer0", "<file/>").unwrap();
-        assert_eq!(
-            load_checksum(7, Some(8), "en1installer0").as_deref(),
-            Some("<file/>")
-        );
-        assert_eq!(load_checksum(7, None, "en1installer0"), None);
-
-        // SAFETY: see above.
-        unsafe { std::env::remove_var("GOGO_HOME") };
-        drop(guard);
+            assert_eq!(checksums().count(), 0);
+            save_checksum(7, Some(8), "en1installer0", "<file/>").unwrap();
+            assert_eq!(
+                load_checksum(7, Some(8), "en1installer0").as_deref(),
+                Some("<file/>")
+            );
+            assert_eq!(load_checksum(7, None, "en1installer0"), None);
+            std::fs::write(dlc.with_file_name(".7-8-x.xml.1-0.tmp"), "").unwrap();
+            let all: Vec<_> = checksums().collect();
+            assert_eq!(
+                all,
+                [("7-8-en1installer0.xml".to_string(), "<file/>".to_string())]
+            );
+        });
     }
 
     #[test]
-    fn a_link_at_the_temp_name_is_replaced_and_its_target_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let victim = dir.path().join("victim");
-        std::fs::write(&victim, "precious").unwrap();
-        let out = dir.path().join("sub").join("5.json");
-        std::fs::create_dir(out.parent().unwrap()).unwrap();
-        let tmp = out.with_extension("tmp");
+    fn a_file_id_with_a_path_in_it_is_not_a_cache_file() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            save_checksum(7, None, "x", "<file/>").unwrap();
+            assert!(save_checksum(7, None, "../../../out", "<file/>").is_err());
+            assert_eq!(load_checksum(7, None, "x/../x"), None);
+            assert!(!dir.path().join("out.xml").exists());
+        });
+    }
 
-        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
-        atomic_write(&out, "{\"a\":1}").unwrap();
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "{\"a\":1}");
-        assert!(!tmp.exists());
+    #[test]
+    fn a_link_at_a_cache_subfolder_is_not_followed() {
+        let dir = private_tmp();
+        let outside = private_tmp();
+        std::fs::write(outside.path().join("5.json"), r#"{"id":5,"title":"T"}"#).unwrap();
+        std::fs::write(outside.path().join("7-base-a.xml"), "<theirs/>").unwrap();
+        with_home(dir.path(), || {
+            private_dir(&cache_dir());
+            for name in [PRODUCTS, VERIFY] {
+                symlink(outside.path(), cache_dir().join(name)).unwrap();
+            }
+            let log = Captured::default();
+            log.during(|| {
+                assert!(load_product(5).unwrap().is_none());
+                assert!(load_product(5).unwrap().is_none());
+                assert!(product_age(5).is_none());
+                assert_eq!(load_checksum(7, None, "a"), None);
+                assert_eq!(checksums().count(), 0);
+            });
+            // Once for each folder, however many reads.
+            let text = log.text();
+            assert_eq!(text.matches("the cache is not used").count(), 2, "{text}");
+            let refused = save_product(&product(6)).unwrap_err();
+            let e = refused.to_string();
+            assert!(e.contains("will not follow"), "{e}");
+            // The same refusal is reported once, whichever product it was.
+            assert!(first_report(&refused));
+            assert!(!first_report(&save_product(&product(8)).unwrap_err()));
+            assert!(save_checksum(7, None, "b", "<file/>").is_err());
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 2);
+            // The control: without the links the same calls work.
+            for name in [PRODUCTS, VERIFY] {
+                std::fs::remove_file(cache_dir().join(name)).unwrap();
+            }
+            save_product(&product(6)).unwrap();
+            assert!(load_product(6).unwrap().is_some());
+        });
+    }
 
-        // A dangling link is not created through either.
-        let missing = dir.path().join("missing");
-        std::os::unix::fs::symlink(&missing, &tmp).unwrap();
-        atomic_write(&out, "{\"a\":2}").unwrap();
-        assert!(!missing.exists());
+    #[test]
+    fn a_cache_reached_through_a_link_others_could_make_is_refused() {
+        let area = private_tmp();
+        let victim = area.path().join("victim");
+        private_dir(&victim);
+        let shared = area.path().join("shared");
+        private_dir(&shared);
+        symlink(&victim, shared.join("home")).unwrap();
+        chmod(&shared, 0o777);
+        with_home(&shared.join("home"), || {
+            let e = save_product(&product(5)).unwrap_err().to_string();
+            // `GOGO_HOME` is set: the XDG variable would move nothing.
+            assert!(e.contains("point GOGO_HOME somewhere"), "{e}");
+            assert!(!e.contains("XDG_CACHE_HOME"), "{e}");
+            assert!(load_product(5).unwrap().is_none());
+            assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
+            // The control: where nobody else can make a name, the link is followed.
+            chmod(&shared, 0o700);
+            save_product(&product(5)).unwrap();
+            assert!(victim.join("cache/products/5.json").is_file());
+        });
+    }
 
-        // A stale regular leftover is replaced; a directory there is an error.
-        std::fs::write(&tmp, "stale").unwrap();
-        atomic_write(&out, "{\"a\":3}").unwrap();
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "{\"a\":3}");
-        std::fs::create_dir(&tmp).unwrap();
-        let e = atomic_write(&out, "x").unwrap_err();
-        assert!(e.to_string().contains("5.tmp"), "{e}");
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "{\"a\":3}");
+    fn mode_of(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_wide_cache_dir_is_closed_and_works() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            save_product(&product(5)).unwrap();
+            chmod(&cache_dir(), 0o775);
+            assert!(load_typed_product(5).is_some());
+            assert_eq!(mode_of(&cache_dir()), 0o755);
+            for name in [PRODUCTS, VERIFY] {
+                std::fs::create_dir_all(cache_dir().join(name)).unwrap();
+                chmod(&cache_dir().join(name), 0o777);
+            }
+            save_product(&product(6)).unwrap();
+            save_checksum(6, None, "a", "<file/>").unwrap();
+            for name in [PRODUCTS, VERIFY] {
+                assert_eq!(mode_of(&cache_dir().join(name)), 0o755);
+            }
+            assert!(load_product(6).unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn the_state_dir_is_not_changed_for_the_covers_under_it() {
+        let dir = private_tmp();
+        let covers = dir.path().join("gui-cache");
+        private_dir(&covers);
+        chmod(&covers, 0o775);
+        with_home(dir.path(), || {
+            chmod(dir.path(), 0o775);
+            let e = open_folder(&covers, true).err().unwrap().to_string();
+            assert!(e.contains("can be changed"), "{e}");
+            // It is the state dir, so its advice is the state dir's.
+            assert!(e.contains("chmod 700"), "{e}");
+            assert_eq!(mode_of(dir.path()), 0o775);
+            assert_eq!(mode_of(&covers), 0o775);
+            // Closed by hand, the covers' own folder is then closed by gogo.
+            chmod(dir.path(), 0o755);
+            assert!(open_folder(&covers, false).unwrap().is_some());
+            assert_eq!(mode_of(&covers), 0o755);
+        });
     }
 }

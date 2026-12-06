@@ -279,6 +279,72 @@ pub(super) fn create_temp_in(
     Ok(fd.into())
 }
 
+/// Which of gogo's folders a walk is after: the rules are the same, the advice in a
+/// refusal differs.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    /// The state dir, and the folders beside it that hold what is private.
+    Private,
+    /// A cache: nothing secret, so group and others may read it.
+    Cache,
+}
+
+impl Kind {
+    /// The variables that move such a folder.
+    fn movers(self) -> &'static str {
+        match self {
+            Kind::Private => "GOGO_HOME or XDG_STATE_HOME",
+            // With `GOGO_HOME` set, every cache is under it whatever the XDG one says.
+            Kind::Cache if super::gogo_home().is_some_and(|h| !h.is_empty()) => "GOGO_HOME",
+            Kind::Cache => "GOGO_HOME or XDG_CACHE_HOME",
+        }
+    }
+
+    /// What such a folder is called where no path is to be named.
+    fn subject(self) -> &'static str {
+        match self {
+            Kind::Private => "gogo's folder",
+            Kind::Cache => "the gogo cache folder",
+        }
+    }
+
+    /// [`Kind::close`] where no path is to be named.
+    fn close_it(self) -> &'static str {
+        match self {
+            Kind::Private => "`chmod 700` on it",
+            Kind::Cache => "`chmod 755` on it (700 works too)",
+        }
+    }
+
+    /// The command that closes the folder `shown` to group and others' writes.
+    fn close(self, shown: &str) -> String {
+        match self {
+            Kind::Private => format!("`chmod 700 {shown}`"),
+            Kind::Cache => format!("`chmod 755 {shown}` (700 works too)"),
+        }
+    }
+}
+
+/// A folder gogo will not use, or could not open. It reads with the paths in it;
+/// `pathless` says the same for a report that names none (a purge's).
+#[derive(Debug)]
+pub(crate) struct FolderError {
+    full: String,
+    pub(crate) pathless: String,
+}
+
+impl std::fmt::Display for FolderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.full)
+    }
+}
+
+impl std::error::Error for FolderError {}
+
+pub(super) fn folder_error(full: String, pathless: String) -> anyhow::Error {
+    anyhow::Error::new(FolderError { full, pathless })
+}
+
 /// What a walk is after, and how its failures read.
 #[derive(Clone, Copy)]
 enum Goal<'a> {
@@ -296,6 +362,7 @@ enum Goal<'a> {
         /// folder is then `Missing`).
         check: bool,
         shown: &'a std::path::Path,
+        kind: Kind,
     },
 }
 
@@ -350,11 +417,11 @@ impl Goal<'_> {
                     anyhow::anyhow!("{} could not be read ({e})", shown.display())
                 }
             }
-            Goal::Folder { shown, .. } => {
-                anyhow::anyhow!(
-                    "could not open {} ({})",
-                    shown.display(),
-                    std::io::Error::from(e)
+            Goal::Folder { shown, kind, .. } => {
+                let e = std::io::Error::from(e);
+                folder_error(
+                    format!("could not open {} ({e})", shown.display()),
+                    format!("could not open {} ({e})", kind.subject()),
                 )
             }
         }
@@ -367,7 +434,10 @@ impl Goal<'_> {
                 state_json: true, ..
             } => unreadable(why),
             Goal::Records { shown, .. } => anyhow::anyhow!("{} {why}", shown.display()),
-            Goal::Folder { shown, .. } => anyhow::anyhow!("{} {why}", shown.display()),
+            Goal::Folder { shown, kind, .. } => folder_error(
+                format!("{} {why}", shown.display()),
+                format!("{} {why}", kind.subject()),
+            ),
         }
     }
 
@@ -377,13 +447,21 @@ impl Goal<'_> {
             Goal::Records { shown, state_json } => {
                 refused(shown, state_json, &format!("{why}: {}", folder.display()))
             }
-            Goal::Folder { shown, .. } => anyhow::anyhow!(
-                "{} is reached in a way someone else could redirect ({why}: {}). gogo keeps its \
-                 files in a folder only you can change: run `chmod go-w {}`, or point \
-                 GOGO_HOME or XDG_STATE_HOME somewhere that is private",
-                shown.display(),
-                folder.display(),
-                folder.display()
+            Goal::Folder { shown, kind, .. } => folder_error(
+                format!(
+                    "{} is reached in a way someone else could redirect ({why}: {}). gogo keeps \
+                     its files in a folder only you can change: run `chmod go-w {}`, or point {} \
+                     somewhere that is private",
+                    shown.display(),
+                    folder.display(),
+                    folder.display(),
+                    kind.movers()
+                ),
+                format!(
+                    "{} is reached in a way someone else could redirect ({why}). Run \
+                     `chmod go-w` on the folders on the way to it",
+                    kind.subject()
+                ),
             ),
         }
     }
@@ -596,19 +674,96 @@ fn parts_of(path: &std::path::Path) -> Vec<OsString> {
         .collect()
 }
 
-/// The folder must be the user's and closed to group and others.
-fn vet(shown: &str, uid: u32, mode: Mode, euid: u32) -> anyhow::Result<()> {
+/// Whether `what` was not said yet in this process.
+pub(super) fn unsaid(what: &str) -> bool {
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+        std::sync::Mutex::new(None);
+    SAID.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_default()
+        .insert(what.to_string())
+}
+
+/// [`vet`] the folder open at `fd`. With `tighten` (a cache folder), one of the user's
+/// that group or others can write has just those bits removed first, through this
+/// handle, and is then used; one that can't be changed is refused like any other.
+pub(super) fn vet_folder(
+    fd: &OwnedFd,
+    shown: &str,
+    what: &str,
+    euid: u32,
+    kind: Kind,
+    tighten: bool,
+) -> anyhow::Result<()> {
+    let st = rustix::fs::fstat(fd).map_err(|e| {
+        let e = std::io::Error::from(e);
+        folder_error(
+            format!("could not open {shown} ({e})"),
+            format!("could not open {what} ({e})"),
+        )
+    })?;
+    let mut mode = Mode::from_raw_mode(st.st_mode);
+    let others = Mode::WGRP | Mode::WOTH;
+    if tighten
+        && st.st_uid == euid
+        && mode.intersects(others)
+        && rustix::fs::fchmod(fd, mode.difference(others)).is_ok()
+    {
+        // Some mounts (FUSE, SMB, vfat) take a chmod and change nothing: what the
+        // folder now says is what counts.
+        if let Ok(now) = rustix::fs::fstat(fd) {
+            mode = Mode::from_raw_mode(now.st_mode);
+        }
+        if !mode.intersects(others) && unsaid(&format!("tightened: {shown}")) {
+            tracing::warn!(
+                "{shown} could be changed by your group or by others; gogo has removed \
+                 that permission"
+            );
+        }
+    }
+    vet(shown, what, st.st_uid, mode, euid, kind)
+}
+
+/// The folder must be the user's and closed to group and others. `what` is what it is
+/// called where its path is not to be named.
+pub(super) fn vet(
+    shown: &str,
+    what: &str,
+    uid: u32,
+    mode: Mode,
+    euid: u32,
+    kind: Kind,
+) -> anyhow::Result<()> {
     if uid != euid {
-        anyhow::bail!(
-            "{shown} belongs to another user, and gogo keeps its files only in a folder \
-             that is yours: point GOGO_HOME or XDG_STATE_HOME at one that is"
-        );
+        // A cache can be thrown away, and one run of `sudo gogo` leaves it root's.
+        let (or, alone) = match kind {
+            Kind::Private => ("", ""),
+            Kind::Cache => (
+                ", or `chown` it back to yourself, or remove it",
+                ". `chown` it back to yourself, or remove it",
+            ),
+        };
+        return Err(folder_error(
+            format!(
+                "{shown} belongs to another user, and gogo keeps its files only in a folder \
+                 that is yours: point {} at one that is{or}",
+                kind.movers()
+            ),
+            format!("{what} belongs to another user{alone}"),
+        ));
     }
     if mode.intersects(Mode::WGRP | Mode::WOTH) {
-        anyhow::bail!(
-            "{shown} can be changed by your group or by others, and gogo keeps its files \
-             only in a folder that is yours alone. Run `chmod 700 {shown}`"
-        );
+        return Err(folder_error(
+            format!(
+                "{shown} can be changed by your group or by others, and gogo keeps its files \
+                 only in a folder that is yours alone. Run {}",
+                kind.close(shown)
+            ),
+            format!(
+                "{what} can be changed by your group or by others. Run {}",
+                kind.close_it()
+            ),
+        ));
     }
     Ok(())
 }
@@ -630,6 +785,16 @@ pub(super) fn open_folder_as(
     create: bool,
     check: bool,
 ) -> anyhow::Result<Option<OwnedFd>> {
+    open_folder_of(path, create, check, Kind::Private)
+}
+
+/// [`open_folder_as`] for a folder of `kind`.
+pub(super) fn open_folder_of(
+    path: &std::path::Path,
+    create: bool,
+    check: bool,
+    kind: Kind,
+) -> anyhow::Result<Option<OwnedFd>> {
     let shown = path.display();
     // An absolute path starts at `/`, whatever the working directory is.
     let (from, at) = if path.is_absolute() {
@@ -637,25 +802,33 @@ pub(super) fn open_folder_as(
     } else {
         (".", PathBuf::new())
     };
-    let start = open_dir(rustix::fs::CWD, std::path::Path::new(from), walk_flags())
-        .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
     let goal = Goal::Folder {
         create,
         check,
         shown: path,
+        kind,
     };
+    let start = open_dir(rustix::fs::CWD, std::path::Path::new(from), walk_flags())
+        .map_err(|e| goal.io(e))?;
     let fd = match walk(start, at, parts_of(path), goal)? {
         Walked::Dir(fd) => fd,
         Walked::Missing => return Ok(None),
         Walked::Entry(_) => unreachable!("a folder walk ends at a folder"),
     };
-    let st = rustix::fs::fstat(&fd)
-        .map_err(|e| anyhow::anyhow!("could not open {shown} ({})", std::io::Error::from(e)))?;
-    vet(
+    // The state dir keeps its own rule and advice, and is never changed, also where
+    // a cache has it for a parent (the covers' under `GOGO_HOME`).
+    let kind = if path == state_dir() {
+        Kind::Private
+    } else {
+        kind
+    };
+    vet_folder(
+        &fd,
         &shown.to_string(),
-        st.st_uid,
-        Mode::from_raw_mode(st.st_mode),
+        kind.subject(),
         Me::get().euid,
+        kind,
+        matches!(kind, Kind::Cache),
     )?;
     Ok(Some(fd))
 }
@@ -818,7 +991,16 @@ mod tests {
 
     #[test]
     fn the_state_dir_must_be_the_users_and_closed() {
-        let ok = |uid, mode| vet("/s", uid, Mode::from_raw_mode(mode), 1000);
+        let ok = |uid, mode| {
+            vet(
+                "/s",
+                "it",
+                uid,
+                Mode::from_raw_mode(mode),
+                1000,
+                Kind::Private,
+            )
+        };
         assert!(ok(1000, 0o700).is_ok() && ok(1000, 0o755).is_ok() && ok(1000, 0o500).is_ok());
         for mode in [0o770, 0o707, 0o1777, 0o2770] {
             let e = ok(1000, mode).unwrap_err().to_string();

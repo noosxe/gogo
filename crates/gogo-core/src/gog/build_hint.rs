@@ -368,11 +368,7 @@ pub fn for_game(content: &Content, gogid: &str) -> Option<BuildHint> {
     let id: Option<u64> = gogid.parse().ok();
     let (product, at) = id
         .map(|n| {
-            let p = crate::state::cache::product_path(n);
-            let at = std::fs::metadata(&p)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(crate::time::from_system);
+            let at = crate::state::cache::product_age(n).map(crate::time::from_system);
             (crate::state::cache::load_product(n).ok().flatten(), at)
         })
         .unwrap_or((None, None));

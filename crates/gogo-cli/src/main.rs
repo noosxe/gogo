@@ -857,7 +857,9 @@ async fn list(
             Some(p) => p,
             None => match fetch.expect("fetched when uncached") {
                 Ok(p) => {
-                    if let Err(e) = gogo::state::cache::save_product(&p) {
+                    if let Err(e) = gogo::state::cache::save_product(&p)
+                        && gogo::state::cache::first_report(&e)
+                    {
                         act.say(&format!("warn: catalog cache write failed: {e}"), &|l| {
                             eprintln!("{l}")
                         });
@@ -2233,16 +2235,8 @@ fn verify_paths(paths: &[std::path::PathBuf]) -> Result<i32, AppError> {
 fn checksum_index()
 -> std::collections::HashMap<String, (u64, Option<u64>, String, gogo::gog::checksum::ChecksumDoc)> {
     let mut index = std::collections::HashMap::new();
-    let dir = gogo::state::cache::cache_dir().join("verify-cache");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return index;
-    };
-    for entry in entries.flatten() {
-        let stem = entry
-            .path()
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    for (name, xml) in gogo::state::cache::checksums() {
+        let stem = name.strip_suffix(".xml").unwrap_or_default();
         if stem.is_empty() {
             continue;
         }
@@ -2259,9 +2253,6 @@ fn checksum_index()
             }
         };
         let Ok(product_id) = product_id else {
-            continue;
-        };
-        let Ok(xml) = std::fs::read_to_string(entry.path()) else {
             continue;
         };
         let Ok(doc) = gogo::gog::checksum::parse(&xml) else {

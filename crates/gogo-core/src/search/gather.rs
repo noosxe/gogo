@@ -100,7 +100,9 @@ pub(crate) async fn gather_at(
 }
 
 fn save(p: &Product, warnings: &mut Vec<String>) {
-    if let Err(e) = cache::save_product(p) {
+    if let Err(e) = cache::save_product(p)
+        && cache::first_report(&e)
+    {
         warnings.push(format!("catalog cache write failed: {e}"));
     }
 }
@@ -164,7 +166,7 @@ mod tests {
 
     #[test]
     fn call_counts_cold_warm_and_old_cache() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_util::private_tmp();
         let _guard = crate::test_util::env_lock();
         // SAFETY: env mutation under the shared env mutex.
         unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
@@ -193,7 +195,11 @@ mod tests {
 
         // A cache entry written before `game_type` existed is refetched exactly once.
         let old = r#"{"id":1000000001,"title":"Hot Brass","slug":"hot_brass"}"#;
-        std::fs::write(cache::product_path(1000000001), old).unwrap();
+        let entry = cache::product_path(1000000001);
+        std::fs::write(&entry, old).unwrap();
+        // An entry others can write is a miss for another reason.
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(&entry, private).unwrap();
         rt.block_on(async {
             let s = MockServer::start().await;
             Mock::given(path("/account/getFilteredProducts"))

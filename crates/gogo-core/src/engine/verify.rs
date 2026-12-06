@@ -11,10 +11,22 @@ use crate::gog::catalog::{Downloads, Product};
 use crate::gog::checksum::{self, ChecksumDoc};
 use crate::state::records::InstallRecord;
 
-/// The record's document as the verify-cache has it (A5): no network.
+/// The record's document as the verify-cache has it (A5): no network. One that names
+/// another file than the record's is none: it is another file's document (swapped
+/// while the folder was open to others) or one for a newer version.
 pub fn cached_checksum(record: &InstallRecord) -> Option<ChecksumDoc> {
     crate::state::cache::load_checksum(record.product_id, record.dlc_id, &record.file_id)
         .and_then(|xml| checksum::parse(&xml).ok())
+        .filter(|doc| names_the_file(doc, record))
+}
+
+/// A document with no name had its file saved under a name of gogo's own making.
+fn names_the_file(doc: &ChecksumDoc, record: &InstallRecord) -> bool {
+    doc.name.is_empty()
+        || record
+            .path
+            .file_name()
+            .is_none_or(|file| file == doc.name.as_str())
 }
 
 /// Fetch a record's checksum doc from the API (via the cached product's
@@ -89,4 +101,43 @@ pub async fn repair_tasks(
         .into_iter()
         .filter(|t| failed.iter().any(|r| is_task_of(t, r)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::cache::{checksum_path, save_checksum};
+
+    fn record(file_id: &str, name: &str) -> InstallRecord {
+        serde_json::from_value(serde_json::json!({
+            "product_id": 7, "product_title": null, "file_id": file_id,
+            "entry_id": file_id, "kind": "installer", "version": null, "build_id": null,
+            "size": 1, "path": format!("Game/{name}"), "installed_at": ""
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn swapped_documents_are_not_taken_for_each_others_files() {
+        let dir = crate::test_util::private_tmp();
+        let _guard = crate::test_util::env_lock();
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+        let (a, b) = (record("a", "a.bin"), record("b", "b.bin"));
+        for (id, name) in [("a", "a.bin"), ("b", "b.bin")] {
+            let xml = format!(r#"<file name="{name}" available="1" total_size="1"></file>"#);
+            save_checksum(7, None, id, &xml).unwrap();
+        }
+        assert_eq!(cached_checksum(&a).unwrap().name, "a.bin");
+        assert_eq!(cached_checksum(&b).unwrap().name, "b.bin");
+        let (one, other) = (checksum_path(7, None, "a"), checksum_path(7, None, "b"));
+        let aside = one.with_extension("aside");
+        std::fs::rename(&one, &aside).unwrap();
+        std::fs::rename(&other, &one).unwrap();
+        std::fs::rename(&aside, &other).unwrap();
+        assert!(cached_checksum(&a).is_none());
+        assert!(cached_checksum(&b).is_none());
+        // SAFETY: see above.
+        unsafe { std::env::remove_var("GOGO_HOME") };
+    }
 }

@@ -5,29 +5,37 @@
 //! handle by name, never through the path again. Someone who can create names in a
 //! shared parent (`/tmp`) can then not point the path at a folder of the user's.
 //!
-//! Used for the files that live beside the records: the saved sign-in, the desktop
-//! app's own settings.
+//! Used for the files that live beside the records (the saved sign-in, the desktop
+//! app's own settings) and for the caches.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::store::{Store, open_folder, open_folder_as};
+use super::store::{
+    Kind, Store, folder_error, open_folder, open_folder_as, open_folder_of, vet_folder,
+};
 
 /// How many names a write tries for its temp file before it gives up.
 const TEMP_TRIES: u32 = 8;
+
+/// How many folders below its top [`PrivateDir::remove_tree`] goes into.
+const MAX_DEPTH: usize = 64;
 
 /// A folder that is the user's, closed to group and others, and reached by a walk
 /// that someone else could not redirect. See the module's docs.
 pub struct PrivateDir {
     fd: OwnedFd,
     shown: PathBuf,
+    kind: Kind,
 }
 
 impl PrivateDir {
@@ -39,7 +47,120 @@ impl PrivateDir {
         Ok(open_folder(path, create)?.map(|fd| Self {
             fd,
             shown: path.to_path_buf(),
+            kind: Kind::Private,
         }))
+    }
+
+    /// [`PrivateDir::open`] for a cache folder: the same walk and the same vet, with
+    /// advice that fits a cache. One of the user's that group or others can write is
+    /// closed to them and used, unless it is the state dir.
+    pub fn open_cache(path: &Path, create: bool) -> anyhow::Result<Option<Self>> {
+        let path = folder_path(path);
+        Ok(
+            open_folder_of(path, create, false, Kind::Cache)?.map(|fd| Self {
+                fd,
+                shown: path.to_path_buf(),
+                kind: Kind::Cache,
+            }),
+        )
+    }
+
+    /// The folder `name` in this one, through this handle: never through a link, and
+    /// vetted like the folder at the end of a walk (the user's, closed to group and
+    /// others; a cache's is closed by gogo where it is the user's). Whoever can write in
+    /// it can swap a file in it for one of their own, and gogo would read that as what it
+    /// saved. `create` makes it (0700) when it is not there; without it a missing one is
+    /// `None`.
+    pub fn sub(&self, name: &str, create: bool) -> anyhow::Result<Option<Self>> {
+        let shown = self.shown.join(name);
+        // Without a path: the name in the folder above is not one.
+        let what = format!("the `{name}` folder of the gogo cache");
+        let failed = |e: Errno| {
+            let e = io::Error::from(e);
+            folder_error(
+                format!("could not open {} ({e})", shown.display()),
+                format!("could not open {what} ({e})"),
+            )
+        };
+        single_name(name)?;
+        if create {
+            match rustix::fs::mkdirat(&self.fd, name, Mode::RWXU) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        let fd = match open_below(&self.fd, name) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) if !create => return Ok(None),
+            Err(Errno::NOTDIR | Errno::LOOP) => {
+                let why = "is a link or not a folder, and gogo will not follow it. Remove it and \
+                           run again";
+                return Err(folder_error(
+                    format!("{} {why}", shown.display()),
+                    format!("{what} {why}"),
+                ));
+            }
+            Err(e) => return Err(failed(e)),
+        };
+        vet_folder(
+            &fd,
+            &shown.display().to_string(),
+            &what,
+            rustix::process::geteuid().as_raw(),
+            self.kind,
+            matches!(self.kind, Kind::Cache),
+        )?;
+        Ok(Some(Self {
+            fd,
+            shown,
+            kind: self.kind,
+        }))
+    }
+
+    /// The names in this folder, those that are text.
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        Ok(entries(&self.fd)?
+            .into_iter()
+            .filter_map(|n| n.into_string().ok())
+            .collect())
+    }
+
+    /// When the regular file `name` was last written; `None` when there is none (a
+    /// link is not one). Needs no permission to read it.
+    pub fn modified(&self, name: &str) -> Option<std::time::SystemTime> {
+        let st = rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        let wide = Mode::from_raw_mode(st.st_mode).intersects(Mode::WGRP | Mode::WOTH);
+        if !rustix::fs::FileType::from_raw_mode(st.st_mode).is_file()
+            || !self.takes(st.st_uid, wide, rustix::process::geteuid().as_raw())
+        {
+            return None;
+        }
+        // The fields' types differ between platforms.
+        let since = Duration::new(
+            u64::try_from(st.st_mtime as i64).ok()?,
+            st.st_mtime_nsec as u32,
+        );
+        UNIX_EPOCH.checked_add(since)
+    }
+
+    /// Whether a file here, `uid`'s and `wide` (group or others can write it), is
+    /// read as what gogo saved. In a cache it must be the user's and closed to the
+    /// others: they could have rewritten it, or may still hold it open (so closing it
+    /// now would not do). The next save puts a new file in its place. Elsewhere the
+    /// walk's rules stand alone.
+    fn takes(&self, uid: u32, wide: bool, me: u32) -> bool {
+        !matches!(self.kind, Kind::Cache) || (uid == me && !wide)
+    }
+
+    /// Remove `name` and everything in it. Nothing is followed: a link or a file at
+    /// `name`, or anywhere below, is removed itself. A folder on another filesystem
+    /// than `name`'s (a mount), or more than [`MAX_DEPTH`] folders down, is left and
+    /// reported. No entry is no error. The first failure is returned after the rest
+    /// were tried.
+    pub fn remove_tree(&self, name: &str) -> io::Result<()> {
+        single_name(name).map_err(io::Error::other)?;
+        let name = CString::new(name)?;
+        remove_below(&self.fd, &name, None, 0)
     }
 
     /// Vet `path` as [`PrivateDir::open`] with `create` would, but make nothing: a
@@ -50,7 +171,13 @@ impl PrivateDir {
         Ok(open_folder_as(path, false, true)?.map(|fd| Self {
             fd,
             shown: path.to_path_buf(),
+            kind: Kind::Private,
         }))
+    }
+
+    /// The handle, for a write of the cache's.
+    pub(super) fn fd(&self) -> &OwnedFd {
+        &self.fd
     }
 
     /// The path this was opened at (for messages; nothing is opened by it).
@@ -60,8 +187,14 @@ impl PrivateDir {
 
     /// The first `max` bytes of the regular file `name`, `None` when there is none.
     /// A link, or anything that is not a regular file (a FIFO never blocks), is an
-    /// error.
+    /// error. In a cache, a file someone else could have written is `None` too
+    /// ([`PrivateDir::takes`]).
     pub fn read_head(&self, name: &str, max: usize) -> io::Result<Option<Vec<u8>>> {
+        self.read_head_of(name, max, rustix::process::geteuid().as_raw())
+    }
+
+    /// [`PrivateDir::read_head`] by the user `me`.
+    fn read_head_of(&self, name: &str, max: usize, me: u32) -> io::Result<Option<Vec<u8>>> {
         let fd = match rustix::fs::openat(
             &self.fd,
             name,
@@ -73,11 +206,15 @@ impl PrivateDir {
             Err(e) => return Err(e.into()),
         };
         let file = std::fs::File::from(fd);
-        if !file.metadata()?.file_type().is_file() {
+        let meta = file.metadata()?;
+        if !meta.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{name} is not a regular file"),
             ));
+        }
+        if !self.takes(meta.uid(), meta.mode() & 0o022 != 0, me) {
+            return Ok(None);
         }
         let mut raw = Vec::new();
         file.take(max as u64).read_to_end(&mut raw)?;
@@ -103,25 +240,30 @@ impl PrivateDir {
             .is_ok_and(|st| rustix::fs::FileType::from_raw_mode(st.st_mode).is_symlink())
     }
 
+    /// `name` is a folder (not a link to one).
+    pub fn is_folder(&self, name: &str) -> bool {
+        rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| rustix::fs::FileType::from_raw_mode(st.st_mode).is_dir())
+    }
+
     /// Remove the plain files in this folder that the user owns and `ours` names.
     /// Nothing is followed and nothing below the folder is entered; a link or a file
     /// of someone else's stays. The first failure is returned after the rest were tried.
     pub fn remove_own_files(&self, ours: impl Fn(&str) -> bool) -> io::Result<()> {
+        self.remove_own_files_by(ours, |name| {
+            rustix::fs::unlinkat(&self.fd, name, AtFlags::empty())
+        })
+    }
+
+    /// [`PrivateDir::remove_own_files`] with the removal given (for the tests).
+    fn remove_own_files_by(
+        &self,
+        ours: impl Fn(&str) -> bool,
+        mut unlink: impl FnMut(&str) -> Result<(), Errno>,
+    ) -> io::Result<()> {
         let euid = rustix::process::geteuid().as_raw();
         let mut failed = Ok(());
-        // A fresh handle: a dup of the kept one would share its read position, and a
-        // second sweep would be handed a stream that was already consumed.
-        let fresh = rustix::fs::openat(
-            &self.fd,
-            ".",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        for entry in rustix::fs::Dir::new(fresh)? {
-            let entry = entry?;
-            let Ok(name) = entry.file_name().to_str() else {
-                continue;
-            };
+        for name in &self.names()? {
             if !ours(name) {
                 continue;
             }
@@ -133,9 +275,9 @@ impl PrivateDir {
             {
                 continue;
             }
-            match rustix::fs::unlinkat(&self.fd, name, AtFlags::empty()) {
+            match unlink(name) {
                 Ok(()) | Err(Errno::NOENT) => {}
-                Err(e) => failed = Err(e.into()),
+                Err(e) => failed = failed.and(Err(e.into())),
             }
         }
         failed
@@ -215,6 +357,74 @@ impl PrivateDir {
     pub(crate) fn lock_file(&self, name: &str) -> anyhow::Result<std::fs::File> {
         lock_file_in(&self.fd, name, &self.shown.join(name))
     }
+}
+
+/// `name` is one entry of a folder, not a path.
+pub(super) fn single_name(name: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !matches!(name, "" | "." | "..") && !name.contains('/'),
+        "{name:?} is not a file name"
+    );
+    Ok(())
+}
+
+/// Open the folder `name` in `dir`, not through a link.
+fn open_below(dir: &OwnedFd, name: impl rustix::path::Arg) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+/// The names in `dir`, read through a fresh handle: a dup of `dir` would share its
+/// read position, and a second read would be handed a stream already consumed.
+fn entries(dir: &OwnedFd) -> io::Result<Vec<CString>> {
+    let fresh = open_below(dir, ".")?;
+    let mut names = Vec::new();
+    for entry in rustix::fs::Dir::new(fresh)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name != c"." && name != c".." {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// [`PrivateDir::remove_tree`] of `name` in `parent`, `depth` folders below the top of
+/// the tree, which is on the device `dev` (`None` at the top itself).
+fn remove_below(parent: &OwnedFd, name: &CStr, dev: Option<u64>, depth: usize) -> io::Result<()> {
+    let unlink = |flags| match rustix::fs::unlinkat(parent, name, flags) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(io::Error::from(e)),
+    };
+    let dir = match open_below(parent, name) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(Errno::NOTDIR | Errno::LOOP) => return unlink(AtFlags::empty()),
+        Err(e) => return Err(e.into()),
+    };
+    let here = rustix::fs::fstat(&dir)?.st_dev as u64;
+    let left = |why: &str| {
+        Err(io::Error::other(format!(
+            "{} {why}, so it is left",
+            name.to_string_lossy()
+        )))
+    };
+    if dev.is_some_and(|dev| dev != here) {
+        return left("is on another filesystem");
+    }
+    if depth > MAX_DEPTH {
+        return left("is nested too deeply");
+    }
+    let mut failed = Ok(());
+    for entry in entries(&dir)? {
+        let done = remove_below(&dir, &entry, Some(here), depth + 1);
+        failed = failed.and(done);
+    }
+    failed.and(unlink(AtFlags::REMOVEDIR))
 }
 
 /// A bare file name has the working directory for a parent: `""` is `.`.
@@ -349,8 +559,6 @@ pub(super) fn lock_file_in(
 /// Close a lock of the user's that group or others can open (a 0644 one, as older
 /// versions made it). `true` when it was wider.
 pub(super) fn close_wide_lock(file: &std::fs::File) -> anyhow::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
     let meta = file.metadata()?;
     if meta.mode() & 0o077 == 0 || meta.uid() != rustix::process::geteuid().as_raw() {
         return Ok(false);
@@ -362,16 +570,8 @@ pub(super) fn close_wide_lock(file: &std::fs::File) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{Captured, private_tmp};
     use std::os::unix::fs::PermissionsExt as _;
-
-    /// A temporary folder that is 0700 whatever the umask (a 002 one makes 0775, which
-    /// gogo refuses as a place for its files).
-    fn private_tmp() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap()
-    }
 
     fn chmod(p: &Path, mode: u32) {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -549,44 +749,19 @@ mod tests {
         assert!(area.path().join("f").exists());
     }
 
-    /// A tracing writer that keeps what it is given.
-    #[derive(Clone, Default)]
-    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl io::Write for Captured {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
-        type Writer = Captured;
-        fn make_writer(&'a self) -> Captured {
-            self.clone()
-        }
-    }
-
     #[test]
     fn a_lock_that_was_wider_says_so_and_a_private_one_is_silent() {
         let area = private_tmp();
         let d = open(area.path());
         let path = area.path().join("x.lock");
         let log = Captured::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(log.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        log.during(|| {
             d.lock_file("x.lock").unwrap();
-            assert!(log.0.lock().unwrap().is_empty(), "a new lock is private");
+            assert!(log.text().is_empty(), "a new lock is private");
             chmod(&path, 0o644);
             d.lock_file("x.lock").unwrap();
         });
-        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let text = log.text();
         assert!(text.contains("was open to group or others"), "{text}");
         assert!(text.contains("chmod 700"), "{text}");
         assert_eq!(mode_of(&path), 0o600);
@@ -618,6 +793,22 @@ mod tests {
     }
 
     #[test]
+    fn the_first_removal_that_fails_is_the_one_reported() {
+        let area = private_tmp();
+        let d = open(area.path());
+        for n in ["a", "b", "c"] {
+            std::fs::write(area.path().join(n), "x").unwrap();
+        }
+        let mut errors = [Errno::ACCESS, Errno::BUSY, Errno::IO].into_iter();
+        let e = d
+            .remove_own_files_by(|_| true, |_| Err(errors.next().unwrap()))
+            .unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
+        // The rest were tried all the same.
+        assert!(errors.next().is_none());
+    }
+
+    #[test]
     fn a_lock_that_was_wider_is_closed_and_said_so() {
         let area = private_tmp();
         let d = open(area.path());
@@ -636,5 +827,189 @@ mod tests {
         // A link there is refused.
         std::os::unix::fs::symlink("x.lock", area.path().join("l.lock")).unwrap();
         assert!(d.lock_file("l.lock").is_err());
+    }
+
+    #[test]
+    fn a_tree_is_removed_without_following_the_links_in_it() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let outside = private_tmp();
+        std::fs::write(outside.path().join("kept"), "precious").unwrap();
+        let tree = area.path().join("tree");
+        std::fs::create_dir_all(tree.join("a/b/c")).unwrap();
+        std::fs::write(tree.join("a/b/c/f"), "x").unwrap();
+        std::fs::write(tree.join(".temp"), "x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), tree.join("a/dir-link")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("kept"), tree.join("file-link")).unwrap();
+        std::os::unix::fs::symlink("nothing", tree.join("a/b/dangling")).unwrap();
+        d.remove_tree("tree").unwrap();
+        assert_eq!(names(area.path()), Vec::<String>::new());
+        assert_eq!(names(outside.path()), ["kept"]);
+        // Nothing there is no error.
+        d.remove_tree("tree").unwrap();
+        // A link or a plain file at the name goes itself.
+        std::os::unix::fs::symlink(outside.path(), &tree).unwrap();
+        d.remove_tree("tree").unwrap();
+        assert!(!tree.is_symlink());
+        assert_eq!(names(outside.path()), ["kept"]);
+        std::fs::write(&tree, "x").unwrap();
+        d.remove_tree("tree").unwrap();
+        assert!(!tree.exists());
+        // A path is not a name.
+        for bad in ["", ".", "..", "a/b"] {
+            assert!(d.remove_tree(bad).is_err(), "{bad:?}");
+        }
+        assert!(area.path().is_dir());
+    }
+
+    #[test]
+    fn a_tree_too_deep_is_left_there_and_the_rest_is_removed() {
+        let area = private_tmp();
+        let d = open(area.path());
+        // `levels` folders below `tree`, with a file in the last one.
+        let build = |levels: usize| {
+            let mut p = area.path().join("tree");
+            for _ in 0..levels {
+                p.push("d");
+            }
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("f"), "x").unwrap();
+            std::fs::write(area.path().join("tree/beside"), "x").unwrap();
+        };
+        build(MAX_DEPTH);
+        d.remove_tree("tree").unwrap();
+        assert!(!area.path().join("tree").exists());
+        build(MAX_DEPTH + 1);
+        let e = d.remove_tree("tree").unwrap_err().to_string();
+        assert!(e.contains("nested too deeply"), "{e}");
+        assert!(area.path().join("tree/d").is_dir());
+        assert!(!area.path().join("tree/beside").exists());
+    }
+
+    #[test]
+    fn a_folder_on_another_filesystem_is_not_entered() {
+        let area = private_tmp();
+        let d = open(area.path());
+        std::fs::create_dir(area.path().join("mount")).unwrap();
+        std::fs::write(area.path().join("mount/f"), "x").unwrap();
+        let here = rustix::fs::fstat(&d.fd).unwrap().st_dev as u64;
+        // As if the tree it is in were on a device other than this one.
+        let e = remove_below(&d.fd, c"mount", Some(here.wrapping_add(1)), 1).unwrap_err();
+        assert!(e.to_string().contains("another filesystem"), "{e}");
+        assert!(area.path().join("mount/f").exists());
+        remove_below(&d.fd, c"mount", Some(here), 1).unwrap();
+        assert!(!area.path().join("mount").exists());
+    }
+
+    #[test]
+    fn a_subfolder_is_made_private_and_never_reached_through_a_link() {
+        let area = private_tmp();
+        let d = open(area.path());
+        assert!(d.sub("s", false).unwrap().is_none());
+        d.sub("s", true)
+            .unwrap()
+            .unwrap()
+            .write_atomic("f", b"1")
+            .unwrap();
+        assert_eq!(mode_of(&area.path().join("s")), 0o700);
+        // One others can write is refused, and one they can only read is used.
+        for mode in [0o777, 0o775, 0o702] {
+            chmod(&area.path().join("s"), mode);
+            for create in [false, true] {
+                let e = d.sub("s", create).err().unwrap().to_string();
+                assert!(e.contains("can be changed"), "{e}");
+            }
+        }
+        chmod(&area.path().join("s"), 0o755);
+        assert!(d.sub("s", true).unwrap().is_some());
+        std::os::unix::fs::symlink("s", area.path().join("l")).unwrap();
+        std::fs::write(area.path().join("file"), "x").unwrap();
+        for name in ["l", "file"] {
+            for create in [false, true] {
+                let e = d.sub(name, create).err().unwrap().to_string();
+                assert!(e.contains("will not follow"), "{e}");
+            }
+        }
+        assert!(d.sub("a/b", true).is_err());
+    }
+
+    #[test]
+    fn a_cache_file_someone_else_could_have_written_is_a_miss() {
+        let area = private_tmp();
+        let cache = PrivateDir::open_cache(area.path(), false).unwrap().unwrap();
+        let file = area.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        chmod(&file, 0o644);
+        let me = rustix::process::geteuid().as_raw();
+        assert!(cache.read_head("f", 8).unwrap().is_some());
+        assert!(cache.modified("f").is_some());
+        // A test can't give a file away, so it is read as another user would.
+        let other = me.wrapping_add(1);
+        assert_eq!(cache.read_head_of("f", 8, other).unwrap(), None);
+        // One that group or others can write, as old versions left them.
+        for mode in [0o664, 0o646] {
+            chmod(&file, mode);
+            assert_eq!(cache.read_head("f", 8).unwrap(), None);
+            assert!(cache.modified("f").is_none());
+            assert_eq!(mode_of(&file), mode, "it is not changed");
+        }
+        // Elsewhere (the settings, the sign-in) the walk's rules stand alone.
+        assert!(open(area.path()).read_head("f", 8).unwrap().is_some());
+        // The next save puts a private file there.
+        cache.write_atomic("f", b"new").unwrap();
+        assert_eq!(cache.read_head("f", 8).unwrap().unwrap(), b"new");
+        // The age needs no permission to read.
+        chmod(&file, 0o000);
+        assert!(cache.modified("f").is_some());
+    }
+
+    #[test]
+    fn a_wide_cache_folder_of_the_users_is_closed_and_used() {
+        let area = private_tmp();
+        let root = area.path().join("cache");
+        let sub = root.join("s");
+        std::fs::create_dir_all(&sub).unwrap();
+        let log = Captured::default();
+        log.during(|| {
+            for (wide, closed) in [(0o775, 0o755), (0o777, 0o755), (0o702, 0o700)] {
+                chmod(&root, wide);
+                chmod(&sub, wide);
+                let cache = PrivateDir::open_cache(&root, false).unwrap().unwrap();
+                assert_eq!(mode_of(&root), closed);
+                assert!(cache.sub("s", false).unwrap().is_some());
+                assert_eq!(mode_of(&sub), closed);
+            }
+        });
+        // Each folder is named once, however often it had to be closed.
+        let text = log.text();
+        assert_eq!(text.matches("has removed").count(), 2, "{text}");
+        assert!(text.contains(root.to_str().unwrap()), "{text}");
+        assert!(text.contains(sub.to_str().unwrap()), "{text}");
+    }
+
+    #[test]
+    fn a_wide_folder_of_someone_elses_is_refused_and_left_as_it_is() {
+        let area = private_tmp();
+        let dir = area.path().join("d");
+        std::fs::create_dir(&dir).unwrap();
+        chmod(&dir, 0o775);
+        let d = open(area.path());
+        let fd = open_below(&d.fd, "d").unwrap();
+        let me = rustix::process::geteuid().as_raw();
+        // As another user would see it.
+        let e = vet_folder(&fd, "d", "d", me.wrapping_add(1), Kind::Cache, true).unwrap_err();
+        let e = e.to_string();
+        assert!(e.contains("another user"), "{e}");
+        // Taking it back first: removing it may need sudo too.
+        let (chown, remove) = (e.find("`chown`"), e.find("remove it"));
+        assert!(chown.is_some() && chown < remove, "{e}");
+        assert_eq!(mode_of(&dir), 0o775);
+        // A folder that is not a cache's is not changed either.
+        let e = vet_folder(&fd, "d", "d", me, Kind::Private, false).unwrap_err();
+        assert!(e.to_string().contains("chmod 700"), "{e}");
+        assert_eq!(mode_of(&dir), 0o775);
+        // The control.
+        vet_folder(&fd, "d", "d", me, Kind::Cache, true).unwrap();
+        assert_eq!(mode_of(&dir), 0o755);
     }
 }
