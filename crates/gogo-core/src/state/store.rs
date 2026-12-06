@@ -86,6 +86,7 @@ pub(super) struct Me {
 /// (Flatpak, bubblewrap, the Nix build sandbox), from the text of `/proc/self/uid_map`
 /// and of `/proc/sys/kernel/overflowuid`. On a normal host `None`: a real `nobody` is
 /// not root.
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 pub(super) fn overflow_in_userns(uid_map: &str, overflow: Option<&str>) -> Option<u32> {
     let mut entries = Vec::new();
     for line in uid_map.lines().filter(|l| !l.trim().is_empty()) {
@@ -124,9 +125,17 @@ impl Me {
         }
     }
 
-    /// The user, or root.
+    /// The user, or root: who may own a folder on the way. In a user namespace the
+    /// overflow uid is every uid that isn't mapped, other users' too, so it counts only
+    /// here, for the folders (`/`, `/home`) that are root's outside the namespace.
     fn mine(self, uid: u32) -> bool {
-        uid == self.euid || uid == 0 || Some(uid) == self.overflow
+        self.real_mine(uid) || Some(uid) == self.overflow
+    }
+
+    /// The user, or real root: who may own a link, or a folder walked into from a
+    /// sticky one, where someone else can put names. Never the overflow uid.
+    fn real_mine(self, uid: u32) -> bool {
+        uid == self.euid || uid == 0
     }
 }
 
@@ -169,7 +178,7 @@ impl Holder {
 
     /// The folder a link is in is one nobody else can add links to.
     pub(super) fn holds_link(self, me: Me, link_uid: u32) -> bool {
-        self.private(me) || self.own_group(me, link_uid)
+        me.real_mine(link_uid) && (self.private(me) || self.own_group(me, link_uid))
     }
 
     /// A plain directory `entry_uid` owns is looked up here and walked into. Besides
@@ -179,7 +188,7 @@ impl Holder {
     /// - the user's own private group's (see [`Holder::own_group`]).
     pub(super) fn keeps(self, me: Me, entry_uid: u32) -> bool {
         self.private(me)
-            || (me.mine(self.uid) && self.mode.contains(Mode::SVTX) && me.mine(entry_uid))
+            || (me.mine(self.uid) && self.mode.contains(Mode::SVTX) && me.real_mine(entry_uid))
             || self.own_group(me, entry_uid)
     }
 }
@@ -345,6 +354,12 @@ fn walk(
             Err(Errno::NOENT) if !from_link && matches!(goal, Goal::StateDir { .. }) => {
                 return Ok(Walked::Missing);
             }
+            // A link to nothing: for a load, no state dir yet.
+            Err(Errno::NOENT | Errno::NOTDIR)
+                if from_link && matches!(goal, Goal::StateDir { create: false }) =>
+            {
+                return Ok(Walked::Missing);
+            }
             Err(Errno::NOENT | Errno::NOTDIR) => {
                 return Err(goal.bad("is a link to nothing"));
             }
@@ -393,6 +408,7 @@ fn walk(
                     return Err(goal.refused("a folder changed while it was read", &at));
                 }
                 dir = next;
+                made = 0;
                 at.push(&name);
                 if last {
                     return Ok(Walked::Dir(dir));
@@ -415,7 +431,7 @@ fn walk(
         if hops > MAX_HOPS {
             return Err(goal.bad("is a chain of too many links"));
         }
-        if !me.mine(st.st_uid) {
+        if !me.real_mine(st.st_uid) {
             return Err(goal.refused("a link belongs to someone else", &at));
         }
         let raw =
@@ -716,5 +732,30 @@ mod tests {
             !me(1000, 1000).mine(65534),
             "a real nobody on a normal host"
         );
+    }
+
+    #[test]
+    fn the_overflow_uid_owns_folders_but_never_links_or_names_in_a_sticky_one() {
+        // In a user namespace every unmapped uid, other users' too, is 65534.
+        let ns = Me {
+            overflow: Some(65534),
+            ..me(1000, 1000)
+        };
+        // `/` and `/home` (root's outside): fine as owners of a plain folder.
+        assert!(holder(65534, 0, 0o755).private(ns));
+        assert!(holder(65534, 0, 0o755).keeps(ns, 1000));
+        // Sticky `/tmp` (overflow-owned): the user's and root's entries only.
+        assert!(holder(65534, 0, 0o1777).keeps(ns, 1000));
+        assert!(holder(65534, 0, 0o1777).keeps(ns, 0));
+        assert!(
+            !holder(65534, 0, 0o1777).keeps(ns, 65534),
+            "someone's folder in /tmp"
+        );
+        // A link: never the overflow uid's, not even in a private folder.
+        assert!(holder(1000, 1000, 0o700).holds_link(ns, 1000));
+        assert!(holder(1000, 1000, 0o700).holds_link(ns, 0));
+        assert!(!holder(1000, 1000, 0o700).holds_link(ns, 65534));
+        assert!(!holder(65534, 0, 0o755).holds_link(ns, 65534));
+        assert!(ns.mine(65534) && !ns.real_mine(65534));
     }
 }

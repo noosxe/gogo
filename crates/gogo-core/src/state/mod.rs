@@ -408,7 +408,7 @@ impl StateLock {
                 | OFlags::NONBLOCK
                 | OFlags::NOCTTY
                 | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o666),
+            Mode::RUSR | Mode::WUSR,
         )
         .map_err(|e| match e {
             Errno::LOOP => anyhow::anyhow!(
@@ -422,11 +422,20 @@ impl StateLock {
             e => anyhow::Error::from(std::io::Error::from(e)),
         })?;
         let file = std::fs::File::from(fd);
+        let meta = file.metadata()?;
         anyhow::ensure!(
-            file.metadata()?.is_file(),
+            meta.is_file(),
             "{} is not a regular file. Remove it and run again",
             path.display()
         );
+        // Anyone who can open it can hold the lock (even read-only), and every save
+        // would then wait: a lock that was made wider is closed again.
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.mode() & 0o077 != 0 && meta.uid() == rustix::process::geteuid().as_raw() {
+                rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR).map_err(std::io::Error::from)?;
+            }
+        }
         Ok(file)
     }
 
@@ -1107,7 +1116,7 @@ mod tests {
         // someone else can repoint.
         std::os::unix::fs::symlink(&real, shared.join("gogo")).unwrap();
         std::os::unix::fs::symlink(shared.join("gogo").join("state.json"), State::path()).unwrap();
-        for mode in [0o770, 0o775, 0o777] {
+        for mode in [0o707, 0o757, 0o777] {
             chmod(&shared, mode);
             let e = state_with(1).save().unwrap_err();
             assert!(e.downcast_ref::<Unreadable>().is_some(), "{e}");
@@ -1294,7 +1303,7 @@ mod tests {
             (0o700, true),
             (0o777, false),
             (0o1777, false),
-            (0o770, false),
+            (0o707, false),
         ] {
             chmod(&shared, mode);
             let r = at_home(&shared.join("mine"), || state_with(1).save());
@@ -1391,5 +1400,33 @@ mod tests {
         });
         chmod(&outer, 0o700);
         r.unwrap();
+    }
+
+    #[test]
+    fn the_lock_file_is_private_and_a_wider_one_is_closed() {
+        let home = Home::new();
+        State::default().save().unwrap();
+        let lock = home.dir.path().join("state.lock");
+        assert_eq!(mode_of(&lock), 0o600);
+        chmod(&lock, 0o666);
+        State::default().save().unwrap();
+        assert_eq!(mode_of(&lock), 0o600);
+        chmod(&lock, 0o644);
+        State::load().unwrap();
+        assert_eq!(mode_of(&lock), 0o600);
+    }
+
+    #[test]
+    fn a_state_dir_with_many_missing_parents_is_made_and_a_dangling_link_loads_empty() {
+        let area = tempfile::tempdir().unwrap();
+        let deep = area.path().join("a/b/c/d/e/f/g/h/i/j/k/gogo");
+        at_home(&deep, || State::default().save()).unwrap();
+        assert!(deep.join("state.json").is_file());
+        // A link to nothing: a load finds no records, a save is an error.
+        let link = area.path().join("link");
+        std::os::unix::fs::symlink(area.path().join("missing"), &link).unwrap();
+        assert!(at_home(&link, State::load).unwrap().installs.is_empty());
+        assert!(at_home(&link, || State::default().save()).is_err());
+        assert!(!area.path().join("missing").exists());
     }
 }
