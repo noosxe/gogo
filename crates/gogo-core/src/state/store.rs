@@ -632,7 +632,7 @@ mod tests {
         }
     }
 
-    fn holder(uid: u32, gid: u32, mode: u32) -> Holder {
+    fn holder(uid: u32, gid: u32, mode: rustix::fs::RawMode) -> Holder {
         Holder {
             uid,
             gid,
