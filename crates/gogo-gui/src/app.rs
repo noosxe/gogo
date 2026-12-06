@@ -543,6 +543,7 @@ impl App {
         self.prefs
             .desktop_reduces_motion(self.desktop.reduced_motion());
         self.prefs.desktop_prefers(self.desktop.mode());
+        self.data.offer_high_contrast(self.desktop.high_contrast());
         let before = self.page.mode();
         self.page.want = self.prefs.mode();
         if self.page.mode() != before {

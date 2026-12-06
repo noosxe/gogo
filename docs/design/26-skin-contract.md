@@ -50,7 +50,7 @@ flowchart LR
 | `Bool` | yes or no | `not`, `and`, `or` |
 | `GameId` | numeric GOG id | opaque in skins: only passed to actions |
 | `JobId` | a job's id | opaque in skins: only passed to actions |
-| `Art` | image handles `cover`, `background`, `logo`, plus `colors: [Color; 2]` | used by `art`/`image` elements only; never a URL |
+| `Art` | image handles `cover`, `background`, `logo`, plus `colors: [Color]` | used by `art`/`image` elements only; never a URL |
 | `Status` | `ready · running · downloading · setting_up · update_available · failed · not_installed · queued · paused` | `status.word(s)`, `status.tone(s)` → a token name |
 | `Os` | `windows · mac · linux` | |
 | `RichText` | a game's description as paragraphs, with links and HTML removed | shown whole, as text; never parsed by a skin |
@@ -98,6 +98,22 @@ Columns: **Source** (name and parameters), **Shape**, **Live** (how it updates),
 nav button is current: `button … on="{route.current == library}"`. The route's own
 parameters are not in the shape: they differ per route and have no one type, and a route reads its own
 as `$name` (design 27 §7).
+
+**What `account` and `app` say.**
+
+- `account.avatar` is not provided yet: it is always null, as the app reads no picture of
+  the account.
+- `app.reduced_motion`, `app.high_contrast` and `app.big_screen` follow the window's
+  settings. `reduced_motion` and `high_contrast` start from what the desktop asks: on
+  Linux the settings portal's `reduced-motion` and `contrast` (1 asks for more) and
+  changes to them reach the sources; elsewhere there is no such preference yet and both
+  are false until the user sets one. `high_contrast` has no setting of its own.
+- `app.locale` is the language tag of the session (`de-DE`) from `LC_ALL`, `LC_MESSAGES`
+  or `LANG`, `en-US` when none names a language. It is read when the app starts and does
+  not follow a change.
+- `art.logo` and `art.colors` are not provided yet: the store holds no logo, so the
+  handle draws nothing, and `colors` is an empty list. A skin that wants a colour of its
+  own for a game takes `art.colors | first` with an `else`.
 
 ### 3.2 Library and search
 
@@ -198,6 +214,9 @@ pads or a table of contents (§5: these are stock components).
 | `runtimes`, `renderers` | `List<CatalogEntry{ id, latest, cached: [Text], used_by: [GameSummary], os: Os }>` | on demand | `runtimes list`, `renderers list` |
 | `doctor.all` | `List<{ game: GameSummary, summary{ok: Number, warn: Number, fail: Number} }>` | on demand | `doctor` for every app |
 | `settings` | `List<Setting{ key, type, value, default, source: file\|env\|default, description, choices: [Text]?, restart: Bool }>`; `value` and `default` are text, a number or a yes/no, as `type` says; `value` is the settings file's as last read, and `restart` says this run still uses another value until the app is started again | event | `config get` |
+
+A `runtimes` or `renderers` entry's `os` is this machine's system: the shelves list what
+this machine has cached, so every entry is for it.
 
 ### 3.6 Plan previews
 

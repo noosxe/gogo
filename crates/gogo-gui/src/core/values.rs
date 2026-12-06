@@ -41,13 +41,15 @@ pub(crate) fn os_word(os: Os) -> Value {
     })
 }
 
-/// The art of a product: handles into the app's cover store, never addresses (S3).
+/// The art of a product: handles into the app's cover store, never addresses (S3). Two
+/// of the fields say nothing yet (design 26 §2): `colors` is empty, and `logo` is a
+/// handle the store holds no picture for.
 pub(crate) fn art(id: u64) -> Value {
     map([
         ("cover", str(format!("art:{id}:cover"))),
         ("background", str(format!("art:{id}:background"))),
         ("logo", str(format!("art:{id}:logo"))),
-        ("colors", list([str("#2a2f3a"), str("#14161b")])),
+        ("colors", list([])),
     ])
 }
 
@@ -76,8 +78,52 @@ pub(crate) fn app() -> Value {
         ("reduced_motion", Value::Bool(false)),
         ("high_contrast", Value::Bool(false)),
         ("big_screen", Value::Bool(false)),
-        ("locale", str("en-US")),
+        ("locale", str(locale())),
     ])
+}
+
+/// The language the session asks for, as a BCP 47 tag: the first of `LC_ALL`,
+/// `LC_MESSAGES` and `LANG` that is set, else `en-US`. Read once, as the app starts.
+fn locale() -> String {
+    let var = |name| std::env::var(name).ok();
+    locale_of([var("LC_ALL"), var("LC_MESSAGES"), var("LANG")])
+}
+
+/// `de_DE.UTF-8@euro` is `de-DE`. The `C` and `POSIX` locales name no language, and
+/// neither does a value that is not a language tag.
+fn locale_of(vars: [Option<String>; 3]) -> String {
+    const FALLBACK: &str = "en-US";
+    let Some(raw) = vars.into_iter().flatten().find(|v| !v.is_empty()) else {
+        return FALLBACK.to_owned();
+    };
+    let tag = raw
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .replace('_', "-");
+    let parts: Vec<&str> = tag.split('-').collect();
+    let language = parts.first().copied().unwrap_or_default();
+    let plain = parts
+        .iter()
+        .all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let letters =
+        (2..=3).contains(&language.len()) && language.bytes().all(|b| b.is_ascii_alphabetic());
+    if plain && letters && !matches!(language, "C" | "POSIX") {
+        // The language in lower case, the region of two letters in upper case.
+        let mut parts = parts.into_iter();
+        let mut out = parts.next().unwrap_or_default().to_ascii_lowercase();
+        for part in parts {
+            out.push('-');
+            if part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
+                out.push_str(&part.to_ascii_uppercase());
+            } else {
+                out.push_str(part);
+            }
+        }
+        out
+    } else {
+        FALLBACK.to_owned()
+    }
 }
 
 /// A well-shaped value that says nothing, for a source with no data: empty lists and
@@ -151,4 +197,40 @@ pub(crate) fn nothing(source: &str) -> Value {
         }
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::locale_of;
+
+    fn of(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> String {
+        locale_of([lc_all, lc_messages, lang].map(|v| v.map(str::to_owned)))
+    }
+
+    #[test]
+    fn the_locale_is_the_first_variable_set_as_a_tag() {
+        assert_eq!(of(None, None, Some("de_DE.UTF-8")), "de-DE");
+        assert_eq!(of(Some("fr_CA.UTF-8@x"), None, Some("de_DE")), "fr-CA");
+        assert_eq!(of(Some(""), Some("pt_BR"), Some("de_DE")), "pt-BR");
+        assert_eq!(of(None, None, Some("sv")), "sv");
+        assert_eq!(of(None, None, None), "en-US");
+        assert_eq!(of(None, None, Some("EN_us.utf8")), "en-US");
+        assert_eq!(of(None, None, Some("DE")), "de");
+    }
+
+    #[test]
+    fn a_locale_that_names_no_language_reads_as_the_fallback() {
+        for word in [
+            "C",
+            "POSIX",
+            "C.UTF-8",
+            "",
+            "1234",
+            "de_DE;x",
+            "e",
+            "toolonglang",
+        ] {
+            assert_eq!(of(None, None, Some(word)), "en-US", "{word}");
+        }
+    }
 }
