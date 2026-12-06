@@ -118,7 +118,8 @@ what gogo recorded and cached:
 - the desktop app's cover pictures (25 §9). Only the pictures: whatever else is in that
   folder stays, as do the app's state and skins.
 
-No symlink in the place of one of these is followed. Games, downloads, saves, prefixes and
+No symlink in the place of one of these is followed, and the caches are deleted through the
+checked cache dir (06 §2): one that can't be trusted is left and reported. Games, downloads, saves, prefixes and
 settings stay. Nothing is revoked at GOG. One that could not be deleted does not stop the
 rest; the CLI names each (not its path) and exits 1, the exit class of a failed local
 write (03 §5), and the desktop app reports it too.
