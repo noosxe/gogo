@@ -186,8 +186,9 @@ fn grid(f: &LibraryFrame) -> (u32, f64) {
 #[test]
 fn big_screen_has_fewer_larger_cards_and_a_wide_window_keeps_four() {
     let at = |viewport| grid(&frame("library", Mode::Light, false, viewport));
+    // The compact layout has no sidebar, so the grid has the window's whole width.
     let (columns, width) = at(big_screen((1280.0, 800.0), 1.75));
-    assert_eq!(columns, 2);
+    assert_eq!(columns, 3);
     // Larger on the screen than a card of the normal window at 1280x800.
     let (normal_columns, normal_width) = at(Viewport::new(1280.0, 800.0));
     assert_eq!(normal_columns, 4);
@@ -195,7 +196,7 @@ fn big_screen_has_fewer_larger_cards_and_a_wide_window_keeps_four() {
         width * 1.75 > normal_width,
         "{width} × 1.75 vs {normal_width}"
     );
-    assert_eq!(at(big_screen((960.0, 600.0), 1.35)).0, 1);
+    assert_eq!(at(big_screen((960.0, 600.0), 1.35)).0, 3);
 }
 
 #[test]

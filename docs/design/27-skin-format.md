@@ -245,7 +245,8 @@ a fixed track beside it pushes the grid out of the pane.
 
 A `list` fits its columns to its width the same way: with `item-w` it puts as many items
 side by side as fit, up to its `columns` (§5.4). The default skin's library grid is
-`columns=4 item-w=170`: four columns in a wide window, two in big screen.
+`columns=4 item-w=170`: four columns in a wide window, three in big screen, where the
+sidebar gives way to a top bar.
 
 **Small windows.** What wrapping can't do, such as turning a sidebar into a top bar, a
 skin does by the size of its page: `app.width` and `app.height` (design 26 §3.1), with the

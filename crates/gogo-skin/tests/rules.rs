@@ -2150,8 +2150,8 @@ fn small_rule_cases() -> Vec<Case> {
                 rep(
                     f,
                     SHELL,
-                    "args=\"library\" on=\"{route.current == library}\"",
-                    "args=\"library\" on=\"{library.stats.count}\"",
+                    "args=\"saves\" on=\"{route.current == saves}\"",
+                    "args=\"saves\" on=\"{library.stats.count}\"",
                 )
             },
             TypeMismatch,
@@ -2165,8 +2165,8 @@ fn small_rule_cases() -> Vec<Case> {
                 rep(
                     f,
                     SHELL,
-                    "route.current == library",
-                    "route.current == libary",
+                    "route.current == saves}",
+                    "route.current == libary}",
                 )
             },
             UnknownName,
@@ -2395,7 +2395,7 @@ fn contract_cases() -> Vec<Case> {
         case(
             "§6.2 S16",
             "nav.go to a route the contract hasn't got",
-            |f| rep(f, SHELL, "args=\"library\"", "args=\"libary\""),
+            |f| rep(f, SHELL, "args=\"saves\"", "args=\"libary\""),
             UnknownRoute,
             Route("shell"),
             Some("libary"),
@@ -2403,7 +2403,7 @@ fn contract_cases() -> Vec<Case> {
         case(
             "§6.2 S16",
             "nav.go without a route's required parameter",
-            |f| rep(f, SHELL, "args=\"library\"", "args=\"game\""),
+            |f| rep(f, SHELL, "args=\"saves\"", "args=\"game\""),
             ActionArgs,
             Route("shell"),
             Some("\"game\""),
@@ -2426,7 +2426,7 @@ fn contract_cases() -> Vec<Case> {
         case(
             "§7",
             "a route name that route.current never is",
-            |f| rep(f, SHELL, "current == library}", "current == ready}"),
+            |f| rep(f, SHELL, "current == saves}", "current == ready}"),
             TypeMismatch,
             Route("shell"),
             Some("\"{route.current == ready}\""),
@@ -2434,7 +2434,7 @@ fn contract_cases() -> Vec<Case> {
         case(
             "§7",
             "a quoted route name that is misspelt",
-            |f| rep(f, SHELL, "current == library}", "current == 'libary'}"),
+            |f| rep(f, SHELL, "current == saves}", "current == 'libary'}"),
             TypeMismatch,
             Route("shell"),
             Some("\"{route.current == 'libary'}\""),
@@ -2446,7 +2446,7 @@ fn contract_cases() -> Vec<Case> {
                 rep(
                     f,
                     SHELL,
-                    "route.current == library}",
+                    "route.current == saves}",
                     "library.stats.count == queue}",
                 )
             },
@@ -2479,7 +2479,7 @@ fn contract_cases() -> Vec<Case> {
         case(
             "§5.3 S16",
             "a route that is not written out",
-            |f| rep(f, SHELL, "args=\"library\"", "args=\"{app.version}\""),
+            |f| rep(f, SHELL, "args=\"saves\"", "args=\"{app.version}\""),
             TypeMismatch,
             Route("shell"),
             Some("{app.version}"),
@@ -2850,7 +2850,7 @@ fn contract_cases() -> Vec<Case> {
         case(
             "§7 fields",
             "an unknown field of a source named with a dot",
-            |f| rep(f, SHELL, "{library.stats.count}", "{library.stats.cnt}"),
+            |f| rep(f, SHELL, "{queue.summary}", "{queue.summary.cnt}"),
             UnknownField,
             Route("shell"),
             Some(".cnt"),
@@ -3879,8 +3879,8 @@ fn route_current_compares_with_a_bare_or_a_quoted_route_word() {
     rep(
         &mut files,
         SHELL,
-        "route.current == library",
-        "route.current == 'sign-in' or route.current == 'queue' or route.current == queue or route.current == game",
+        "route.current == saves}",
+        "route.current == 'sign-in' or route.current == 'queue' or route.current == queue or route.current == game}",
     );
     let pkg = load(files).expect("loads");
     assert!(pkg.report().is_clean(), "{}", pkg.report());
