@@ -12,6 +12,7 @@ pub mod records;
 mod store;
 
 pub use folder::PrivateDir;
+pub(crate) use store::FolderError;
 
 /// `GOGO_HOME`, or the directory a test put in its place.
 pub(crate) fn gogo_home() -> Option<std::ffi::OsString> {

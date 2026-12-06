@@ -38,12 +38,13 @@ pub(super) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
     let scratch = scratch();
     let home = scratch.path().canonicalize().expect("a scratch home");
     // A runtime dir, as a session has one: the app uses it only if nobody else can enter.
-    {
+    // And gogo's home, private whatever the umask: its folders are walked and vetted.
+    for dir in ["run", "gogo"] {
         use std::os::unix::fs::DirBuilderExt as _;
         std::fs::DirBuilder::new()
             .mode(0o700)
-            .create(home.join("run"))
-            .expect("a runtime dir");
+            .create(home.join(dir))
+            .expect("a private folder");
     }
     let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
     child

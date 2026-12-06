@@ -95,8 +95,10 @@ impl Engine {
                     _ if left() => return Ok(()),
                     Ok(Some(product)) => match self.keep_product(epoch, &product) {
                         Some(Ok(())) => {}
-                        Some(Err(e)) => {
-                            tracing::warn!("update check: {}", errors::clean(&e));
+                        Some(Err(why)) => {
+                            if let Some(why) = why {
+                                tracing::warn!("update check: {}", errors::clean(&why));
+                            }
                             failed += 1;
                         }
                         None => return Ok(()),
@@ -129,11 +131,14 @@ impl Engine {
         &self,
         epoch: u64,
         product: &gogo::gog::catalog::Product,
-    ) -> Option<Result<(), String>> {
+    ) -> Option<Result<(), Option<String>>> {
         let purges = self.purges();
         let _held = lock(&purges);
-        (self.account_epoch() == epoch)
-            .then(|| gogo::state::cache::save_product(product).map_err(|e| e.to_string()))
+        (self.account_epoch() == epoch).then(|| {
+            // The reason, unless this process has said it already.
+            gogo::state::cache::save_product(product)
+                .map_err(|e| gogo::state::cache::first_report(&e).then(|| e.to_string()))
+        })
     }
 
     fn keep_found(&self, id: u64, newer: Option<Newer>) {
