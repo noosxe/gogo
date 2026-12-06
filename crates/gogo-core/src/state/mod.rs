@@ -6,9 +6,12 @@ use crate::state::records::InstallRecord;
 use crate::state::store::{StateDir, Store};
 
 pub mod cache;
+mod folder;
 pub mod local;
 pub mod records;
 mod store;
+
+pub use folder::PrivateDir;
 
 /// `GOGO_HOME`, or the directory a test put in its place.
 pub(crate) fn gogo_home() -> Option<std::ffi::OsString> {
@@ -395,48 +398,7 @@ impl StateLock {
     /// `state.lock` in `dir`: no truncate (the lock's content is never used), never
     /// through a link, and without waiting on a FIFO that took its place.
     fn lock_file(dir: &StateDir) -> anyhow::Result<std::fs::File> {
-        use rustix::fs::{Mode, OFlags};
-        use rustix::io::Errno;
-
-        let path = state_dir().join("state.lock");
-        let fd = rustix::fs::openat(
-            dir.fd(),
-            "state.lock",
-            OFlags::WRONLY
-                | OFlags::CREATE
-                | OFlags::NOFOLLOW
-                | OFlags::NONBLOCK
-                | OFlags::NOCTTY
-                | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(|e| match e {
-            Errno::LOOP => anyhow::anyhow!(
-                "{} is a link: gogo will not follow it. Remove it and run again",
-                path.display()
-            ),
-            Errno::NXIO => anyhow::anyhow!(
-                "{} is not a regular file. Remove it and run again",
-                path.display()
-            ),
-            e => anyhow::Error::from(std::io::Error::from(e)),
-        })?;
-        let file = std::fs::File::from(fd);
-        let meta = file.metadata()?;
-        anyhow::ensure!(
-            meta.is_file(),
-            "{} is not a regular file. Remove it and run again",
-            path.display()
-        );
-        // Anyone who can open it can hold the lock (even read-only), and every save
-        // would then wait: a lock that was made wider is closed again.
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.mode() & 0o077 != 0 && meta.uid() == rustix::process::geteuid().as_raw() {
-                rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR).map_err(std::io::Error::from)?;
-            }
-        }
-        Ok(file)
+        folder::lock_file_in(dir.fd(), "state.lock", &state_dir().join("state.lock"))
     }
 
     fn shared(dir: StateDir) -> anyhow::Result<Self> {
