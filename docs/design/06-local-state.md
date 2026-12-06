@@ -58,16 +58,21 @@ For state.json the procedure has three more rules, all under the exclusive lock:
   (an unlink never follows a link) and the create retried once; a second failure is an error.
   `state.lock` is opened without truncating, never through a link, and without waiting: a link
   or a non-regular file there is refused with a message.
-- **Links.** state.json is resolved once per read or save, under the lock, by walking the links
-  itself (`readlink`, at most 40 hops; a relative target is relative to the link's directory), and
-  the read and the rename then go through a handle on the directory that holds the file, so a link
-  or directory swapped meanwhile (the lock is advisory: it only keeps other gogo processes out)
-  can't redirect either. A link is followed **only when it is trusted**: gogo's state dir is owned
-  by the user and not group- or other-writable (the sticky bit does not count), and every link on
-  the way is owned by the user. Otherwise state.json is refused like an unreadable one (reads
-  too, so a refusal shows up at once, not at the first save): anyone who can create names in the
-  state dir could else point it at a file of the user's and have the next save replace it. The
-  message says to make the folder private (`chmod 700`) or replace the link with the file;
+- **Links.** state.json is resolved once per read or save, under the lock, by walking the path
+  itself one component at a time (`openat` with `O_NOFOLLOW`, `readlinkat`; at most 40 links; a
+  relative target is relative to the link's directory), never by pathname. The read and the rename
+  then go through a handle on the directory that holds the file, so a link or directory swapped
+  meanwhile (the lock is advisory: it only keeps other gogo processes out) can't redirect either.
+  A link, whether it is state.json itself or a directory part of a link's target, is followed
+  **only when it is trusted**: it is owned by the user (or root, for `/home -> var/home`), and
+  every directory holding a link, the state dir included, is owned by the user or root and not
+  group- or other-writable (the sticky bit does not count). Otherwise state.json is refused like an
+  unreadable one (reads too, so a refusal shows up at once, not at the first save): anyone who can
+  create or rename names in such a directory could else point state.json at a file of the user's
+  and have the next save replace it. The directory that holds the file itself is exempt: linking
+  state.json into a shared directory hands its contents to whoever can write there. A state dir
+  gogo creates is 0700, whatever the umask; one that exists is left as it is. The message says to
+  make the folder private (`chmod 700`) or replace the link with the file;
   `--reset-records` moves the link itself aside. A trusted link stays one: the temp file is
   `.<target>.gogo-tmp` beside the file it points to (a name nothing else uses, so a leftover's
   removal can't touch another file; never across devices) and the rename replaces the target.
