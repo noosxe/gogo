@@ -323,7 +323,8 @@ async fn run(cli: Cli) -> Result<i32, AppError> {
             path,
             fix,
             rebuild,
-        } => verify(games, all, path, fix, rebuild).await,
+            reset_records,
+        } => verify(games, all, path, fix, rebuild, reset_records).await,
         Command::Config { sub } => config_cmd(sub),
         #[cfg(target_os = "macos")]
         Command::MacApp { sub: Some(sub), .. } => mac_app_sub(sub),
@@ -1195,10 +1196,7 @@ async fn depot_cmd(args: cli::DepotArgs) -> Result<i32, AppError> {
 
     let built = AppContext::build(load_config_from_env()?, true)
         .await
-        .map_err(|e| {
-            eprintln!("gogo: {e}");
-            AppError::Usage
-        })?;
+        .map_err(build_failed)?;
     let ctx = std::sync::Arc::new(built);
     let machine = args.json || args.json_progress;
 
@@ -1713,10 +1711,7 @@ async fn download(
         return Ok(cli::exit::SIGINT);
     }
     // C1: batch exits with the highest failed class.
-    Ok(summary
-        .worst_exit_class
-        .map(i32::from)
-        .unwrap_or(cli::exit::OK))
+    Ok(batch_exit(&ctx, &summary, bars_on))
 }
 
 fn host_or_configured_os() -> Option<gogo::gog::catalog::Os> {
@@ -1833,6 +1828,49 @@ async fn render_bars(
     .await;
 }
 
+/// An `AppContext` that could not be built: records that can't be read are an
+/// io failure (exit 1, design 06 §2a); anything else is the usage error it was.
+pub(crate) fn build_failed(e: anyhow::Error) -> AppError {
+    if e.downcast_ref::<gogo::state::Unreadable>().is_some() {
+        return AppError::Io(std::io::Error::other(e.to_string()));
+    }
+    eprintln!("gogo: {e}");
+    AppError::Usage
+}
+
+/// Whether the download bars are drawn on this terminal (so the engine's `Warn`
+/// lines reach the user there).
+fn bars_live(json: bool) -> bool {
+    depot_mode(false, json) == depot_progress::Mode::Human { live: true }
+}
+
+/// The exit code of a run's batch: the highest failed class, else 1 when the
+/// files arrived but their records could not be saved, else 0. The reason is
+/// shown once: by the bars' `Warn` line when `shown`, else here on stderr.
+fn batch_exit(ctx: &Arc<AppContext>, summary: &gogo::engine::Summary, shown: bool) -> i32 {
+    if let Some(class) = summary.worst_exit_class {
+        return i32::from(class);
+    }
+    if summary.records_unsaved {
+        if shown {
+            eprintln!("gogo: the files are kept, but their records were not saved (exit 1)");
+        } else {
+            eprintln!("gogo: {}", unsaved_line(ctx));
+        }
+        return cli::exit::FAILED;
+    }
+    cli::exit::OK
+}
+
+/// What the user is told when records were not saved, with why.
+fn unsaved_line(ctx: &Arc<AppContext>) -> String {
+    let state = ctx.state.lock().expect("state lock");
+    format!(
+        "the files are kept, but their records could not be saved ({})",
+        state.unsaved().unwrap_or("state.json could not be read")
+    )
+}
+
 /// [`engine::execute`] with the download bars on a terminal, as `download`
 /// shows them (#422); off one, or under `--json`/`--quiet`, no subscriber.
 async fn execute_rendered(
@@ -1840,7 +1878,7 @@ async fn execute_rendered(
     tasks: Vec<gogo::engine::task::FileTask>,
     json: bool,
 ) -> gogo::engine::Summary {
-    let live = depot_mode(false, json) == depot_progress::Mode::Human { live: true };
+    let live = bars_live(json);
     with_progress(&ctx.events, live, engine::execute(ctx, tasks), render_bars).await
 }
 
@@ -1976,10 +2014,7 @@ async fn update(games: Vec<String>, all: bool, strict: bool) -> Result<i32, AppE
         "updated: {} ok, {} skipped, {} failed",
         summary.ok, summary.skipped, summary.failed
     );
-    Ok(summary
-        .worst_exit_class
-        .map(i32::from)
-        .unwrap_or(cli::exit::OK))
+    Ok(batch_exit(&ctx, &summary, bars_live(false)))
 }
 
 // — verify: local re-check of recorded files against the verify-cache (A5) —
@@ -2009,6 +2044,7 @@ async fn verify(
     path: Vec<std::path::PathBuf>,
     fix: bool,
     rebuild: bool,
+    reset_records: bool,
 ) -> Result<i32, AppError> {
     // A5: verify is offline-first — only --fix (which re-downloads) needs a session.
     let cfg = load_config_from_env()?;
@@ -2018,14 +2054,15 @@ async fn verify(
         return verify_paths(&path);
     }
     if rebuild {
-        return rebuild_records(&cfg, &root);
+        return rebuild_records(&cfg, &root, reset_records);
     }
 
     if games.is_empty() && !all {
         eprintln!("gogo: verify needs a game, --all, --path, or --rebuild");
         return Ok(cli::exit::USAGE);
     }
-    let state = gogo::state::State::load().unwrap_or_default();
+    let state = gogo::state::State::load()
+        .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
     let mut records: Vec<gogo::state::records::InstallRecord> = state
         .installs
         .iter()
@@ -2135,7 +2172,8 @@ async fn verify(
                 "fixed: {} ok, {} skipped, {} failed",
                 summary.ok, summary.skipped, summary.failed
             );
-            fix_class = summary.worst_exit_class.map(i32::from);
+            fix_class =
+                Some(batch_exit(&ctx, &summary, bars_live(false))).filter(|&c| c != cli::exit::OK);
         }
     }
 
@@ -2241,9 +2279,27 @@ fn checksum_index()
 /// into records — fresh state or a new machine with copied files. Offline: the
 /// checksum docs come from the verify-cache, entry metadata best-effort from the
 /// cached products.
-fn rebuild_records(cfg: &gogo::config::Config, root: &std::path::Path) -> Result<i32, AppError> {
+fn rebuild_records(
+    cfg: &gogo::config::Config,
+    root: &std::path::Path,
+    reset: bool,
+) -> Result<i32, AppError> {
     let index = checksum_index();
-    let state = gogo::state::State::load().unwrap_or_default();
+    // `--reset-records` is the only way the records file is moved: the one that
+    // could not be read is kept as `state.json.bad-<time>` and the records start
+    // fresh (06 §2a).
+    if reset {
+        match gogo::state::State::set_aside() {
+            Ok(gogo::state::SetAside::Moved(to)) => {
+                println!("moved the records aside to {}", to.display());
+            }
+            Ok(gogo::state::SetAside::Readable) => {
+                println!("state.json reads fine; nothing moved");
+            }
+            Ok(gogo::state::SetAside::Missing) => {}
+            Err(e) => return Err(AppError::Io(std::io::Error::other(e.to_string()))),
+        }
+    }
     // Sessionless context: append_record needs only cfg-root + state (A5 offline).
     let http = gogo::gog::http().map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
     let ctx = std::sync::Arc::new(
@@ -2283,6 +2339,7 @@ fn rebuild_records(cfg: &gogo::config::Config, root: &std::path::Path) -> Result
     }
     files.sort();
 
+    let mut unsaved = false;
     let mut adopted = 0;
     let mut already = 0;
     let mut failed = 0;
@@ -2298,7 +2355,10 @@ fn rebuild_records(cfg: &gogo::config::Config, root: &std::path::Path) -> Result
             unknown += 1;
             continue;
         };
-        let recorded = state
+        let recorded = ctx
+            .state
+            .lock()
+            .expect("state lock")
             .installs
             .iter()
             .any(|r| r.product_id == product_id && r.dlc_id == dlc_id && r.file_id == file_id);
@@ -2347,13 +2407,20 @@ fn rebuild_records(cfg: &gogo::config::Config, root: &std::path::Path) -> Result
             url: None,
             checksum: Some(doc),
         };
-        gogo::engine::append_record(&ctx, &task, &task.checksum.clone().unwrap(), &path);
+        if !gogo::engine::append_record(&ctx, &task, &task.checksum.clone().unwrap(), &path) {
+            unsaved = true;
+        }
         println!("  + {} (adopted)", path.display());
         adopted += 1;
     }
     println!("{adopted} adopted, {already} already recorded, {failed} failed, {unknown} unknown");
+    if unsaved {
+        eprintln!("gogo: {}", unsaved_line(&ctx));
+    }
     Ok(if failed > 0 {
         cli::exit::CORRUPT
+    } else if unsaved {
+        cli::exit::FAILED
     } else {
         cli::exit::OK
     })
@@ -2529,10 +2596,7 @@ async fn resolve_game_source(
     let machine = json || json_progress;
     let built = AppContext::build(load_config_from_env()?, true)
         .await
-        .map_err(|e| {
-            eprintln!("gogo: {e}");
-            AppError::Usage
-        })?;
+        .map_err(build_failed)?;
     let ctx = std::sync::Arc::new(built);
     // One spinner per phase (#422): it is cleared between them, so the lines
     // below print on their own; prompts pause it (`depot_progress::prompting`).
@@ -2706,7 +2770,8 @@ async fn resolve_game_source(
     if !facts.has_depot_build {
         let download_root =
             std::path::PathBuf::from(load_config_from_env()?.download.dir.unwrap_or_default());
-        let state = gogo::state::State::load().unwrap_or_default();
+        let state = gogo::state::State::load()
+            .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
         facts.installer = lane::downloaded_installer(&state.installs, game.id, &download_root);
     }
     // A cached tree that isn't known to be whole (#316): download again,
@@ -7477,6 +7542,38 @@ mod completions_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A batch whose files arrived but whose records were refused exits 1; a
+    /// failed class still wins.
+    #[tokio::test]
+    async fn unsaved_records_exit_1_unless_a_class_failed() {
+        // A home of its own: never the real records.
+        let dir = tempfile::tempdir().unwrap();
+        gogo::state::set_test_home(dir.path().to_path_buf());
+        let ctx = std::sync::Arc::new(
+            gogo::app::AppContext::assemble(
+                gogo::config::Config::default(),
+                gogo::gog::http().unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
+        let mut summary = gogo::engine::Summary::default();
+        assert_eq!(
+            crate::batch_exit(&ctx, &summary, true),
+            crate::cli::exit::OK
+        );
+        summary.records_unsaved = true;
+        assert_eq!(
+            crate::batch_exit(&ctx, &summary, true),
+            crate::cli::exit::FAILED
+        );
+        assert_eq!(
+            crate::batch_exit(&ctx, &summary, false),
+            crate::cli::exit::FAILED
+        );
+        summary.worst_exit_class = Some(5);
+        assert_eq!(crate::batch_exit(&ctx, &summary, true), 5);
+    }
     #[test]
     fn the_error_line_is_scrubbed() {
         let e = gogo::gog::error::AuthError::Upstream(

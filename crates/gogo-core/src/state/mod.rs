@@ -89,12 +89,60 @@ fn logs_root_for(
         state_dir.join("logs")
     }
 }
+/// state.json exists but can't be read (design 06 §2a). The message names the file
+/// and how to recover. A frontend tells it from other failures by downcasting.
+#[derive(Debug)]
+pub struct Unreadable(String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// An io error that says nothing about the file (too many open files, no memory,
+/// an interrupted or would-block call): it is not [`Unreadable`], so nothing is
+/// ever moved aside because of it.
+fn about_the_process(e: &std::io::Error) -> bool {
+    use rustix::io::Errno;
+    e.raw_os_error().is_some_and(|n| {
+        [
+            Errno::MFILE,
+            Errno::NFILE,
+            Errno::NOMEM,
+            Errno::INTR,
+            Errno::AGAIN,
+        ]
+        .iter()
+        .any(|k| k.raw_os_error() == n)
+    })
+}
+
+/// How many names [`State::set_aside`] tries.
+const SET_ASIDE_TRIES: u32 = 100;
+
+/// What [`State::set_aside`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SetAside {
+    /// There was no state.json.
+    Missing,
+    /// It reads fine: nothing was moved.
+    Readable,
+    /// It could not be read and now is here.
+    Moved(std::path::PathBuf),
+}
+
 /// Local install state (`docs/design/06` §3).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
     /// One record per downloaded `files[]` entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub installs: Vec<InstallRecord>,
+    /// Why the last save of a record was refused (memory only, never written).
+    #[serde(skip)]
+    unsaved: Option<String>,
 }
 
 impl State {
@@ -103,23 +151,87 @@ impl State {
         state_dir().join("state.json")
     }
 
-    /// Load or default; corrupt state → warn + default (never hard-fail reads).
-    /// B5: takes the advisory lock briefly (shared) so a concurrent writer's rename
-    /// never interleaves with this read.
+    /// Load the records. A missing state.json is an empty state; one that exists
+    /// but cannot be read (not valid JSON, not a regular file, an io error) is an
+    /// error and is never treated as empty, so nothing writes over it
+    /// (`docs/design/06` §2a). B5: takes the advisory lock briefly (shared) so a
+    /// concurrent writer's rename never interleaves with this read.
     pub fn load() -> anyhow::Result<Self> {
         let path = Self::path();
-        if !path.is_file() {
+        if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             return Ok(Self::default());
         }
         let _lock = StateLock::shared()?;
-        let raw = std::fs::read_to_string(&path)?;
-        match serde_json::from_str(&raw) {
-            Ok(state) => Ok(state),
-            Err(e) => {
-                tracing::warn!("state.json corrupt ({e}) — starting from default");
-                Ok(Self::default())
+        Ok(Self::read_store()?.unwrap_or_default())
+    }
+
+    /// Read state.json: `None` when there is none. The file is opened without
+    /// waiting (`O_NONBLOCK`, so a FIFO never blocks), a symlink is followed, and
+    /// the file opened must be a regular file. The caller holds the lock.
+    fn read_store() -> anyhow::Result<Option<Self>> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let path = Self::path();
+        let unreadable = |why: String| {
+            anyhow::Error::new(Unreadable(format!(
+                "{} {why}: gogo will not write over it. Move it aside (or run \
+                 `gogo verify --rebuild --reset-records`), then `gogo verify --rebuild` \
+                 records the downloaded files again",
+                path.display()
+            )))
+        };
+        let mut file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY).bits() as i32)
+            .open(&path)
+        {
+            Ok(file) => file,
+            // A link to nothing is not "no state".
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return if std::fs::symlink_metadata(&path).is_ok() {
+                    Err(unreadable("is a link to nothing".into()))
+                } else {
+                    Ok(None)
+                };
             }
+            Err(e) if about_the_process(&e) => return Err(e.into()),
+            Err(e) => return Err(unreadable(format!("could not be read ({e})"))),
+        };
+        let meta = file.metadata().map_err(|e| {
+            if about_the_process(&e) {
+                e.into()
+            } else {
+                unreadable(format!("could not be read ({e})"))
+            }
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(unreadable("is not a regular file".into()));
         }
+        let mut raw = String::new();
+        file.read_to_string(&mut raw).map_err(|e| {
+            if about_the_process(&e) {
+                e.into()
+            } else {
+                unreadable(format!("could not be read ({e})"))
+            }
+        })?;
+        serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| unreadable(format!("is not valid JSON ({e})")))
+    }
+
+    /// Why the last record save was refused, if one was and no save worked since.
+    /// The records in memory then hold what the disk does not.
+    pub fn unsaved(&self) -> Option<&str> {
+        self.unsaved.as_deref()
+    }
+
+    /// Set a record aside in memory only, because [`State::update`] refused.
+    pub(crate) fn hold(&mut self, why: String, change: impl FnOnce(&mut Self)) {
+        change(self);
+        self.unsaved = Some(why);
     }
 
     /// Atomic save: temp + fsync + rename, under the advisory state lock (B5: held
@@ -132,23 +244,68 @@ impl State {
     /// Change the state on disk: re-read it, apply `change` and save, all under
     /// the exclusive lock, so records another process wrote meanwhile survive.
     /// `self` ends up holding what was saved. A missing file keeps `self` as the
-    /// base; a file that exists but cannot be read is an error and nothing is
-    /// written, so a store that could not be read is never written over. (A file
-    /// that reads but is not valid JSON still keeps `self` as the base, as `load`
-    /// treats it as empty.)
+    /// base; a file that exists but cannot be read (see [`State::load`]) is an
+    /// error, `change` does not run and nothing is written, so a store that could
+    /// not be read is never written over.
     pub fn update(&mut self, change: impl FnOnce(&mut Self)) -> anyhow::Result<()> {
         let _lock = StateLock::exclusive()?;
-        match std::fs::read_to_string(Self::path()) {
-            Ok(raw) => {
-                if let Ok(on_disk) = serde_json::from_str(&raw) {
-                    *self = on_disk;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(anyhow::Error::new(e).context("state.json could not be read")),
+        if let Some(on_disk) = Self::read_store()? {
+            *self = on_disk;
         }
         change(self);
-        self.write()
+        self.write()?;
+        self.unsaved = None;
+        Ok(())
+    }
+
+    /// `verify --rebuild --reset-records`: when state.json can't be read, move it
+    /// aside to `state.json.bad-<time>`, a name nothing has (the rename never
+    /// replaces), so the records start fresh. One that reads fine, or none, is not
+    /// moved. The only code that renames the records file.
+    pub fn set_aside() -> anyhow::Result<SetAside> {
+        use rustix::fs::{CWD, RenameFlags};
+        use rustix::io::Errno;
+
+        let _lock = StateLock::exclusive()?;
+        let path = Self::path();
+        match Self::read_store() {
+            Ok(Some(_)) => return Ok(SetAside::Readable),
+            Ok(None) => return Ok(SetAside::Missing),
+            // Only a file that can't be read is moved; any other failure is the
+            // caller's to see.
+            Err(e) if e.downcast_ref::<Unreadable>().is_some() => {}
+            Err(e) => return Err(e),
+        }
+        let stamp = crate::time::secs_z(jiff::Timestamp::now()).replace([':', '-'], "");
+        for n in 0u32..SET_ASIDE_TRIES {
+            let name = match n {
+                0 => format!("state.json.bad-{stamp}"),
+                n => format!("state.json.bad-{stamp}-{n}"),
+            };
+            let to = path.with_file_name(name);
+            match rustix::fs::renameat_with(CWD, &path, CWD, &to, RenameFlags::NOREPLACE) {
+                Ok(()) => return Ok(SetAside::Moved(to)),
+                // That name is taken: the next one.
+                Err(Errno::EXIST | Errno::NOTEMPTY) => {}
+                // No such rename here: refuse rather than risk replacing a file.
+                #[cfg(target_vendor = "apple")]
+                Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP | Errno::NOTSUP) => {
+                    anyhow::bail!(
+                        "this filesystem can't move state.json aside without risking a \
+                         file that is there; move it by hand"
+                    )
+                }
+                #[cfg(not(target_vendor = "apple"))]
+                Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => {
+                    anyhow::bail!(
+                        "this filesystem can't move state.json aside without risking a \
+                         file that is there; move it by hand"
+                    )
+                }
+                Err(e) => return Err(std::io::Error::from(e).into()),
+            }
+        }
+        anyhow::bail!("could not find a free name for state.json.bad-*; move state.json by hand")
     }
 
     /// The write itself; the caller holds the exclusive lock.
@@ -276,9 +433,21 @@ mod tests {
         state.save().unwrap();
         assert_eq!(State::load().unwrap().installs.len(), 1);
 
-        // Corrupt state → warn + default, never a hard failure.
+        // Corrupt state is an error, never an empty state, and stays as it is.
         std::fs::write(State::path(), "{not json").unwrap();
-        assert!(State::load().unwrap().installs.is_empty());
+        assert!(State::load().is_err());
+        let mut held = State::default();
+        let mut ran = false;
+        assert!(held.update(|_| ran = true).is_err());
+        assert!(!ran, "the change is not applied");
+        assert_eq!(std::fs::read_to_string(State::path()).unwrap(), "{not json");
+
+        // A record held in memory is flagged until a save works.
+        held.hold("why".into(), |_| {});
+        assert_eq!(held.unsaved(), Some("why"));
+        std::fs::remove_file(State::path()).unwrap();
+        held.update(|_| {}).unwrap();
+        assert_eq!(held.unsaved(), None);
 
         unsafe { std::env::remove_var("GOGO_HOME") };
     }
@@ -305,6 +474,78 @@ mod tests {
         assert!(!ran, "the change is not applied");
         assert!(State::path().is_dir());
         assert!(!State::path().with_extension("json.tmp").exists());
+        assert!(State::load().is_err(), "a directory is not an empty store");
+
+        unsafe { std::env::remove_var("GOGO_HOME") };
+    }
+
+    /// A FIFO never blocks the reader, a link to a regular file is followed, a
+    /// link to nothing is an error.
+    #[test]
+    fn non_regular_files_are_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::test_util::env_lock();
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+        let path = State::path();
+
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo"
+        );
+        assert!(State::load().is_err());
+        assert!(State::default().update(|_| {}).is_err());
+        std::fs::remove_file(&path).unwrap();
+
+        let real = dir.path().join("real.json");
+        std::fs::write(&real, r#"{"installs":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        assert!(State::load().unwrap().installs.is_empty());
+        std::fs::remove_file(&real).unwrap();
+        assert!(State::load().is_err(), "a link to nothing");
+
+        unsafe { std::env::remove_var("GOGO_HOME") };
+    }
+
+    #[test]
+    fn set_aside_moves_the_file_to_a_name_nothing_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::test_util::env_lock();
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+
+        assert_eq!(State::set_aside().unwrap(), SetAside::Missing);
+        // One that reads fine stays.
+        std::fs::write(State::path(), r#"{"installs":[]}"#).unwrap();
+        assert_eq!(State::set_aside().unwrap(), SetAside::Readable);
+        assert!(State::path().is_file());
+
+        let mut moved = Vec::new();
+        for text in ["one", "two", "three"] {
+            std::fs::write(State::path(), text).unwrap();
+            let SetAside::Moved(to) = State::set_aside().unwrap() else {
+                panic!("a file that can't be read moves");
+            };
+            moved.push(to);
+            assert!(!State::path().exists());
+        }
+        // A name that is taken is never replaced.
+        let stamp_free = moved[0].clone();
+        assert_eq!(std::fs::read_to_string(&stamp_free).unwrap(), "one");
+        let mut names: Vec<_> = moved.iter().collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 3, "no name is used twice");
+        let kept: Vec<_> = moved
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(kept, ["one", "two", "three"]);
+        assert!(State::load().unwrap().installs.is_empty());
 
         unsafe { std::env::remove_var("GOGO_HOME") };
     }

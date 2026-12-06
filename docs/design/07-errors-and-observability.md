@@ -164,6 +164,7 @@ progress, not retrying), and any progress resets the timer. Exceeded → `FileFa
 2. Any interruption — crash, Ctrl-C, power cut — loses at most one chunk of progress:
    chunk bytes are fsynced *before* the sidecar rename claims them (04 §4), so a durable
    sidecar never claims non-durable bytes.
-3. `state.json` is never half-written (tmp+fsync+rename, 06 §2).
+3. `state.json` is never half-written (tmp+fsync+rename, 06 §2), and one that can't be read
+   is never written over (06 §2a).
 4. Two concurrent gogo processes cannot corrupt state (short-held state lock) or write the
    same destination twice (per-destination `.part` lock — 06 §1, review B5).

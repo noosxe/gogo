@@ -40,6 +40,10 @@ pub struct Summary {
     /// Highest failed exit class (C1: outcome severity 3 < 4 < 5 < 6); `None` when
     /// nothing failed.
     pub worst_exit_class: Option<u8>,
+    /// A downloaded file's record could not be saved (state.json can't be read):
+    /// the files are kept and the records held in memory only. Not a failure of
+    /// the run; the CLI exits 1, the GUI job ends with a warning.
+    pub records_unsaved: bool,
 }
 
 /// D4: the `available_space` call sits behind a small trait — fs4 in production, a
@@ -376,6 +380,22 @@ pub async fn execute_job(ctx: &Arc<AppContext>, scope: &JobScope, tasks: Vec<Fil
         }
     }
 
+    // Said once per run, whatever number of records were refused (06 §2a).
+    if scope.any_refused() {
+        let why = ctx
+            .state
+            .lock()
+            .expect("state lock")
+            .unsaved()
+            .unwrap_or("state.json could not be read")
+            .to_owned();
+        summary.records_unsaved = true;
+        let _ = scope.events().send(ProgressEvent::Warn {
+            message: crate::redact::scrub_text(&format!(
+                "downloaded files could not be recorded ({why})"
+            )),
+        });
+    }
     let _ = scope.events().send(ProgressEvent::Done {
         ok: summary.ok,
         failed: summary.failed,
@@ -517,7 +537,9 @@ async fn download_one_inner(
 
     // B4: adoption at execute time — verify the unrecorded local file, then adopt it.
     if dest.is_file() && record_of(ctx, task).is_none() && verify_against(&dest, &doc) {
-        append_record(ctx, task, &doc, &dest);
+        if !append_record(ctx, task, &doc, &dest) {
+            scope.refused();
+        }
         return Ok(Outcome::Skipped("adopted existing verified file".into()));
     }
     if dest.is_file() && record_of(ctx, task).is_none() {
@@ -613,7 +635,9 @@ async fn download_one_inner(
     std::fs::File::open(&part)?.sync_all()?;
     std::fs::rename(&part, &dest)?;
     sidecar::remove(&dest)?;
-    append_record(ctx, task, &doc, &dest);
+    if !append_record(ctx, task, &doc, &dest) {
+        scope.refused();
+    }
 
     let _ = scope.events().send(ProgressEvent::FileDone {
         id: task.id,
@@ -761,12 +785,14 @@ fn record_of(ctx: &Arc<AppContext>, task: &FileTask) -> Option<InstallRecord> {
         .cloned()
 }
 
+/// Record a downloaded file. `false` when the save was refused (state.json can't
+/// be read): the record is then kept in memory only.
 pub fn append_record(
     ctx: &Arc<AppContext>,
     task: &FileTask,
     doc: &crate::gog::checksum::ChecksumDoc,
     dest: &Path,
-) {
+) -> bool {
     let root = download_root(ctx);
     let relative = dest
         .strip_prefix(&root)
@@ -786,21 +812,24 @@ pub fn append_record(
         path: relative,
         installed_at: crate::time::autosi_offset(jiff::Timestamp::now()),
     };
-    {
-        let mut state = ctx.state.lock().expect("state lock");
-        // Replace-or-append keyed on identity (06 §3).
-        let saved = state.update(|state| {
-            state.installs.retain(|r| {
-                !(r.product_id == record.product_id
-                    && r.dlc_id == record.dlc_id
-                    && r.file_id == record.file_id)
-            });
-            state.installs.push(record);
+    // Replace-or-append keyed on identity (06 §3).
+    let change = |state: &mut crate::state::State| {
+        state.installs.retain(|r| {
+            !(r.product_id == record.product_id
+                && r.dlc_id == record.dlc_id
+                && r.file_id == record.file_id)
         });
-        if let Err(e) = saved {
-            tracing::error!("state save failed: {e}");
-        }
+        state.installs.push(record.clone());
+    };
+    let mut state = ctx.state.lock().expect("state lock");
+    if let Err(e) = state.update(change) {
+        // The file is downloaded and verified. Its record is kept in memory, so
+        // this run does not fetch it again, and is not written (06 §2a).
+        tracing::error!("state save failed: {e:#}");
+        state.hold(crate::redact::scrub_text(&format!("{e:#}")), change);
+        return false;
     }
+    true
 }
 
 #[cfg(test)]

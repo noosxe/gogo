@@ -12,6 +12,8 @@ use crate::engine::events::ProgressEvent;
 pub struct JobScope {
     cancel: CancellationToken,
     events: broadcast::Sender<ProgressEvent>,
+    /// Records this job's files could not save (design 06 §2a).
+    refused: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl JobScope {
@@ -20,7 +22,19 @@ impl JobScope {
         Self {
             cancel: ctx.cancel.clone(),
             events: ctx.events.clone(),
+            refused: Default::default(),
         }
+    }
+
+    /// A record of this job's could not be saved.
+    pub(crate) fn refused(&self) {
+        self.refused
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether any record of this job could not be saved.
+    pub(crate) fn any_refused(&self) -> bool {
+        self.refused.load(std::sync::atomic::Ordering::Relaxed) > 0
     }
 
     pub(crate) fn cancel(&self) -> &CancellationToken {
@@ -51,6 +65,7 @@ impl AppContext {
         JobScope {
             cancel: self.cancel.child_token(),
             events: crate::engine::events::channel().0,
+            refused: Default::default(),
         }
     }
 }

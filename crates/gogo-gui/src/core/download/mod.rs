@@ -23,7 +23,7 @@ use gogo::gog::error::AuthError;
 use gogo_contract::Value;
 use gogo_gui_model::{
     Call, ErrorView, JobControl, JobKind, JobSink, JobState, JobStatus, Jobs, PlanHandle,
-    PlanReply, Planned, PromptAnswer, PromptReply, PromptSpec, Run,
+    PlanReply, Planned, PromptAnswer, PromptReply, PromptSpec, Run, Step, StepState,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OnceCell, broadcast::error::RecvError, oneshot, watch};
@@ -188,14 +188,25 @@ impl Downloads {
                 let http = gogo::gog::http().ok()?;
                 let tokens = Arc::new(Tokens(Arc::clone(&engine)));
                 let mut ctx =
-                    AppContext::assemble(engine.config().clone(), http, Some(tokens)).ok()?;
+                    match AppContext::assemble(engine.config().clone(), http, Some(tokens)) {
+                        Ok(ctx) => ctx,
+                        Err(e) if e.downcast_ref::<gogo::state::Unreadable>().is_some() => {
+                            return Some(Err(UnreadRecords));
+                        }
+                        Err(_) => return None,
+                    };
                 ctx.free_space = engine.free_space();
-                Some(Arc::new(ctx))
+                Some(Ok(Arc::new(ctx)))
             })
             .await;
-            made.ok().flatten().ok_or_else(|| {
-                ErrorView::failed("Downloads can't start", "the engine could not be set up")
-            })
+            match made.ok().flatten() {
+                Some(Ok(ctx)) => Ok(ctx),
+                Some(Err(unread)) => Err(unread_records(&unread)),
+                None => Err(ErrorView::failed(
+                    "Downloads can't start",
+                    "the engine could not be set up",
+                )),
+            }
         });
         let ctx = Arc::clone(made.await?);
         ctx.limiter.set_rate(self.rate.load(Ordering::Acquire));
@@ -526,6 +537,7 @@ impl Downloads {
         while let Ok(event) = events.try_recv() {
             progress.apply(&event);
         }
+        let unsaved = summary.as_ref().is_ok_and(|s| s.records_unsaved);
         let outcome = match summary {
             Ok(summary) => ending(&summary, &progress),
             Err(_) => Err(errors::download(1, None)),
@@ -536,6 +548,16 @@ impl Downloads {
                 Ok(()) => {
                     settle(s, JobState::Done);
                     s.fraction = Some(1.0);
+                    if unsaved {
+                        // The files are fine: the job is done, with a step that
+                        // says what did not work (no new field in the contract).
+                        s.steps.push(Step {
+                            name: "The files are kept, but their records could not be saved"
+                                .to_string(),
+                            state: StepState::Failed,
+                            took: None,
+                        });
+                    }
                 }
                 Err(error) => {
                     settle(s, JobState::Failed);

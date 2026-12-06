@@ -51,6 +51,33 @@ Every state write: write `file.tmp` → `fsync` → `rename` over target → (be
 parent dir. A crash never leaves a truncated state.json; a stale `.tmp` is ignored/reaped on
 next run. Same procedure for sidecars (04 §5) and the catalog cache.
 
+### 2a. A state.json that can't be read
+
+A missing state.json is an empty state. One that exists but can't be read — not valid JSON,
+not a regular file (directory, FIFO, a link to nothing), an io error — is **an error, never
+an empty state**: `State::load` and `State::update` share one reader, so they agree, and
+`update` writes nothing over it. The file is opened without waiting (`O_NONBLOCK`), a symlink
+to a regular file is followed, and the opened file must be regular.
+
+- CLI: a command that reads the records stops with the message (exit 1), which names the file,
+  whether it builds its context before or after restoring the session. The CLI never moves it
+  by itself.
+- GUI: everything built from the records reports "The download records could not be read"
+  (Try again re-reads); jobs already running keep their last good records.
+- Recovery: fix or move the file by hand, or `gogo verify --rebuild --reset-records`, the only
+  code that renames the file. It moves it only when it can't be read (a readable file is left,
+  with "state.json reads fine; nothing moved", and the rebuild goes on): to
+  `state.json.bad-<time>` under a name nothing has (the rename never replaces; a filesystem
+  without such a rename refuses). The records then start fresh, rebuilt from the download dir.
+- A download whose record is refused keeps its file. The record stays in memory for the run, so
+  the file isn't fetched again, and is never written while the file can't be read. Each job says
+  so once, however many of its records were refused: one `Warn`. Exit 1 then also means "files
+  kept, records unsaved" (when no failed class is higher); the reason is shown once, by the bars'
+  `Warn` on a terminal, by one stderr line otherwise. The GUI job ends done with a closing
+  step marked failed that says so, and the next screen that reads the records shows the error.
+  Records held only in memory are lost when a later `update` succeeds; `gogo verify --rebuild`
+  adopts the files again.
+
 ## 3. Schemas
 
 ### `state.json`
