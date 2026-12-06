@@ -1215,14 +1215,20 @@ impl<'a> Binder<'a> {
     }
 
     fn menu(&mut self, n: &'a AstNode, parent: NodeId, key: &str, cx: &Cx) -> R<NodeId> {
-        let c = self.compute("menu", Some(n), &[], cx, |c| {
+        let on = self.prop(n, "on")?.map(|v| v.truthy());
+        let states: &[State] = if on == Some(true) { &[State::On] } else { &[] };
+        let c = self.compute("menu", Some(n), states, cx, |c| {
             c.layout.direction = Direction::Row;
             c.layout.align_items = Some(Align::Center);
         })?;
         let text = self.arg_text(n)?;
+        let Some(name) = self.name_of(n, Some(&text), cx)? else {
+            return Err(self.fail(BindErrorKind::NoName("`menu`"), Some(n.span)));
+        };
         let mut node = Self::node_of(&c);
         node.a11y.role = Role::MenuButton;
-        node.a11y.name = Some(text.clone());
+        node.a11y.name = Some(name);
+        node.a11y.selected = on;
         node.a11y.focusable = true;
         let id = self.add(parent, key, node, n.span)?;
         self.text_child(id, &format!("{key}/text"), &text, &c.text, n.span)?;

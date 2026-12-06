@@ -108,11 +108,13 @@ pub(crate) struct Data {
     flags: Vec<FlagSetting>,
     /// Whether the desktop asks for more contrast: what `app.high_contrast` says.
     high_contrast: bool,
+    /// What `app.width` and `app.height` say, once a page was drawn.
+    area: Option<(f64, f64)>,
     /// The window's `gui.mode`.
     mode: Option<ModeSetting>,
     /// The `settings` source with the window's rows in it.
     settings: Option<Value>,
-    /// The `app` source with the window's settings in it.
+    /// The `app` source with the window's settings and page size in it.
     app: Option<Value>,
 }
 
@@ -259,6 +261,7 @@ impl Data {
             skin: None,
             flags: Vec::new(),
             high_contrast: false,
+            area: None,
             mode: None,
             settings: None,
             app: None,
@@ -343,12 +346,19 @@ impl Data {
             }
             Value::List(rows)
         });
+        let ours = !self.flags.is_empty() || self.high_contrast;
         let app = match value("app") {
-            Some(Value::Map(fields)) if !self.flags.is_empty() || self.high_contrast => {
+            Some(Value::Map(fields)) if ours || self.area.is_some() => {
                 let mut fields = fields.clone();
-                fields.insert("high_contrast".to_owned(), Value::Bool(self.high_contrast));
+                if ours {
+                    fields.insert("high_contrast".to_owned(), Value::Bool(self.high_contrast));
+                }
                 for flag in &self.flags {
                     fields.insert(flag.field().to_owned(), Value::Bool(flag.on));
+                }
+                if let Some((width, height)) = self.area {
+                    fields.insert("width".to_owned(), Value::Num(width));
+                    fields.insert("height".to_owned(), Value::Num(height));
                 }
                 Some(Value::Map(fields))
             }
@@ -362,6 +372,16 @@ impl Data {
         if self.skin.as_ref() != Some(&skin) {
             self.skin = Some(skin);
             self.revision += 1;
+            self.merge_settings();
+        }
+    }
+
+    /// Says what size the page about to be bound is laid out in, in logical px, for
+    /// `app.width` and `app.height`. It is no change of data: the caller is drawing.
+    pub(crate) fn offer_area(&mut self, width: f32, height: f32) {
+        let area = Some(gogo_gui_model::page_area(width, height));
+        if self.area != area {
+            self.area = area;
             self.merge_settings();
         }
     }
@@ -827,6 +847,7 @@ mod fictional {
                 skin: None,
                 flags: Vec::new(),
                 high_contrast: false,
+                area: None,
                 mode: None,
                 settings: None,
                 app: None,

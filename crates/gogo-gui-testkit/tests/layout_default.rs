@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::{lay, page, sticking_out, unreadable};
+use common::{game_scope, lay, page_at, sticking_out, unreadable};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, scenes};
 use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
-use gogo_ui_layout::Laid;
+use gogo_ui_layout::{Laid, Viewport};
 
 fn bind(route: &str) -> Bound {
     bind_with(route, &FixtureScope::new())
@@ -127,8 +127,19 @@ const SIZES: [(f32, f32); 4] = [
     (640.0, 600.0),
 ];
 
-fn assert_inside(bound: &Bound, what: &str) {
+fn page(mode: Mode, w: f32, h: f32) -> Bound {
+    page_at(
+        gogo_skins::default(),
+        mode,
+        &game_scope(),
+        Viewport::new(w, h),
+    )
+}
+
+/// Nothing of the page `bound` makes for a window size sticks out at any of [`SIZES`].
+fn assert_inside(bound: impl Fn(f32, f32) -> Bound, what: &str) {
     for (w, h) in SIZES {
+        let bound = &bound(w, h);
         let laid = lay(bound, w, h);
         let mut out = sticking_out(bound, &laid);
         for id in bound.tree.iter() {
@@ -153,17 +164,20 @@ fn assert_inside(bound: &Bound, what: &str) {
 #[test]
 fn the_default_game_overview_stays_inside_the_window_at_narrow_widths() {
     for mode in [Mode::Dark, Mode::Light] {
-        assert_inside(&page(gogo_skins::default(), mode), &format!("{mode:?}"));
+        assert_inside(|w, h| page(mode, w, h), &format!("{mode:?}"));
     }
 }
 
 #[test]
 fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
     for mode in [Mode::Dark, Mode::Light] {
-        let (bound, card) =
-            scenes::plan_page(gogo_skins::default(), mode, 600.0).unwrap_or_else(|e| panic!("{e}"));
-        assert_inside(&bound, &format!("{mode:?} plan"));
+        let plan = |w, h| {
+            scenes::plan_page(gogo_skins::default(), mode, Viewport::new(w, h))
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        assert_inside(|w, h| plan(w, h).0, &format!("{mode:?} plan"));
         for (w, h) in SIZES {
+            let (bound, card) = plan(w, h);
             let laid = lay(&bound, w, h);
             let bad = unreadable(&bound, &laid, card);
             assert!(bad.is_empty(), "{mode:?} {w}: {}", bad.join("; "));
@@ -176,10 +190,10 @@ fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
 #[test]
 fn the_overview_builds_card_shows_every_value_whole() {
     for mode in [Mode::Dark, Mode::Light] {
-        let bound = page(gogo_skins::default(), mode);
-        let tree = &bound.tree;
-        let card = tree.by_name("builds").expect("the Builds card");
         for (w, h) in SIZES {
+            let bound = page(mode, w, h);
+            let tree = &bound.tree;
+            let card = tree.by_name("builds").expect("the Builds card");
             let laid = lay(&bound, w, h);
             let mut bad = unreadable(&bound, &laid, card);
             for cell in tree

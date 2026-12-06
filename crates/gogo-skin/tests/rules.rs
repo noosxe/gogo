@@ -1204,6 +1204,14 @@ fn cases() -> Vec<Case> {
             Some("button"),
         ),
         case(
+            "§5.3 S14",
+            "menu with a blank label and no text",
+            |f| game_insert(f, "menu \"\" label=\" \" {\n        item \"A\"\n    }"),
+            AccessibleName,
+            Route("game"),
+            Some("menu"),
+        ),
+        case(
             "§5.2 S14",
             "art without a label",
             |f| rep(f, GAME, " label=\"{g.title} cover\"", ""),

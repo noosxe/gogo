@@ -143,7 +143,7 @@ static ELEMENTS: &[Spec] = &[
         el("tabs", Args::None, &["bind", "sections"], Kids::None),
         &["bind", "sections"],
     ),
-    el("menu", Args::One, &[], Kids::Only(&["item"])),
+    el("menu", Args::One, &["on"], Kids::Only(&["item"])),
     el("field", Args::One, &[], Kids::Any),
     // 5.4 data-table
     req(
@@ -810,7 +810,9 @@ impl Walk<'_, '_> {
         let explicit = non_empty(prop("label")) || non_empty(prop("title"));
         let text = non_empty(n.args.first().map(|a| &a.val));
         let (needs, named, what) = match n.name.as_str() {
-            "button" | "item" => (true, explicit || text || me.in_field, "text or `label=`"),
+            "button" | "item" | "menu" => {
+                (true, explicit || text || me.in_field, "text or `label=`")
+            }
             "toggle" | "select" => (
                 true,
                 explicit || me.in_field,

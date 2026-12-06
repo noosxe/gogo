@@ -370,6 +370,8 @@ impl Fixture {
                 ("reduced_motion", Value::Bool(false)),
                 ("high_contrast", Value::Bool(false)),
                 ("big_screen", Value::Bool(false)),
+                ("width", num(1280.0)),
+                ("height", num(800.0)),
                 ("locale", text("en")),
             ]),
         );
@@ -457,7 +459,15 @@ impl Fixture {
         }
     }
 
-    /// Set a source that takes no argument.
+    /// `app.width` and `app.height` for a page of this size ([`crate::page_area`]).
+    pub fn set_area(&mut self, width: f32, height: f32) {
+        let (width, height) = crate::page_area(width, height);
+        if let Some(Value::Map(app)) = self.vars.get_mut("app") {
+            app.insert("width".to_owned(), Value::Num(width));
+            app.insert("height".to_owned(), Value::Num(height));
+        }
+    }
+
     /// The library with `count` games: the fixture's own, then made-up ones.
     pub fn with_library(mut self, count: usize) -> Self {
         let Some(Value::List(games)) = self.vars.get("library").cloned() else {

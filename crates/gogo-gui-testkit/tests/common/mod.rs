@@ -48,6 +48,19 @@ pub fn page_with(skin: gogo_skins::BuiltinSkin, mode: Mode, scope: &FixtureScope
     pkg.bind("shell", &b).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
+/// The shell around the page `scope` is on, bound for a window of this size: a skin may
+/// lay itself out by `app.width` and `app.height`.
+pub fn page_at(
+    skin: gogo_skins::BuiltinSkin,
+    mode: Mode,
+    scope: &FixtureScope,
+    viewport: Viewport,
+) -> Bound {
+    let mut scope = scope.clone();
+    scope.set_area(viewport);
+    page_with(skin, mode, &scope)
+}
+
 /// The shell of a built-in skin around the page `scope` is on, with the UI state `ui`
 /// sets (`("tab", "builds")`) over its defaults.
 pub fn page_in(

@@ -78,6 +78,9 @@ pub(crate) fn app() -> Value {
         ("reduced_motion", Value::Bool(false)),
         ("high_contrast", Value::Bool(false)),
         ("big_screen", Value::Bool(false)),
+        // The window puts the size of its own page here (`Data::offer_area`).
+        ("width", Value::Num(1280.0)),
+        ("height", Value::Num(800.0)),
         ("locale", str(locale())),
     ])
 }

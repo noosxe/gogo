@@ -283,7 +283,8 @@ impl Interaction {
         self.latest
     }
 
-    /// Takes in a new frame: keeps focus on the same key, gives a new dialog its initial
+    /// Takes in a new frame: keeps focus on the same key (or, when that is gone, on the
+    /// control with the same skin id), gives a new dialog its initial
     /// focus, gives focus back when a dialog closes, and cancels presses whose control
     /// changed. Call it after a rebuild or a layer change; [`handle`](Self::handle) does
     /// it too.
@@ -452,7 +453,10 @@ impl Interaction {
         let modal = frame.modal().map(|l| l.id);
         let current = |t: &Target| order.position(t).map(|i| order.targets()[i].clone());
 
-        let kept = self.focus.as_ref().and_then(current);
+        let kept = self
+            .focus
+            .as_ref()
+            .and_then(|old| current(old).or_else(|| self.order.moved(old, &order).cloned()));
         // The control is gone but its screen is not: the nearest earlier one.
         let neighbour = self
             .focus

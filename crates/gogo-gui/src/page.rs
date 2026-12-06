@@ -326,6 +326,7 @@ impl Page {
         route: &str,
         size: (f32, f32),
     ) -> Result<DisplayList, DrawError> {
+        data.offer_area(size.0, size.1);
         Ok(self.screen(data, route, size, None)?.list(None))
     }
 

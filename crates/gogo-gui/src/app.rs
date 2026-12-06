@@ -150,7 +150,7 @@ fn say(line: std::fmt::Arguments<'_>) {
 
 /// The smallest window the app asks for, in OS logical px. Big screen never leaves the
 /// page less room than this.
-const MIN_SIZE: (f32, f32) = (640.0, 400.0);
+const MIN_SIZE: (f32, f32) = gogo_gui_model::MIN_SIZE;
 
 /// How much bigger big screen draws (design 26 §6.3).
 const BIG_SCREEN: f32 = 1.75;
@@ -1122,6 +1122,10 @@ impl App {
             0.0
         };
         let safe = self.pending.safe;
+        // From the window, the zoom and the safe area only: the inspector doesn't
+        // change which layout a skin picks.
+        self.data
+            .offer_area(size.0 - 2.0 * safe.0, size.1 - 2.0 * safe.1);
         let view = Viewport::new(size.0, size.1).with_safe_area(safe.0, safe.1);
         let page = Viewport::new(size.0 - beside, size.1).with_safe_area(safe.0, safe.1);
         let failure = match inline::screen_with_plans(

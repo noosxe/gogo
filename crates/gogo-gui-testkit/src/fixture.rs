@@ -114,6 +114,14 @@ impl FixtureScope {
         self.data.set_route(route, id);
     }
 
+    /// `app.width` and `app.height` as the window says them for `viewport`.
+    pub fn set_area(&mut self, viewport: gogo_ui_layout::Viewport) {
+        self.data.set_area(
+            viewport.width - 2.0 * viewport.safe_x,
+            viewport.height - 2.0 * viewport.safe_y,
+        );
+    }
+
     /// The same data on another route.
     pub fn on(mut self, route: &str, id: Option<&str>) -> Self {
         self.set_route(route, id);

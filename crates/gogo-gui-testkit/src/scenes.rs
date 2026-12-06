@@ -213,8 +213,10 @@ pub fn settled_page(
 ) -> Result<LibraryFrame, SceneError> {
     let package = package_of(skin)?;
     let ui = UiState::defaults(&package.manifest);
+    let mut scope = scope.clone();
+    scope.set_area(viewport);
     let binding = Binding {
-        scope,
+        scope: &scope,
         ui: &ui,
         mode: package.manifest.drawn_mode(Some(mode)),
         default: None,
@@ -346,11 +348,12 @@ fn plan_view() -> gogo_skin::PlanView {
 pub fn plan_page(
     skin: BuiltinSkin,
     mode: Mode,
-    height: f32,
+    viewport: Viewport,
 ) -> Result<(gogo_skin::Bound, gogo_ui_ir::NodeId), SceneError> {
     let package = package_of(skin)?;
     let mut scope = FixtureScope::new();
     scope.set_route("game", Some(crate::GAME_ID));
+    scope.set_area(viewport);
     let ui = UiState::defaults(&package.manifest);
     let binding = Binding {
         scope: &scope,
@@ -367,7 +370,7 @@ pub fn plan_page(
         .key
         .clone();
     let mut lists = Lists {
-        height,
+        height: viewport.height,
         ..Lists::default()
     };
     lists.plans.insert(key, plan_view());
@@ -392,7 +395,7 @@ pub fn game_page_with_plan(
     mode: Mode,
     size: (f32, f32),
 ) -> Result<Scene, SceneError> {
-    let (bound, _) = plan_page(skin, mode, size.1)?;
+    let (bound, _) = plan_page(skin, mode, Viewport::new(size.0, size.1))?;
     let laid = layout(
         &bound.tree,
         &mut FontSet::bundled(),
@@ -458,6 +461,7 @@ fn bound_scene_on(
     if let Some(inside) = inside {
         scope.set_route(inside, (inside == "game").then_some(crate::GAME_ID));
     }
+    scope.set_area(viewport);
     let ui = UiState::defaults(&package.manifest);
     let bound = package
         .bind(
@@ -959,6 +963,7 @@ fn library_of(
             scope.set_var(name, value.clone());
         }
     }
+    scope.set_area(Viewport::new(size.0, size.1));
     let mut ui = UiState::defaults(&package.manifest);
     ui.set(&package.manifest, "view", Value::str(view))
         .map_err(|e| SceneError::Skin(e.to_string()))?;

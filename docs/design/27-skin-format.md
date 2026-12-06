@@ -236,8 +236,7 @@ Only the elements below exist. Anything else is a load error.
 | `outlet` | Only in the `shell` route: where the current route is drawn |
 | `spacer`, `divider` | flexible space; a rule |
 
-**Narrow windows.** A skin can't ask how wide the window is, so it fits a narrow one with
-flex wrapping. A `row` with `wrap #true` puts what doesn't fit on the next line, and a
+**Narrow windows.** Most of a page fits a narrow window with flex wrapping. A `row` with `wrap #true` puts what doesn't fit on the next line, and a
 column with `w` (its basis), `min-w` and `grow` takes the line's spare room. The default
 skin's game Overview is a wrapping row of a main column (at least 360 px) and a 420 px
 side column: below about 800 px of pane the side column drops under the main one. A `grid`
@@ -247,6 +246,18 @@ a fixed track beside it pushes the grid out of the pane.
 A `list` fits its columns to its width the same way: with `item-w` it puts as many items
 side by side as fit, up to its `columns` (§5.4). The default skin's library grid is
 `columns=4 item-w=170`: four columns in a wide window, two in big screen.
+
+**Small windows.** What wrapping can't do, such as turning a sidebar into a top bar, a
+skin does by the size of its page: `app.width` and `app.height` (design 26 §3.1), with the
+threshold in the skin. Two layouts are two `when` branches; give a control that is in both
+the same `id=` so that keyboard focus follows it across a resize (§5.8). A popup that is
+open when the window is resized closes. The default skin is compact under
+`app.width < 800 or app.height < 500`:
+
+```kdl
+let compact="{app.width < 800 or app.height < 500}"
+row when="{compact}" { … }
+```
 
 **Named groups.** A `column`, `box`, `form`, `row`, `grid` or `layer` with `label=` is
 read as one group with that name, so a screen reader says what the block is before its
@@ -308,7 +319,7 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
 | `toggle` | on/off | `on="{expr}"`, `action=…`; `args` may use `on` (the state before the input) |
 | `select` | choice | `value="{expr}" options="{list}"`, `action=…`; `args` may use `value` |
 | `tabs` | section | `bind="ui.tab" sections="overview builds …"` |
-| `menu "<label>" { item … }` | activate | each `item` has its own `action`/`args` |
+| `menu "<label>" { item … }` | activate | each `item` has its own `action`/`args`; the menu takes `on=` (`:on`, said as selected) and `label=` (its accessible name, in place of the text) |
 | `field "<label>" { … }` | — | labels a control (also its accessible name) |
 
 - `action` (and `link-action`) is a plain action name, never a template: `action="{$id}"`
@@ -526,7 +537,7 @@ component "summary-tile" params="mark tone title sub link action args" {
 | `when="{expr}"` | Draws the element only when the expression is true |
 | `each "s" in="{list}" { … }` | One copy per item, at most the repeat limit (§8) |
 | `switch "{expr}" { case "a" { … } else { … } }` | Picks the first `case` whose string equals the expression's value as text (exact, case-sensitive), else the `else` branch, else nothing |
-| `id="…"` | A stable id for tests, the inspector and focus restore: letters, digits and `_-.:` |
+| `id="…"` | A stable id for tests, the inspector and focus restore: letters, digits and `_-.:`. Focus stays on a control by its place in the tree; when that place is gone (another `when` branch, another layout), it goes to the control with the same `id`, if exactly one had it before and exactly one has it now |
 
 - **`each`** takes one variable name and `in="{expr}"`, and only an expression: a literal or
   a missing `in` is a load error (S20). It is the only loop in the format.
@@ -861,8 +872,8 @@ with the skin's variants and part styles.
 - **Inheritance.** Text properties (§5.2) and `bloom-text` pass from an element to its
   children, starting from `font.body` and `text-hi`. Nothing else passes down, and box
   effects don't: they accumulate only through the style order above.
-- **States.** `:on` is in effect for an element whose `on=` (a `button`, `toggle`, `dot`,
-  `led`), the current `tabs` section, or `highlight=` row says so, and `:focus` becomes the
+- **States.** `:on` is in effect for an element whose `on=` (a `button`, `menu`, `toggle`,
+  `dot`, `led`), the current `tabs` section, or `highlight=` row says so, and `:focus` becomes the
   node's focus paint. `:hover`, `:pressed` and `:disabled` are read and checked at load,
   and have no place in the IR yet.
 - **Element defaults,** before any style: `row`, `button`, `chip`, `badge`, `display`,
