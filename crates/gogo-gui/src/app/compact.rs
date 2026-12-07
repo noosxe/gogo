@@ -71,6 +71,15 @@ fn the_page_size_follows_the_window_zoom_and_safe_area_only() {
     }
 }
 
+const SKINS: [&str; 3] = ["default", "instrument", "slab"];
+
+/// The app drawing the built-in skin called `name`.
+fn skinned(name: &str) -> App {
+    let mut app = app();
+    app.set_skin(name);
+    app
+}
+
 #[test]
 fn focus_stays_on_a_control_both_layouts_have() {
     const WIDE: (f32, f32) = (960.0, 600.0);
@@ -78,25 +87,29 @@ fn focus_stays_on_a_control_both_layouts_have() {
     for (name, from, to) in [
         ("search", WIDE, COMPACT),
         ("search", COMPACT, WIDE),
+        ("nav-library", WIDE, COMPACT),
+        ("nav-queue", COMPACT, WIDE),
         ("nav-updates", WIDE, COMPACT),
         ("nav-updates", COMPACT, WIDE),
         ("account", WIDE, COMPACT),
         ("account", COMPACT, WIDE),
     ] {
-        let mut app = app();
-        window(&mut app, from);
-        for press in 0..40 {
-            if focused(&app) == Some(name) {
-                break;
-            }
-            tab(&mut app, 10 * press);
+        for skin in SKINS {
+            let mut app = skinned(skin);
             window(&mut app, from);
+            for press in 0..40 {
+                if focused(&app) == Some(name) {
+                    break;
+                }
+                tab(&mut app, 10 * press);
+                window(&mut app, from);
+            }
+            assert_eq!(focused(&app), Some(name), "{skin}: reached at {from:?}");
+
+            window(&mut app, to);
+
+            assert_eq!(focused(&app), Some(name), "{skin}: {from:?} to {to:?}");
         }
-        assert_eq!(focused(&app), Some(name), "reached at {from:?}");
-
-        window(&mut app, to);
-
-        assert_eq!(focused(&app), Some(name), "{from:?} to {to:?}");
     }
 }
 
@@ -147,15 +160,17 @@ fn scrolled(app: &App) -> f64 {
 #[test]
 fn the_page_stays_scrolled_across_the_threshold() {
     for [from, to] in [SIZES, [SIZES[1], SIZES[0]]] {
-        let mut app = app();
-        click(&mut app, "nav-library", 1_000);
-        window(&mut app, from);
-        let (x, y) = (500.0, 300.0);
-        app.input(Input::Wheel { x, y, dy: 150.0 }, at(2_000));
-        window(&mut app, from);
-        assert_eq!(scrolled(&app), 150.0, "{from:?}");
+        for skin in SKINS {
+            let mut app = skinned(skin);
+            click(&mut app, "nav-library", 1_000);
+            window(&mut app, from);
+            let (x, y) = (500.0, 300.0);
+            app.input(Input::Wheel { x, y, dy: 150.0 }, at(2_000));
+            window(&mut app, from);
+            assert_eq!(scrolled(&app), 150.0, "{skin} {from:?}");
 
-        window(&mut app, to);
-        assert_eq!(scrolled(&app), 150.0, "{from:?} to {to:?}");
+            window(&mut app, to);
+            assert_eq!(scrolled(&app), 150.0, "{skin} {from:?} to {to:?}");
+        }
     }
 }
