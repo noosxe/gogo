@@ -1217,19 +1217,23 @@ impl<'a> Binder<'a> {
     fn menu(&mut self, n: &'a AstNode, parent: NodeId, key: &str, cx: &Cx) -> R<NodeId> {
         let on = self.prop(n, "on")?.map(|v| v.truthy());
         let states: &[State] = if on == Some(true) { &[State::On] } else { &[] };
-        let c = self.compute("menu", Some(n), states, cx, |c| {
+        let init = |c: &mut Computed| {
             c.layout.direction = Direction::Row;
             c.layout.align_items = Some(Align::Center);
-        })?;
+        };
+        let layers = self.layers("menu", Some(n), &[])?;
+        let c = self.compute_with(&layers, Some(n), true, states, &cx.text, init)?;
         let text = self.arg_text(n)?;
         let Some(name) = self.name_of(n, Some(&text), cx)? else {
             return Err(self.fail(BindErrorKind::NoName("`menu`"), Some(n.span)));
         };
+        let focus = self.focus_paint(&layers, Some(n), states, cx, init)?;
         let mut node = Self::node_of(&c);
         node.a11y.role = Role::MenuButton;
         node.a11y.name = Some(name);
         node.a11y.selected = on;
         node.a11y.focusable = true;
+        node.focus_paint = focus;
         let id = self.add(parent, key, node, n.span)?;
         self.text_child(id, &format!("{key}/text"), &text, &c.text, n.span)?;
         self.icon_child(
