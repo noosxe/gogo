@@ -587,6 +587,10 @@ open.
   for until it is committed.
 - **Keys:** focus stays in the field; Up and Down move the highlight and Enter chooses it.
   A press made before the list it answers was on the display does nothing.
+- **Nothing is highlighted with nothing typed**, so Ctrl K then Enter does nothing. Typing
+  highlights the first match; Down picks the first row in sight. A list longer than the
+  window says how many entries are above and below, and turning to them highlights nothing.
+  A line under the list names the keys.
 - `palette.open`'s `scope` is not used yet.
 
 ## 5. Jobs, progress and cancellation
