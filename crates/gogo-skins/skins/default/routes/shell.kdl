@@ -23,13 +23,13 @@ route "shell" {
             }
             badge "{warned}" style="count" color=@warn when="{in_more and warned > 0}" id="more-count"
             spacer
-            text "rate limit" style="marker" when="{q.rate_limit}" id="rate-limit"
+            text "rate limit" style="marker" when="{q.rate_limit}" id="header-rate-limit"
             button "Search" style="top-search" key="Ctrl K" action="palette.open" label="Search and commands" id="search"
             button style="account" margin=0 label="Account: {account.username else 'signed in'}" action="account.menu" when="{account.signed_in}" id="account" {
                 dot tone="ready" style="dot-ok"
                 icon "chevron-down"
             }
-            button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}" id="sign-in"
+            button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}" id="header-sign-in"
         }
         row style="frame" {
             scroll style="sidebar" id="nav" label="Navigation" when="{not compact}" {
@@ -70,7 +70,7 @@ route "shell" {
                     spacer
                     icon "chevron-down"
                 }
-                button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}" id="sign-in"
+                button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}" id="header-sign-in"
             }
             scroll grow=1 id="main" {
                 outlet
