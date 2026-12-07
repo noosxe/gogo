@@ -1210,6 +1210,69 @@ fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
 
 // ---- the inline plan card ----
 
+#[test]
+fn every_built_in_skins_plan_card_words_are_in_its_own_colours() {
+    use gogo_skin::ir::Color;
+    let rgb = |hex: u32| {
+        let [_, r, g, b] = hex.to_be_bytes();
+        Color([r, g, b, 255])
+    };
+    // The warning colour of each skin, dark then light.
+    for (skin, warn) in [
+        (gogo_skins::default(), [0x00e8_b95a, 0x0074_4c00]),
+        (gogo_skins::INSTRUMENT, [0x00ff_b547, 0x00ff_b547]),
+        (gogo_skins::SLAB, [0x00ff_d84a, 0x007a_5000]),
+    ] {
+        let package =
+            SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|e| panic!("{e:?}"));
+        for (mode, warn) in [(Mode::Dark, warn[0]), (Mode::Light, warn[1])] {
+            for route in ["game", "updates"] {
+                let view = gogo_skin::PlanView {
+                    destructive: true,
+                    ..a_plan(1)
+                };
+                let b = with_plan_on(&package, route, mode, Some(view));
+                let texts = card_texts(&b);
+                let colour = |start: &str| {
+                    let found = texts.iter().find(|(t, _)| t.starts_with(start));
+                    found.unwrap_or_else(|| panic!("no {start}")).1.color
+                };
+                let at = format!("{} {route} {mode:?}", skin.name);
+                assert_eq!(colour("This replaces data."), rgb(warn), "{at}");
+                assert_eq!(colour("Warning: "), rgb(warn), "{at}");
+                // The fallback for a card that can't be read is black on white.
+                for plain in ["To download:", "Nothing changes"] {
+                    assert_ne!(colour(plain), BLACK, "{at}: {plain}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_destructive_plan_that_can_be_undone_says_what_it_replaces() {
+    let view = gogo_skin::PlanView {
+        destructive: true,
+        ..a_plan(1)
+    };
+    let b = with_plan(&default_skin(), Some(view));
+    let said = lower(&b);
+    assert!(
+        said.iter()
+            .any(|t| t == "this replaces data. it can be undone.")
+    );
+    assert!(!said.iter().any(|t| t == "this can be undone."));
+}
+
+#[test]
+fn the_inline_card_has_cancel_before_confirm() {
+    let b = with_plan(&default_skin(), Some(a_plan(1)));
+    let slot = &b.plans[0];
+    let order = b.tree.focus_order();
+    let at = |node| order.iter().position(|&n| Some(n) == node);
+    assert!(at(slot.cancel) < at(slot.confirm), "{order:?}");
+}
+
 fn a_plan(steps: usize) -> gogo_skin::PlanView {
     gogo_skin::PlanView {
         title: "Update to 1.5.0?".to_owned(),
@@ -1228,8 +1291,17 @@ fn a_plan(steps: usize) -> gogo_skin::PlanView {
 
 /// The game route of `pkg` with `view` ready for its plan card.
 fn with_plan(pkg: &SkinPackage, view: Option<gogo_skin::PlanView>) -> Bound {
+    with_plan_on(pkg, "game", Mode::Dark, view)
+}
+
+fn with_plan_on(
+    pkg: &SkinPackage,
+    route: &str,
+    mode: Mode,
+    view: Option<gogo_skin::PlanView>,
+) -> Bound {
     let scope = FixtureScope::new();
-    let key = bind(pkg, "game", &scope).plans[0].key.clone();
+    let key = bind(pkg, route, &scope).plans[0].key.clone();
     let mut lists = gogo_skin::Lists {
         height: 600.0,
         ..gogo_skin::Lists::default()
@@ -1239,10 +1311,10 @@ fn with_plan(pkg: &SkinPackage, view: Option<gogo_skin::PlanView>) -> Bound {
     let binding = Binding {
         scope: &scope,
         ui: &ui,
-        mode: Mode::Dark,
+        mode,
         default: None,
     };
-    pkg.bind_windowed("game", &binding, &lists)
+    pkg.bind_windowed(route, &binding, &lists)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -1391,7 +1463,9 @@ fn an_app_widget_is_a_slot_for_the_app_with_the_skins_choices() {
     let parts: Vec<&str> = plan.parts.iter().map(|p| p.part.name).collect();
     assert_eq!(
         parts,
-        ["frame", "title", "badge", "step", "confirm", "cancel"]
+        [
+            "frame", "title", "badge", "step", "warning", "confirm", "cancel"
+        ]
     );
     let frame = &plan.parts[0];
     assert!(frame.set.contains(&"fill".to_owned()));
