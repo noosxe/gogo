@@ -98,9 +98,9 @@ component "game.overview" {
         card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" when="{built}" {
             each "s" in="{snaps.items | sort -date | take 2}" {
                 row style="snap-row" {
-                    dot tone="{s.kind == auto ? 'accent' : 'outline'}"
+                    row min-w=76 shrink=0 { badge "{fmt.label(s.kind)}" }
                     text "{s.label}" style="snap-label" grow=1
-                    text "{fmt.date(s.date)} · {fmt.label(s.kind)}" style="mono-lo"
+                    text "{fmt.date(s.date)}" style="mono-lo"
                 }
             }
         }
@@ -117,7 +117,7 @@ component "game.dlc" {
         row style="card-body" gap=@space.4 when="{can and stopped}" id="dlc-stopped" {
             text "{g.dlc_state == add_stopped ? 'Adding DLC stopped part way.' : 'Removing DLC stopped part way.'}" grow=1
             button "Finish" style="small key-yellow" action="dlc.finish" args="{$id}" label="Finish the DLC change"
-            button "Abandon" style="small" action="dlc.abandon" args="{$id}" label="Abandon the DLC change" when="{g.dlc_abandonable}"
+            button "Abandon" style="small danger" margin="0 0 0 12" action="dlc.abandon" args="{$id}" label="Abandon the DLC change" when="{g.dlc_abandonable}"
         }
         data-table label="DLC" rows="{rows}" {
             col "Title" "{row.title}" grow=1
@@ -126,7 +126,7 @@ component "game.dlc" {
                 badge "Installed" tone="success" when="{row.installed}"
                 badge "Owned" tone="neutral" when="{row.owned and not row.installed}"
                 button "Add" style="small" action="dlc.add" args="{$id} {row.id}" label="Add {row.title}" when="{can and not stopped and row.owned and not row.installed and row.in_this_build}"
-                button "Remove" style="small" action="dlc.remove" args="{$id} {row.id}" label="Remove {row.title}" when="{can and not stopped and row.installed}"
+                button "Remove" style="small danger" action="dlc.remove" args="{$id} {row.id}" label="Remove {row.title}" when="{can and not stopped and row.installed}"
             }
         }
         column style="card-body" when="{can and not stopped and (addable | len) > 0}" {
@@ -160,15 +160,15 @@ component "game.snapshots" {
         row style="card-body" {
             text "Autosnapshot {snaps.auto ? 'on' : 'off'}" style="hint"
             spacer
-            button "Create snapshot" style="small" action="snapshot.create" args="{$id}"
+            button "Create snapshot" style="small key-lime" action="snapshot.create" args="{$id}"
         }
         each "s" in="{snaps.items | sort -date}" {
             row style="snap-row" {
-                dot tone="{s.kind == auto ? 'accent' : 'outline'}"
+                row min-w=76 shrink=0 { badge "{fmt.label(s.kind)}" }
                 text "{s.label}" style="snap-label" grow=1
-                text "{fmt.date(s.date)} · {fmt.label(s.kind)}" style="mono-lo"
+                text "{fmt.date(s.date)}" style="mono-lo"
                 button "Roll back…" style="small" label="Roll back to {s.label}" action="snapshot.rollback" args="{$id} {s.n} drop_saves=false"
-                button "Delete…" style="small" label="Delete snapshot {s.label}" action="snapshot.delete" args="{$id} {s.n}"
+                button "Delete…" style="small danger" margin="0 0 0 8" label="Delete snapshot {s.label}" action="snapshot.delete" args="{$id} {s.n}"
             }
         }
     }

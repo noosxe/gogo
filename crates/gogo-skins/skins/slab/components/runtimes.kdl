@@ -18,7 +18,8 @@ component "catalog-entry" params="entry install prune" {
         }
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
             button "Install latest" style="small key-lime" action="{install}" args="{entry.id}" label="Install the latest {entry.id}"
-            button "Remove unused versions" style="small" action="{prune}" args="{entry.id}" label="Remove unused versions of {entry.id}" when="{entry.cached}"
+            spacer
+            button "Remove unused versions" style="small danger" action="{prune}" args="{entry.id}" label="Remove unused versions of {entry.id}" when="{entry.cached}"
         }
     }
 }
