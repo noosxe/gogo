@@ -1,11 +1,12 @@
 //! The top bars of the Instrument and Slab skins at the sizes the window gets, big screen
 //! included (issues #880 and #921): nothing in the bar overlaps, sticks out of it or is
 //! cut, with a transfer running and with none. A long game or user name is cut with an
-//! ellipsis inside its box, never drawn over the figures beside it.
+//! ellipsis inside its box, never drawn over the figures beside it. In the compact bars
+//! Slab's readout is the percent alone.
 
 mod common;
 
-use common::{game_scope, lay_in, page_with};
+use common::{game_scope, lay_in, page_at};
 use gogo_gui_testkit::FixtureScope;
 use gogo_skin::expr::Scope;
 use gogo_skin::{Bound, Mode, Value};
@@ -80,6 +81,15 @@ fn names(bound: &Bound, laid: &Laid) -> Vec<NodeId> {
     out
 }
 
+/// Whether the skin's readout is the percent without a name at this size.
+fn percent_only(skin: gogo_skins::BuiltinSkin, viewport: Viewport) -> bool {
+    let (w, h) = (
+        viewport.width - 2.0 * viewport.safe_x,
+        viewport.height - 2.0 * viewport.safe_y,
+    );
+    skin.name == "slab" && (w.round() < 800.0 || h.round() < 500.0)
+}
+
 /// What is wrong with the bar: boxes of siblings that overlap, nodes past the bar's
 /// content box, text wider than its box, and text that is cut, except a long name.
 fn problems(bound: &Bound, laid: &Laid, transfer: Transfer) -> Vec<String> {
@@ -152,8 +162,8 @@ fn check(transfer: Transfer) {
             if transfer == Transfer::LongTitle {
                 scope.set_field("account", "username", Value::str(LONG_USER));
             }
-            let bound = page_with(skin, mode, &scope);
             for (size, viewport) in viewports() {
+                let bound = page_at(skin, mode, &scope, viewport);
                 let bad = problems(&bound, &lay_in(&bound, viewport), transfer);
                 if !bad.is_empty() {
                     let first = bad[..bad.len().min(4)].join("; ");
@@ -184,10 +194,13 @@ fn a_long_game_name_is_cut_and_the_rest_of_the_readout_stays_in_the_bar() {
 fn a_long_game_name_is_whole_or_ends_in_an_ellipsis_before_the_figures() {
     for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
         for mode in [Mode::Dark, Mode::Light] {
-            let bound = page_with(skin, mode, &scope_of(Transfer::LongTitle));
-            let pill = bound.tree.by_name("transfer").expect("the readout");
-            let kids = bound.tree.children(pill);
             for (size, viewport) in viewports() {
+                if percent_only(skin, viewport) {
+                    continue;
+                }
+                let bound = page_at(skin, mode, &scope_of(Transfer::LongTitle), viewport);
+                let pill = bound.tree.by_name("transfer").expect("the readout");
+                let kids = bound.tree.children(pill);
                 let laid = lay_in(&bound, viewport);
                 let title = laid.text(kids[0]).expect("the name");
                 // Whole where there is room, else cut with an ellipsis.
@@ -217,19 +230,13 @@ fn a_long_game_name_is_whole_or_ends_in_an_ellipsis_before_the_figures() {
 
 #[test]
 fn the_transfer_readout_keeps_its_game_name_in_big_screen() {
-    for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
-        let bound = page_with(skin, Mode::Dark, &game_scope());
-        let laid = lay_in(&bound, big_screen((1280.0, 800.0), 1.75));
-        let pill = bound.tree.by_name("transfer").expect("the readout");
-        let title = bound.tree.children(pill)[0];
-        let r = laid.rect(title).expect("placed");
-        assert!(
-            r.width() >= 60.0,
-            "{}: the name is {:.0} px wide",
-            skin.name,
-            r.width()
-        );
-    }
+    let viewport = big_screen((1280.0, 800.0), 1.75);
+    let bound = page_at(gogo_skins::INSTRUMENT, Mode::Dark, &game_scope(), viewport);
+    let laid = lay_in(&bound, viewport);
+    let pill = bound.tree.by_name("transfer").expect("the readout");
+    let title = bound.tree.children(pill)[0];
+    let r = laid.rect(title).expect("placed");
+    assert!(r.width() >= 60.0, "the name is {:.0} px wide", r.width());
 }
 
 /// The bar and what sits in it, as boxes: a transfer starting or ending must not move any.
@@ -254,9 +261,9 @@ fn places(bound: &Bound, laid: &Laid) -> Vec<(String, [f64; 4])> {
 fn the_bar_does_not_move_when_a_transfer_starts_or_ends() {
     for skin in [gogo_skins::INSTRUMENT, gogo_skins::SLAB] {
         for transfer in [Transfer::Running, Transfer::LongTitle] {
-            let idle = page_with(skin, Mode::Dark, &scope_of(Transfer::None));
-            let busy = page_with(skin, Mode::Dark, &scope_of(transfer));
             for (size, viewport) in viewports() {
+                let idle = page_at(skin, Mode::Dark, &scope_of(Transfer::None), viewport);
+                let busy = page_at(skin, Mode::Dark, &scope_of(transfer), viewport);
                 assert_eq!(
                     places(&idle, &lay_in(&idle, viewport)),
                     places(&busy, &lay_in(&busy, viewport)),

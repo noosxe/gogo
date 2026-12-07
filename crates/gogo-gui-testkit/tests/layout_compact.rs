@@ -1,12 +1,19 @@
-//! Small windows and big screen (issues #881, #975): the default skin's sidebar becomes a
-//! one-row top bar with a More menu, and the Slab library header keeps its buttons on
-//! screen.
+//! Small windows and big screen (issues #881, #975): each built-in skin's navigation
+//! becomes a short top bar with a More menu, and the Slab library header keeps its
+//! buttons on screen.
 
 use gogo_gui_testkit::scenes::{LibraryFrame, big_screen, settled_page};
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
 use gogo_skin::{Mode, Value};
 use gogo_ui_ir::{NodeId, Role};
 use gogo_ui_layout::Viewport;
+
+/// Each skin with how high its compact bar may be.
+const SKINS: [(gogo_skins::BuiltinSkin, f64); 3] = [
+    (gogo_skins::DEFAULT, 52.0),
+    (gogo_skins::INSTRUMENT, 102.0),
+    (gogo_skins::SLAB, 100.0),
+];
 
 const ROUTES: [&str; 7] = [
     "library", "game", "settings", "saves", "apps", "runtimes", "doctor",
@@ -63,21 +70,24 @@ fn menu(f: &LibraryFrame) -> (String, Option<bool>) {
 }
 
 #[test]
-fn the_default_top_bar_is_one_row_inside_the_window() {
-    for (size, viewport) in small() {
+fn each_compact_bar_is_short_and_inside_the_window() {
+    for ((skin, height), (size, viewport)) in SKINS
+        .into_iter()
+        .flat_map(|skin| small().map(|size| (skin, size)))
+    {
         for route in ROUTES {
             for rate_limit in [false, true] {
-                let what = format!("{size} {route} rate_limit={rate_limit}");
-                let f = frame(
-                    gogo_skins::default(),
-                    &scope_on(route, rate_limit),
-                    viewport,
-                );
+                let what = format!("{} {size} {route} rate_limit={rate_limit}", skin.name);
+                let f = frame(skin, &scope_on(route, rate_limit), viewport);
                 let bar = f.tree.by_name("nav").expect("the navigation");
                 let r = f.laid.rect(bar).expect("placed");
-                assert!(r.height() <= 52.0, "{what}: {} px high", r.height());
+                assert!(r.height() <= height, "{what}: {} px high", r.height());
                 let right = f64::from(viewport.width - viewport.safe_x);
-                for &kid in f.tree.children(bar) {
+                let below = f.tree.iter().filter(|&id| {
+                    std::iter::successors(f.tree.parent(id), |&i| f.tree.parent(i))
+                        .any(|i| i == bar)
+                });
+                for kid in below {
                     let k = f.laid.rect(kid).expect("placed");
                     assert!(
                         k.x1 <= right + 0.5,
@@ -87,6 +97,7 @@ fn the_default_top_bar_is_one_row_inside_the_window() {
                     );
                 }
                 assert!(f.tree.by_name("search").is_some(), "{what}: no Search");
+                assert!(f.tree.by_name("keys").is_none(), "{what}: a bottom bar");
             }
         }
     }
@@ -95,14 +106,10 @@ fn the_default_top_bar_is_one_row_inside_the_window() {
 #[test]
 fn the_rate_limit_marker_is_there_only_while_a_limit_is_set() {
     let viewport = Viewport::new(640.0, 400.0);
-    for rate_limit in [false, true] {
-        let f = frame(
-            gogo_skins::default(),
-            &scope_on("library", rate_limit),
-            viewport,
-        );
-        let marker = f.tree.by_name("rate-limit").is_some();
-        assert_eq!(marker, rate_limit);
+    for ((skin, _), rate_limit) in SKINS.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let f = frame(skin, &scope_on("library", rate_limit), viewport);
+        let marker = f.tree.by_name("header-rate-limit").is_some();
+        assert_eq!(marker, rate_limit, "{}", skin.name);
     }
 }
 
@@ -110,62 +117,115 @@ fn the_rate_limit_marker_is_there_only_while_a_limit_is_set() {
 fn the_more_menu_says_what_it_holds_and_which_of_it_is_on_screen() {
     let viewport = Viewport::new(640.0, 400.0);
     // What is seen on the button, the count beside it, what is read, and `on=`.
-    let at = |scope: &FixtureScope| {
-        let f = frame(gogo_skins::default(), scope, viewport);
+    let at = |skin, scope: &FixtureScope| {
+        let f = frame(skin, scope, viewport);
         let button = f.tree.by_name("nav-more").expect("the More menu");
         let count = f.tree.by_name("more-count").map(|id| text_of(&f, id));
         let (name, on) = menu(&f);
-        (text_of(&f, button), count, name, on)
+        // Instrument and Slab set their keys in capitals.
+        let shown = text_of(&f, button).to_lowercase();
+        (shown, count, name, on)
     };
     let says = |seen: &str, count: Option<&str>, read: &str, on| {
         (
-            seen.to_owned(),
+            seen.to_lowercase(),
             count.map(str::to_owned),
             read.to_owned(),
             Some(on),
         )
     };
-    // The fixture's Doctor has one game with warnings.
-    assert_eq!(
-        at(&scope_on("library", false)),
-        says("More (1)", None, "More pages, Doctor has 1", false)
-    );
-    assert_eq!(
-        at(&scope_on("settings", false)),
-        says(
-            "Settings",
-            Some("1"),
-            "Settings, more pages, Doctor has 1",
-            true
-        )
-    );
-    let mut quiet = scope_on("library", false);
-    quiet.set_var("doctor.all", Value::List(Vec::new()));
-    assert_eq!(
-        at(&quiet),
-        says(
-            "More",
-            None,
-            "More pages: Cloud saves, Installed apps, Runtimes, Doctor, Settings",
-            false
-        )
-    );
+    for (skin, _) in SKINS {
+        // The fixture's Doctor has one game with warnings.
+        assert_eq!(
+            at(skin, &scope_on("library", false)),
+            says("More (1)", None, "More pages, Doctor has 1", false)
+        );
+        assert_eq!(
+            at(skin, &scope_on("settings", false)),
+            says(
+                "Settings",
+                Some("1"),
+                "Settings, more pages, Doctor has 1",
+                true
+            )
+        );
+        let mut quiet = scope_on("library", false);
+        quiet.set_var("doctor.all", Value::List(Vec::new()));
+        assert_eq!(
+            at(skin, &quiet),
+            says(
+                "More",
+                None,
+                "More pages: Cloud saves, Installed apps, Runtimes, Doctor, Settings",
+                false
+            )
+        );
+    }
 }
 
 #[test]
-fn the_default_sidebar_gives_way_under_800_by_500() {
+fn each_skin_turns_compact_under_800_by_500() {
     for (w, h, compact) in [
         (800.0, 500.0, false),
         (799.0, 500.0, true),
         (800.0, 499.0, true),
         (960.0, 600.0, false),
     ] {
-        let f = frame(
-            gogo_skins::default(),
-            &scope_on("library", false),
-            Viewport::new(w, h),
-        );
-        assert_eq!(f.tree.by_name("nav-more").is_some(), compact, "{w}x{h}");
+        for (skin, _) in SKINS {
+            let f = frame(skin, &scope_on("library", false), Viewport::new(w, h));
+            let more = f.tree.by_name("nav-more").is_some();
+            assert_eq!(more, compact, "{} {w}x{h}", skin.name);
+        }
+    }
+}
+
+#[test]
+fn the_compact_readouts_keep_what_there_is_room_for() {
+    let viewport = Viewport::new(640.0, 400.0);
+    let scope = scope_on("library", false);
+    let f = frame(gogo_skins::INSTRUMENT, &scope, viewport);
+    let readout = f.tree.by_name("transfer").expect("the readout");
+    assert_eq!(
+        f.tree.children(readout).len(),
+        2,
+        "the name and the percent"
+    );
+
+    let f = frame(gogo_skins::SLAB, &scope, viewport);
+    let chip = f.tree.by_name("transfer").expect("the chip");
+    let percent = text_of(&f, chip);
+    assert!(percent.ends_with('%'), "{percent}");
+    let name = f.tree.get(chip).expect("a node").a11y.name.clone();
+    let name = name.expect("a name");
+    assert!(
+        name.starts_with("Downloading ") && name.ends_with(&format!(", {percent}")),
+        "{name}"
+    );
+    let mut idle = scope;
+    idle.set_field("queue.summary", "current", Value::Null);
+    let f = frame(gogo_skins::SLAB, &idle, viewport);
+    assert!(f.tree.by_name("transfer").is_none());
+}
+
+#[test]
+fn slab_page_titles_are_smaller_in_a_small_window() {
+    for (route, title) in [("library", "LIBRARY"), ("settings", "SETTINGS")] {
+        for (viewport, size) in [
+            (Viewport::new(640.0, 400.0), 36.0),
+            (Viewport::new(960.0, 600.0), 64.0),
+        ] {
+            let f = frame(gogo_skins::SLAB, &scope_on(route, false), viewport);
+            // The largest of the texts that read so: a nav key says the same.
+            let found = f
+                .tree
+                .iter()
+                .filter_map(|id| match &f.tree.get(id)?.kind {
+                    gogo_ui_ir::Kind::Text { text, style } if text == title => Some(style.size),
+                    _ => None,
+                })
+                .reduce(f32::max);
+            assert_eq!(found, Some(size), "{route}");
+        }
     }
 }
 

@@ -40,8 +40,8 @@
 #   command palette: Ctrl K, a search, Enter, and Esc. A screenshot of each
 #   (1-start, 2-tab, 3-route, 3-scrolled, 3-top, 4-back, 5-focus, 6-snapshots,
 #   7-prompt, 8-typed, 9-card, 10-done, 11-palette, 12-search, 13-chosen,
-#   14-again, 15-closed). On the default skin it then works the compact top bar's
-#   More menu by keyboard in a 640x400 window (16-compact, 17-more, 18-closed).
+#   14-again, 15-closed). Then it works the compact top bar's More menu by
+#   keyboard in a 640x400 window (16-compact, 17-more, 18-closed).
 #   Takes run's options.
 #
 # idle [options] -- GOGO_GUI
@@ -631,8 +631,7 @@ scenario_input() {
     shot_changed 15-closed 14-again || return 1
     stop_app
     grep -F "gui: route" "$OUT/app.log" >&2
-    # Only the default skin has the compact top bar so far.
-    [ "${SKIN:-default}" != default ] || input_more "$@"
+    input_more "$@"
 }
 
 # The compact top bar's More menu by keyboard, in a 640x400 window: Tab reaches it
