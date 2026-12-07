@@ -1,16 +1,18 @@
 route "library" {
     let stats="{library.stats}" games="{library}"
+    let compact="{app.width < 800 or app.height < 500}"
+    let counts="{stats.count} games · {stats.installed} installed · updates: {stats.updates}"
 
     row gap=@space.5 align="start" {
-        column w=220 shrink=0 gap=@space.4 {
+        column w=220 shrink=0 gap=@space.4 id="panel" when="{not compact}" {
             card title="Select" id="select" {
                 column style="card-body" {
                     row gap=8 id="views" {
-                        button "Grid" style="small" action="ui.set" args="view grid" on="{ui.view == grid}"
-                        button "List" style="small" action="ui.set" args="view list" on="{ui.view == list}"
+                        use "view-grid"
+                        use "view-list"
                     }
-                    button "Search…" style="small" action="palette.open" label="Search the library"
-                    button "Refresh" style="small" action="library.refresh" label="Refresh the library"
+                    use "library-search"
+                    use "library-refresh"
                 }
             }
             card title="Count" id="count" {
@@ -19,7 +21,7 @@ route "library" {
                         text "{stats.count} / {stats.installed}" style="lcd-big" grow=1
                         text "inst." style="lcd-dim"
                     }
-                    text "{stats.count} games · {stats.installed} installed · updates: {stats.updates}" style="hint" id="stats"
+                    text "{counts}" style="hint" id="stats"
                 }
             }
             card title="Disk" id="disk" {
@@ -32,6 +34,16 @@ route "library" {
             }
         }
         column grow=1 min-w=0 gap=@space.4 {
+            // A small window has no room for the side panels: their keys in one row, and
+            // the counts in one line.
+            row gap=8 wrap=#true id="controls" when="{compact}" {
+                use "view-grid"
+                use "view-list"
+                spacer
+                use "library-search"
+                use "library-refresh"
+            }
+            text "{counts} · {fmt.bytes(stats.disk_bytes)} on disk" style="hint" id="stats-compact" when="{compact}"
             row style="block" id="signed-out" when="{not account.signed_in}" {
                 text "You are signed out." style="hint" grow=1
                 button "Sign in" style="key-blue" action="nav.go" args="sign-in"
@@ -48,14 +60,15 @@ route "library" {
                         data-table label="Games" rows="{games}" {
                             col "Game" "{row.title}" grow=1 lines=1
                             col "Status" w=190 { use "status-chip" status="{row.status}" }
-                            col "Size" "{row.size_on_disk ? fmt.bytes(row.size_on_disk) : '—'}" mono=#true w=100
+                            col "Size" "{row.size_on_disk ? fmt.bytes(row.size_on_disk) : '—'}" mono=#true w=100 when="{not compact}"
                             col "" w=250 { use "game-actions" game="{row}" }
                         }
                     }
                 }
                 else {
-                    list "g" in="{games}" columns=3 item-w=206 item-h=400 gap=@space.3 label="Games" id="grid" {
-                        use "game-card" game="{g}"
+                    // A shorter cover in a small window, so the titles are on the first screen.
+                    list "g" in="{games}" columns=3 item-w="{compact ? 170 : 206}" item-h="{compact ? 362 : 400}" gap=@space.3 label="Games" id="grid" {
+                        use "game-card" game="{g}" cover="{compact ? 110 : 170}" tight="{compact}"
                     }
                 }
             }

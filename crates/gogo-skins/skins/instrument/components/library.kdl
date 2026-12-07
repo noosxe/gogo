@@ -1,11 +1,29 @@
 // Pieces of the `library` route: a module per game with its cover behind a bezel.
 
-component "game-card" params="game" {
+// The library's keys: in the side panel, or in one row in a small window, so each has an
+// `id`.
+component "view-grid" {
+    button "Grid" style="small" action="ui.set" args="view grid" on="{ui.view == grid}" id="view-grid"
+}
+
+component "view-list" {
+    button "List" style="small" action="ui.set" args="view list" on="{ui.view == list}" id="view-list"
+}
+
+component "library-search" {
+    button "Search…" style="small" action="palette.open" label="Search the library" id="library-search"
+}
+
+component "library-refresh" {
+    button "Refresh" style="small" action="library.refresh" label="Refresh the library" id="library-refresh"
+}
+
+component "game-card" params="game cover tight" {
     // The margin keeps the module's shadow inside the list's cell.
     column padding="2 4 10 4" grow=1 {
         column style="game-card" grow=1 {
             column style="bezel" {
-                art "{game.art.cover}" h=170 fit="cover" style="cover" label="{game.title} cover"
+                art "{game.art.cover}" h="{cover}" fit="cover" style="cover" label="{game.title} cover"
             }
             text "{game.title}" style="game-title" lines=1
             use "status-chip" status="{game.status}"
@@ -16,7 +34,8 @@ component "game-card" params="game" {
                 text "- - -" grow=1 when="{not game.progress and not game.update and game.status != ready}"
             }
             box style="bar" when="{game.progress}" { box style="bar-fill" progress="{game.progress}" }
-            row gap=6 {
+            // Wraps: in a small window the card has no room for the size beside the badges.
+            row gap=6 wrap="{tight}" {
                 each "p" in="{game.platforms}" { badge "{p}" }
                 spacer
                 text "{fmt.bytes(game.size_on_disk)}" style="mono-lo" when="{game.size_on_disk != null}"
