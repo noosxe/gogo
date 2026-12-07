@@ -4,6 +4,7 @@ style "frame" { grow 1; min-h 0 }
 style "scrollbar" { w 10; fill @paper }
 style "scrollbar-thumb" { fill @ink }
 style "topbar" { shrink 0; fill @paper; border-bottom 3 @ink; padding 10 20 12 20; gap 10 }
+style "compact-bar" { padding 7 12 8 12; gap 8 }
 style "logo" { fill @pink; border 3 @ink; shadow 4 4 0 @ink; padding 0 10; h 40; family "Noto Sans"; font-size 24; weight 800; color @on-bright; align "center" }
 style "command" {
     h 38; grow 1; min-w 220; w 290; border 3 @ink; fill @paper; color @text-lo; padding 0 10; justify "start"; gap 10
@@ -20,6 +21,7 @@ style "count.queue" { fill @cobalt; color @on-solid }
 style "count.update" { fill @yellow; color @on-bright }
 style "transfer" { fill @cobalt; border 3 @ink; padding 4 10; gap 10; color @on-solid; h 38; font-size 12; weight 800 }
 style "transfer-slot" { h 38 }
+style "percent" { h 32; border 2 @ink; shadow 3 3 0 @ink; padding 0 8; shrink 0 }
 style "account" { h 38; shrink 0; gap 8; padding 0 10; weight 800; upper #false }
 style "account-mark" { size 18; fill @lime; border 2 @ink }
 style "footer" { shrink 0; h 36; fill @solid; padding 0 20; gap 20 }

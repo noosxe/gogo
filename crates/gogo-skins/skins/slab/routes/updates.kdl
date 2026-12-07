@@ -3,7 +3,7 @@ route "updates" {
     let known="{updates | where state == available}"
 
     row gap=@space.4 {
-        text "Updates" style="page-title" grow=1
+        use "page-title" title="Updates" grow=1
         button "Check for updates" style="big" action="updates.check" id="check"
         button "Update all" style="big key-yellow" action="updates.apply_all" when="{known}" id="apply-all"
     }

@@ -7,7 +7,7 @@ route "settings" {
     let limit="{all | where key == 'download.limit' | first}"
 
     row gap=@space.4 wrap=#true {
-        text "Settings" style="page-title" grow=1
+        use "page-title" title="Settings" grow=1
         button "Account" action="nav.go" args="sign-in"
         button "About" action="nav.go" args="about"
         button "Open settings file" action="settings.open_file"

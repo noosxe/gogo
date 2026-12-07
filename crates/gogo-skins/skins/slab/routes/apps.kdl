@@ -2,7 +2,7 @@ route "apps" {
     let installed="{apps}"
 
     row gap=@space.4 wrap=#true {
-        text "Apps" style="page-title" grow=1
+        use "page-title" title="Apps" grow=1
         button "Prune orphaned" action="apps.prune_orphaned" args="false" id="prune"
         button "Prune, keep overrides" action="apps.prune_orphaned" args="true"
     }

@@ -1,7 +1,7 @@
 route "saves" {
     let installed="{apps}"
 
-    text "Saves" style="page-title"
+    use "page-title" title="Saves"
     text "Push and Sync show only while cloud writes are on. They are off until tested live; Pull works." style="hint"
     text "No installed games." style="hint" id="empty" when="{(installed | len) == 0}"
     each "a" in="{installed}" { use "game-cloud-saves" entry="{a.game}" }
