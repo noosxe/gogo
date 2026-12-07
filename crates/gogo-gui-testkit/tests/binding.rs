@@ -852,6 +852,35 @@ fn a_menu_with_a_blank_label_is_named_by_its_text_or_fails_the_route() {
 }
 
 #[test]
+fn a_menus_focus_paint_is_its_styles_focus_state_like_a_buttons() {
+    let mut f = base();
+    append(
+        &mut f,
+        "styles.kdl",
+        "style \"ringed\" {\n    :on { fill \"#112233\" }\n    :focus { ring 3 \"#ff0000\" }\n}\n",
+    );
+    for (id, extra) in [
+        ("ringed", "style=\"ringed\""),
+        ("current", "style=\"ringed\" on=#true"),
+        ("plain", ""),
+    ] {
+        game_insert(
+            &mut f,
+            &format!("menu \"Shown\" {extra} id=\"{id}\" {{\n        item \"A\"\n    }}"),
+        );
+    }
+    let b = bind(&skin("default", f), "game", &FixtureScope::new());
+    let node = |id: &str| b.tree.get(b.tree.by_name(id).unwrap()).unwrap();
+    for id in ["ringed", "current"] {
+        let focus = node(id).focus_paint.as_ref().expect("a focus paint");
+        assert_eq!(focus.ring.expect("a ring").width, 3.0, "{id}");
+        // Over the state the menu is in.
+        assert_eq!(focus.fill, node(id).paint.fill, "{id}");
+    }
+    assert!(node("plain").focus_paint.is_none());
+}
+
+#[test]
 fn progress_outside_zero_to_one_fails_the_route() {
     let pkg = default_skin();
     let mut scope = FixtureScope::new();
