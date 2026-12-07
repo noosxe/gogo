@@ -1455,7 +1455,6 @@ impl<'a> Binder<'a> {
             },
             None => Picked::all(Vec::new()),
         };
-        let cols: Vec<&'a AstNode> = n.children.iter().filter(|c| c.name == "col").collect();
         let mut node = Self::node_of(&c);
         node.a11y.role = Role::Table;
         node.a11y.name = self.prop_text(n, "label")?;
@@ -1466,6 +1465,19 @@ impl<'a> Binder<'a> {
             node.layout.row_gap = 0.0;
         }
 
+        // A column's `when=` leaves it out of the whole table: it is asked once, before `row`
+        // is bound. A column keeps its place's number, so the others keep their keys.
+        let mut cols: Vec<(usize, &'a AstNode)> = Vec::new();
+        for (j, col) in n.children.iter().filter(|c| c.name == "col").enumerate() {
+            if let Some(w) = col.prop("when")
+                && !self.truthy(&w.arg.val, w.arg.span)?
+            {
+                self.trace_left_out(col, id, &w.arg.val, w.arg.span);
+                continue;
+            }
+            cols.push((j, col));
+        }
+
         let head_layers = self.layers("table-head", None, &[])?;
         let hc = self.compute_with(&head_layers, None, false, &[], &c.text, |c| {
             c.layout.direction = Direction::Row;
@@ -1474,7 +1486,7 @@ impl<'a> Binder<'a> {
         let mut head = Self::node_of(&hc);
         head.a11y.role = Role::Row;
         let hid = self.add(id, &format!("{key}/head"), head, at)?;
-        for (j, col) in cols.iter().enumerate() {
+        for &(j, col) in &cols {
             let title = self.arg_text(col)?;
             let cl = self.layers("table-head-cell", None, &[])?;
             let mut cc = self.compute_with(&cl, None, false, &[], &hc.text, |_| {})?;
@@ -1533,7 +1545,7 @@ impl<'a> Binder<'a> {
     fn table_row(
         &mut self,
         n: &'a AstNode,
-        cols: &[&'a AstNode],
+        cols: &[(usize, &'a AstNode)],
         table: NodeId,
         key: &str,
         i: u32,
@@ -1560,7 +1572,7 @@ impl<'a> Binder<'a> {
         let rid = self.add(table, &rkey, rn, at)?;
         // For the inspector, a row is the table's and a cell its column's.
         self.trace_node(n, rid);
-        for (j, col) in cols.iter().enumerate() {
+        for &(j, col) in cols {
             let mono = self.prop(col, "mono")?.is_some_and(|v| v.truthy());
             let cl = self.layers("table-cell", None, &[])?;
             let mut cc = self.compute_with(&cl, None, false, &[], &rc.text, |c| {
