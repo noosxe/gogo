@@ -44,8 +44,6 @@ style "led.failed" { fill @led-red; border 1 "#9c2028"; glow 6 "{@led-red alpha=
 style "led.fail" { fill @led-red; border 1 "#9c2028"; glow 6 "{@led-red alpha=.7}" 16 "{@led-red alpha=.3}" }
 style "led.error" { fill @led-red; border 1 "#9c2028"; glow 6 "{@led-red alpha=.7}" 16 "{@led-red alpha=.3}" }
 style "dot" { size 8; fill @led-off; border 1 @led-off-ring }
-style "dot.accent" { fill @led-blue }
-style "dot.outline" { fill @led-off }
 
 // ---- text
 style "label" { font "@font.label"; tracking 0.12; upper #true; color @text-lo }
@@ -119,7 +117,12 @@ style "primary" {
     gradient linear 180 "#3d62f0" "#2448d8" "#1e3ec0"; border 1 "#3c5ce0"; border-bottom 1 "#1a36a8"
     shadow 0 2 0 "#14297f"; shadow 0 6 14 "#2448d859"; inner-shadow 0 1 0 "#ffffff59"
 }
-style "red-key" { color @error }
+// What removes something: a red key, set apart from the safe keys beside it too.
+style "danger" {
+    gradient linear 180 @danger-1 @danger-2 @danger-3; color @on-danger; border 1 @danger-1; border-bottom 1 @danger-3
+    shadow 0 2 0 @danger-edge; shadow 0 4 7 @shade; inner-shadow 0 1 0 "#ffffff40"
+}
+style "rule" { h 1; fill @border }
 style "key-hint" { family "JetBrains Mono"; font-size 10; weight 600; border 1 @outline; radius 3; padding 0 4; color @text-md; fill @raised }
 style "menu" {
     h 34; radius 5; padding 0 12; gap 6; font "@font.label"; font-size 12; tracking 0.12; upper #true; color @text-hi

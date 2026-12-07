@@ -43,6 +43,10 @@ const OWN: &[(&str, &str, &str)] = &[
     ("instrument", "text-hi", "key-3"),
     ("instrument", "error", "key-1"),
     ("instrument", "error", "key-3"),
+    // The red key.
+    ("instrument", "on-danger", "danger-1"),
+    ("instrument", "on-danger", "danger-2"),
+    ("instrument", "on-danger", "danger-3"),
     ("instrument", "text-hi", "face"),
     ("instrument", "text-hi", "pad-lit-1"),
     ("instrument", "text-hi", "pad-lit-2"),

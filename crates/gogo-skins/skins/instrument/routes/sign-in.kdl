@@ -17,9 +17,8 @@ route "sign-in" {
         text "Signed in" style="h1"
         text "{who.username}" style="meta" when="{who.username}"
         row { button "Go to library" style="primary" action="nav.go" args="library" }
-        row gap=@space.3 wrap=#true padding="0 4 4 0" {
-            button "Sign out" style="small" action="account.sign_out" args="false"
-            button "Sign out and delete local data" style="small" action="account.sign_out" args="true"
-        }
+        row padding="0 4 4 0" { button "Sign out" style="small" action="account.sign_out" args="false" }
+        box style="rule"
+        row padding="0 4 4 0" { button "Sign out and delete local data" style="small danger" action="account.sign_out" args="true" }
     }
 }
