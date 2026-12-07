@@ -166,6 +166,7 @@ style "plan-frame" { fill @yellow-block; border 3 @ink; shadow 6 6 0 @ink; paddi
 style "plan-title" { family "Noto Sans"; font-size 24; weight 800; color @ink }
 style "plan-badge" { fill @paper; border 2 @ink; font-size 11; weight 800; padding 2 7 }
 style "plan-step" { color @ink }
+style "plan-warning" { color @warn; weight 800 }
 style "plan-confirm" { fill @solid; color @on-solid; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
 style "plan-cancel" { fill @paper; color @ink; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
 style "env-head" { padding 10 14 }

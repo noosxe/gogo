@@ -176,6 +176,10 @@ style "plan-frame" { fill @display; border 2 @display-edge; radius 6; padding 16
 style "plan-title" { family "JetBrains Mono"; font-size 16; weight 700; color @lcd }
 style "plan-badge" { color @lcd-dim; border 1 @lcd-dim; radius 2; padding 1 6; font-size 11 }
 style "plan-step" { family "JetBrains Mono"; color @lcd; upper #true }
+// Every text part is styled: the display is dark in both modes, so the page's own text
+// colour can't be read on it in light and the app would redraw the card black on white.
+style "plan-note" { color @lcd-dim }
+style "plan-warning" { color @led-amber }
 style "plan-confirm" { h 38; radius 5; padding 0 18; weight 700; gap 10; color "#ffffff"; fill @key-blue-fill; border 1 "#3c5ce0"; key-hint #true }
 style "plan-cancel" { h 38; radius 5; padding 0 14; weight 700; gap 10; color @text-hi; fill @face; border 1 @key-line; key-hint #true }
 style "env-head" { padding 10 14 }

@@ -47,6 +47,7 @@ route "game" {
                         part "title" style="plan-title"
                         part "badge" style="plan-badge"
                         part "step" style="plan-step"
+                        part "warning" style="plan-warning"
                         part "confirm" style="plan-confirm"
                         part "cancel" style="plan-cancel"
                     }

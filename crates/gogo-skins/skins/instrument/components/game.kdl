@@ -16,8 +16,11 @@ component "update-module" {
     plan-card for="game.update" args="{$id}" placement="inline" labels="verb" layout="side" markers="arrow" id="plan" {
         part "frame" style="plan-frame"
         part "title" style="plan-title"
-        part "badge" hidden=#true
+        part "badge" style="plan-badge" hidden=#true
         part "step" style="plan-step"
+        part "totals" style="plan-note"
+        part "warning" style="plan-warning"
+        part "footnote" style="plan-note"
         part "confirm" style="plan-confirm"
         part "cancel" style="plan-cancel"
     }

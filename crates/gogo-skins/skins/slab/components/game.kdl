@@ -14,6 +14,7 @@ component "game.builds" {
         part "title" style="plan-title"
         part "badge" hidden=#true
         part "step" style="plan-step"
+        part "warning" style="plan-warning"
         part "confirm" style="plan-confirm"
         part "cancel" style="plan-cancel"
     }
