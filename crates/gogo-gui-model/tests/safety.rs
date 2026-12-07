@@ -14,7 +14,7 @@ use gogo_gui_model::safety::route;
 use gogo_gui_model::{
     DWELL, Effect, ErrorView, HOLD, InputEvent, Invocation, JobId, JobKind, JobState, JobStatus,
     Modal, Outcome, Press, Preview, PromptAnswer, PromptReply, PromptSpec, Route, Secret,
-    SourceKey, Strength,
+    SourceKey, Strength, Wording,
 };
 
 fn status(state: JobState) -> JobStatus {
@@ -53,6 +53,11 @@ fn ask(app: &mut App, answers: &Answers) {
 }
 
 // --- S4: actions fire only from user input ---
+
+const WORDING: Wording = Wording {
+    title: "A test value",
+    yes: "Answer",
+};
 
 #[test]
 fn s4_one_action_per_input_event() {
@@ -574,6 +579,7 @@ fn s5_a_prompt_action_without_changes_runs_after_the_answer() {
     app.fake().prompts.insert(
         "account.sign_in",
         PromptSpec::Secret {
+            wording: WORDING,
             label: "Code".into(),
         },
     );

@@ -7,11 +7,30 @@ use zeroize::Zeroizing;
 
 use crate::plan::Plan;
 
+/// What the screen of a typed question is headed, and what the button that answers it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wording {
+    /// The heading: what is asked for.
+    pub title: &'static str,
+    /// The button: what answering does, or leads to.
+    pub yes: &'static str,
+}
+
+impl Wording {
+    /// The paste of the GOG sign-in code.
+    pub const SIGN_IN: Wording = Wording {
+        title: "Sign in to GOG",
+        yes: "Sign in",
+    };
+}
+
 /// A question.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PromptSpec {
     /// One line of text.
     Text {
+        /// The screen's heading and button.
+        wording: Wording,
         /// The question.
         label: String,
         /// What the field starts with.
@@ -19,6 +38,8 @@ pub enum PromptSpec {
     },
     /// Typed into `secret-input`; the value never enters a source (S1, S2).
     Secret {
+        /// The screen's heading and button.
+        wording: Wording,
         /// The question.
         label: String,
     },
@@ -33,6 +54,8 @@ pub enum PromptSpec {
     /// what the desktop's own folder chooser picked
     /// ([`Model::folder_chosen`](crate::Model::folder_chosen)).
     Folder {
+        /// The screen's heading and button.
+        wording: Wording,
         /// The question.
         label: String,
     },

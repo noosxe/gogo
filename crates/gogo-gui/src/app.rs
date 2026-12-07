@@ -410,7 +410,7 @@ impl App {
     /// Opens the folder chooser for the question of `ticket`, if that is one.
     fn choose_folder(&mut self, ticket: Ticket) {
         let Some(Modal::Prompt {
-            spec: PromptSpec::Folder { label },
+            spec: PromptSpec::Folder { label, .. },
             ..
         }) = self.data.modal()
         else {

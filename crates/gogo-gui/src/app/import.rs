@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use gogo_gui_model::{ErrorView, PromptAnswer, PromptSpec, Ticket};
+use gogo_gui_model::{ErrorView, PromptAnswer, PromptSpec, Ticket, Wording};
 use gogo_skin::import::is_hidden;
 use gogo_skin::{Candidate, ImportError};
 
@@ -33,6 +33,10 @@ impl App {
     /// "Import skin…".
     pub(super) fn start_import(&mut self) {
         let spec = PromptSpec::Text {
+            wording: Wording {
+                title: "Import skin",
+                yes: "Continue",
+            },
             label: "Folder or .zip file of the skin".to_owned(),
             default: String::new(),
         };

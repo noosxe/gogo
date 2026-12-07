@@ -42,7 +42,7 @@ pub use jobs::{
 };
 pub use model::{Location, Model};
 pub use plan::{Plan, PlanHandle, PlanReply, PlanStep, Planned, StepKind};
-pub use prompt::{ConflictFile, PromptAnswer, PromptReply, PromptSpec, Secret, Side};
+pub use prompt::{ConflictFile, PromptAnswer, PromptReply, PromptSpec, Secret, Side, Wording};
 pub use reveal::{RevealReply, RevealWait, Revealed};
 pub use safety::{
     DWELL, Effect, GuiFlag, HOLD, InputEvent, Modal, Outcome, Press, Preview, Route, SafetyFlow,

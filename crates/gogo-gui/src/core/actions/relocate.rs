@@ -16,7 +16,7 @@ use gogo::macapp::MacAppError;
 use gogo::macapp::launch::{GameDirs, Library};
 use gogo::macapp::relocate::{Faults, Method, MoveEvent, MoveOptions, SnapshotAction, Target};
 use gogo_contract::PlanFacts;
-use gogo_gui_model::{ErrorView, Plan, PromptAnswer, PromptSpec, StepKind};
+use gogo_gui_model::{ErrorView, Plan, PromptAnswer, PromptSpec, StepKind, Wording};
 use tokio_util::sync::CancellationToken;
 
 use super::super::errors;
@@ -88,6 +88,10 @@ pub(super) fn plan(
     let target = if chosen {
         let Some(PromptAnswer::Text(folder)) = answers.last() else {
             return Ok(Computed::Ask(PromptSpec::Folder {
+                wording: Wording {
+                    title: "Move the game",
+                    yes: "Continue",
+                },
                 label: format!("Folder to move {title} into"),
             }));
         };

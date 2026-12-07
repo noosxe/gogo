@@ -9,7 +9,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use gogo::linuxapp::envargs::{self, EnvState, Policy};
 use gogo::macapp::compat::{self, CompatEntry, Os};
-use gogo_gui_model::{Call, ErrorView, Plan, PlanStep, PromptAnswer, PromptSpec, Secret, StepKind};
+use gogo_gui_model::{
+    Call, ErrorView, Plan, PlanStep, PromptAnswer, PromptSpec, Secret, StepKind, Wording,
+};
 
 use super::super::{errors, reads, text};
 use super::refused;
@@ -149,8 +151,36 @@ fn env_default(own: &CompatEntry, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn text_prompt(label: impl Into<String>, default: impl Into<String>) -> PromptSpec {
+const NEW_VARIABLE: Wording = Wording {
+    title: "New variable",
+    yes: "Next",
+};
+const VALUE: Wording = Wording {
+    title: "Variable value",
+    yes: "Save",
+};
+const SECRET_VALUE: Wording = Wording {
+    title: "Secret value",
+    yes: "Save",
+};
+
+/// The wording of `runner.edit_args` and `runner.edit_wrapper`.
+fn words_wording(action: &str) -> Wording {
+    let title = if action == "runner.edit_args" {
+        "Game arguments"
+    } else {
+        "Wrapper program"
+    };
+    Wording { title, yes: "Save" }
+}
+
+fn text_prompt(
+    wording: Wording,
+    label: impl Into<String>,
+    default: impl Into<String>,
+) -> PromptSpec {
     PromptSpec::Text {
+        wording,
         label: label.into(),
         default: default.into(),
     }
@@ -167,6 +197,7 @@ fn value_prompt(own: &CompatEntry, name: &str, why: Option<&str>) -> PromptSpec 
             ""
         };
         return PromptSpec::Secret {
+            wording: SECRET_VALUE,
             label: format!("{why}Paste the new value of {name}.{keep}"),
         };
     }
@@ -176,7 +207,7 @@ fn value_prompt(own: &CompatEntry, name: &str, why: Option<&str>) -> PromptSpec 
     } else {
         ""
     };
-    text_prompt(format!("{why}Value of {name}.{keep}"), default)
+    text_prompt(VALUE, format!("{why}Value of {name}.{keep}"), default)
 }
 
 /// A name the user may set, or why not. The reason names the variable at most.
@@ -215,14 +246,18 @@ pub(super) fn prompt(gogid: &str, call: &Call) -> Result<(PromptSpec, Option<u64
             } else {
                 "A program to launch the game through, with its options. Leave empty to clear."
             };
-            Ok((text_prompt(label, line), Some(digest_of(&words))))
+            let spec = text_prompt(words_wording(call.name()), label, line);
+            Ok((spec, Some(digest_of(&words))))
         }
         _ => match call.text("name") {
             Some(name) => {
                 check_name(name).map_err(|why| ErrorView::usage("Can't be changed", why))?;
                 Ok((value_prompt(&overrides(gogid)?, name, None), None))
             }
-            None => Ok((text_prompt("Name of the new variable", ""), None)),
+            None => Ok((
+                text_prompt(NEW_VARIABLE, "Name of the new variable", ""),
+                None,
+            )),
         },
     }
 }
@@ -363,6 +398,7 @@ fn env_edit(
                 let Some(answer) = answers.next() else {
                     let why = why.map(|w: String| format!("{w} ")).unwrap_or_default();
                     return Ok(Computed::Ask(text_prompt(
+                        NEW_VARIABLE,
                         format!("{why}Name of the new variable"),
                         "",
                     )));
@@ -484,7 +520,9 @@ pub(super) fn plan(
                 match words_edit(gogid, &title, action, line, filled_from)? {
                     Ok(computed) => computed,
                     // Asked again with what was typed, and why it can't be saved.
-                    Err(why) => Computed::Ask(text_prompt(why, line.clone())),
+                    Err(why) => {
+                        Computed::Ask(text_prompt(words_wording(action), why, line.clone()))
+                    }
                 },
             )
         }

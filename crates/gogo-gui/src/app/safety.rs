@@ -7,7 +7,7 @@ use gogo_contract::{PlanFacts, Value, actions};
 use gogo_gui_model::fake::FakePlan;
 use gogo_gui_model::{
     ConflictFile, ErrorView, GuiFlag, Invocation, Modal, Plan, PlanStep, PromptAnswer, PromptReply,
-    PromptSpec, Side, StepKind,
+    PromptSpec, Side, StepKind, Wording,
 };
 use gogo_ui_interact::{ImeInput, Key, Modifiers, PointerButton};
 use gogo_ui_shell::accesskit::{Action, ActionData, ActionRequest, Role, Toggled, TreeId};
@@ -24,6 +24,11 @@ use crate::dialog;
 const SMALL: (f32, f32) = (640.0, 400.0);
 
 type Heard = Arc<Mutex<Vec<Option<PromptAnswer>>>>;
+
+const WORDING: Wording = Wording {
+    title: "A test value",
+    yes: "Answer",
+};
 
 /// A frame built for `size` and presented at `ms`, until nothing more is asked for.
 fn see_at(app: &mut App, size: (f32, f32), ms: u64) {
@@ -278,7 +283,7 @@ fn a_choice_a_text_and_a_secret_are_answered() {
     // Enter in the field does nothing.
     tap(&mut app.0, Key::Enter, 1600);
     assert!(answers(&app.1).is_empty());
-    click(&mut app.0, "OK", 1700);
+    click(&mut app.0, "Answer", 1700);
     assert_eq!(
         answers(&app.1),
         [Some(PromptAnswer::Text("befor Ünd".to_owned()))]
@@ -288,6 +293,7 @@ fn a_choice_a_text_and_a_secret_are_answered() {
     let answered = job_asks(
         &mut app,
         PromptSpec::Secret {
+            wording: WORDING,
             label: "The key".to_owned(),
         },
     );
@@ -300,7 +306,7 @@ fn a_choice_a_text_and_a_secret_are_answered() {
     see(&mut app, 1610);
     assert!(!heard(&mut app, "sesame"));
     assert!(!app.dump().contains("sesame"));
-    click(&mut app, "Send", 1700);
+    click(&mut app, "Answer", 1700);
     assert_eq!(
         answers(&answered),
         [Some(PromptAnswer::Secret(gogo_gui_model::Secret::new(
@@ -314,6 +320,7 @@ fn app_with_text_prompt() -> (App, Heard) {
     let answered = job_asks(
         &mut app,
         PromptSpec::Text {
+            wording: WORDING,
             label: "Name".to_owned(),
             default: "before".to_owned(),
         },
@@ -1151,10 +1158,12 @@ fn esc_and_cancel_leave_every_screen_and_run_nothing() {
     let prompts = [
         confirm_question(),
         PromptSpec::Text {
+            wording: WORDING,
             label: "Name".to_owned(),
             default: String::new(),
         },
         PromptSpec::Secret {
+            wording: WORDING,
             label: "Key".to_owned(),
         },
         PromptSpec::Choice {
@@ -1495,7 +1504,7 @@ fn a_field_is_edited_at_its_caret_and_copied_from() {
     see(&mut app, 1610);
     assert_eq!(field_text(&app), "[in]");
     assert!(heard(&mut app, "[in]"));
-    click(&mut app, "OK", 1700);
+    click(&mut app, "Answer", 1700);
     assert_eq!(
         answers(&answered),
         [Some(PromptAnswer::Text("[in]".to_owned()))]
@@ -1523,6 +1532,7 @@ fn nothing_can_be_typed_edited_or_copied_on_the_secret_screen() {
     let answered = job_asks(
         &mut app,
         PromptSpec::Secret {
+            wording: WORDING,
             label: "The key".to_owned(),
         },
     );
@@ -1540,7 +1550,7 @@ fn nothing_can_be_typed_edited_or_copied_on_the_secret_screen() {
     tap(&mut app, Key::Delete, 1690);
     assert!(app.entry.buffer.is_none());
     assert!(!app.dump().contains("sesame"));
-    click(&mut app, "Send", 1700);
+    click(&mut app, "Answer", 1700);
     assert_eq!(
         answers(&answered),
         [Some(PromptAnswer::Secret(gogo_gui_model::Secret::new(
@@ -1625,6 +1635,7 @@ fn the_secret_screen_never_asks_for_an_input_method() {
     let _answered = job_asks(
         &mut app,
         PromptSpec::Secret {
+            wording: WORDING,
             label: "The key".to_owned(),
         },
     );
@@ -1667,6 +1678,7 @@ fn a_folder_question_opens_the_desktops_chooser_once_and_takes_its_pick() {
     app.data.backend_mut().plan_questions.insert(
         "game.move",
         vec![PromptSpec::Folder {
+            wording: WORDING,
             label: "Folder to move it into".to_owned(),
         }],
     );

@@ -191,11 +191,15 @@ fn content(modal: &Modal<'_>, entry: &Entry, changed: bool, hold: Hold, focused:
         Modal::Prompt {
             spec, action, job, ..
         } => match spec {
-            PromptSpec::Text { label, .. } | PromptSpec::Folder { label } => Content::Text {
-                label: label.clone(),
-                value: entry.field_view(focused),
-            },
-            PromptSpec::Secret { label } => Content::Secret {
+            PromptSpec::Text { wording, label, .. } | PromptSpec::Folder { wording, label } => {
+                Content::Text {
+                    wording: *wording,
+                    label: label.clone(),
+                    value: entry.field_view(focused),
+                }
+            }
+            PromptSpec::Secret { wording, label } => Content::Secret {
+                wording: *wording,
                 label: entry.label.clone().unwrap_or_else(|| label.clone()),
                 field: entry.field,
                 sign_in: sign_in(*action, job.is_some()),

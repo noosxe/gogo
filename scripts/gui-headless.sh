@@ -612,7 +612,7 @@ scenario_input() {
     wtype -M ctrl -k z -m ctrl -s 200 # and taken back
 
     key Tab
-    key Tab # past Cancel to OK
+    key Tab # past Cancel to the answer
     key Return
     wait_log "gui: dialog plan card" || return 1
     shot_changed 9-card 8-typed || return 1
@@ -976,7 +976,7 @@ for name, extra in (("good.zip", {}), ("bad.zip", {"../escaped.txt": b"x"})):
 ' "$REPO/crates/gogo-skins/skins/default" "$OUT"
 }
 
-# "Import skin…" from the palette, with PATH typed into its dialog and OK pressed.
+# "Import skin…" from the palette, with PATH typed into its dialog and Continue pressed.
 # `n` counts the dialogs that have asked something so far, this one included.
 import_path() { # path n
     palette "import skin" "Import skin…" || return 1
@@ -985,7 +985,7 @@ import_path() { # path n
     wtype -M shift -k Tab -m shift     # to the field
     wtype -s 200 "$1" -s 200
     key Tab
-    key Tab # past Cancel to OK
+    key Tab # past Cancel to the answer
     key Return
 }
 
