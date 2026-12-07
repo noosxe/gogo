@@ -1,14 +1,15 @@
 route "game" {
     let g="{game($id)}" snaps="{game.snapshots($id)}"
     // What the meta line has so far, so a part that is missing leaves no separator (design 27 §7).
-    let named="{g.genre or g.year > 0}" played="{g.genre or g.year > 0 or g.playtime != null}"
+    let named="{g.genre or g.year > 0}" played="{g.genre or g.year > 0 or g.playtime != null}" seen="{g.genre or g.year > 0 or g.playtime != null or g.last_played != null}"
+    let compact="{app.width < 800 or app.height < 500}"
 
     text "Library / {g.title}" style="crumb" lines=1 id="crumb"
 
     // Two columns where the pane holds both, one below about 900 px: the cover column, as
     // wide as a cover needs, then the tabs. The skin has no width queries (design 27 §5.1).
     row wrap=#true gap=@space.6 align="start" id="columns" {
-        column gap=@space.5 w=260 grow=2 max-w=360 min-w=0 {
+        column gap=@space.5 w=260 grow=2 max-w=360 min-w=0 id="side" when="{not compact}" {
             column style="poster" id="cover" {
                 art "{g.art.cover}" h=300 fit="cover" label="{g.title} cover"
                 column style="poster-band" {
@@ -23,24 +24,37 @@ route "game" {
             }
         }
         column gap=@space.4 w=620 grow=5 min-w=0 {
-            text "{g.title}" style="h1" id="title"
-            text "last played {fmt.ago(g.last_played)}" style="meta" id="meta" when="{g.last_played != null}"
+            text "{g.title}" style="h1" id="title" when="{not compact}"
+            text "last played {fmt.ago(g.last_played)}" style="meta" id="meta" when="{not compact and g.last_played != null}"
+            // A small window: a small cover beside the title, the facts in one line and the
+            // actions, so they are on the first screen.
+            row gap=@space.4 align="start" id="head" when="{compact}" {
+                column style="poster" shrink=0 {
+                    art "{g.art.cover}" w=96 h=128 fit="cover" label="{g.title} cover"
+                }
+                column gap=8 grow=1 min-w=0 {
+                    text "{g.title}" style="h1" font-size=30 id="title-compact"
+                    text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{fmt.hours(g.playtime)}{g.playtime != null ? ' played' : ''}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}{g.size_on_disk != null ? ' on disk' : ''}{seen or g.size_on_disk != null ? ' · ' : ''}snapshots: {snaps.items | len}" style="meta" id="facts-line"
+                    row gap=@space.3 wrap=#true padding="0 4 4 0" id="actions" {
+                        use "game-install"
+                        use "game-play"
+                        use "game-verify"
+                        use "game-files"
+                        use "game-more"
+                    }
+                }
+            }
             row gap=@space.3 wrap=#true id="chips" {
                 use "status-chip" status="{g.status}"
                 chip "Windows build · Linux via {g.runs_via}" tone="info" when="{g.runs_via}"
                 chip "Update {g.update?.to} available" tone="warn" when="{g.update}"
             }
-            row gap=@space.4 wrap=#true margin="4 0 0 0" {
-                button "Install" style="primary" action="game.build" args="{$id} linux" id="install" when="{g.status == not_installed and app.os == linux}"
-                button "Play" icon="play" key="P" style="primary" action="game.play" args="{$id}" id="play"
-                button "Verify files" key="V" style="big" action="game.verify" args="{$id}" id="verify"
-                button "Download files" key="F" style="big" action="nav.go" args="game {$id} files" id="files"
-                menu "More" {
-                    item "Open game folder" action="game.open_folder" args="{$id} game"
-                    item "Open prefix" action="game.open_folder" args="{$id} prefix" when="{app.os == linux}"
-                    item "Open logs" action="game.open_folder" args="{$id} logs" when="{app.os == linux}"
-                    item "Store page" action="app.open_url" args="store_page {$id}" when="{g.slug != null and g.slug != ''}"
-                }
+            row gap=@space.4 wrap=#true margin="4 0 0 0" when="{not compact}" {
+                use "game-install"
+                use "game-play"
+                use "game-verify"
+                use "game-files"
+                use "game-more"
             }
 
             use "update-stopped"

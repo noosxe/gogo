@@ -1,8 +1,13 @@
 route "library" {
     let stats="{library.stats}" games="{library}" q="{queue.summary}"
+    let compact="{app.width < 800 or app.height < 500}"
+    let counts="{stats.count} games · {stats.installed} installed · {fmt.bytes(stats.disk_bytes)} on disk · updates: {stats.updates}"
 
     row gap=@space.5 align="start" {
-        column w=220 shrink=0 gap=@space.5 id="now" {
+        // Not in a small window, which has no room for it. The header's percent chip, the
+        // nav's count and the stats line say some of it; the rate and the time left are not
+        // shown there.
+        column w=220 shrink=0 gap=@space.5 id="now" when="{not compact}" {
             column style="block block-cobalt" when="{q.current}" id="downloading" {
                 text "Downloading" style="block-title"
                 text "{q.current.game?.title else fmt.label(q.current.kind)}" style="strong on-cobalt" lines=2
@@ -26,14 +31,19 @@ route "library" {
             // Wraps: beside the side column a small window has no room for all three.
             row gap=@space.4 wrap=#true {
                 use "page-title" title="Library" grow=1
-                button "Search…" action="palette.open" label="Search the library"
-                button "Refresh" action="library.refresh" label="Refresh the library"
+                button "Search…" action="palette.open" label="Search the library" id="library-search"
+                button "Refresh" action="library.refresh" label="Refresh the library" id="library-refresh"
             }
-            text "{stats.count} games · {stats.installed} installed · {fmt.bytes(stats.disk_bytes)} on disk · updates: {stats.updates}" style="meta" id="stats"
-
-            row gap=@space.3 id="views" {
-                button "Grid" style="small" action="ui.set" args="view grid" on="{ui.view == grid}"
-                button "List" style="small" action="ui.set" args="view list" on="{ui.view == list}"
+            text "{counts}" style="meta" id="stats" when="{not compact}"
+            row gap=@space.3 id="views" when="{not compact}" {
+                use "view-grid"
+                use "view-list"
+            }
+            // One row in a small window, so the games start higher.
+            row gap=@space.3 wrap=#true padding="0 4 4 0" id="views-compact" when="{compact}" {
+                text "{counts}" style="meta" grow=1 w=240 min-w=0 id="stats-compact"
+                use "view-grid"
+                use "view-list"
             }
 
             row style="block" id="signed-out" when="{not account.signed_in}" {
@@ -52,14 +62,15 @@ route "library" {
                         data-table label="Games" rows="{games}" {
                             col "Game" "{row.title}" grow=1 lines=1
                             col "Status" w=180 { use "status-chip" status="{row.status}" }
-                            col "Size" "{row.size_on_disk ? fmt.bytes(row.size_on_disk) : '—'}" mono=#true w=100
+                            col "Size" "{row.size_on_disk ? fmt.bytes(row.size_on_disk) : '—'}" mono=#true w=100 when="{not compact}"
                             col "" w=250 { use "game-actions" game="{row}" }
                         }
                     }
                 }
                 else {
-                    list "g" in="{games}" columns=3 item-w=170 item-h=396 gap=@space.3 label="Games" id="grid" {
-                        use "game-card" game="{g}"
+                    // A shorter cover in a small window, so the titles are on the first screen.
+                    list "g" in="{games}" columns=3 item-w=170 item-h="{compact ? 326 : 396}" gap=@space.3 label="Games" id="grid" {
+                        use "game-card" game="{g}" cover="{compact ? 110 : 180}"
                     }
                 }
             }
