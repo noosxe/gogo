@@ -125,6 +125,20 @@ fn signed_in_it_says_who_and_offers_to_sign_out() {
 }
 
 #[test]
+fn only_deleting_local_data_is_set_apart() {
+    let mut app = with_button();
+    open(&mut app, 10);
+    let popup = app.shown.popup.as_ref().expect("a menu");
+    let apart: Vec<bool> = (0..3)
+        .map(|i| {
+            let key = format!("popup/item/{i}/rule");
+            popup.tree().by_key(&key).is_some()
+        })
+        .collect();
+    assert_eq!(apart, [false, false, true]);
+}
+
+#[test]
 fn a_name_is_cleaned_and_cut_and_may_be_missing() {
     let mut app = with_button();
     account(&mut app, true, Some("a\u{202e}b\nc\u{7}"));

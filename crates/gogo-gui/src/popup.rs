@@ -128,6 +128,8 @@ struct Entry {
     hint: Option<String>,
     /// Marked as the select's value.
     current: Option<bool>,
+    /// Deletes something: in the danger colour, with a line above it.
+    danger: bool,
     choice: Option<Choice>,
 }
 
@@ -143,6 +145,7 @@ fn entries(screen: &Screen, slot: &PopupSlot) -> Vec<Entry> {
                 icon: item.icon.clone(),
                 hint: item.key.clone(),
                 current: None,
+                danger: false,
                 choice: call(item.action).map(|call| Choice::Call {
                     call: Box::new(call),
                     value: None,
@@ -160,6 +163,7 @@ fn entries(screen: &Screen, slot: &PopupSlot) -> Vec<Entry> {
                     icon: None,
                     hint: None,
                     current: Some(option.current),
+                    danger: false,
                     choice: own.clone().map(|call| Choice::Call {
                         call: Box::new(call),
                         value: Some(option.value.clone()),
@@ -180,6 +184,7 @@ fn account_entries(account: Option<&Value>) -> (Vec<Entry>, bool) {
         icon: None,
         hint: None,
         current: None,
+        danger: false,
         choice: choice.map(Choice::Command),
     };
     let call = |name, purge: Option<bool>| {
@@ -214,10 +219,13 @@ fn account_entries(account: Option<&Value>) -> (Vec<Entry>, bool) {
             "Sign out\u{2026}".to_owned(),
             call("account.sign_out", Some(false)),
         ),
-        entry(
-            "Sign out and delete local data\u{2026}".to_owned(),
-            call("account.sign_out", Some(true)),
-        ),
+        Entry {
+            danger: true,
+            ..entry(
+                "Sign out and delete local data\u{2026}".to_owned(),
+                call("account.sign_out", Some(true)),
+            )
+        },
     ];
     (entries, true)
 }
@@ -373,6 +381,21 @@ impl Builder {
         self.add(parent, key, node)?;
         Ok(())
     }
+}
+
+/// A line along the top of a row. Out of the flow, so the list is as tall as without it.
+fn rule(colors: &Colors) -> Node {
+    let mut node = Node::new(Kind::Box);
+    node.layout.position = Position::Absolute;
+    node.layout.inset = Sides {
+        top: Dim::Px(0.0),
+        left: Dim::Px(4.0),
+        right: Dim::Px(4.0),
+        bottom: Dim::Auto,
+    };
+    node.layout.height = Dim::Px(1.0);
+    node.paint = Paint::solid(colors.edge);
+    node
 }
 
 /// A row's box: also how a focused one looks.
@@ -634,7 +657,14 @@ impl Drawn {
                 node.a11y.disabled = true;
             }
             let id = b.add(card, &key, node)?;
-            let color = if enabled { colors.text } else { colors.dim };
+            let color = match (enabled, entry.danger) {
+                (false, _) => colors.dim,
+                (true, true) => colors.bad,
+                (true, false) => colors.text,
+            };
+            if entry.danger {
+                b.add(id, &format!("{key}/rule"), rule(colors))?;
+            }
             if let Some(icon) = &entry.icon {
                 let mut mark = Node::new(Kind::Icon(icon.as_str().into()));
                 mark.layout.width = Dim::Px(12.0);

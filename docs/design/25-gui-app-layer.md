@@ -555,7 +555,8 @@ own, and a skin can't style it or add to it.
 
 - **Entries.** Signed in: a row that can't be chosen, "Signed in as <name>" ("Signed in"
   without a name), then "Sign out…" and "Sign out and delete local data…"
-  (`account.sign_out` with `purge_state` false and true). Signed out: "Sign in"
+  (`account.sign_out` with `purge_state` false and true). The one that deletes local data
+  is in the app's danger colour, with a line above it. Signed out: "Sign in"
   (`account.sign_in`). The name is shown on one line, without control or direction
   characters, cut at 40 characters.
 - **Choosing** closes it and calls `Model::invoke` with that press, so sign-out shows its
@@ -1144,7 +1145,7 @@ As built: play and file actions (#802):
   - A `move` job with progress for copying and comparing. A cancel while it runs is
     only asked: the job shows `cancelled` if core stopped, `done` if the data was
     already in place. It is never resumed or retried.
-  - The built-in skins' installed apps page offers "Move…" and "Move to default".
+  - The built-in skins' installed apps page offers "Move…" and "Move to default folder".
 
 As built: updates (#803, #782):
 
