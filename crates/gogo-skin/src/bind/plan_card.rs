@@ -57,6 +57,8 @@ pub struct PlanView {
     pub warnings: Vec<String>,
     /// Whether it can be undone.
     pub reversible: bool,
+    /// Whether it calls for the destructive tier.
+    pub destructive: bool,
     /// The game or thing it is about, shown as a line of its own; empty when there is none.
     pub subject: String,
     /// The plan came to differ from the one the user was looking at.
@@ -474,13 +476,13 @@ impl<'a> Binder<'a> {
                 cx,
             )?;
         }
-        let undo = if view.reversible {
-            "This can be undone."
-        } else {
-            "This can't be undone."
+        let (part, undo) = match (view.reversible, view.destructive) {
+            (true, true) => ("warning", "This replaces data. It can be undone."),
+            (true, false) => ("footnote", "This can be undone."),
+            (false, _) => ("footnote", "This can't be undone."),
         };
         let at = format!("{body_key}/undo");
-        self.part_text(table, "footnote", notes, &at, undo, cx)?;
+        self.part_text(table, part, notes, &at, undo, cx)?;
         let at = format!("{body_key}/footnote");
         self.part_text(
             table,
@@ -510,18 +512,19 @@ impl<'a> Binder<'a> {
             name: format!("Cancel: {}", view.title),
             action: None,
         };
-        let confirm = self.control(
-            table,
-            confirm,
-            actions,
-            &format!("{actions_key}/confirm#{}", view.serial),
-            cx,
-        )?;
+        // Cancel first, as on every screen of the app.
         let cancel = self.control(
             table,
             cancel,
             actions,
             &format!("{actions_key}/cancel#{}", view.serial),
+            cx,
+        )?;
+        let confirm = self.control(
+            table,
+            confirm,
+            actions,
+            &format!("{actions_key}/confirm#{}", view.serial),
             cx,
         )?;
         Ok((Some(confirm), Some(cancel)))
