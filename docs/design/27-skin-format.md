@@ -382,6 +382,8 @@ data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.thi
 - It holds only `col` children, at least one, and `use "data-table"` is an error.
 - A `col` has a title and either a cell template or a body, not both; `w=`, `mono=` and
   `lines=1` are its properties.
+- `when=` on a `col` leaves the column out of the table, header and cells. It is asked once
+  for the table, where `row` is not bound: naming `row` there is an error at load.
 - `lines=1` on a `col` with a cell template makes its text one line, cut with `…` at its
   cell, so a long value such as a title never runs into the next column. It is for values
   whose start says enough; without it, the text is whole and may run past its cell. A
@@ -397,6 +399,9 @@ list "g" in="{games}" columns=4 item-w=170 item-h=348 gap=@space.3 label="Games"
     use "game-card" game="{g}"
 }
 ```
+
+(The built-in skins' own cards take more parameters: `cover=`, the cover's height, and on
+Instrument `tight=`, which lets the card's bottom line wrap.)
 
 - The item is bound to the name, as in `each`. `in=` is one expression.
 - `item-h` is the height of a row in px (1 to 10000), and is required. `columns` (default

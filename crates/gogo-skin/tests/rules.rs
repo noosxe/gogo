@@ -3982,6 +3982,25 @@ fn a_spliced_term_of_the_wrong_type_is_refused() {
 }
 
 #[test]
+fn a_columns_when_cannot_read_the_row() {
+    let table = |when: &str| {
+        format!(
+            "data-table label=\"B\" rows=\"{{game.builds($id)}}\" {{\n        col \"V\" \"{{row.version}}\" when=\"{when}\"\n    }}"
+        )
+    };
+    // The column is asked once for the table, where no row is bound.
+    for when in ["{row.version}", "{row}", "{row.version == '1'}"] {
+        assert_eq!(
+            codes_of_use(&table(when)),
+            vec![Code::UnknownName],
+            "{when}"
+        );
+    }
+    // What the route has is fine there.
+    assert_eq!(codes_of_use(&table("{app.width < 800}")), vec![]);
+}
+
+#[test]
 fn style_values_are_typed_once_at_load() {
     use gogo_skin::ast::Operand;
     let pkg = load(base()).expect("loads");

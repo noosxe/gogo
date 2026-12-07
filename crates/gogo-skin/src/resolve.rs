@@ -484,11 +484,37 @@ impl<'a> Checker<'a> {
                 row = ty.with(ty.ft.and_then(|f| f.item()).copied());
             }
         }
+        // A column's `when=` is asked once for the table, so it is checked before `row` is
+        // bound as well, and kept from the checks below, which have it.
+        let mut whens = Vec::new();
+        for (c, col) in n.children.iter_mut().enumerate() {
+            if col.name != "col" {
+                continue;
+            }
+            while let Some(i) = col.props.iter().position(|p| p.name == "when") {
+                let mut p = col.props.remove(i);
+                let span = p.arg.span;
+                let loc = self.loc_arg(&p.arg);
+                if let Val::Text(t) = &mut p.arg.val
+                    && !matches!(t, Template::Text(_))
+                {
+                    let ty = self.template(t, &loc);
+                    if matches!(t, Template::Expr(_)) {
+                        self.need_testable(&ty, "when", span);
+                    }
+                }
+                whens.push((c, i, p));
+            }
+        }
         let mark = self.env.len();
         self.env.push(("row".to_owned(), row));
         self.props_except(n, "rows");
         self.nodes(&mut n.children, Parent::default());
         self.env.truncate(mark);
+        // Back where they were, last taken first.
+        for (c, i, p) in whens.into_iter().rev() {
+            n.children[c].props.insert(i, p);
+        }
     }
 
     /// `props`, skipping one property that was checked already.
