@@ -112,6 +112,9 @@ style "primary" { fill @lime; color @on-bright; h 60; font-size 20; padding 0 26
 style "ink-button" { fill @solid; color @on-solid; shadow 4 4 0 @paper }
 style "small" { h 28; padding 0 9; font-size 11; border 2 @ink; shadow 3 3 0 @ink }
 style "ghost" { shadow none; border 2 "transparent"; fill "transparent"; color @accent }
+// What removes something: a red block, set apart from the safe ones beside it too.
+style "danger" { fill @error-fill; color @on-solid }
+style "rule" { h 2; fill @ink }
 style "key-hint" { border 2 @ink; radius 4; fill @paper; color @ink; padding 0 5; font-size 11; weight 800; shadow 2 2 0 @ink }
 style "menu" { h 36; padding 0 12; gap 8; border 3 @ink; fill @paper; shadow 4 4 0 @ink; weight 800; upper #true; font-size 12 }
 style "tabs" { gap 10; wrap #true }
@@ -143,8 +146,6 @@ style "dot" { size 12; shape "rect"; border 2 @ink; fill @paper }
 style "dot.success" { fill @lime }
 style "dot.warn" { fill @yellow }
 style "dot.error" { fill @error }
-style "dot.accent" { fill @cobalt }
-style "dot.outline" { fill @paper }
 style "snap-row" { gap 12; padding 8 14; border-bottom 2 @ink }
 style "snap-label" { weight 800; color @ink }
 
