@@ -13,5 +13,6 @@ route "queue" {
     }
 
     text "Nothing is queued." style="hint" id="empty" when="{(jobs | len) == 0}"
+    text "Cancelling keeps what was downloaded." style="hint" id="cancel-note" when="{(jobs | where stoppable and (state == running or state == queued or state == paused) | len) > 0}"
     each "j" in="{jobs}" { use "queue-job" job="{j}" }
 }

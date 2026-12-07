@@ -50,6 +50,12 @@ style "primary" { fill @accent; color @on-accent; border 1 @accent; weight 700; 
 style "choice" {
     :on { fill @raised; border 2 @accent }
 }
+// What removes something: set apart from the safe controls beside it too.
+style "danger" {
+    fill "transparent"; color @error; border 1 @error
+    :hover { fill "{@error alpha=.12}" }
+}
+style "rule" { h 1; fill @border }
 style "ghost" { fill "transparent"; border 1 "transparent"; color @text-md }
 style "key-hint" { family "JetBrains Mono"; font-size 11; weight 600; border 1 "{@text-md alpha=.5}"; radius 4; padding 0 5 }
 style "menu" { h 40; padding 0 12; gap 6; color @text-md; weight 600 }
@@ -110,9 +116,8 @@ style "hint" { color @text-md; font-size 13 }
 
 // ---- snapshots
 style "snap-row" { gap 10; padding 4 16 }
-style "dot.accent" { fill @accent }
-style "dot.outline" { fill @outline }
 style "mono-lo" { family "JetBrains Mono"; font-size 12; color @text-lo }
+style "kind" { fill @raised; color @text-md }
 style "snap-label" { weight 600; color @text-hi }
 
 // ---- plan card parts (design 26 §5, depth B)

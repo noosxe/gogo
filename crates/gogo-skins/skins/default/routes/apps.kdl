@@ -1,11 +1,15 @@
 route "apps" {
     let installed="{apps}"
 
-    row gap=@space.3 {
+    row gap=@space.3 wrap=#true {
         text "Installed apps" style="h1" grow=1
-        button "Prune orphaned" action="apps.prune_orphaned" args="false" id="prune"
-        button "Prune, keep overrides" style="ghost" action="apps.prune_orphaned" args="true"
+        // The two wrap as one, under the title where there is no room beside it.
+        row gap=@space.3 wrap=#true {
+            button "Remove orphaned games…" style="danger" action="apps.prune_orphaned" args="false" id="prune"
+            button "Remove orphaned, keep settings…" style="danger" action="apps.prune_orphaned" args="true"
+        }
     }
+    text "Orphaned: games whose menu entry is gone." style="hint" id="orphaned-note"
     text "No installed games." style="hint" id="empty" when="{(installed | len) == 0}"
     each "a" in="{installed}" { use "app-entry" entry="{a}" }
 }

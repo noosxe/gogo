@@ -1429,7 +1429,7 @@ tour_typed() {
     strong="$(logged "gui: dialog destructive confirmation")"
     palette "go to installed apps" "Go to Installed apps" || return 1
     wait_log "gui: route apps" $((routes + 1)) || return 1
-    click_on Button "Remove Example Quest" || return 1
+    click_on Button "Remove game Example Quest" || return 1
     wait_log "gui: dialog plan card" $((cards + 1)) || return 1
     tour_shot remove-plan-card
     sleep 0.7

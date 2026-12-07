@@ -284,9 +284,10 @@ fn apps_lists_installed_games_and_their_actions() {
             "proton-9",
             "Never launched",
             "Play Placeholder Tactics",
-            "Remove Example Quest",
-            "keep its overrides",
-            "Prune orphaned",
+            "Remove game Example Quest",
+            "Remove game, keep settings: Example Quest",
+            "Remove orphaned games",
+            "games whose menu entry is gone",
         ],
     );
     hides(&w, &["Play Mock Harbor"]);

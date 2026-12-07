@@ -298,7 +298,7 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
 | `label "<template>"` | Text, like `text` |
 | `chip`, `badge` | Small labelled marks, with `tone=` (a word, usually a status or a semantic colour, that picks style variants such as `chip.warn`: §9.1) and `icon=`; read as a label |
 | `display "<template>"` | Like `chip`, but read as a live status (an LCD-style readout) |
-| `dot`, `led` | An 8 px circle; `on="{expr}"` puts it in its `:on` state, and `tone=` picks variants such as `dot.accent` like a `chip`'s. A `led` with `label=` is read as an on/off indicator |
+| `dot`, `led` | An 8 px circle; `on="{expr}"` puts it in its `:on` state, and `tone=` picks variants such as `dot.success` like a `chip`'s. A `led` with `label=` is read as an on/off indicator |
 | `card`, `module` | A titled panel (`title=`, `link=`, `link-action=`); `module` is the same element under a name that suits instrument-style skins |
 
 - **Text properties are inherited.**
