@@ -12,7 +12,7 @@ use gogo_contract::{Value, actions};
 use gogo_gui_model::{Invocation, SourceKey};
 use gogo_skin::expr::Scope as _;
 use gogo_ui_interact::{LayerId, Step};
-use gogo_ui_ir::{A11y, Align, Dim, Direction, Kind, Node, Paint, Role, Sides, Stroke};
+use gogo_ui_ir::{A11y, Align, Dim, Direction, Kind, Node, Paint, Role, Sides, Stroke, TextStyle};
 use gogo_ui_layout::Viewport;
 use gogo_ui_text::{EditBuffer, EditOp, FontSet};
 
@@ -27,7 +27,7 @@ use crate::skins::DEFAULT;
 pub(crate) const FIELD: &str = "palette/field";
 /// The field's text.
 pub(crate) const FIELD_TEXT: &str = "palette/field/text";
-/// What the field's Enter names when nothing matches: no node.
+/// What the field's Enter names while no row is highlighted: no node.
 const NOTHING: &str = "palette/nothing";
 
 const NAME: &str = "Command palette";
@@ -38,6 +38,9 @@ const ROWS: usize = 10;
 const WIDTH: f32 = 560.0;
 /// Between the window's top and the card, as a part of its height.
 const TOP: f32 = 0.12;
+/// The height of the line that names the keys.
+const HINT: f32 = 20.0;
+const KEYS: &str = "Up and Down move \u{b7} Enter chooses \u{b7} Esc closes";
 
 /// The routes the palette can go to: every one that needs no parameter, but the frame.
 const PLACES: &[(&str, &str)] = &[
@@ -224,8 +227,9 @@ pub(crate) struct Open {
     field: EditBuffer,
     /// How far the field's text had moved left.
     pub(crate) scroll: f32,
-    /// The row Enter activates.
-    highlight: usize,
+    /// The row Enter activates. None until the user types or moves to one, so that
+    /// opening the palette and pressing Enter does nothing.
+    highlight: Option<usize>,
     first: usize,
     /// How many entries the last build showed.
     rows: usize,
@@ -242,7 +246,7 @@ impl Open {
             size: None,
             field: EditBuffer::new(fonts, &style, "", LONGEST),
             scroll: 0.0,
-            highlight: 0,
+            highlight: None,
             first: 0,
             rows: 0,
             revision: 0,
@@ -257,8 +261,10 @@ impl Open {
     pub(crate) fn edit(&mut self, fonts: &mut FontSet, op: EditOp<'_>) {
         let before = self.field.text();
         self.field.apply(fonts, op);
-        if self.field.text() != before {
-            (self.highlight, self.first) = (0, 0);
+        let after = self.field.text();
+        if after != before {
+            self.highlight = (!after.trim().is_empty()).then_some(0);
+            self.first = 0;
             self.revision += 1;
         }
     }
@@ -270,21 +276,29 @@ impl Open {
 
     /// Up or Down; the build keeps it inside the list.
     pub(crate) fn step(&mut self, step: Step) {
-        self.highlight = match step {
-            Step::Prev => self.highlight.saturating_sub(1),
-            Step::Next => self.highlight + 1,
+        self.highlight = match (self.highlight, step) {
+            (Some(at), Step::Prev) => Some(at.saturating_sub(1)),
+            (Some(at), Step::Next) => Some(at + 1),
+            (None, Step::Prev) => None,
+            // The first row in sight.
+            (None, Step::Next) => Some(self.first),
         };
         self.revision += 1;
     }
 
-    /// The button at an end of the window was pressed.
+    /// The button at an end of the window was pressed. It turns the page and highlights
+    /// nothing that was not highlighted already.
     pub(crate) fn turn(&mut self, key: &str) {
         let page = self.rows.max(1);
-        self.highlight = if key == EARLIER {
+        let to = if key == EARLIER {
             self.first.saturating_sub(page)
         } else {
             self.first + page
         };
+        match &mut self.highlight {
+            Some(at) => *at = to,
+            None => self.first = to,
+        }
         self.revision += 1;
     }
 
@@ -307,14 +321,19 @@ impl Open {
         self.page = page;
         let found = matching(commands, &self.field.text());
         let total = found.len();
-        // The card's top, the field, the buttons at both ends and the margins.
-        let used = view.height * TOP + 2.0 * view.safe_y + 3.0 * ROW + 4.0 * PADDING;
+        // The card's top, the field, the buttons at both ends, the keys and the margins.
+        let used = view.height * TOP + 2.0 * view.safe_y + 3.0 * ROW + HINT + 5.0 * PADDING;
         let rows = (((view.height - used) / ROW).floor().max(1.0) as usize).min(ROWS);
-        self.highlight = self.highlight.min(total.saturating_sub(1));
-        if self.highlight < self.first {
-            self.first = self.highlight;
-        } else if self.highlight >= self.first + rows {
-            self.first = self.highlight + 1 - rows;
+        self.highlight = self
+            .highlight
+            .filter(|_| total > 0)
+            .map(|at| at.min(total - 1));
+        if let Some(at) = self.highlight {
+            if at < self.first {
+                self.first = at;
+            } else if at >= self.first + rows {
+                self.first = at + 1 - rows;
+            }
         }
         self.first = self.first.min(total.saturating_sub(rows));
         self.rows = rows;
@@ -379,11 +398,11 @@ impl Open {
         list.a11y.name = Some("Commands".to_owned());
         let list = b.add(card, "palette/list", list)?;
         if self.first > 0 {
-            b.end(list, EARLIER, "More above")?;
+            b.end(list, EARLIER, &format!("{} more above", self.first))?;
         }
         for (i, command) in found.iter().enumerate().skip(self.first).take(rows) {
             let key = format!("{ITEM}{i}");
-            let highlighted = i == self.highlight;
+            let highlighted = self.highlight == Some(i);
             let mut node = row(
                 colors,
                 if highlighted {
@@ -402,7 +421,8 @@ impl Open {
             b.text(id, &format!("{key}/text"), &command.label, colors.text, 1.0)?;
         }
         if self.first + rows < total {
-            b.end(list, LATER, "More below")?;
+            let below = total - self.first - rows;
+            b.end(list, LATER, &format!("{below} more below"))?;
         }
         if total == 0 {
             let mut node = row(colors, colors.card);
@@ -412,10 +432,20 @@ impl Open {
             b.text(id, "palette/empty/text", "Nothing matches", colors.dim, 1.0)?;
         }
 
-        let submit = if total == 0 {
-            NOTHING.to_owned()
-        } else {
-            format!("{ITEM}{}", self.highlight)
+        let keys = Node::new(Kind::Text {
+            text: KEYS.to_owned(),
+            style: TextStyle {
+                size: 12.0,
+                color: colors.dim,
+                wrap: true,
+                ..TextStyle::default()
+            },
+        });
+        b.add(card, "palette/keys", keys)?;
+
+        let submit = match self.highlight {
+            Some(at) => format!("{ITEM}{at}"),
+            None => NOTHING.to_owned(),
         };
         let choices = found.into_iter().map(|c| Some(c.choice)).collect();
         let focus = (Some(FIELD.to_owned()), Some(submit));

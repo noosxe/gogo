@@ -126,7 +126,7 @@ fn it_is_a_modal_dialog_and_esc_closes_it_before_going_back() {
     assert_eq!(dialog.1.label(), Some("Command palette"));
     assert!(dialog.1.is_modal());
     let field = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
-    assert!(field.expect("focused").1.active_descendant().is_some());
+    assert!(field.expect("focused").1.active_descendant().is_none());
     assert!(
         !tree
             .nodes
@@ -146,6 +146,61 @@ fn the_search_button_of_the_skin_opens_it() {
     super::tests::click(&mut app, "search", 10);
     frame(&mut app);
     assert!(is_open(&app));
+}
+
+#[test]
+fn with_nothing_typed_enter_does_nothing() {
+    let mut app = app();
+    ctrl_k(&mut app, 10);
+    let (names, highlighted) = rows(&mut app);
+    assert!(names[0].starts_with("Download files"), "{names:?}");
+    assert_eq!(highlighted, None);
+    let tree = app.accessibility_tree();
+    let field = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    assert!(field.expect("focused").1.active_descendant().is_none());
+    key(&mut app, Key::Enter, 20);
+    key(&mut app, Key::ArrowUp, 30);
+    key(&mut app, Key::Enter, 40);
+    assert!(is_open(&app) && app.shown.dialog.is_none() && ran(&app).is_empty());
+
+    // Turning the page picks nothing either.
+    let more = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label())
+        .find(|label| label.ends_with("more below"))
+        .expect("a list longer than the window")
+        .to_owned();
+    let more = bounds(&mut app, Role::Button, &more);
+    click_at(&mut app, more, 50);
+    frame(&mut app);
+    let (turned, highlighted) = rows(&mut app);
+    assert_ne!(turned, names);
+    assert_eq!(highlighted, None);
+
+    // Down is an explicit pick, of the first row. Typing picks the first match, and
+    // clearing the search picks nothing again.
+    ctrl_k(&mut app, 60);
+    ctrl_k(&mut app, 70);
+    key(&mut app, Key::ArrowDown, 80);
+    assert_eq!(rows(&mut app).1.as_ref(), names.first());
+    text(&mut app, "q", 90);
+    assert!(rows(&mut app).1.is_some());
+    key(&mut app, Key::Backspace, 100);
+    assert_eq!(rows(&mut app).1, None);
+}
+
+#[test]
+fn it_names_its_keys() {
+    let mut app = app();
+    ctrl_k(&mut app, 10);
+    let tree = app.accessibility_tree();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.value().is_some_and(|v| v.contains("Esc closes"))
+                || n.label().is_some_and(|l| l.contains("Esc closes")))
+    );
 }
 
 #[test]
@@ -413,6 +468,7 @@ fn up_and_down_move_the_highlight_and_leave_the_page_where_it_was() {
     };
     let before = offsets(&app);
     ctrl_k(&mut app, 10);
+    key(&mut app, Key::ArrowDown, 15);
     let first = rows(&mut app).1;
     key(&mut app, Key::ArrowDown, 20);
     key(&mut app, Key::ArrowDown, 30);
