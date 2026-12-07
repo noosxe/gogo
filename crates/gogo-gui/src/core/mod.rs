@@ -48,7 +48,7 @@ use gogo::gog::endpoints::Endpoints;
 use gogo_contract::{Gates, PlanFacts};
 use gogo_gui_model::{
     Backend, Call, ErrorView, Failures, Jobs, Plan, PlanHandle, PlanReply, Planned, PromptAnswer,
-    PromptSpec, RevealReply, Run, Slot, SourceKey, Subscription,
+    PromptSpec, RevealReply, Run, Slot, SourceKey, Subscription, Wording,
 };
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
@@ -783,6 +783,7 @@ impl Backend for CoreBackend {
         }
         let opened = self.shared.engine.open_sign_in_page();
         Ok(PromptSpec::Secret {
+            wording: Wording::SIGN_IN,
             label: sign_in_label(opened),
         })
     }

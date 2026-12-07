@@ -103,7 +103,7 @@ impl Case {
         frame(&mut self.app);
         self.app.input(Input::Text(text), at(ms + 5));
         frame(&mut self.app);
-        self.press("OK");
+        self.press("Continue");
     }
 }
 

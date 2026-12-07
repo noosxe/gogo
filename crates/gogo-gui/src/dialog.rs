@@ -15,7 +15,9 @@
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 
-use gogo_gui_model::{ConflictFile, ErrorView, Plan, PlanStep, Retry, Side, StepKind, Ticket};
+use gogo_gui_model::{
+    ConflictFile, ErrorView, Plan, PlanStep, Retry, Side, StepKind, Ticket, Wording,
+};
 use gogo_ui_interact::{Layer, LayerId, LayerKind};
 use gogo_ui_ir::{
     A11y, ActionRef, Align, AppPart, Color, Dim, Direction, DrawnBy, Justify, Kind, Node, NodeId,
@@ -191,12 +193,14 @@ pub(crate) enum Content {
     },
     /// `label` says what to paste; it holds no secret.
     Secret {
+        wording: Wording,
         label: String,
         field: Field,
         /// The GOG sign-in code, whose page can be opened again.
         sign_in: bool,
     },
     Text {
+        wording: Wording,
         label: String,
         value: FieldView,
     },
@@ -263,13 +267,14 @@ impl std::fmt::Debug for Content {
                 label,
                 field,
                 sign_in,
+                ..
             } => f
                 .debug_struct("Secret")
                 .field("label_bytes", &label.len())
                 .field("field", field)
                 .field("sign_in", sign_in)
                 .finish(),
-            Content::Text { label, value } => f
+            Content::Text { label, value, .. } => f
                 .debug_struct("Text")
                 .field("label_bytes", &label.len())
                 .field("value", value)
@@ -728,19 +733,12 @@ fn heading(content: &Content) -> (String, LayerKind, Option<&'static str>) {
                 Ask::Typed { .. } | Ask::Hold(_) => (title, LayerKind::Alert, Some(CANCEL)),
             }
         }
-        Content::Secret { sign_in, .. } => {
-            let title = if *sign_in {
-                "Sign in to GOG"
-            } else {
-                "A secret is needed"
-            };
-            (title.to_owned(), LayerKind::Dialog, Some(CANCEL))
+        Content::Secret { wording, .. } => {
+            (wording.title.to_owned(), LayerKind::Dialog, Some(CANCEL))
         }
-        Content::Text { .. } => (
-            "A value is needed".to_owned(),
-            LayerKind::Dialog,
-            Some(CANCEL),
-        ),
+        Content::Text { wording, .. } => {
+            (wording.title.to_owned(), LayerKind::Dialog, Some(CANCEL))
+        }
         Content::Choice { .. } => ("Choose one".to_owned(), LayerKind::Dialog, Some(CANCEL)),
         Content::YesNo { .. } => ("A question".to_owned(), LayerKind::Dialog, Some(CANCEL)),
         Content::Offer { .. } => (
@@ -932,7 +930,7 @@ fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
             };
             b.status(card, field.words(*sign_in), colour)?;
         }
-        Content::Text { label, value } => b.field(card, label, value)?,
+        Content::Text { label, value, .. } => b.field(card, label, value)?,
         _ => {}
     }
     Ok(())
@@ -966,7 +964,12 @@ fn buttons(
         },
         // The rest only offer what can be read.
         _ if !complete => {}
-        Content::Secret { field, sign_in, .. } => {
+        Content::Secret {
+            wording,
+            field,
+            sign_in,
+            ..
+        } => {
             if *sign_in {
                 b.button(at, OPEN, "Open the page again", PLAIN)?;
             }
@@ -975,11 +978,10 @@ fn buttons(
             }
             b.button(at, PASTE, "Paste", PLAIN)?;
             if *field == Field::Pasted {
-                let send = if *sign_in { "Sign in" } else { "Send" };
-                b.button(at, SUBMIT, send, MAIN)?;
+                b.button(at, SUBMIT, wording.yes, MAIN)?;
             }
         }
-        Content::Text { .. } => b.button(at, OK, "OK", MAIN)?,
+        Content::Text { wording, .. } => b.button(at, OK, wording.yes, MAIN)?,
         Content::Offer { yes, .. } => b.button(at, YES, yes, MAIN)?,
         Content::YesNo { .. } => {
             b.button(at, NO, "No", PLAIN)?;
@@ -1320,6 +1322,10 @@ mod tests {
         };
         let screens = [
             Content::Text {
+                wording: Wording {
+                    title: "t",
+                    yes: "y",
+                },
                 label: "private".to_owned(),
                 value: typed.clone(),
             },

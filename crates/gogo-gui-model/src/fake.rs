@@ -15,7 +15,7 @@ use crate::failures::Failures;
 use crate::fixture::Fixture;
 use crate::jobs::{JobControl, JobKind, JobSink, JobStatus, Jobs};
 use crate::plan::{Plan, PlanHandle, PlanReply, PlanStep, Planned, StepKind};
-use crate::prompt::{ConflictFile, PromptAnswer, PromptSpec, Secret, Side};
+use crate::prompt::{ConflictFile, PromptAnswer, PromptSpec, Secret, Side, Wording};
 use crate::reveal::{RevealReply, Revealed};
 use crate::source::{Slot, SourceKey, lock};
 
@@ -307,6 +307,10 @@ impl Backend for FakeBackend {
             .get(call.name())
             .cloned()
             .unwrap_or_else(|| PromptSpec::Text {
+                wording: Wording {
+                    title: "Variable value",
+                    yes: "Save",
+                },
                 label: "Value".to_owned(),
                 default: String::new(),
             }))

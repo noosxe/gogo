@@ -8,7 +8,9 @@ use gogo::linuxapp::snapshots::{self, Backends, Convert, ConvertProgress};
 use gogo::macapp::MacAppError;
 use gogo::snapshot::saves::BuildFiles;
 use gogo_contract::{PlanFacts, Value};
-use gogo_gui_model::{Call, ErrorView, Plan, PlanStep, PromptAnswer, PromptSpec, StepKind};
+use gogo_gui_model::{
+    Call, ErrorView, Plan, PlanStep, PromptAnswer, PromptSpec, StepKind, Wording,
+};
 
 use super::super::{errors, text};
 use super::refused;
@@ -72,6 +74,10 @@ pub(super) struct Planned {
 /// `Backend::prompt_for` of `snapshot.create`.
 pub(super) fn prompt() -> PromptSpec {
     PromptSpec::Text {
+        wording: Wording {
+            title: "New snapshot",
+            yes: "Create",
+        },
         label: "A label for the snapshot (optional)".to_string(),
         default: String::new(),
     }

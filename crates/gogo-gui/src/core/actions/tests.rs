@@ -895,7 +895,7 @@ fn text_answer(text: &str) -> impl FnOnce(&PromptSpec) -> PromptAnswer + use<> {
 
 fn field_of(spec: &PromptSpec) -> (&str, &str) {
     match spec {
-        PromptSpec::Text { label, default } => (label, default),
+        PromptSpec::Text { label, default, .. } => (label, default),
         other => panic!("not a text field: {other:?}"),
     }
 }
