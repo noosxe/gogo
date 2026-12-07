@@ -25,7 +25,7 @@ route "library" {
         column grow=1 min-w=0 gap=@space.4 {
             // Wraps: beside the side column a small window has no room for all three.
             row gap=@space.4 wrap=#true {
-                text "Library" style="page-title" grow=1
+                use "page-title" title="Library" grow=1
                 button "Search…" action="palette.open" label="Search the library"
                 button "Refresh" action="library.refresh" label="Refresh the library"
             }

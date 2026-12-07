@@ -1,0 +1,34 @@
+// The header controls the top bar and its compact form both have. Each has an `id`, so
+// keyboard focus stays on it when the window crosses from one to the other.
+
+component "nav-library" {
+    button "Library" style="nav" action="nav.go" args="library" on="{route.current == library}" id="nav-library"
+}
+
+component "nav-queue" {
+    button "Queue" style="nav" action="nav.go" args="queue" on="{route.current == queue}" id="nav-queue" {
+        badge "{queue.summary.active}" style="count" tone="queue"
+    }
+}
+
+component "nav-updates" {
+    button "Updates" style="nav" action="nav.go" args="updates" on="{route.current == updates}" id="nav-updates" {
+        badge "{library.stats.updates}" style="count" tone="update"
+    }
+}
+
+// `wide` shows the user's name; without it the button is the mark and the chevron.
+component "account" params="wide" {
+    button style="account" label="Account: {account.username else 'signed in'}" action="account.menu" when="{account.signed_in}" id="account" {
+        box style="account-mark"
+        text "{account.username}" lines=1 max-w=150 when="{wide and account.username}"
+        text "Signed in" when="{wide and not account.username}"
+        icon "chevron-down"
+    }
+    button "Sign in" style="nav" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}" id="header-sign-in"
+}
+
+// A route's heading, smaller where the window is small.
+component "page-title" params="title grow" {
+    text "{title}" style="page-title" font-size="{app.width < 800 or app.height < 500 ? 36 : 64}" grow="{grow else 0}"
+}

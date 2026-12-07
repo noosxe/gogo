@@ -2,7 +2,7 @@ route "doctor" {
     let rows="{doctor.all}"
 
     row gap=@space.4 {
-        text "Doctor" style="page-title" grow=1
+        use "page-title" title="Doctor" grow=1
         button "Run all checks" style="big key-lime" action="doctor.run" id="run-all"
     }
     column when="{$id != null}" { use "doctor-detail" game_id="{$id}" }
