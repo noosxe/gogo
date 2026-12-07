@@ -189,6 +189,8 @@ pub(crate) enum Content {
         plan: Plan,
         /// The plan that was confirmed is no longer the plan.
         changed: bool,
+        /// It calls for the destructive tier.
+        destructive: bool,
         ask: Ask,
     },
     /// `label` says what to paste; it holds no secret.
@@ -435,6 +437,7 @@ pub(crate) fn plan_view(plan: &Plan, tier: gogo_contract::Tier) -> gogo_skin::Pl
         totals: totals(plan),
         warnings: plan.warnings.clone(),
         reversible: plan.reversible,
+        destructive: tier == gogo_contract::Tier::Destructive,
         subject: plan.subject.clone(),
         changed: false,
         serial: 0,
@@ -866,7 +869,12 @@ fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
                 }
             }
         }
-        Content::Plan { plan, ask, .. } => {
+        Content::Plan {
+            plan,
+            ask,
+            destructive,
+            ..
+        } => {
             if let Some(totals) = totals(plan) {
                 b.text(card, "dialog/totals", &totals, b.colors.text)?;
             }
@@ -874,18 +882,22 @@ fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
                 let line = format!("Warning: {warning}");
                 b.text(card, &format!("dialog/warning/{i}"), &line, b.colors.warn)?;
             }
-            let undo = if plan.reversible {
-                "This can be undone."
-            } else {
-                "This can't be undone."
+            let (undo, colour) = match (plan.reversible, *destructive) {
+                // As grave as the button under it.
+                (true, true) => ("This replaces data. It can be undone.", b.colors.warn),
+                (true, false) => ("This can be undone.", b.colors.text),
+                (false, _) => ("This can't be undone.", b.colors.text),
             };
-            b.text(card, "dialog/reversible", undo, b.colors.text)?;
-            b.text(
-                card,
-                "dialog/footnote",
-                "Nothing changes until you confirm.",
-                b.colors.dim,
-            )?;
+            b.text(card, "dialog/reversible", undo, colour)?;
+            // The typed and hold confirmations say how to confirm instead.
+            if matches!(ask, Ask::Confirm) {
+                b.text(
+                    card,
+                    "dialog/footnote",
+                    "Nothing changes until you confirm.",
+                    b.colors.dim,
+                )?;
+            }
             match ask {
                 Ask::Confirm => {}
                 Ask::Typed { want, typed } => {
@@ -1082,6 +1094,9 @@ fn assemble(
     let card = b.add(root, "dialog/card", card)?;
 
     let mut head = words(&title, 18.0, colors.text);
+    if let Kind::Text { style, .. } = &mut head.kind {
+        style.weight = 700.0;
+    }
     head.a11y.role = Role::Heading;
     b.add(card, "dialog/heading", head)?;
 
@@ -1332,6 +1347,7 @@ mod tests {
             Content::Plan {
                 plan: Plan::default(),
                 changed: false,
+                destructive: true,
                 ask: Ask::Typed {
                     want: "private".to_owned(),
                     typed,

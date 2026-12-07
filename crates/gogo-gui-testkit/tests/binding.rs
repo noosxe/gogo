@@ -1219,6 +1219,7 @@ fn a_plan(steps: usize) -> gogo_skin::PlanView {
         totals: Some("To download: 1 MB".to_owned()),
         warnings: vec!["Saves are kept".to_owned()],
         reversible: true,
+        destructive: false,
         subject: "Example Game".to_owned(),
         changed: false,
         serial: 1,

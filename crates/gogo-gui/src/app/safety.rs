@@ -706,6 +706,25 @@ fn trap_3_a_dialog_that_cannot_be_built_is_not_cancelled_unseen() {
     assert_eq!(answers(&answered), [None]);
 }
 
+#[test]
+fn a_destructive_plan_that_can_be_undone_says_so_gravely_on_both_its_screens() {
+    let mut app = app();
+    let mut plan = destructive("Replace");
+    plan.plan.reversible = true;
+    script(&mut app, "game.update", plan);
+    start(&mut app, "game.update", &[], 1000);
+    assert_eq!(screen(&app), "card");
+    assert!(heard(&mut app, "This replaces data. It can be undone."));
+    assert!(!heard(&mut app, "This can be undone."));
+    assert!(heard(&mut app, "Nothing changes until you confirm."));
+    click(&mut app, "Replace", 1600);
+    assert_eq!(screen(&app), "strong");
+    assert!(heard(&mut app, "This replaces data. It can be undone."));
+    // The hold or the typed title says how to confirm instead.
+    assert!(!heard(&mut app, "Nothing changes until you confirm."));
+    assert_eq!(runs(&mut app), 0);
+}
+
 fn long_plan(warnings: usize) -> FakePlan {
     FakePlan {
         plan: Plan {

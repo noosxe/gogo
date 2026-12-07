@@ -334,6 +334,7 @@ fn plan_view() -> gogo_skin::PlanView {
         totals: Some("To download: 212 MB. Disk use: +48 MB".to_owned()),
         warnings: Vec::new(),
         reversible: true,
+        destructive: false,
         subject: "Example Quest".to_owned(),
         changed: false,
         serial: 1,

@@ -14,7 +14,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gogo_contract::{Value, actions};
+use gogo_contract::{Tier, Value, actions};
 use gogo_gui_model::{
     ConflictFile, DWELL, HOLD, Invocation, Modal, Outcome, Press, PromptAnswer, PromptSpec, Secret,
     Side, Strength, Ticket,
@@ -172,14 +172,16 @@ fn content(modal: &Modal<'_>, entry: &Entry, changed: bool, hold: Hold, focused:
         Modal::Planning { confirming, .. } => Content::Planning {
             confirming: *confirming,
         },
-        Modal::PlanCard { plan, .. } => Content::Plan {
+        Modal::PlanCard { plan, tier, .. } => Content::Plan {
             plan: (*plan).clone(),
             changed,
+            destructive: *tier == Tier::Destructive,
             ask: Ask::Confirm,
         },
         Modal::Strong { plan, strength, .. } => Content::Plan {
             plan: (*plan).clone(),
             changed: false,
+            destructive: true,
             ask: match strength {
                 Strength::Typed(want) => Ask::Typed {
                     want: want.clone(),
@@ -219,6 +221,8 @@ fn content(modal: &Modal<'_>, entry: &Entry, changed: bool, hold: Hold, focused:
             PromptSpec::Plan(plan) => Content::Plan {
                 plan: (**plan).clone(),
                 changed: true,
+                // A job asks this only for a plan that removes nothing.
+                destructive: false,
                 ask: Ask::Confirm,
             },
             PromptSpec::Conflicts { files } => Content::Conflicts {
