@@ -1,0 +1,39 @@
+// The header controls the faceplate and its compact form both have. Each has an `id`, so
+// keyboard focus stays on it when the window crosses from one to the other.
+
+// A mode key with its lamp; the current one is latched and lit.
+component "mode-library" {
+    column style="mode" {
+        led on="{route.current == library}"
+        button "Library" style="small" action="nav.go" args="library" on="{route.current == library}" id="nav-library"
+    }
+}
+
+component "mode-queue" {
+    column style="mode" {
+        led on="{route.current == queue}" tone="{queue.summary.active > 0 ? 'running' : 'idle'}"
+        button "Queue" style="small" action="nav.go" args="queue" on="{route.current == queue}" id="nav-queue" {
+            badge "{queue.summary.active}"
+        }
+    }
+}
+
+component "mode-updates" {
+    column style="mode" {
+        led on="{route.current == updates}" tone="{library.stats.updates > 0 ? 'update_available' : 'idle'}"
+        button "Updates" style="small" action="nav.go" args="updates" on="{route.current == updates}" id="nav-updates" {
+            badge "{library.stats.updates}"
+        }
+    }
+}
+
+// `wide` shows the user's name; without it the button is the lamp and the chevron.
+component "account" params="wide" {
+    button style="small account" label="Account: {account.username else 'signed in'}" action="account.menu" when="{account.signed_in}" id="account" {
+        led tone="ready"
+        text "{account.username}" lines=1 max-w=150 when="{wide and account.username}"
+        text "Signed in" when="{wide and not account.username}"
+        icon "chevron-down"
+    }
+    button "Sign in" style="small key-blue" action="nav.go" args="sign-in" on="{route.current == 'sign-in'}" when="{not account.signed_in}" id="header-sign-in"
+}

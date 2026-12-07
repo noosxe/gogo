@@ -80,6 +80,7 @@ pub const INSTRUMENT: BuiltinSkin = BuiltinSkin {
         "components/apps.kdl",
         "components/runtimes.kdl",
         "components/doctor.kdl",
+        "components/shell.kdl",
         "routes/shell.kdl",
         "routes/game.kdl",
         "routes/sign-in.kdl",

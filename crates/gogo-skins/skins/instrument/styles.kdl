@@ -4,6 +4,7 @@ style "frame" { grow 1; min-h 0 }
 style "scrollbar" { w 10 }
 style "scrollbar-thumb" { fill @outline; radius 5 }
 style "faceplate" { shrink 0; fill @surface; border-bottom 1 @border; padding 10 20 12 20; gap 10; shadow 0 2 8 @shade }
+style "compact-plate" { padding 8 12; gap 7 }
 style "brand" { font-size 26; weight 700; color @text-hi; line-height 1 }
 style "brand-sub" { font "@font.label"; tracking 0.12; upper #true; color @text-lo; font-size 10 }
 style "strip" { shrink 0; h 28; fill @bg1; border-top 1 @border; padding 0 20; gap 16; font "@font.label"; tracking 0.12; upper #true; color @text-lo }
