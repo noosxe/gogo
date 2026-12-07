@@ -1,5 +1,6 @@
 //! Small windows and big screen (issues #881, #975): each built-in skin's navigation
-//! becomes a short top bar with a More menu, and the Slab library header keeps its
+//! becomes a short top bar with a More menu, the library shows its first games' titles and
+//! the game page its actions on the first screen, and the Slab library header keeps its
 //! buttons on screen.
 
 use gogo_gui_testkit::scenes::{LibraryFrame, big_screen, settled_page};
@@ -247,6 +248,133 @@ fn the_slab_library_header_keeps_search_and_refresh_on_screen() {
                 pane.x0,
                 pane.x1
             );
+        }
+    }
+}
+
+/// Where the first screen ends.
+fn fold(viewport: Viewport) -> f64 {
+    f64::from(viewport.height - viewport.safe_y)
+}
+
+/// The node is wholly on the first screen, left to right and top to bottom.
+fn on_screen(f: &LibraryFrame, id: NodeId, viewport: Viewport, what: &str) {
+    let r = f.laid.rect(id).expect("placed");
+    let right = f64::from(viewport.width - viewport.safe_x);
+    assert!(
+        r.width() > 0.0 && r.x1 <= right + 0.5 && r.y1 <= fold(viewport) + 0.5,
+        "{what}: {:.0},{:.0}..{:.0},{:.0} in {right:.0}x{:.0}",
+        r.x0,
+        r.y0,
+        r.x1,
+        r.y1,
+        fold(viewport)
+    );
+}
+
+/// The side column the skin's wide `route` has and its compact one leaves out. Default
+/// has none.
+fn side_column(skin: gogo_skins::BuiltinSkin, route: &str) -> Option<&'static str> {
+    match (skin.name, route) {
+        (n, "library") if n == gogo_skins::INSTRUMENT.name => Some("panel"),
+        (n, "library") if n == gogo_skins::SLAB.name => Some("now"),
+        (n, "game") if n != gogo_skins::DEFAULT.name => Some("side"),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_wide_window_has_the_side_columns() {
+    for (skin, _) in SKINS {
+        for route in ["library", "game"] {
+            if let Some(side) = side_column(skin, route) {
+                let f = frame(skin, &scope_on(route, false), Viewport::new(960.0, 600.0));
+                assert!(f.tree.by_name(side).is_some(), "{} {route}", skin.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_first_screen_of_the_library_has_the_first_games_titles() {
+    for ((skin, _), (size, viewport)) in SKINS.into_iter().flat_map(|s| small().map(|v| (s, v))) {
+        let what = format!("{} {size}", skin.name);
+        let f = frame(skin, &scope_on("library", false), viewport);
+        if let Some(side) = side_column(skin, "library") {
+            assert!(f.tree.by_name(side).is_none(), "{what}: the side column");
+        }
+        for title in ["Example Quest", "Sample Racer"] {
+            // The first node that draws it in the grid: a readout in the header says one too.
+            let grid = f.tree.by_name("grid").expect("the grid");
+            let text = f
+                .tree
+                .iter()
+                .find(|&id| {
+                    std::iter::successors(f.tree.parent(id), |&i| f.tree.parent(i))
+                        .any(|i| i == grid)
+                        && matches!(&f.tree.get(id).expect("a node").kind,
+                            gogo_ui_ir::Kind::Text { text, .. } if text == title)
+                })
+                .unwrap_or_else(|| panic!("{what}: no {title}"));
+            on_screen(&f, text, viewport, &format!("{what}: {title}"));
+        }
+    }
+}
+
+#[test]
+fn the_first_screen_of_a_game_has_its_primary_action() {
+    for ((skin, _), (size, viewport)) in SKINS.into_iter().flat_map(|s| small().map(|v| (s, v))) {
+        for installed in [true, false] {
+            let what = format!("{} {size} installed={installed}", skin.name);
+            let mut scope = scope_on("game", false);
+            if !installed {
+                scope.set_in_call("game", GAME_ID, "status", Value::str("not_installed"));
+            }
+            let f = frame(skin, &scope, viewport);
+            let primary = if installed { "play" } else { "install" };
+            let id = f
+                .tree
+                .by_name(primary)
+                .unwrap_or_else(|| panic!("{what}: no {primary}"));
+            on_screen(&f, id, viewport, &what);
+            if let Some(side) = side_column(skin, "game") {
+                assert!(f.tree.by_name(side).is_none(), "{what}: the cover column");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_control_of_both_layouts_has_an_id_of_its_own() {
+    let library = [
+        "view-grid",
+        "view-list",
+        "library-search",
+        "library-refresh",
+    ];
+    let game = ["install", "play", "verify", "files", "more", "tabs"];
+    for ((skin, _), viewport) in SKINS
+        .into_iter()
+        .flat_map(|s| [Viewport::new(640.0, 400.0), Viewport::new(960.0, 600.0)].map(|v| (s, v)))
+    {
+        for (route, ids) in [("library", &library[..]), ("game", &game[..])] {
+            let mut scope = scope_on(route, false);
+            if route == "game" {
+                scope.set_in_call("game", GAME_ID, "status", Value::str("not_installed"));
+            }
+            let f = frame(skin, &scope, viewport);
+            for &name in ids {
+                let found = f
+                    .tree
+                    .iter()
+                    .filter(|&id| {
+                        f.tree
+                            .get(id)
+                            .is_some_and(|n| n.name.as_deref() == Some(name))
+                    })
+                    .count();
+                assert_eq!(found, 1, "{} {} {route}: {name}", skin.name, viewport.width);
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The library's list view on every built-in skin (issues #923 and #946): each row's
+//! The library's list view on every built-in skin (issues #923, #946 and #881): each row's
 //! actions sit on one line inside the row, so none lies over the header or the next row,
 //! everything in a cell (a status badge included) stays inside it, and the Game column
 //! keeps room for a title. With a row for every status, with long titles and with a
@@ -7,7 +7,7 @@
 use gogo_contract::Status;
 use gogo_gui_model::fixture::FixtureState;
 use gogo_gui_testkit::FixtureScope;
-use gogo_gui_testkit::scenes::{LibraryFrame, settle};
+use gogo_gui_testkit::scenes::{LibraryFrame, big_screen, settle};
 use gogo_skin::expr::Scope;
 use gogo_skin::{Binding, Mode, SkinPackage, UiState, Value};
 use gogo_ui_ir::{NodeId, Role, Tree};
@@ -16,11 +16,13 @@ use gogo_ui_layout::Viewport;
 /// The narrowest a Game column may get: room for a short title.
 const GAME_COLUMN: f64 = 120.0;
 
-/// The window widths whose pane holds every skin's fixed columns. Narrower, at 640 px and
-/// in big screen, the columns are wider than the row on every skin and a column width
-/// can't fix that: issue #943. Tall enough that every status row is in view.
-fn viewports() -> [(&'static str, Viewport); 2] {
+/// Windows where the list has every column, and small ones where it leaves Size out. Tall
+/// enough that every status row is in view. Between 800 and about 950 px wide the columns
+/// are still wider than the row (issue #943).
+fn viewports() -> [(&'static str, Viewport); 4] {
     [
+        ("640 wide", Viewport::new(640.0, 1100.0)),
+        ("big screen 1280x1900", big_screen((1280.0, 1900.0), 1.75)),
         ("960 wide", Viewport::new(960.0, 1100.0)),
         ("1280 wide", Viewport::new(1280.0, 1100.0)),
     ]
@@ -96,8 +98,11 @@ fn list_view(
     let mut ui = UiState::defaults(&package.manifest);
     ui.set(&package.manifest, "view", Value::str("list"))
         .unwrap_or_else(|e| panic!("{e}"));
+    // As the window binds it: the skin is told the size it is laid out in.
+    let mut scope = scope.clone();
+    scope.set_area(v);
     let binding = Binding {
-        scope,
+        scope: &scope,
         ui: &ui,
         mode: package.manifest.drawn_mode(Some(mode)),
         default: None,
@@ -226,4 +231,30 @@ fn the_default_list_keeps_each_rows_actions_on_one_line_inside_the_row() {
 #[test]
 fn the_instrument_and_slab_lists_keep_each_rows_actions_on_one_line_inside_the_row() {
     check(&[gogo_skins::INSTRUMENT, gogo_skins::SLAB]);
+}
+
+#[test]
+fn only_a_small_window_leaves_the_size_column_out() {
+    for skin in [
+        gogo_skins::default(),
+        gogo_skins::INSTRUMENT,
+        gogo_skins::SLAB,
+    ] {
+        // Short but wide enough: small by its height alone. Not among `viewports`, where
+        // every status row has to be in view.
+        let short = ("1000x450", Viewport::new(1000.0, 450.0));
+        for (size, v) in viewports().into_iter().chain([short]) {
+            let f = list_view(skin, Mode::Light, &scope(false, true), v);
+            let table = f
+                .tree
+                .iter()
+                .find(|&id| f.tree.get(id).is_some_and(|n| n.a11y.role == Role::Table))
+                .expect("a table");
+            let head = below(&f.tree, table, Role::Row)[0];
+            let columns = below(&f.tree, head, Role::Cell).len();
+            let small = v.width < 800.0 || v.height < 500.0;
+            let want = if small { 3 } else { 4 };
+            assert_eq!(columns, want, "{} {size}", skin.name);
+        }
+    }
 }

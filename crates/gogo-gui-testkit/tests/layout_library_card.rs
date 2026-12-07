@@ -52,8 +52,11 @@ fn grid(
     let mut ui = UiState::defaults(&package.manifest);
     ui.set(&package.manifest, "view", Value::str("grid"))
         .unwrap_or_else(|e| panic!("{e}"));
+    // As the window binds it: the skin is told the size it is laid out in.
+    let mut scope = scope.clone();
+    scope.set_area(v);
     let binding = Binding {
-        scope,
+        scope: &scope,
         ui: &ui,
         mode: package.manifest.drawn_mode(Some(mode)),
         default: None,
