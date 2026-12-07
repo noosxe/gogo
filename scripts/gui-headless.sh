@@ -84,6 +84,13 @@
 #   A screenshot of each (1-start, 2-big, 3-library, 4-settings, 5-off,
 #   6-hidpi, 7-hidpi-library, 8-small, 9-small-big). Takes run's options.
 #
+# compact [options] -- GOGO_GUI
+#   the small-window check: starts GOGO_GUI on fictional data in a 640x400 window
+#   and then in big screen. Without scrolling, the game page has Play, and the
+#   library has the More menu, Refresh, a game's title and, as a list, that game's
+#   Details. A screenshot of each (1-game, 2-library, 3-list, and 4 to 6 the same
+#   in big screen). Takes run's options; it sets its own sizes, whatever --size says.
+#
 # mode [options] -- GOGO_GUI
 #   the mode check: starts GOGO_GUI on fictional data with a scratch GOGO_HOME,
 #   chooses the mode the skin doesn't start in from the command palette, restarts (the
@@ -139,8 +146,8 @@
 #
 # ci [--shard N/3] -- GOGO_GUI
 #   everything CI runs: the self-test and every check above on GOGO_GUI (built with
-#   the fixture feature), input, saves, account, env, scale and mode on each built-in
-#   skin, or one of the three shards CI runs side by side. Run it in the
+#   the fixture feature), input, saves, account, env, scale, compact and mode on each
+#   built-in skin, or one of the three shards CI runs side by side. Run it in the
 #   .#lavapipe shell. A failed check doesn't stop the rest; the end names those that
 #   failed and the exit code is 1. A new check goes in ci_checks and ci_check below,
 #   not in the workflow.
@@ -1195,6 +1202,39 @@ scenario_scale() {
     grep -F "gui: " "$OUT/app.log" >&2
 }
 
+# The first screens of a small window: what is wanted is listed only while it shows,
+# and nothing here scrolls.
+compact_screens() { # game library list command…
+    local game="$1" library="$2" list="$3"
+    shift 3
+    start_app "$@" || return 1
+    wait_log "gui: frame presented" || return 1
+    wait_shown "$game" || return 1
+    wait_target Button Play || return 1
+
+    palette "go to library" "Go to Library" || return 1
+    wait_log "gui: route library" || return 1
+    shot_changed "$library" "$game" || return 1
+    wait_target --glob Button "More pages*" || return 1
+    wait_target Button "Refresh the library" || return 1
+    wait_target Label "Example Quest" || return 1
+
+    click_on Button List || return 1
+    wait_target --flag selected Button List || return 1
+    shot_changed "$list" "$library" || return 1
+    wait_target Button "Details of Example Quest" || return 1
+    stop_app
+}
+
+scenario_compact() {
+    start_pointer || return 1
+    start_keyboard
+    resize_output 640x400 1
+    compact_screens 1-game 2-library 3-list "$@" --fixture || return 1
+    resize_output 1280x800 1
+    compact_screens 4-game 5-library 6-list "$@" --fixture --big-screen
+}
+
 # --- the review tour ------------------------------------------------------------
 
 # Names the tour's next screenshot TOUR_SHOT: MODE-NN-STATE, numbered as taken.
@@ -1733,13 +1773,14 @@ target" ] || st_fail "more of the repository than scripts/ is visible"
 
 # The checks of a shard. The three take about as long as each other: put a new one in
 # the shortest. CHECK:SKIN is CHECK on that built-in skin; input, saves, account, env,
-# scale and mode run on each.
+# scale, compact and mode run on each.
 ci_checks() { # shard
     case "$1" in
-    1) echo self-test reload input inspect env idle saves account fallback ;;
-    2) echo import builtins scale mode input:instrument env:instrument saves:instrument ;;
+    1) echo self-test reload input inspect env idle saves account fallback compact ;;
+    2) echo import builtins scale mode input:instrument env:instrument saves:instrument \
+        compact:instrument ;;
     3) echo scale:instrument mode:instrument account:instrument input:slab env:slab scale:slab \
-        mode:slab saves:slab account:slab ;;
+        mode:slab saves:slab account:slab compact:slab ;;
     esac
 }
 
@@ -1758,7 +1799,7 @@ ci_drawn_with() { # renderer args…
 ci_check() { # check[:skin] gogo-gui
     local check="${1%%:*}" gui="$2" renderer skin=()
     case "$1" in
-    input:* | scale:* | mode:* | saves:* | account:* | env:*) skin=(--skin "${1#*:}") ;;
+    input:* | scale:* | mode:* | saves:* | account:* | env:* | compact:*) skin=(--skin "${1#*:}") ;;
     *:*) log "no such check: $1"; return 2 ;;
     esac
     case "$check" in
@@ -1771,7 +1812,7 @@ ci_check() { # check[:skin] gogo-gui
         ;;
     # It takes about 90 s on a normal runner: leave it room on a slow one.
     input) "$SELF" input "${skin[@]}" --timeout 180 -- "$gui" ;;
-    scale | mode | saves | account) "$SELF" "$check" "${skin[@]}" -- "$gui" ;;
+    scale | mode | saves | account | compact) "$SELF" "$check" "${skin[@]}" -- "$gui" ;;
     import | builtins) "$SELF" "$check" -- "$gui" ;;
     # It waits out a 30 s reveal: leave it room on a slow runner.
     env) "$SELF" env "${skin[@]}" --size 1600x1000 --timeout 180 -- "$gui" ;;
@@ -1909,7 +1950,7 @@ cmd_tour() {
 cmd="$1"
 shift
 case "$cmd" in
-run | reload | input | idle | inspect | import | builtins | scale | mode | env | saves | account) cmd_run "$cmd" "$@" ;;
+run | reload | input | idle | inspect | import | builtins | scale | compact | mode | env | saves | account) cmd_run "$cmd" "$@" ;;
 self-test) cmd_self_test "$@" ;;
 ci) cmd_ci "$@" ;;
 tour) cmd_tour "$@" ;;

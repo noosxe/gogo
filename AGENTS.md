@@ -57,6 +57,7 @@ tools, or binaries from the host system — no exceptions.**
   `import -- target/debug/gogo-gui` for skin import,
   `builtins -- target/debug/gogo-gui` for the built-in skins,
   `scale -- target/debug/gogo-gui` for big screen and output scale,
+  `compact -- target/debug/gogo-gui` for the first screens of a 640x400 window and big screen,
   `mode -- target/debug/gogo-gui` for dark and light,
   `env --size 1600x1000 -- target/debug/gogo-gui` for the env table's controls,
   `saves -- target/debug/gogo-gui` for the cloud-save dialogs,
