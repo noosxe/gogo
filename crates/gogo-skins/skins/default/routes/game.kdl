@@ -1,5 +1,6 @@
 route "game" {
     let g="{game($id)}" run="{game.runner($id)}" snaps="{game.snapshots($id)}"
+    let compact="{app.width < 800 or app.height < 500}"
     // What the meta line has so far, so a part that is missing leaves no separator (design 27 §7).
     let built="{g.lane == linux_app or g.lane == mac_app}"
     let named="{g.genre or g.year > 0}" played="{g.genre or g.year > 0 or g.playtime != null}" seen="{g.genre or g.year > 0 or g.playtime != null or g.last_played != null}"
@@ -7,21 +8,21 @@ route "game" {
     text "Library  ›  {g.title}" style="crumb" id="crumb"
 
     row gap=@space.6 wrap=#true align="start" {
-        art "{g.art.cover}" w=132 h=176 shrink=0 fit="cover" style="cover" label="{g.title} cover" id="cover"
-        column gap=@space.3 w=240 grow=1 min-w=0 {
-            text "{g.title}" style="h1" id="title"
+        art "{g.art.cover}" w="{compact ? 96 : 132}" h="{compact ? 128 : 176}" shrink=0 fit="cover" style="cover" label="{g.title} cover" id="cover"
+        column gap="{compact ? 8 : 12}" w=240 grow=1 min-w=0 {
+            text "{g.title}" style="h1" font-size="{compact ? 28 : 34}" id="title"
             text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{fmt.hours(g.playtime)}{g.playtime != null ? ' played' : ''}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}" style="meta" id="meta" when="{seen or g.size_on_disk != null}"
             row gap=@space.2 wrap=#true id="chips" {
                 use "status-badge" status="{g.status}"
                 chip "Windows build · Linux via {g.runs_via}" when="{g.runs_via}"
                 chip "Update {g.update?.to} available" icon="dot" tone="warn" when="{g.update}"
             }
-            row gap=@space.3 wrap=#true margin="6 0 0 0" {
+            row gap="{compact ? 8 : 12}" wrap=#true margin="6 0 0 0" {
                 button "Install" style="primary" action="game.build" args="{$id} linux" id="install" when="{g.status == not_installed and app.os == linux}"
                 button "Play" icon="play" key="P" style="primary" action="game.play" args="{$id}" id="play"
                 button "Verify files" action="game.verify" args="{$id}" id="verify"
                 button "Download files" action="nav.go" args="game {$id} files" id="files"
-                menu "More" {
+                menu "More" id="more" {
                     item "Open game folder" action="game.open_folder" args="{$id} game"
                     item "Open prefix" action="game.open_folder" args="{$id} prefix" when="{app.os == linux}"
                     item "Open logs" action="game.open_folder" args="{$id} logs" when="{app.os == linux}"

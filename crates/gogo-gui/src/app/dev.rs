@@ -62,6 +62,15 @@ fn lines(app: &App) -> Vec<String> {
 
 /// Everything the inspector has to say, paging to its end.
 fn all_lines(app: &mut App) -> String {
+    // From the first page: an earlier reading may have left it on the last.
+    for turn in 0..40 {
+        if !lines(app).iter().any(|l| l == "Earlier") {
+            break;
+        }
+        let earlier = bounds(app, Role::Button, "Earlier");
+        click_at(app, earlier, 9_000 + turn * 10);
+        frame(app);
+    }
     let mut out = String::new();
     for turn in 0..40 {
         out += &lines(app).join("\n");
