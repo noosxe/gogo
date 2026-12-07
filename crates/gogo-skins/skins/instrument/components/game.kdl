@@ -262,3 +262,31 @@ component "update-stopped" {
         }
     }
 }
+
+// The game's actions, each in one place or the other by the window's size.
+component "game-install" {
+    let g="{game($id)}"
+    button "Install" style="primary" action="game.build" args="{$id} linux" id="install" when="{g.status == not_installed and app.os == linux}"
+}
+
+component "game-play" {
+    button "Play" icon="play" key="P" style="primary" action="game.play" args="{$id}" id="play"
+}
+
+component "game-verify" {
+    button "Verify files" key="V" style="small" action="game.verify" args="{$id}" id="verify"
+}
+
+component "game-files" {
+    button "Download files" key="F" style="small" action="nav.go" args="game {$id} files" id="files"
+}
+
+component "game-more" {
+    let g="{game($id)}"
+    menu "More" id="more" {
+        item "Open game folder" action="game.open_folder" args="{$id} game"
+        item "Open prefix" action="game.open_folder" args="{$id} prefix" when="{app.os == linux}"
+        item "Open logs" action="game.open_folder" args="{$id} logs" when="{app.os == linux}"
+        item "Store page" action="app.open_url" args="store_page {$id}" when="{g.slug != null and g.slug != ''}"
+    }
+}
