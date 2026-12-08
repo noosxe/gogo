@@ -285,7 +285,10 @@ fn settings() -> Value {
                 "default",
                 "The skin the app draws with",
             ),
-            vec![("choices", list(vec![text("default")]))],
+            vec![(
+                "choices",
+                list(vec![text("default"), text("instrument"), text("slab")]),
+            )],
         ),
         with(
             setting(

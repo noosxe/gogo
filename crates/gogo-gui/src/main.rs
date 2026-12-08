@@ -331,6 +331,16 @@ fn render_png(out: &Path, cli: &Cli) -> Result<(), Failure> {
         };
         loaded.map_err(|lines| lines.join("\n"))?;
     }
+    // The `settings` source names the built-in skin being drawn, as the window's does.
+    let drawn = cli.skin.as_deref().unwrap_or(skins::DEFAULT);
+    if gogo_skins::named(drawn).is_some() {
+        data.offer_skin(data::SkinSetting {
+            value: drawn.to_owned(),
+            choices: skins::built_in_names(),
+            stored: false,
+            importable: false,
+        });
+    }
     page.want = mode(cli);
     let list = page.draw(&mut data, &cli.route, PNG_SIZE)?;
     let image = gogo_render_cpu::CpuRenderer::new().render_to_rgba(
