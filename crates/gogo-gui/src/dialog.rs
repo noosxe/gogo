@@ -82,6 +82,8 @@ const WIDGET: WidgetId = WidgetId::new(u32::MAX);
 /// Left free above and below the card, together.
 const MARGIN: f32 = 16.0;
 const PADDING: f32 = 20.0;
+/// The room on each side of a pickable button's words; the tick goes in the first.
+const MARK: f32 = 12.0;
 const GAP: f32 = 8.0;
 const CARD_WIDTH: f32 = 560.0;
 /// A run of this many characters without a space may be broken anywhere after them.
@@ -385,7 +387,16 @@ fn row(justify: Justify) -> Node {
     node
 }
 
-fn size_words(bytes: u64) -> String {
+/// Why Apply can't be pressed yet.
+fn waiting(left: usize) -> String {
+    match left {
+        0 => "Every save has a choice.".to_owned(),
+        1 => "Choose for 1 more save to apply.".to_owned(),
+        n => format!("Choose for {n} more saves to apply."),
+    }
+}
+
+pub(crate) fn size_words(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1000 {
         return format!("{bytes} B");
@@ -539,18 +550,39 @@ impl Builder {
         label: &str,
         look: Look,
     ) -> Result<(), PanelError> {
+        self.named_button(parent, key, label, label, look)
+    }
+
+    /// A button that reads `label` and is named `name` to a screen reader.
+    fn named_button(
+        &mut self,
+        parent: NodeId,
+        key: &str,
+        label: &str,
+        name: &str,
+        look: Look,
+    ) -> Result<(), PanelError> {
         let mut node = Node::new(Kind::Box);
         node.layout.padding = sides(10.0);
         node.layout.min_height = Dim::Px(40.0);
         node.layout.align_items = Some(Align::Center);
         node.layout.justify = Some(Justify::Center);
+        if look.checked.is_some() {
+            node.layout.direction = Direction::Row;
+            node.layout.padding.left = 2.0;
+            node.layout.padding.right = 2.0;
+        }
         let colors = self.colors;
         let (fill, label_color) = match look.fill {
             Fill::Plain => (colors.button, colors.text),
             Fill::Main => (colors.primary, colors.on_fill),
             Fill::Grave => (colors.danger, colors.on_fill),
         };
-        let fill = if look.enabled { fill } else { colors.card };
+        let fill = match (look.enabled, look.checked) {
+            (false, _) => colors.card,
+            (true, Some(true)) => colors.chosen,
+            (true, _) => fill,
+        };
         let mut paint = Paint::solid(fill);
         paint.radius = [6.0; 4];
         if !look.enabled {
@@ -559,11 +591,10 @@ impl Builder {
                 color: self.colors.button,
             }); 4];
         }
-        if look.checked == Some(true) {
-            paint.border = [Some(Stroke {
-                width: 2.0,
-                color: self.colors.text,
-            }); 4];
+        // A border takes room: one not picked has its own, in its fill's colour.
+        if let Some(checked) = look.checked {
+            let color = if checked { self.colors.text } else { fill };
+            paint.border = [Some(Stroke { width: 2.0, color }); 4];
         }
         node.paint = paint.clone();
         paint.ring = Some(Stroke {
@@ -571,7 +602,7 @@ impl Builder {
             color: self.colors.ring,
         });
         node.focus_paint = Some(paint);
-        node.a11y = A11y::control(Role::Button, label);
+        node.a11y = A11y::control(Role::Button, name);
         node.a11y.disabled = !look.enabled;
         node.a11y.checked = look.checked;
         self.control(&mut node, key);
@@ -581,7 +612,23 @@ impl Builder {
         } else {
             colors.dim
         };
-        self.text(id, &format!("{key}/text"), label, colour)
+        let Some(checked) = look.checked else {
+            return self.text(id, &format!("{key}/text"), label, colour);
+        };
+        // The tick's room is there either way, and as much on the other side, so that
+        // picking one moves nothing under the pointer.
+        let room = || {
+            let mut node = Node::new(Kind::Box);
+            node.layout.width = Dim::Px(MARK);
+            node
+        };
+        let mark = self.add(id, &format!("{key}/mark"), room())?;
+        if checked {
+            self.text(mark, &format!("{key}/tick"), "✓", colour)?;
+        }
+        self.text(id, &format!("{key}/text"), label, colour)?;
+        self.add(id, &format!("{key}/end"), room())?;
+        Ok(())
     }
 
     /// A one-line field.
@@ -836,8 +883,9 @@ fn item(b: &mut Builder, list: NodeId, content: &Content, i: usize) -> Result<()
                         checked: Some(pick == Some(side)),
                         ..PLAIN
                     };
-                    let label = format!("{label} {}", file.name);
-                    b.button(buttons, &format!("{prefix}{i}"), &label, look)?;
+                    // The file's name is above; a screen reader hears it on each.
+                    let name = format!("{label} {}", file.name);
+                    b.named_button(buttons, &format!("{prefix}{i}"), label, &name, look)?;
                 }
             }
         }
@@ -858,16 +906,25 @@ fn item(b: &mut Builder, list: NodeId, content: &Content, i: usize) -> Result<()
 /// What is below the list, down to the buttons.
 fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelError> {
     match content {
-        Content::Conflicts { files, .. } if files.len() > 1 => {
-            let at = b.add(card, "dialog/all", row(Justify::Start))?;
-            for (key, side, label) in [
-                (ALL_LOCAL, Side::Local, "All: keep this computer's"),
-                (ALL_CLOUD, Side::Cloud, "All: keep the cloud's"),
-            ] {
-                if files.iter().any(|f| f.choices.contains(&side)) {
-                    b.button(at, key, label, PLAIN)?;
+        Content::Conflicts { files, picks } => {
+            if files.len() > 1 {
+                let at = b.add(card, "dialog/all", row(Justify::Start))?;
+                for (key, side, label) in [
+                    (ALL_LOCAL, Side::Local, "All: keep this computer's"),
+                    (ALL_CLOUD, Side::Cloud, "All: keep the cloud's"),
+                ] {
+                    if files.iter().any(|f| f.choices.contains(&side)) {
+                        b.button(at, key, label, PLAIN)?;
+                    }
                 }
             }
+            // The line stays once all are picked, so the card keeps its height.
+            let picked = picks.iter().flatten().count();
+            b.status(
+                card,
+                &waiting(files.len().saturating_sub(picked)),
+                b.colors.dim,
+            )?;
         }
         Content::Plan {
             plan,

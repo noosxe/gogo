@@ -10,6 +10,7 @@ use gogo_gui_model::{
     PromptReply, PromptSpec, Side, StepKind, Wording,
 };
 use gogo_ui_interact::{ImeInput, Key, LayerKind, Modifiers, PointerButton};
+use gogo_ui_ir::Paint;
 use gogo_ui_shell::accesskit::{Action, ActionData, ActionRequest, Live, Role, Toggled, TreeId};
 
 use gogo_skin::Mode;
@@ -356,9 +357,48 @@ fn conflicts_apply_only_once_every_file_is_decided() {
     app.wake();
     see(&mut app, 1000);
     assert!(disabled(&mut app, "Apply"));
+    assert!(heard(&mut app, "Choose for 2 more saves to apply."));
+    // Nothing is picked in advance, and Cancel has the keyboard.
+    let tree = app.accessibility_tree();
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.toggled() == Some(Toggled::True))
+    );
+    assert_eq!(focused(&mut app).as_deref(), Some("dialog/cancel"));
+    let places = |app: &mut App| {
+        [
+            "Keep this computer's a.sav",
+            "Skip a.sav",
+            "Skip b.sav",
+            "Cancel",
+        ]
+        .map(|name| bounds(app, Role::Button, name))
+    };
+    let before = places(&mut app);
     click(&mut app, "Keep this computer's a.sav", 1600);
+    assert_eq!(places(&mut app), before, "picking moves nothing");
     assert!(disabled(&mut app, "Apply"));
+    assert!(heard(&mut app, "Choose for 1 more save to apply."));
+    // The picked side is filled, and ticked, unlike the others of its file.
+    let drawn = app.shown.dialog.clone().expect("a dialog");
+    let tree = drawn.tree();
+    let fill = |key: &str| {
+        tree.get(tree.by_key(key).expect(key))
+            .expect(key)
+            .paint
+            .fill
+            .clone()
+    };
+    let chosen = [crate::colors::DARK.chosen, crate::colors::LIGHT.chosen];
+    let filled = |key: &str| chosen.iter().any(|c| Paint::solid(*c).fill == fill(key));
+    assert!(filled("dialog/local/0"));
+    assert!(!filled("dialog/cloud/0") && !filled("dialog/local/1"));
+    assert!(tree.by_key("dialog/local/0/tick").is_some());
+    assert!(tree.by_key("dialog/cloud/0/tick").is_none());
     click(&mut app, "Keep the cloud's b.sav", 1700);
+    assert!(heard(&mut app, "Every save has a choice."));
     let tree = app.accessibility_tree();
     let picked = tree
         .nodes

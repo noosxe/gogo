@@ -171,8 +171,8 @@ impl FakeBackend {
                 files: vec![ConflictFile {
                     id: "saves/campaign.sav".to_string(),
                     name: "saves/campaign.sav".to_string(),
-                    local: "4096 bytes, changed yesterday".to_string(),
-                    cloud: "2048 bytes stored, uploaded today".to_string(),
+                    local: "4.1 KB, changed yesterday".to_string(),
+                    cloud: "2.0 KB stored, uploaded today".to_string(),
                     choices: vec![Side::Cloud, Side::Local, Side::Both, Side::Skip],
                 }],
             }],

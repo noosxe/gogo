@@ -115,8 +115,8 @@
 #   saves route, presses Back up cloud saves and closes its card, then presses
 #   Pull, answers the conflict it asks about, confirms the card and holds its
 #   strong confirmation. A screenshot of each (1-start, 2-saves, 3-backup,
-#   4-closed, 5-conflict, 6-card, 7-hold, 8-queued, 9-noted-gone: after the note of
-#   the queued job is gone). Takes run's options.
+#   4-closed, 5-conflict, 5-conflict-picked, 6-card, 7-hold, 8-queued, 9-noted-gone:
+#   after the note of the queued job is gone). Takes run's options.
 #
 # account [options] -- GOGO_GUI
 #   the account menu and DLC check: starts GOGO_GUI on fictional data, opens the
@@ -696,6 +696,7 @@ saves_to_hold() { # before saves backup closed conflict card hold
     sleep 0.7 # a press counts once the dialog has been up
     click_on --layer dialog Button "Keep the cloud's saves/campaign.sav" || return 1
     sleep 0.3
+    shot "$5-picked"
     click_on --layer dialog Button Apply || return 1
     wait_log "gui: dialog plan card" $((cards + 2)) || return 1
     shot_changed "$6" "$5" || return 1

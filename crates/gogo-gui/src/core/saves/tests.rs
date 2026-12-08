@@ -536,7 +536,7 @@ fn a_pull_that_overwrites_asks_for_a_hold_and_copies_and_snapshots_first() {
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Destructive, "{text}");
         assert!(
-            text.contains("Overwrite on this computer: saves/slot.sav (3 bytes, "),
+            text.contains("Overwrite on this computer: saves/slot.sav (3 B, "),
             "{text}"
         );
         assert!(text.contains("keep a copy of everything"), "{text}");
