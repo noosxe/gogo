@@ -19,6 +19,14 @@ const WORDS: &[(&str, &str)] = &[
     ("delete_cloud", "Delete cloud copy"),
     ("nothing", "Nothing to do"),
     ("lang_pack", "Language pack"),
+    // A saves row's action, where the identifier is the engine's own term.
+    ("record", "No change"),
+    ("forget", "Deleted on both sides"),
+    ("corrupt", "Damaged in cloud"),
+    ("unreadable", "Can't read"),
+    // An environment variable's source, and the system.
+    ("compat", "Compatibility"),
+    ("mac", "macOS"),
 ];
 
 /// The label of `word`. An identifier with no entry reads as itself with underscores as
@@ -90,6 +98,17 @@ mod tests {
             ("lang_pack", "Language pack"),
             ("runtime_install", "Runtime install"),
             ("cancelled", "Cancelled"),
+            // Every action a saves row can have (`nothing` is above).
+            ("upload", "Upload"),
+            ("download", "Download"),
+            ("conflict", "Conflict"),
+            ("record", "No change"),
+            ("forget", "Deleted on both sides"),
+            ("corrupt", "Damaged in cloud"),
+            ("unreadable", "Can't read"),
+            ("compat", "Compatibility"),
+            ("linux", "Linux"),
+            ("mac", "macOS"),
             ("", ""),
         ] {
             assert_eq!(label(word), wanted, "{word}");
