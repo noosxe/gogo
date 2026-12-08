@@ -791,7 +791,26 @@ mod fictional {
         }
     }
 
+    fn nav_go(route: &str) -> Result<Invocation, DataError> {
+        let spec = actions::action("nav.go")
+            .ok_or_else(|| DataError("the contract has no nav.go".to_owned()))?;
+        Ok(Invocation::new(spec).arg("route", Value::str(route)))
+    }
+
     impl Data {
+        /// Goes to `route`, as a skin's `nav.go` does. The `game` route is the
+        /// fixture's game.
+        pub(crate) fn open(&mut self, route: &str) -> Result<(), DataError> {
+            let mut go = nav_go(route)?;
+            if route == "game" {
+                go = go.route_arg("id", Value::str(GAME_ID));
+            }
+            match self.invoke(&go, InputEvent(FIXTURE_EVENT + 1)) {
+                Outcome::Accepted => Ok(()),
+                _ => Err(DataError(format!("there is no route `{route}`"))),
+            }
+        }
+
         /// Fictional data, showing the fixture's game. `wake` is the model's.
         #[cfg(test)]
         pub(crate) fn fixture(wake: impl Fn() + Send + Sync + 'static) -> Result<Data, DataError> {
@@ -825,14 +844,10 @@ mod fictional {
             }
             let fake = Engine::Fixture(Box::new(backend));
             let mut model = Model::new(fake, wake);
-            let go = actions::action("nav.go")
-                .map(|spec| match state {
-                    Some(state) => Invocation::new(spec).arg("route", Value::str(state.route())),
-                    None => Invocation::new(spec)
-                        .arg("route", Value::str("game"))
-                        .route_arg("id", Value::str(GAME_ID)),
-                })
-                .ok_or_else(|| DataError("the contract has no nav.go".to_owned()))?;
+            let go = match state {
+                Some(state) => nav_go(state.route())?,
+                None => nav_go("game")?.route_arg("id", Value::str(GAME_ID)),
+            };
             match model.invoke(&go, InputEvent(FIXTURE_EVENT)) {
                 Outcome::Accepted => {}
                 other => return Err(DataError(format!("nav.go: {other:?}"))),
