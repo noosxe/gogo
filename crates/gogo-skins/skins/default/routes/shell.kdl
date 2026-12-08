@@ -14,7 +14,7 @@ route "shell" {
             use "nav-updates"
             // "More (1)"; beside a page's name the count is a badge of its own, so that it
             // doesn't read as the page's.
-            menu "{more}{warned > 0 and not in_more ? ' (' : ''}{warned > 0 and not in_more ? warned : ''}{warned > 0 and not in_more ? ')' : ''}" style="nav" shrink=0 gap=5 padding="0 7" on="{in_more}" label="{in_more ? more : 'More pages'}{in_more ? ', more pages' : ''}{not in_more and warned == 0 ? ': Cloud saves, Installed apps, Runtimes, Doctor, Settings' : ''}{warned > 0 ? ', Doctor has ' : ''}{warned > 0 ? warned : ''}" id="nav-more" {
+            menu "{more}{warned > 0 and not in_more ? ' (' : ''}{warned > 0 and not in_more ? warned : ''}{warned > 0 and not in_more ? ')' : ''}" style="nav" shrink=0 gap=5 padding="0 7 0 4" on="{in_more}" label="{in_more ? more : 'More pages'}{in_more ? ', more pages' : ''}{not in_more and warned == 0 ? ': Cloud saves, Installed apps, Runtimes, Doctor, Settings' : ''}{warned > 0 ? ', Doctor has ' : ''}{warned > 0 ? warned : ''}" id="nav-more" {
                 item "Cloud saves" action="nav.go" args="saves"
                 item "Installed apps" action="nav.go" args="apps"
                 item "Runtimes & renderers" action="nav.go" args="runtimes"
@@ -35,19 +35,19 @@ route "shell" {
             scroll style="sidebar" id="nav" label="Navigation" when="{not compact}" {
                 row style="brand" { text "go"; text "go" color=@accent }
                 button "Search…" style="search" key="Ctrl K" action="palette.open" label="Search and commands" id="search"
-                use "nav-library" icon="square" wide=#true
-                use "nav-queue" icon="circle" wide=#true
-                use "nav-updates" icon="square" wide=#true
-                button "Cloud saves" icon="square" style="nav" action="nav.go" args="saves" on="{route.current == saves}"
+                use "nav-library" wide=#true
+                use "nav-queue" wide=#true
+                use "nav-updates" wide=#true
+                button "Cloud saves" style="nav" action="nav.go" args="saves" on="{route.current == saves}"
                 text "This machine" style="section-head"
-                button "Installed apps" icon="square" style="nav" action="nav.go" args="apps" on="{route.current == apps}"
-                button "Runtimes & renderers" icon="square" style="nav" action="nav.go" args="runtimes" on="{route.current == runtimes}"
-                button "Doctor" icon="square" style="nav" action="nav.go" args="doctor" on="{route.current == doctor}" {
+                button "Installed apps" style="nav" action="nav.go" args="apps" on="{route.current == apps}"
+                button "Runtimes & renderers" style="nav" action="nav.go" args="runtimes" on="{route.current == runtimes}"
+                button "Doctor" style="nav" action="nav.go" args="doctor" on="{route.current == doctor}" {
                     spacer
                     badge "{doctor.all | where summary.warn > 0 | len}" style="count" color=@warn
                 }
                 text "App" style="section-head"
-                button "Settings" icon="circle" style="nav" action="nav.go" args="settings" on="{route.current == settings}"
+                button "Settings" style="nav" action="nav.go" args="settings" on="{route.current == settings}"
                 spacer
                 let q="{queue.summary}"
                 column style="mini" id="transfer" when="{q.current}" {

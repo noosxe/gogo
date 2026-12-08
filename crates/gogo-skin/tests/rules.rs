@@ -1176,14 +1176,7 @@ fn cases() -> Vec<Case> {
         case(
             "§5.3 S14",
             "button without a name",
-            |f| {
-                rep(
-                    f,
-                    SHELL,
-                    "button \"Settings\" icon=\"circle\"",
-                    "button icon=\"circle\"",
-                )
-            },
+            |f| rep(f, SHELL, "button \"Settings\"", "button icon=\"circle\""),
             AccessibleName,
             Route("shell"),
             Some("button"),
@@ -1195,7 +1188,7 @@ fn cases() -> Vec<Case> {
                 rep(
                     f,
                     SHELL,
-                    "button \"Settings\" icon=\"circle\"",
+                    "button \"Settings\"",
                     "button \"\" icon=\"circle\"",
                 )
             },
