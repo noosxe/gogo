@@ -6,7 +6,7 @@ component "queue-job" params="job" {
         row gap=@space.3 {
             text "{name}" style="tile-title"
             text "{fmt.label(job.kind)}" style="mono-lo" grow=1
-            badge "{fmt.label(job.state)}" tone="{job.state == failed ? 'error' : 'neutral'}"
+            chip "{fmt.label(job.state)}" icon="dot" tone="{job.state}"
         }
         column gap=4 {
             box style="bar" when="{job.fraction != null}" { box style="bar-fill" progress="{job.fraction}" }

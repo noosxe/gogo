@@ -177,3 +177,84 @@ fn a_library_cards_update_note_and_its_dot_are_in_the_update_tone() {
         );
     }
 }
+
+#[test]
+fn each_queue_job_state_is_a_chip_in_its_colour() {
+    let pkg = default_skin();
+    let states = [
+        ("queued", "Queued", "text-lo"),
+        ("running", "Running", "accent"),
+        ("paused", "Paused", "warn"),
+        ("failed", "Failed", "error"),
+        ("done", "Done", "success"),
+        ("cancelled", "Cancelled", "text-md"),
+    ];
+    for &mode in &pkg.manifest.modes {
+        for (state, word, colour) in states {
+            // One job in this state, with no steps: theirs are words of their own.
+            let mut scope = FixtureScope::new().on("queue", None);
+            let mut job = record(&first(&scope, "queue"));
+            job.insert("state".to_owned(), Value::str(state));
+            job.insert("steps".to_owned(), Value::List(Vec::new()));
+            scope.set_var(
+                "queue",
+                Value::List(vec![Value::Map(job.into_iter().collect())]),
+            );
+
+            let tree = page(&pkg, mode, "queue", &scope);
+            let (text, ground) = drawn(&tree, word);
+            assert_eq!(text, token(&pkg, mode, colour), "{mode} {state}");
+            assert!(contrast(text, ground) >= 4.5, "{mode} {state}");
+            assert_dot(&tree, word, state);
+        }
+    }
+}
+
+#[test]
+fn a_state_the_skin_does_not_know_stays_grey() {
+    let pkg = default_skin();
+    for &mode in &pkg.manifest.modes {
+        let mut scope = FixtureScope::new().on("queue", None);
+        let mut job = record(&first(&scope, "queue"));
+        job.insert("state".to_owned(), Value::str("foo"));
+        job.insert("steps".to_owned(), Value::List(Vec::new()));
+        scope.set_var(
+            "queue",
+            Value::List(vec![Value::Map(job.into_iter().collect())]),
+        );
+        let tree = page(&pkg, mode, "queue", &scope);
+        let (text, _) = drawn(&tree, "Foo");
+        assert_eq!(text, token(&pkg, mode, "text-md"), "{mode}");
+        assert_dot(&tree, "Foo", "foo");
+    }
+}
+
+/// A game's status is one of the contract's, and its word is the engine's: another one
+/// is refused rather than drawn without a word.
+#[test]
+fn an_unknown_game_status_is_refused() {
+    let pkg = default_skin();
+    let mut scope = FixtureScope::new().on("apps", None);
+    let mut entry = record(&first(&scope, "apps"));
+    let mut game = record(&entry["game"]);
+    game.insert("status".to_owned(), Value::str("foo"));
+    entry.insert("game".to_owned(), Value::Map(game.into_iter().collect()));
+    scope.set_var(
+        "apps",
+        Value::List(vec![Value::Map(entry.into_iter().collect())]),
+    );
+    let ui = UiState::defaults(&pkg.manifest);
+    let binding = Binding {
+        scope: &scope,
+        ui: &ui,
+        mode: Mode::Dark,
+        default: None,
+    };
+    let Err(refused) = pkg.bind("apps", &binding) else {
+        panic!("the route bound");
+    };
+    assert!(
+        refused.to_string().contains("unknown status `foo`"),
+        "{refused}"
+    );
+}
