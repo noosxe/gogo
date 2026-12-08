@@ -397,7 +397,7 @@ cancels none of them: only the user does. Fixed colours (#640).
 | Plan card | dialog | title, subject, steps, totals, warnings, whether it can be undone, "Nothing changes until you confirm.", Cancel and the plan's verb; says when the plan changed | nothing |
 | Typed confirmation | alert | the plan without "Nothing changes until you confirm.", the title to type, a one-line field; the verb is disabled until the trimmed text is the title | Cancel |
 | Hold confirmation | alert | the plan without that line too, a hold button, how far the hold is and its state | Cancel |
-| Prompt | dialog | yes or no (No, Yes); one button per choice; a field, headed by what is asked for, and a button that says what answering does or leads to (Save, Create, Next, Continue); the paste-only secret form; per conflicting file the two copies, and Apply once all are decided | Cancel |
+| Prompt | dialog | yes or no (No, Yes); one button per choice; a field, headed by what is asked for, and a button that says what answering does or leads to (Save, Create, Next, Continue); the paste-only secret form; per conflicting file the two copies, the picked side filled and ticked, a line saying how many are still to choose, and Apply once all are decided | Cancel |
 | Error | alert | the class word, title, message, hint, Close; Try again when the error has a retry | Try again if there is one, else Close |
 
 - **One shape.** Every screen, the inline card included, has a bold heading and its Cancel

@@ -28,6 +28,7 @@ use super::super::engine::Engine;
 use super::super::saves::{self as cloud, Setup};
 use super::super::{errors, text};
 use super::{Actions, Agreed, built, snapshots};
+use crate::dialog::size_words;
 
 pub(super) const ACTIONS: &[&str] = &["saves.pull", "saves.push", "saves.sync"];
 
@@ -237,17 +238,35 @@ impl Decide for Agreement<'_> {
     }
 }
 
+/// The two copies' sizes as they are shown: rounded, unless rounding would make two
+/// copies read alike, then both to the byte.
+fn size_pair(local: Option<u64>, cloud: Option<u64>) -> (String, String) {
+    let words = |bytes: Option<u64>| bytes.map(size_words).unwrap_or_default();
+    match (local, cloud) {
+        (Some(l), Some(c)) if l >= 1000 && size_words(l) == size_words(c) => {
+            (format!("{l} bytes"), format!("{c} bytes"))
+        }
+        _ => (words(local), words(cloud)),
+    }
+}
+
 fn conflict(file: &FilePlan, choices: &[Choice]) -> ConflictFile {
+    let (local_size, cloud_size) = size_pair(
+        file.local.as_ref().map(|l| l.size),
+        file.cloud
+            .as_ref()
+            .filter(|c| !c.tombstone)
+            .map(|c| c.bytes),
+    );
     let local = file.local.as_ref().map_or_else(
         || "no file".to_string(),
-        |l| format!("{} bytes, changed {}", l.size, when(&l.mtime)),
+        |l| format!("{local_size}, changed {}", when(&l.mtime)),
     );
     let cloud = match &file.cloud {
         None => "no file".to_string(),
         Some(c) if c.tombstone => "deleted".to_string(),
         Some(c) => format!(
-            "{} bytes stored, uploaded {}",
-            c.bytes,
+            "{cloud_size} stored, uploaded {}",
             c.last_modified.as_deref().map_or_else(|| "?".into(), when)
         ),
     };
@@ -410,16 +429,17 @@ struct Sides {
 fn sides(file: Option<&FilePlan>) -> Sides {
     let local = file.and_then(|f| f.local.as_ref());
     let cloud = file.and_then(|f| f.cloud.as_ref()).filter(|c| !c.tombstone);
+    let (local_size, cloud_size) = size_pair(local.map(|l| l.size), cloud.map(|c| c.bytes));
     Sides {
         local: local.map_or_else(
             || "no file".to_string(),
-            |l| format!("{} bytes, {}", l.size, when(&l.mtime)),
+            |l| format!("{local_size}, {}", when(&l.mtime)),
         ),
         cloud: cloud.map_or_else(
             || "no file".to_string(),
             |c| {
                 let at = c.last_modified.as_deref().map_or_else(|| "?".into(), when);
-                format!("{} bytes stored, {at}", c.bytes)
+                format!("{cloud_size} stored, {at}")
             },
         ),
         live: cloud.is_some(),
@@ -840,5 +860,20 @@ mod unit {
             );
         }
         assert!(!shown("saves/https://example.com/a").contains("example.com"));
+    }
+
+    #[test]
+    fn sizes_that_would_read_alike_are_shown_to_the_byte() {
+        let pair = |l, c| size_pair(Some(l), Some(c));
+        assert_eq!(
+            pair(1_234_567, 1_239_999),
+            ("1234567 bytes".into(), "1239999 bytes".into())
+        );
+        assert_eq!(
+            pair(1_234_567, 2_000_000),
+            ("1.2 MB".into(), "2.0 MB".into())
+        );
+        assert_eq!(pair(12, 12), ("12 B".into(), "12 B".into()));
+        assert_eq!(size_pair(Some(4096), None).0, "4.1 KB");
     }
 }
