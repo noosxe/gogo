@@ -4,7 +4,7 @@ route "library" {
     let counts="{fmt.count(stats.count, 'game', 'games')} · {stats.installed} installed · {fmt.bytes(stats.disk_bytes)} on disk · updates: {stats.updates}"
 
     row gap=@space.3 {
-        text "Library" style="h1" font-size="{compact ? 28 : 34}" grow=1
+        text "Library" style="h1" grow=1
         button "Search…" action="palette.open" label="Search the library" id="library-search"
         button "Refresh" action="library.refresh" label="Refresh the library" id="library-refresh"
     }

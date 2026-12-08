@@ -74,7 +74,7 @@ fn text_driven_sizes_of_the_game_route_are_pinned() {
     // Content width 1153: the same text must measure the same with the bundled fonts.
     assert_eq!(size_of(&bound, &laid, "crumb"), (1153.0, 18.0));
     assert_eq!(size_of(&bound, &laid, "cover"), (132.0, 176.0));
-    assert_eq!(size_of(&bound, &laid, "title"), (997.0, 46.0));
+    assert_eq!(size_of(&bound, &laid, "title"), (997.0, 38.0));
     assert_eq!(size_of(&bound, &laid, "play"), (128.0, 40.0));
     assert_eq!(size_of(&bound, &laid, "verify"), (106.0, 40.0));
     assert_eq!(size_of(&bound, &laid, "files"), (135.0, 40.0));

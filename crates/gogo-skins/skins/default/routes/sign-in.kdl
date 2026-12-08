@@ -2,7 +2,7 @@ route "sign-in" {
     let who="{account}"
 
     column style="panel" w=520 gap=@space.3 id="signed-out" when="{not who.signed_in}" {
-        text "Sign in to GOG" style="h1"
+        text "Sign in to GOG" style="h2"
         text "The app opens the GOG login page in your browser, then asks for the code it gives you." style="meta"
         // The code is typed into the app's own secret input (design 26 §5); a skin never sees it.
         button "Sign in" style="primary" action="account.sign_in" id="sign-in"
@@ -14,7 +14,7 @@ route "sign-in" {
     }
 
     column style="panel" w=520 gap=@space.3 id="signed-in" when="{who.signed_in}" {
-        text "Signed in" style="h1"
+        text "Signed in" style="h2"
         text "{who.username}" style="meta" when="{who.username}"
         button "Go to library" style="primary" action="nav.go" args="library"
         row { button "Sign out" action="account.sign_out" args="false" }

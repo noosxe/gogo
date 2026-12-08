@@ -10,7 +10,7 @@ route "game" {
     row gap=@space.6 wrap=#true align="start" {
         art "{g.art.cover}" w="{compact ? 96 : 132}" h="{compact ? 128 : 176}" shrink=0 fit="cover" style="cover" label="{g.title} cover" id="cover"
         column gap="{compact ? 8 : 12}" w=240 grow=1 min-w=0 {
-            text "{g.title}" style="h1" font-size="{compact ? 28 : 34}" id="title"
+            text "{g.title}" style="h1" id="title"
             text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{fmt.hours(g.playtime)}{g.playtime != null ? ' played' : ''}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}" style="meta" id="meta" when="{seen or g.size_on_disk != null}"
             row gap=@space.2 wrap=#true id="chips" when="{g.status != update_available or not g.update or g.runs_via}" {
                 // An update is said once, by its button below.

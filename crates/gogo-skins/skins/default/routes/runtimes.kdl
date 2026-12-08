@@ -9,7 +9,7 @@ route "runtimes" {
     each "e" in="{run}" { use "catalog-entry" entry="{e}" install="runtimes.install" prune="runtimes.prune" }
 
     row gap=@space.3 {
-        text "Renderers" style="h1" grow=1
+        text "Renderers" style="h2" grow=1
         button "Remove unused renderers" style="danger" action="renderers.prune" args="unused"
     }
     text "No renderers." style="hint" when="{(draw | len) == 0}"
