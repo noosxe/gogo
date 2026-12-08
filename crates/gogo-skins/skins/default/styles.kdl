@@ -49,6 +49,8 @@ style "chip.setting_up" { color @tone.setting_up }
 style "chip.update_available" { color @tone.update }
 style "chip.paused" { color @warn }
 style "chip.failed" { color @tone.failed }
+// A queue job's states share the names above; this one is its own.
+style "chip.done" { color @success }
 // The dot of a chip built from a box, as a `chip` draws its `icon="dot"`.
 style "dot-note" { size 6; fill @tone.update }
 style "button" {
