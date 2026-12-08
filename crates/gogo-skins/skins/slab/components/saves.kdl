@@ -1,5 +1,11 @@
 // One game of the `saves` route.
 
+component "saves-intro" params="entry" {
+    let s="{game.saves(entry.id)}"
+    text "Pull downloads your saves from GOG. Uploading (Push and Sync) isn't switched on yet." style="hint" when="{not s.cloud_writes}"
+    text "Pull downloads your saves from GOG." style="hint" when="{s.cloud_writes}"
+}
+
 component "game-cloud-saves" params="entry" {
     let s="{game.saves(entry.id)}"
     column style="block" {
@@ -15,7 +21,7 @@ component "game-cloud-saves" params="entry" {
                 else { badge "No cloud saves for this game" tone="neutral" }
             }
         }
-        text "To pull {s.counts.pull} · to push {s.counts.push} · to delete {s.counts.delete} · conflicts {s.counts.conflict}" style="mono-lo" when="{s.state != unchecked}"
+        text "{s.counts.pull > 0 ? fmt.count(s.counts.pull, 'to download', 'to download') : ''}{s.counts.pull > 0 and (s.counts.push > 0 or s.counts.delete > 0 or s.counts.conflict > 0) ? ' · ' : ''}{s.counts.push > 0 ? fmt.count(s.counts.push, 'to upload', 'to upload') : ''}{s.counts.push > 0 and (s.counts.delete > 0 or s.counts.conflict > 0) ? ' · ' : ''}{s.counts.delete > 0 ? fmt.count(s.counts.delete, 'to delete', 'to delete') : ''}{s.counts.delete > 0 and s.counts.conflict > 0 ? ' · ' : ''}{s.counts.conflict > 0 ? fmt.count(s.counts.conflict, 'conflict', 'conflicts') : ''}" style="mono-lo" when="{s.state != unchecked and (s.counts.pull > 0 or s.counts.push > 0 or s.counts.delete > 0 or s.counts.conflict > 0)}"
         row gap=@space.3 {
             text "Checked {fmt.ago(s.checked_at)}" style="mono-lo" when="{s.checked_at > 0}"
             text "Last sync {fmt.ago(s.last_sync)}" style="mono-lo" when="{s.last_sync != null}"

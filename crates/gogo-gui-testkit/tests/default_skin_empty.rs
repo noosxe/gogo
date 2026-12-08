@@ -313,11 +313,28 @@ fn the_saves_tile_is_only_there_for_a_game_with_cloud_saves() {
         scope.set_in_call("game.saves", GAME_ID, "state", Value::str(state));
         lacks(&overview(&scope), "Saves");
     }
-    let mut scope = FixtureScope::new();
-    scope.set_in_call("game.saves", GAME_ID, "last_sync", Value::Null);
-    let w = overview(&scope);
-    has(&w, "Saves in sync");
-    assert!(w.iter().any(|w| w == "1 files"), "{w:#?}");
+    // The tile counts the files that differ, and says when they were compared. A file
+    // that is only noted (`record`, `forget`) differs in nothing.
+    let file = |action: &str| {
+        let fields = [("action", Value::str(action))];
+        Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into())
+    };
+    for (actions, said) in [
+        (&[][..], "checked 1 min ago"),
+        (&["record", "forget"], "checked 1 min ago"),
+        (&["upload", "record"], "1 file differs · checked 1 min ago"),
+        (
+            &["upload", "download"],
+            "2 files differ · checked 1 min ago",
+        ),
+    ] {
+        let mut scope = FixtureScope::new();
+        let files = actions.iter().map(|a| file(a)).collect();
+        scope.set_in_call("game.saves", GAME_ID, "files", Value::List(files));
+        let w = overview(&scope);
+        has(&w, "Saves in sync");
+        assert!(w.iter().any(|w| w == said), "{actions:?}: {w:#?}");
+    }
 }
 
 #[test]
@@ -346,7 +363,12 @@ fn every_skin_says_saves_were_not_checked_and_offers_only_to_check() {
         assert!(any("Not checked yet") && any("Check saves of"), "{w:#?}");
         // A backup reads the cloud itself: it needs no check first.
         assert!(any("Back up saves of"), "{w:#?}");
-        for start in ["Pull saves of", "Push saves of", "Sync saves of", "To pull"] {
+        for start in [
+            "Pull saves of",
+            "Push saves of",
+            "Sync saves of",
+            "1 to upload",
+        ] {
             assert!(!any(start), "{start}: {w:#?}");
         }
         for tab in ["overview", "saves"] {

@@ -1,5 +1,6 @@
 route "doctor" {
     let rows="{doctor.all}"
+    let compact="{app.width < 800 or app.height < 500}"
 
     row gap=@space.3 {
         text "Doctor" style="h1" grow=1
@@ -10,8 +11,14 @@ route "doctor" {
     text "Nothing to check yet." style="hint" id="empty" when="{(rows | len) == 0}"
     card title="Games" when="{rows}" id="games" {
         data-table label="Doctor results" rows="{rows}" highlight="{row.summary.fail > 0}" {
-            col "Game" "{row.game.title}" grow=1
-            col "Result" "{row.summary.ok} ok · {row.summary.warn} warnings · {row.summary.fail} failed" w=260
+            col "Game" "{row.game.title}" grow=1 lines=1
+            // A small window has room for the mark alone; the counts are under Details.
+            col "Result" w="{compact ? 110 : 310}" {
+                text "{row.summary.ok} ok · {fmt.count(row.summary.warn, 'warning', 'warnings')} · {row.summary.fail} failed" when="{not compact}"
+                badge "Failed" tone="error" when="{row.summary.fail > 0}"
+                badge "Warning" tone="warn" when="{row.summary.fail == 0 and row.summary.warn > 0}"
+                badge "OK" tone="success" when="{compact and row.summary.fail == 0 and row.summary.warn == 0}"
+            }
             col "" w=200 {
                 button "Details" style="small" action="nav.go" args="doctor {row.game.id}" label="Checks of {row.game.title}"
                 button "Setup" style="small" action="nav.go" args="game {row.game.id} setup" label="Setup of {row.game.title}"

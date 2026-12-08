@@ -277,16 +277,7 @@ fn game_calls() -> Vec<(&'static str, Value)> {
                 ("state", text("in_sync")),
                 ("last_sync", num(NOW - 600.0)),
                 ("counts", counts),
-                (
-                    "files",
-                    list(vec![map(vec![
-                        ("display_path", text("Saves/slot1.sav")),
-                        ("action", text("none")),
-                        ("conflict", Value::Bool(false)),
-                        ("local_time", num(NOW - 700.0)),
-                        ("cloud_time", num(NOW - 700.0)),
-                    ])]),
-                ),
+                ("files", list(Vec::new())),
                 ("quota", Value::Null),
                 ("checked_at", num(NOW - 60.0)),
                 ("notes", list(Vec::new())),

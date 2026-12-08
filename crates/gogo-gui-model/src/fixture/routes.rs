@@ -445,9 +445,9 @@ pub(super) fn install(f: &mut Fixture) {
         saves(
             "to_push",
             0.0,
-            2.0,
+            1.0,
             0.0,
-            vec![save_file("Saves/career.sav", "push", false)],
+            vec![save_file("Saves/career.sav", "upload", false)],
         ),
     );
     f.set_call(

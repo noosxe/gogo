@@ -61,17 +61,18 @@ route "game" {
                     }
                     row wrap=#true gap=@space.3 id="tiles" {
                         let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
+                        let differ="{saves.files | where action != 'record' | where action != 'forget' | len}"
                         let addable="{dlc | where owned == true and installed == false and in_this_build == true}"
                         use "summary-tile" mark="check" when="{saves.state == unchecked and built}" title="Saves not checked yet" \
                             sub="{saves.last_sync != null ? 'Last sync ' : ''}{fmt.ago(saves.last_sync)}"
                         use "summary-tile" mark="check" tone="{saves.state == in_sync ? 'success' : 'warn'}" \
                             when="{saves.state != disabled and saves.state != no_remote_config and saves.state != unchecked}" \
                             title="{saves.state == in_sync ? 'Saves in sync' : 'Saves need attention'}" \
-                            sub="{saves.files | len} files{saves.last_sync != null ? ' · checked ' : ''}{fmt.ago(saves.last_sync)}"
+                            sub="{differ > 0 ? fmt.count(differ, 'file differs', 'files differ') : ''}{differ > 0 and saves.checked_at != null ? ' · ' : ''}{saves.checked_at != null ? 'checked ' : ''}{fmt.ago(saves.checked_at)}"
                         use "summary-tile" mark="half" when="{dlc}" title="DLC {dlc | where installed | len} of {dlc | len}" \
                             sub="{missing?.title}{missing ? ' missing ·' : ''}" link="{app.os == linux and g.lane == linux_app and g.dlc_state == none and (addable | len) > 0 ? 'Add…' : ''}" action="dlc.add" args="{$id} all"
                         use "summary-tile" mark="warn" tone="warn" when="{doc.summary.warn > 0}" \
-                            title="Doctor: {doc.summary.warn} warning" sub="{doc.checks | where result == warn | first?.message}"
+                            title="Doctor: {fmt.count(doc.summary.warn, 'warning', 'warnings')}" sub="{doc.checks | where result == warn | first?.message}"
                     }
                 }
                 column gap=@space.3 w=420 max-w="100%" {

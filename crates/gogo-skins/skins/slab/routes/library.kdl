@@ -1,7 +1,7 @@
 route "library" {
     let stats="{library.stats}" games="{library}" q="{queue.summary}"
     let compact="{app.width < 800 or app.height < 500}"
-    let counts="{stats.count} games · {stats.installed} installed · {fmt.bytes(stats.disk_bytes)} on disk · updates: {stats.updates}"
+    let counts="{fmt.count(stats.count, 'game', 'games')} · {stats.installed} installed · {fmt.bytes(stats.disk_bytes)} on disk · updates: {stats.updates}"
 
     row gap=@space.5 align="start" {
         // Not in a small window, which has no room for it. The header's percent chip, the
