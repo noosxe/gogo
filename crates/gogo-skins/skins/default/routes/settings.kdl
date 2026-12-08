@@ -40,7 +40,7 @@ route "settings" {
 
     column style="panel" id="downloads" when="{limit}" {
         text "Downloads" style="card-title"
-        text "Rate limit in bytes per second: {limit?.value == 0 ? 'unlimited' : limit?.value}" style="hint"
+        text "Rate limit: {limit?.value == 0 ? 'unlimited' : fmt.rate(limit?.value)}" style="hint"
         row gap=6 {
             button "Unlimited" style="small choice" action="settings.set" args="download.limit 0" on="{limit?.value == 0}" label="Download without a rate limit"
             button "1 MB/s" style="small choice" action="settings.set" args="download.limit 1000000" on="{limit?.value == 1000000}" label="Limit downloads to 1 MB/s"

@@ -326,7 +326,7 @@ fn settings() -> Value {
             num(0.0),
             num(0.0),
             "default",
-            "Download rate limit; 0 is unlimited",
+            "Download rate limit in bytes per second; 0 is unlimited",
         ),
         setting(
             "download.workers",
