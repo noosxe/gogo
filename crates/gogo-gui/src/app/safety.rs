@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use gogo_contract::{PlanFacts, Value, actions};
 use gogo_gui_model::fake::FakePlan;
 use gogo_gui_model::{
-    ConflictFile, ErrorView, GuiFlag, Invocation, Modal, Plan, PlanStep, PromptAnswer, PromptReply,
-    PromptSpec, Side, StepKind, Wording,
+    ConflictFile, ErrorView, GuiFlag, Invocation, JobId, Modal, Plan, PlanStep, PromptAnswer,
+    PromptReply, PromptSpec, Side, StepKind, Wording,
 };
-use gogo_ui_interact::{ImeInput, Key, Modifiers, PointerButton};
-use gogo_ui_shell::accesskit::{Action, ActionData, ActionRequest, Role, Toggled, TreeId};
+use gogo_ui_interact::{ImeInput, Key, LayerKind, Modifiers, PointerButton};
+use gogo_ui_shell::accesskit::{Action, ActionData, ActionRequest, Live, Role, Toggled, TreeId};
 
 use gogo_skin::Mode;
 
@@ -2084,4 +2084,166 @@ fn the_keyboard_reaches_confirm_and_cancel_and_nothing_else_acts_on_the_card() {
     tab_to(&mut other, "confirm#", 1100);
     tap(&mut other, Key::Enter, 1700);
     assert_eq!(runs(&mut other), 1);
+}
+
+const QUEUED: &str = "Added to the queue: Download";
+
+/// How a screen reader is to read the line that says `text`, if it is told of it.
+fn announced(app: &mut App, text: &str) -> Option<Live> {
+    app.accessibility_tree()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Status && n.label() == Some(text))
+        .and_then(|(_, n)| n.live())
+}
+
+#[test]
+fn a_queued_job_is_announced_and_the_note_goes_after_its_time() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    assert_eq!(app.next_deadline(), None);
+    click(&mut app, INLINE_CONFIRM, 1600);
+    assert_eq!(runs(&mut app), 1);
+    see(&mut app, 1700);
+    assert_eq!(announced(&mut app, QUEUED), Some(Live::Polite));
+    // From the frame the click's own helper presented.
+    let until = at(1602) + toast::SHOWN_FOR;
+    assert_eq!(app.next_deadline(), Some(until));
+
+    // Another frame does not give it more time.
+    see(&mut app, 3000);
+    assert_eq!(app.next_deadline(), Some(until));
+    assert!(!app.timer(until - at(1)));
+    assert!(app.timer(until));
+    see(&mut app, 6800);
+    assert!(app.shown.toast.is_none());
+    assert!(!heard(&mut app, QUEUED));
+    assert_eq!(app.next_deadline(), None);
+    assert!(!app.stale());
+}
+
+#[test]
+fn the_queued_note_waits_while_anything_is_over_the_page() {
+    let mut app = hold_screen();
+    app.toasts.push(JobId::new("1"), QUEUED.to_owned());
+    see(&mut app, 2000);
+    assert!(app.shown.toast.is_none());
+    assert_eq!(app.next_deadline(), None, "its time has not started");
+
+    escape(&mut app, 2100);
+    see(&mut app, 2200);
+    assert!(app.shown.toast.is_some());
+    assert_eq!(app.next_deadline(), Some(at(7102)));
+
+    super::commands::ctrl_k(&mut app, 2300);
+    assert!(app.shown.popup.is_some() && app.shown.toast.is_none());
+    assert_eq!(app.next_deadline(), None, "hidden");
+    assert!(!app.timer(at(20_000)));
+    // Back with all of its time.
+    escape(&mut app, 20_000);
+    assert!(app.shown.toast.is_some());
+    assert_eq!(app.next_deadline(), Some(at(20_002) + toast::SHOWN_FOR));
+}
+
+/// The lines of the note on the display.
+fn noted(app: &App) -> usize {
+    let toast = app.shown.toast.as_ref().expect("the note");
+    let tree = toast.tree();
+    tree.iter()
+        .filter(|&id| tree.key(id).is_some_and(|k| k.starts_with("toast/job/")))
+        .count()
+}
+
+#[test]
+fn another_job_joins_the_note_and_starts_its_time_over() {
+    let mut app = app();
+    app.toasts.push(JobId::new("1"), "one".to_owned());
+    see(&mut app, 2000);
+    assert_eq!(app.next_deadline(), Some(at(2000) + toast::SHOWN_FOR));
+    app.toasts.push(JobId::new("2"), "two".to_owned());
+    see(&mut app, 4000);
+    assert_eq!(app.next_deadline(), Some(at(4000) + toast::SHOWN_FOR));
+    assert_eq!(noted(&app), 2);
+    let layers = app.shown.layers();
+    let overlays = layers.iter().filter(|l| l.kind == LayerKind::Overlay);
+    assert_eq!(overlays.count(), 1);
+}
+
+#[test]
+fn only_the_jobs_the_note_names_are_announced() {
+    let mut app = app();
+    for i in 1..=5 {
+        app.toasts
+            .push(JobId::new(i.to_string()), format!("job {i}"));
+    }
+    see(&mut app, 2000);
+    assert_eq!(noted(&app), 3);
+    for i in 3..=5 {
+        let line = format!("job {i}");
+        assert_eq!(announced(&mut app, &line), Some(Live::Polite));
+    }
+    let more = "2 more added to the queue";
+    assert!(heard(&mut app, more), "it can still be read");
+    let tree = app.accessibility_tree();
+    let live = tree.nodes.iter().filter(|(_, n)| n.live().is_some());
+    assert_eq!(live.count(), 3);
+}
+
+#[test]
+fn a_card_the_queued_note_covers_is_unarmed_until_it_goes() {
+    let mut app = app();
+    card_up(&mut app, 1000);
+    // A narrow window that ends just under the card, where the note goes.
+    let narrow = (1000.0, SIZE.1);
+    see_at(&mut app, narrow, 1050);
+    let screen = app.shown.screen.as_ref().expect("a screen");
+    let card = screen.laid.rect(screen.plans[0].node).expect("the card");
+    let size = (narrow.0, card.y1.ceil() as f32 + 20.0);
+    see_at(&mut app, size, 1100);
+    see_at(&mut app, size, 1200);
+    assert_eq!(app.inline.seen_count(), 1, "{size:?}");
+
+    // Confirm is focused by keyboard, in the same window, so the card stays presented.
+    let on_confirm = |app: &mut App| focused(app).is_some_and(|key| key.contains("/confirm"));
+    for i in 0..80 {
+        if on_confirm(&mut app) {
+            break;
+        }
+        key_down(&mut app, Key::Tab, 1210 + 3 * i);
+        app.input(Input::KeyUp { key: Key::Tab }, at(1211 + 3 * i));
+        see_at(&mut app, size, 1212 + 3 * i);
+    }
+    assert!(on_confirm(&mut app));
+    assert_eq!(app.inline.seen_count(), 1);
+
+    // Space acts on its release, which no layer over the card can swallow: a press that
+    // begins with the card in sight and ends after the note has come.
+    key_down(&mut app, Key::Space, 1800);
+    app.toasts.push(JobId::new("1"), QUEUED.to_owned());
+    see_at(&mut app, size, 1850);
+    assert!(on_confirm(&mut app));
+    app.input(Input::KeyUp { key: Key::Space }, at(1900));
+    see_at(&mut app, size, 1901);
+    assert_eq!(runs(&mut app), 0, "released on the covered card");
+    // And a whole press made while it is covered.
+    key_down(&mut app, Key::Enter, 2500);
+    app.input(Input::KeyUp { key: Key::Enter }, at(2501));
+    see_at(&mut app, size, 2502);
+    assert_eq!(runs(&mut app), 0, "pressed on the covered card");
+    let toast = app.shown.toast.as_ref().expect("the note");
+    assert!(toast.covers(card), "{:?} {card:?}", toast.area());
+    assert_eq!(app.inline.seen_count(), 0);
+
+    assert!(app.timer(at(1850) + toast::SHOWN_FOR));
+    see_at(&mut app, size, 6860);
+    assert_eq!(app.inline.seen_count(), 1);
+    let confirm = bounds(&mut app, Role::Button, INLINE_CONFIRM);
+    down(&mut app, confirm, 6900);
+    up(&mut app, confirm, 6901);
+    see_at(&mut app, size, 6902);
+    assert_eq!(runs(&mut app), 0, "a new dwell");
+    down(&mut app, confirm, 7500);
+    up(&mut app, confirm, 7501);
+    see_at(&mut app, size, 7502);
+    assert_eq!(runs(&mut app), 1);
 }

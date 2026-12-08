@@ -121,12 +121,26 @@ pub(super) fn screen_with_plans(
 
 /// Whether all of the card under `slot` can be read and used on the display, in a window of
 /// `size`: every node plainly shown, no text cut off or spilling out of its box, no node's
-/// focus look faded or moved, and nothing of the page over any of it.
-fn whole_card_shown(screen: &Screen, slot: &PlanSlot, size: (f32, f32)) -> bool {
+/// focus look faded or moved, and nothing over any of it: neither of the page nor the note
+/// of a queued job, a layer of its own.
+fn whole_card_shown(
+    screen: &Screen,
+    slot: &PlanSlot,
+    size: (f32, f32),
+    toast: Option<&toast::Drawn>,
+) -> bool {
     let mut nodes = vec![slot.node];
     while let Some(node) = nodes.pop() {
         nodes.extend_from_slice(screen.tree.children(node));
-        if !plainly_shown(screen, node, size) || !readable(screen, node) || !uncovered(screen, node)
+        // Node by node: a part may reach outside the slot.
+        let noted = toast.is_some_and(|toast| {
+            let placed = screen.laid.get(node);
+            placed.is_some_and(|placed| toast.covers(placed.visible))
+        });
+        if noted
+            || !plainly_shown(screen, node, size)
+            || !readable(screen, node)
+            || !uncovered(screen, node)
         {
             return false;
         }
@@ -205,7 +219,8 @@ impl App {
                 else {
                     continue;
                 };
-                if !whole_card_shown(screen, slot, self.shown.size) {
+                let toast = self.shown.toast.as_deref();
+                if !whole_card_shown(screen, slot, self.shown.size, toast) {
                     continue;
                 }
                 if let Some(placed) = screen.laid.get(confirm) {

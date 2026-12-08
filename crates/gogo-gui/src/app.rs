@@ -62,7 +62,7 @@ use std::time::{Duration, Instant};
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
     Effect, ErrorView, GuiFlag, InputEvent, Invocation, Modal, Outcome, PromptSpec, SourceKey,
-    Ticket,
+    Ticket, Toast,
 };
 use gogo_skin::{ActionCall, Mode};
 use gogo_ui_a11y::A11yTree;
@@ -92,7 +92,7 @@ use crate::plain;
 use crate::popup;
 use crate::prefs::{self, Prefs};
 use crate::skins::{self, DEFAULT, Skins};
-use crate::{act, render};
+use crate::{act, render, toast};
 
 /// The route the window shows: it draws the model's route in its outlet.
 const SHELL_ROUTE: &str = "shell";
@@ -170,6 +170,8 @@ struct Built {
     signing_in: bool,
     /// The mode it is drawn in: what the desktop prefers is no source.
     mode: Option<Mode>,
+    /// [`toast::Toasts::revision`] as its note was built.
+    toasts: u64,
 }
 
 /// What is open over the page.
@@ -186,6 +188,8 @@ struct View {
     screen: Option<Rc<Screen>>,
     /// The inspector, beside it.
     inspector: Option<Rc<inspector::Drawn>>,
+    /// The note of queued jobs, over a page nothing else is over.
+    toast: Option<Rc<toast::Drawn>>,
     /// A menu, a select's list or the palette, over it.
     popup: Option<Rc<popup::Drawn>>,
     /// What is wrong, over them.
@@ -220,6 +224,7 @@ impl View {
         let screen = self.screen.iter().map(|s| s.layer());
         screen
             .chain(self.inspector.iter().map(|i| i.layer()))
+            .chain(self.toast.iter().map(|t| t.layer()))
             .chain(self.popup.iter().map(|p| p.layer()))
             .chain(self.panel.iter().map(|p| p.layer()))
             .chain(self.dialog.iter().map(|d| d.layer()))
@@ -273,6 +278,8 @@ pub(crate) struct App {
     alphabet: Option<MonoAlphabet>,
     /// The screen that shows a plan because the one confirmed changed.
     changed: Option<Ticket>,
+    /// The jobs to say were queued.
+    toasts: toast::Toasts,
     /// What the inline plan cards remember between frames.
     inline: inline::Cards,
     /// The layer of last resort, built while building still works.
@@ -345,6 +352,7 @@ impl App {
             reveal_changed: false,
             alphabet: None,
             changed: None,
+            toasts: toast::Toasts::default(),
             inline: inline::Cards::default(),
             #[cfg(test)]
             break_dialogs: false,
@@ -675,6 +683,9 @@ impl App {
         }
         if let Some(inspector) = &self.shown.inspector {
             out += &format!("{:?}", inspector.tree());
+        }
+        if let Some(toast) = &self.shown.toast {
+            out += &format!("{:?}", toast.tree());
         }
         if let Some(popup) = &self.shown.popup {
             out += &format!("{:?}", popup.tree());
@@ -1054,6 +1065,15 @@ impl App {
                         self.copied = Some(text);
                     }
                 }
+                Effect::Toast {
+                    job,
+                    toast: Toast::Started,
+                } => {
+                    if let Some(status) = self.data.job(&job) {
+                        let line = toast::line(status);
+                        self.toasts.push(job, line);
+                    }
+                }
                 // The new card is on top.
                 Effect::PlanChanged { .. } => self.changed = self.data.modal_ticket(),
                 _ => {}
@@ -1092,6 +1112,7 @@ impl App {
         }
         self.latest = self.latest.max(at);
         self.expire(at);
+        self.toasts.expire(at);
         let shown = self.shown.clone();
         let layers = shown.layers();
         if layers.is_empty() {
@@ -1157,6 +1178,7 @@ impl App {
             revision: self.data.read_at(),
             signing_in: self.data.signing_in(),
             mode: Some(self.page.mode()),
+            toasts: self.toasts.revision(),
         };
         // Binding takes what the sources sent, which can raise a safety screen.
         self.effects();
@@ -1202,6 +1224,7 @@ impl App {
         self.pending.size = size;
         self.pending.inspector = self.build_inspector(size);
         self.pending.popup = self.build_popup(self.pending.viewport());
+        self.pending.toast = self.build_toast(page);
         // Last, as everything that could stand over it is known now.
         let revealed = self.place_revealed(size, page);
         self.list = match &self.pending.screen {
@@ -1240,6 +1263,9 @@ impl App {
                 && self.data.modal_ticket().is_none();
             inspector.draw(&mut self.list, focus, outline);
         }
+        if let Some(toast) = &self.pending.toast {
+            toast.draw(&mut self.list);
+        }
         if let Some(popup) = &self.pending.popup {
             // A text field shows where typing goes however it got focus.
             let focus = self
@@ -1271,6 +1297,28 @@ impl App {
             Ok(drawn) => Some(Rc::new(drawn)),
             Err(e) => {
                 tracing::error!("the inspector could not be drawn: {e}");
+                None
+            }
+        }
+    }
+
+    /// The note of queued jobs over the screen about to be shown, in `page`'s window.
+    /// It waits while anything else is over the page, or a value is being shown.
+    fn build_toast(&mut self, page: Viewport) -> Option<Rc<toast::Drawn>> {
+        self.built.toasts = self.toasts.revision();
+        let clear = self.pending.screen.is_some()
+            && self.pending.panel.is_none()
+            && self.pending.popup.is_none()
+            && self.data.modal_ticket().is_none()
+            && self.reveal.is_none();
+        if !clear {
+            return None;
+        }
+        let colors = colors::of(self.page.mode());
+        match self.toasts.draw(&mut self.page.fonts, page, colors) {
+            Ok(drawn) => drawn.map(Rc::new),
+            Err(e) => {
+                tracing::error!("the queued note could not be drawn: {e}");
                 None
             }
         }
@@ -1388,6 +1436,10 @@ impl App {
         self.latest = self.latest.max(at);
         self.revealed_presented(at);
         let redraw = self.take_over();
+        match &self.shown.toast {
+            Some(toast) => self.toasts.presented(toast.revision, at),
+            None => self.toasts.hidden(),
+        }
         self.inline_presented(at);
         let again = self.shown_screen(at);
         redraw || again || self.stale()
@@ -1419,6 +1471,7 @@ impl App {
             revision: self.data.revision(),
             signing_in: self.data.signing_in(),
             mode: Some(self.page.mode()),
+            toasts: self.toasts.revision(),
         };
         self.reveal_changed || self.built != now || self.data.modal_ticket() != dialog
     }
@@ -1480,11 +1533,13 @@ impl ShellApp for App {
     }
 
     fn next_deadline(&self) -> Option<Duration> {
-        self.reveal_deadline()
+        let deadlines = [self.reveal_deadline(), self.toasts.deadline()];
+        deadlines.into_iter().flatten().min()
     }
 
     fn timer(&mut self, at: Duration) -> bool {
-        self.expire(at)
+        let masked = self.expire(at);
+        self.toasts.expire(at) || masked
     }
 
     fn occluded(&mut self) -> bool {

@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gogo_contract::{Gates, Value};
 use gogo_gui_model::{
-    Backend, Call, Effect, ErrorView, Failures, GuiFlag, InputEvent, Invocation, Jobs, Location,
-    Modal, Model, Outcome, PlanReply, Press, Preview, PromptAnswer, PromptSpec, RevealReply,
-    RevealWait, Run, Slot, SourceKey, Subscription, Ticket,
+    Backend, Call, Effect, ErrorView, Failures, GuiFlag, InputEvent, Invocation, JobId, JobStatus,
+    Jobs, Location, Modal, Model, Outcome, PlanReply, Press, Preview, PromptAnswer, PromptSpec,
+    RevealReply, RevealWait, Run, Slot, SourceKey, Subscription, Ticket,
 };
 use gogo_skin::PlanView;
 use gogo_skin::expr::{CallError, Scope};
@@ -613,6 +613,11 @@ impl Data {
             Engine::Fixture(fake) => fake,
             Engine::Core(_) => panic!("not on fictional data"),
         }
+    }
+
+    /// The job `id`, while the table has it.
+    pub(crate) fn job(&self, id: &JobId) -> Option<&JobStatus> {
+        self.model.jobs().status(id)
     }
 
     /// What the app has to do since the last call.
