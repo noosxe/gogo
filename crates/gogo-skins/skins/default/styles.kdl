@@ -39,10 +39,18 @@ style "cover" { radius 10; shadow 0 6 18 @cover-shadow }
 style "h1" { font "@font.display"; color @text-hi; text-wrap #true }
 style "meta" { color @text-md; text-wrap #true }
 style "chip" { h 26; radius 13; padding 0 11; gap 7; font-size 12.5; weight 600; fill @surface; border 1 @border; color @text-md }
-style "chip.ready" { color @success }
-style "chip.warn" { color @warn }
+// A status in its tone (design 26 §3: `tone.queued` is optional and `text-lo` applies).
+style "chip.not_installed" { color @tone.not_installed }
+style "chip.queued" { color @text-lo }
+style "chip.ready" { color @tone.ready }
+style "chip.running" { color @tone.running }
+style "chip.downloading" { color @tone.downloading }
+style "chip.setting_up" { color @tone.setting_up }
+style "chip.update_available" { color @tone.update }
+style "chip.paused" { color @warn }
+style "chip.failed" { color @tone.failed }
 // The dot of a chip built from a box, as a `chip` draws its `icon="dot"`.
-style "dot-note" { size 6; fill @text-md }
+style "dot-note" { size 6; fill @tone.update }
 style "button" {
     h 40; radius 8; padding 0 16; gap 10; weight 600; border 1 @outline; color @text-hi; fill @surface; key-hint #true
     :hover { fill @raised }

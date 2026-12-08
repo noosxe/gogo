@@ -207,7 +207,7 @@ fn the_focus_order_is_the_document_order_of_the_actions() {
 #[test]
 fn styles_states_and_tokens_reach_the_nodes() {
     let mut f = base();
-    game_insert(&mut f, "chip \"Warned\" tone=\"warn\"");
+    game_insert(&mut f, "chip \"Warned\" tone=\"paused\"");
     let pkg = skin("default", f);
     let b = bind(&pkg, "game", &FixtureScope::new());
     let t = &b.tree;
@@ -222,7 +222,7 @@ fn styles_states_and_tokens_reach_the_nodes() {
     // `upper` is applied to the text a card title, a label and a text element show.
     assert!(texts(t).contains(&"BUILDS".to_owned()), "{:?}", texts(t));
     assert!(texts(t).contains(&"RUNS WITH".to_owned()));
-    // The tone picks the `chip.warn` style variant, which sets the colour.
+    // The tone picks the `chip.paused` style variant, which sets the colour.
     let warn = t
         .iter()
         .find_map(|id| match &t.get(id)?.kind {
