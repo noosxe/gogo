@@ -41,6 +41,8 @@ style "meta" { color @text-md; text-wrap #true }
 style "chip" { h 26; radius 13; padding 0 11; gap 7; font-size 12.5; weight 600; fill @surface; border 1 @border; color @text-md }
 style "chip.ready" { color @success }
 style "chip.warn" { color @warn }
+// The dot of a chip built from a box, as a `chip` draws its `icon="dot"`.
+style "dot-note" { size 6; fill @text-md }
 style "button" {
     h 40; radius 8; padding 0 16; gap 10; weight 600; border 1 @outline; color @text-hi; fill @surface; key-hint #true
     :hover { fill @raised }
