@@ -93,7 +93,8 @@ struct Cli {
     #[arg(long, value_name = "OUT", conflicts_with = "check_skin")]
     render_png: Option<PathBuf>,
 
-    /// The route `--render-png` draws.
+    /// The route `--render-png` draws, inside the shell as the window does. `shell` is
+    /// the page the fictional data starts on.
     #[arg(long, requires = "render_png", default_value = "shell")]
     route: String,
 
@@ -342,7 +343,11 @@ fn render_png(out: &Path, cli: &Cli) -> Result<(), Failure> {
         });
     }
     page.want = mode(cli);
-    let list = page.draw(&mut data, &cli.route, PNG_SIZE)?;
+    // What the window draws: the shell, with the route in its outlet.
+    if cli.route != "shell" {
+        data.open(&cli.route)?;
+    }
+    let list = page.draw(&mut data, "shell", PNG_SIZE)?;
     let image = gogo_render_cpu::CpuRenderer::new().render_to_rgba(
         &list,
         &data.images(),
