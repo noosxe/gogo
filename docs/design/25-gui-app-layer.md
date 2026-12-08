@@ -429,6 +429,8 @@ cancels none of them: only the user does. Fixed colours (#640).
 - **The typed title** can be typed, pasted (first line) or set through AccessKit. A title
   holding characters the user's keyboard can't type needs one of the last two, or can't
   be confirmed.
+- **The hold's progress** is a 10 px rounded track with an edge, there before the hold
+  starts, so that how far there is to go shows in both modes and nothing moves.
 - **Not drawn yet:** toasts, so a confirmed plan that turned out empty closes without a
   word.
 

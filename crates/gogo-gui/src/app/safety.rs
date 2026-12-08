@@ -601,6 +601,36 @@ fn a_hold_confirms_only_when_held_for_a_second() {
 }
 
 #[test]
+fn a_running_hold_fills_a_track_that_stays_where_it_is() {
+    for size in [SIZE, SMALL] {
+        let mut app = hold_screen();
+        see_at(&mut app, size, 2000);
+        let rect = |app: &App, key: &str| {
+            let dialog = app.shown.dialog.as_ref().expect("the dialog");
+            dialog.rect(key).expect(key)
+        };
+        let track = rect(&app, "dialog/track");
+        let button = bounds(&mut app, Role::Button, HOLD_LABEL);
+        assert_eq!(rect(&app, "dialog/done").width(), 0.0);
+        // Past the dwell the smaller window starts over.
+        down(&mut app, button, 2600);
+        let mut filled = Vec::new();
+        see_at(&mut app, size, 2650);
+        for ms in [2800, 3000, 3200, 3400] {
+            see_at(&mut app, size, ms);
+            let done = rect(&app, "dialog/done");
+            assert_eq!(rect(&app, "dialog/track"), track, "at {ms}");
+            // Inside the track's edge.
+            assert!(done.x0 > track.x0 && done.x1 < track.x1, "{done:?}");
+            assert!(done.y0 > track.y0 && done.y1 < track.y1, "{done:?}");
+            filled.push(done.width());
+        }
+        assert!(filled.windows(2).all(|w| w[0] < w[1]), "{filled:?}");
+        assert_eq!(runs(&mut app), 0);
+    }
+}
+
+#[test]
 fn a_release_during_a_stalled_frame_is_heard_before_the_hold_completes() {
     let mut app = hold_screen();
     let button = bounds(&mut app, Role::Button, HOLD_LABEL);

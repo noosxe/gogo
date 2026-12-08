@@ -913,18 +913,27 @@ fn below(b: &mut Builder, card: NodeId, content: &Content) -> Result<(), PanelEr
                         b.colors.text,
                     )?;
                     // Always there, so that nothing moves while the button is held.
+                    // The edge shows how far there is to go while nothing is filled.
                     let mut track = Node::new(Kind::Box);
-                    track.layout.height = Dim::Px(6.0);
+                    track.layout.height = Dim::Px(10.0);
+                    // The fill stays inside the edge.
+                    track.layout.padding = sides(1.0);
                     track.paint = Paint::solid(b.colors.field);
+                    track.paint.radius = [5.0; 4];
+                    track.paint.border = [Some(Stroke {
+                        width: 1.0,
+                        color: b.colors.edge,
+                    }); 4];
                     let track = b.add(card, "dialog/track", track)?;
                     let part = match hold {
                         Hold::Holding(part) => part.clamp(0.0, 1.0),
                         Hold::Idle | Hold::Armed => 0.0,
                     };
                     let mut done = Node::new(Kind::Box);
-                    done.layout.height = Dim::Px(6.0);
+                    done.layout.height = Dim::Px(8.0);
                     done.layout.width = Dim::Pct(part * 100.0);
                     done.paint = Paint::solid(b.colors.ring);
+                    done.paint.radius = [4.0; 4];
                     b.add(track, "dialog/done", done)?;
                     let state = match hold {
                         Hold::Idle => "Not held.",
@@ -1321,6 +1330,12 @@ impl Dialog {
     #[cfg(test)]
     pub(crate) fn tree(&self) -> &Tree {
         &self.tree
+    }
+
+    /// Where the node of `key` is.
+    #[cfg(test)]
+    pub(crate) fn rect(&self, key: &str) -> Option<gogo_ui_layout::Rect> {
+        self.laid.rect(self.tree.by_key(key)?)
     }
 }
 
