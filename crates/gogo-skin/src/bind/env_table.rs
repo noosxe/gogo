@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gogo_contract::Value;
 use gogo_contract::actions::action;
+use gogo_contract::label::label;
 use gogo_contract::widgets::AppWidget;
 use gogo_ui_ir::{
     ActionRef, Align, AppPart, Color, Dim, DrawnBy, Effect, Justify, Node, NodeId, Paint, PartId,
@@ -111,14 +112,15 @@ impl<'v> Row<'v> {
     }
 }
 
-/// The source's word, with what it beats.
+/// The source, in the app's words, with the sources it replaces.
 fn source_of(m: &BTreeMap<String, Value>) -> String {
-    let mut text = m.get("source").map(Value::display).unwrap_or_default();
+    let words = |v: &Value| label(&v.display());
+    let mut text = m.get("source").map(words).unwrap_or_default();
     if let Some(Value::List(beats)) = m.get("beats")
         && !beats.is_empty()
     {
-        let words: Vec<String> = beats.iter().map(Value::display).collect();
-        text = format!("{text} · beats {}", words.join(", "));
+        let beaten: Vec<String> = beats.iter().map(words).collect();
+        text = format!("{text} · replaces {}", beaten.join(", "));
     }
     text
 }
