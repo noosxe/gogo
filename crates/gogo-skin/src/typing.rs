@@ -213,6 +213,7 @@ const HELPERS: &[&str] = &[
     "fmt.eta",
     "fmt.ago",
     "fmt.label",
+    "fmt.count",
     "status.word",
     "status.tone",
 ];

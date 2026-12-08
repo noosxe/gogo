@@ -46,7 +46,7 @@ flowchart LR
 | `Time` | instant | `fmt.date`, `fmt.ago` → "2 days ago" |
 | `Duration` | span | `fmt.hours` → "41 h", `fmt.eta` |
 | `Fraction` | 0.0–1.0 | `fmt.pct` → "62%" |
-| `Number` | a count or another plain number | compared and negated; there is no arithmetic |
+| `Number` | a count or another plain number | compared and negated; there is no arithmetic. `fmt.count(n, one, many)` → "1 file", "2 files" |
 | `Bool` | yes or no | `not`, `and`, `or` |
 | `GameId` | numeric GOG id | opaque in skins: only passed to actions |
 | `JobId` | a job's id | opaque in skins: only passed to actions |

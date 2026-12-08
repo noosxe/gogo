@@ -427,6 +427,7 @@ fn builtin(
                 }),
             }));
         }
+        "fmt.count" => return Some(counted(args, span)),
         "status.word" => {
             return Some(
                 status_arg("status.word", args, span).map(|st| Value::Str(st.word().to_string())),
@@ -443,6 +444,32 @@ fn builtin(
         one_arg(name, args, span)
             .and_then(|v| Ok(num_arg(name, v, span)?.map_or(Value::Null, |n| Value::Str(f(n))))),
     )
+}
+
+/// `fmt.count(n, one, many)`: "1 file", "2 files". Null for no number.
+fn counted(args: &[&Value], span: Span) -> Result<Value, EvalError> {
+    const NAME: &str = "fmt.count";
+    let [n, one, many] = args else {
+        return Err(EvalError::Arity {
+            name: NAME.to_string(),
+            expected: 3,
+            got: args.len(),
+            span,
+        });
+    };
+    let word = |v: &&Value| match v {
+        Value::Str(w) => Ok(w.clone()),
+        v => Err(EvalError::FmtNeedsText {
+            name: NAME,
+            got: v.type_name(),
+            span,
+        }),
+    };
+    let (one, many) = (word(one)?, word(many)?);
+    Ok(num_arg(NAME, n, span)?.map_or(Value::Null, |count| {
+        let word = if count == 1.0 { one } else { many };
+        Value::Str(format!("{} {word}", n.display()))
+    }))
 }
 
 /// A number argument of a formatter; null passes through as `None`.

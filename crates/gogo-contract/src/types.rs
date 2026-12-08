@@ -100,8 +100,8 @@ impl ValueType {
             Self::List => &["where", "sort", "take", "len", "first"],
             Self::Option => &["?.", "else"],
             Self::Bool => &["not", "and", "or"],
-            Self::Number
-            | Self::GameId
+            Self::Number => &["fmt.count(n, one, many)"],
+            Self::GameId
             | Self::JobId
             | Self::Art
             | Self::Os
