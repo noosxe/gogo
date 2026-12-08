@@ -27,6 +27,7 @@ use gogo_gui_model::{
 use super::super::engine::Engine;
 use super::super::saves::{self as cloud, Setup};
 use super::super::{errors, text};
+use super::counted;
 use super::{Actions, Agreed, built, snapshots};
 use crate::dialog::size_words;
 
@@ -456,7 +457,7 @@ fn step(kind: StepKind, text: impl Into<String>) -> PlanStep {
 }
 
 fn files(count: usize) -> String {
-    format!("{count} file{}", if count == 1 { "" } else { "s" })
+    counted(count, "file")
 }
 
 /// The card of a dry run and what it says about the tier: a line for every save that
@@ -605,9 +606,8 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
     }
     let skipped = report.plan.skipped.len();
     if skipped > 0 {
-        warnings.push(format!(
-            "{skipped} save location(s) can't be synced; `saves locations` says why"
-        ));
+        let locations = counted(skipped, "save location");
+        warnings.push(format!("{locations} can't be synced"));
     }
 
     let verb = match asked.mode {

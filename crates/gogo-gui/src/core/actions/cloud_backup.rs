@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::engine::Engine;
 use super::super::saves as cloud;
 use super::super::{errors, text};
+use super::counted;
 use super::{Actions, Agreed, built, snapshots};
 
 pub(super) const ACTIONS: &[&str] = &["saves.backup"];
@@ -177,7 +178,7 @@ fn card(title: &str, id: u64, report: &full::Report) -> Result<(Plan, PlanFacts)
 }
 
 fn files(count: usize) -> String {
-    format!("{count} file{}", if count == 1 { "" } else { "s" })
+    counted(count, "file")
 }
 
 fn markers(count: usize) -> String {

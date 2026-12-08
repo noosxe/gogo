@@ -443,7 +443,7 @@ fn an_add_asks_on_its_card_and_a_removal_asks_for_the_title() {
 
         app.invoke("dlc.remove", &[("dlc", one)]);
         let said = app.confirm().await;
-        for part in ["Saves made with", "may not load", "are deleted"] {
+        for part in ["Saves made with", "may not load", " of the DLC"] {
             assert!(said.contains(part), "{part}: {said}");
         }
         type_title(&mut app).await;

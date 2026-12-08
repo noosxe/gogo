@@ -43,6 +43,7 @@ use super::super::engine::Engine;
 use super::super::install::{DlcAsk, DlcDepotRun, DlcInstallerRun};
 use super::super::meter::Counted;
 use super::super::{errors, lock};
+use super::counted;
 use super::update::Ended;
 use super::{Actions, Agreed, built, refused};
 
@@ -441,13 +442,16 @@ fn lines(planned: &Planned) -> Option<(Change, String, Lines)> {
             }
             l.steps.push(sized(
                 StepKind::Delete,
-                format!("{} file(s) of the DLC are deleted", p.removed.len()),
+                format!("{} of the DLC", counted(p.removed.len(), "file")),
                 p.removed_bytes,
             ));
             if !p.restored.is_empty() {
                 l.steps.push(sized(
                     StepKind::Replace,
-                    format!("{} file(s) the DLC changed are put back", p.restored.len()),
+                    format!(
+                        "Puts back {} the DLC changed",
+                        counted(p.restored.len(), "file")
+                    ),
                     p.restored_bytes,
                 ));
             }

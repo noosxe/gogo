@@ -166,7 +166,8 @@ fn card(candidate: &Candidate, installed: Option<&str>) -> String {
     }
     let more = candidate.warnings.len().saturating_sub(WARNINGS);
     if more > 0 {
-        card += &format!("\n{more} more warnings.");
+        let s = if more == 1 { "" } else { "s" };
+        card += &format!("\n{more} more warning{s}.");
     }
     card
 }
