@@ -1357,6 +1357,9 @@ As built, the machine and settings actions (#804):
   Exit 0: no errors (warnings allowed); 1: a skin or route error; 2: bad usage.
 - **`gogo-gui --render-png <out> [--route R] [--scale N] [--skin <dir|name>]`** draws a route on
   fixture data without a window, on vello_cpu, at 960×600 logical px (the golden images).
+  It draws what the window draws: the `shell`, with the route in its outlet and the shell's
+  padding around it. `--route shell` (the default) is the page the fixture data starts on;
+  naming a route goes there first, and `game` is the fixture's game.
 
 As built (PR E4):
 
