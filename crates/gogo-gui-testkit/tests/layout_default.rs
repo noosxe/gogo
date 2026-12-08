@@ -175,11 +175,16 @@ fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
             scenes::plan_page(gogo_skins::default(), mode, Viewport::new(w, h))
                 .unwrap_or_else(|e| panic!("{e}"))
         };
-        assert_inside(|w, h| plan(w, h).0, &format!("{mode:?} plan"));
+        // The card alone: the table above it is the Updates page's own affair.
         for (w, h) in SIZES {
             let (bound, card) = plan(w, h);
             let laid = lay(&bound, w, h);
-            let bad = unreadable(&bound, &laid, card);
+            let key = bound.tree.key(card).expect("a key");
+            let mut bad: Vec<_> = sticking_out(&bound, &laid)
+                .into_iter()
+                .filter(|line| line.starts_with(key))
+                .collect();
+            bad.extend(unreadable(&bound, &laid, card));
             assert!(bad.is_empty(), "{mode:?} {w}: {}", bad.join("; "));
         }
     }

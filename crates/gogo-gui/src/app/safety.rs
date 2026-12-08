@@ -1776,11 +1776,50 @@ fn a_folder_question_opens_the_desktops_chooser_once_and_takes_its_pick() {
     ));
 }
 
-// ---- the inline plan card of the Default skin's game page ----
+// ---- the inline plan card of the Default skin's Updates page ----
 
 /// The name of the inline card's confirm: the plan's verb, then its title.
 const INLINE_CONFIRM: &str = "Do: Do it?";
 const INLINE_CANCEL: &str = "Cancel: Do it?";
+
+/// Goes to `route` as a skin's control would, and draws it.
+pub(super) fn go(app: &mut App, route: &str, ms: u64) {
+    click_at(app, (-10.0, -10.0), ms);
+    let nav = Invocation::new(actions::action("nav.go").expect("nav.go"));
+    let event = act::number(app.interaction.latest());
+    app.invoke(&nav.arg("route", Value::str(route)), event);
+    app.effects();
+    see(app, ms);
+}
+
+/// The app on the Updates page, which has the Default skin's inline card ("Update all").
+pub(super) fn updates_app() -> App {
+    let mut app = app();
+    go(&mut app, "updates", 500);
+    app
+}
+
+/// An "Update all" plan of enough steps that a window ending just under its card is still
+/// at least 500 px high, below which the skin lays itself out compactly.
+pub(super) fn tall_plan() -> FakePlan {
+    let mut plan = FakePlan::default();
+    plan.plan.steps = (0..8)
+        .map(|i| PlanStep {
+            kind: StepKind::Info,
+            text: format!("Step {i}"),
+            bytes: None,
+        })
+        .collect();
+    plan
+}
+
+/// [`updates_app`] with the card of [`tall_plan`].
+fn tall_card_app() -> App {
+    let mut app = app();
+    script(&mut app, "updates.apply_all", tall_plan());
+    go(&mut app, "updates", 500);
+    app
+}
 
 /// The page drawn, the plan its card asked for taken, and the page drawn with it.
 fn card_up(app: &mut App, ms: u64) {
@@ -1795,7 +1834,7 @@ fn plans(app: &mut App) -> usize {
 
 #[test]
 fn an_inline_plan_card_shows_its_plan_and_confirms_after_the_dwell() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     assert_eq!(screen(&app), "none");
     assert!(heard(&mut app, "Nothing changes until you confirm."));
@@ -1813,7 +1852,7 @@ fn an_inline_plan_card_shows_its_plan_and_confirms_after_the_dwell() {
 
 #[test]
 fn an_inline_confirm_needs_a_press_that_began_after_the_dwell_and_is_no_repeat() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     let confirm = bounds(&mut app, Role::Button, INLINE_CONFIRM);
     // Down before the dwell, up after it: it began too soon.
@@ -1839,7 +1878,7 @@ fn an_inline_confirm_needs_a_press_that_began_after_the_dwell_and_is_no_repeat()
 
 #[test]
 fn a_modal_screen_ignores_the_inline_card_and_it_takes_a_new_dwell_after() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     start(&mut app, "game.update", &[], 1600);
     assert_eq!(screen(&app), "card");
@@ -1858,7 +1897,7 @@ fn a_modal_screen_ignores_the_inline_card_and_it_takes_a_new_dwell_after() {
 
 #[test]
 fn a_moved_inline_card_takes_a_new_dwell() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     let narrow = (1100.0, 800.0);
     see_at(&mut app, narrow, 1500);
@@ -1875,14 +1914,14 @@ fn a_moved_inline_card_takes_a_new_dwell() {
 
 #[test]
 fn cancelling_an_inline_card_keeps_it_away_until_the_data_changes() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     click(&mut app, INLINE_CANCEL, 1600);
     see(&mut app, 1700);
     assert!(!heard(&mut app, "Nothing changes until you confirm."));
     assert_eq!(plans(&mut app), 1, "not planned again");
     // The data it was planned from changes.
-    change_game(&mut app);
+    change_updates(&mut app);
     card_up(&mut app, 1800);
     assert!(heard(&mut app, "Nothing changes until you confirm."));
     assert_eq!(plans(&mut app), 2);
@@ -1902,7 +1941,7 @@ fn tab_to(app: &mut App, part: &str, mut ms: u64) {
 
 #[test]
 fn a_card_partly_out_of_the_window_is_not_presented_and_needs_a_new_dwell_when_back() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     assert_eq!(app.inline.seen_count(), 1);
     // Too short for the page: the card is cut off by the window.
@@ -1918,7 +1957,7 @@ fn a_card_partly_out_of_the_window_is_not_presented_and_needs_a_new_dwell_when_b
 
 #[test]
 fn a_popup_over_the_card_leaves_it_unarmed_until_it_is_closed_and_a_dwell_has_passed() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     super::commands::ctrl_k(&mut app, 1600);
     assert!(app.shown.popup.is_some());
@@ -1936,19 +1975,19 @@ fn a_popup_over_the_card_leaves_it_unarmed_until_it_is_closed_and_a_dwell_has_pa
 
 #[test]
 fn a_plan_that_changes_under_a_focused_confirm_takes_the_focus_off_it_and_says_so() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     tab_to(&mut app, "confirm#", 1100);
     // The data changes and the plan with it.
     script(
         &mut app,
-        "game.update",
+        "updates.apply_all",
         FakePlan {
             inputs: 7,
             ..FakePlan::default()
         },
     );
-    change_game(&mut app);
+    change_updates(&mut app);
     card_up(&mut app, 1800);
     assert!(heard(&mut app, "The plan changed. Check it again."));
     assert!(focused(&mut app).is_none_or(|key| !key.contains("confirm#")));
@@ -1960,15 +1999,17 @@ fn a_plan_that_changes_under_a_focused_confirm_takes_the_focus_off_it_and_says_s
 }
 
 /// The data the page was planned from changes.
-fn change_game(app: &mut App) {
+fn change_updates(app: &mut App) {
     let backend = app.data.backend();
     let (key, slot) = backend
         .subscriptions
         .iter()
-        .find(|(k, _)| k.name() == "game")
+        .find(|(k, _)| k.name() == "updates")
         .expect("watched");
     let mut value = app.data.value_of(key).expect("a value");
-    if let Value::Map(fields) = &mut value {
+    if let Value::List(rows) = &mut value
+        && let Some(Value::Map(fields)) = rows.first_mut()
+    {
         let n = app.data.backend().planned.len() as f64;
         fields.insert("changed".to_owned(), Value::Num(n));
     }
@@ -1978,12 +2019,12 @@ fn change_game(app: &mut App) {
 
 #[test]
 fn a_press_on_a_frame_goes_to_the_plan_that_frame_showed() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     let cancel = bounds(&mut app, Role::Button, INLINE_CANCEL);
     // The data changes and a new frame is built but not shown: the old one is what the
     // user sees and presses.
-    change_game(&mut app);
+    change_updates(&mut app);
     app.draw(SIZE);
     down(&mut app, cancel, 1700);
     up(&mut app, cancel, 1701);
@@ -1993,7 +2034,7 @@ fn a_press_on_a_frame_goes_to_the_plan_that_frame_showed() {
     assert!(heard(&mut app, "Nothing changes until you confirm."));
     // Confirming on a frame of the old plan runs nothing either.
     let confirm = bounds(&mut app, Role::Button, INLINE_CONFIRM);
-    change_game(&mut app);
+    change_updates(&mut app);
     app.draw(SIZE);
     down(&mut app, confirm, 2500);
     up(&mut app, confirm, 2501);
@@ -2002,7 +2043,7 @@ fn a_press_on_a_frame_goes_to_the_plan_that_frame_showed() {
 
 #[test]
 fn a_plan_of_more_than_eight_steps_shows_no_card_and_arms_nothing() {
-    let mut app = app();
+    let mut app = updates_app();
     let mut plan = FakePlan::default();
     plan.plan.steps = (0..9)
         .map(|i| PlanStep {
@@ -2011,8 +2052,8 @@ fn a_plan_of_more_than_eight_steps_shows_no_card_and_arms_nothing() {
             bytes: None,
         })
         .collect();
-    script(&mut app, "game.update", plan);
-    change_game(&mut app);
+    script(&mut app, "updates.apply_all", plan);
+    change_updates(&mut app);
     card_up(&mut app, 1000);
     assert!(!heard(&mut app, "Nothing changes until you confirm."));
     assert!(!heard(&mut app, INLINE_CONFIRM));
@@ -2021,7 +2062,7 @@ fn a_plan_of_more_than_eight_steps_shows_no_card_and_arms_nothing() {
 
 #[test]
 fn a_ui_change_keeps_the_preview_and_leaving_the_page_forgets_a_cancelled_one() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     app.set_ui("tab", Value::str("builds"));
     frame_at(&mut app, 1100);
@@ -2033,28 +2074,11 @@ fn a_ui_change_keeps_the_preview_and_leaving_the_page_forgets_a_cancelled_one() 
     click(&mut app, INLINE_CANCEL, 1800);
     see(&mut app, 1900);
     assert!(!heard(&mut app, "Nothing changes until you confirm."));
-    let game = app
-        .data
-        .location()
-        .params
-        .get("id")
-        .cloned()
-        .expect("a game");
-    let go = |route: &str| {
-        Invocation::new(actions::action("nav.go").expect("nav.go")).arg("route", Value::str(route))
-    };
-    click_at(&mut app, (-10.0, -10.0), 1950);
-    let event = act::number(app.interaction.latest());
-    app.invoke(&go("library"), event);
-    app.effects();
-    see(&mut app, 2000);
-    click_at(&mut app, (-10.0, -10.0), 2010);
-    let event = act::number(app.interaction.latest());
-    app.invoke(&go("game").route_arg("id", game), event);
-    app.effects();
+    go(&mut app, "library", 1950);
+    go(&mut app, "updates", 2010);
     card_up(&mut app, 2100);
     let route = app.data.location().route.clone();
-    assert_eq!(route, "game");
+    assert_eq!(route, "updates");
     assert!(heard(&mut app, "Nothing changes until you confirm."));
     assert_eq!(plans(&mut app), 2);
 }
@@ -2067,7 +2091,7 @@ fn frame_at(app: &mut App, ms: u64) {
 
 #[test]
 fn the_keyboard_reaches_confirm_and_cancel_and_nothing_else_acts_on_the_card() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     // Enter with nothing focused leaves the card alone (Esc goes back a page, as anywhere).
     tap(&mut app, Key::Enter, 1700);
@@ -2079,7 +2103,7 @@ fn the_keyboard_reaches_confirm_and_cancel_and_nothing_else_acts_on_the_card() {
     assert!(!heard(&mut app, "Nothing changes until you confirm."));
     assert_eq!(runs(&mut app), 0);
     // Tab to Confirm, Enter, once the dwell has passed: it runs.
-    let mut other = crate::app::tests::app();
+    let mut other = updates_app();
     card_up(&mut other, 1000);
     tab_to(&mut other, "confirm#", 1100);
     tap(&mut other, Key::Enter, 1700);
@@ -2099,7 +2123,7 @@ fn announced(app: &mut App, text: &str) -> Option<Live> {
 
 #[test]
 fn a_queued_job_is_announced_and_the_note_goes_after_its_time() {
-    let mut app = app();
+    let mut app = updates_app();
     card_up(&mut app, 1000);
     assert_eq!(app.next_deadline(), None);
     click(&mut app, INLINE_CONFIRM, 1600);
@@ -2191,7 +2215,7 @@ fn only_the_jobs_the_note_names_are_announced() {
 
 #[test]
 fn a_card_the_queued_note_covers_is_unarmed_until_it_goes() {
-    let mut app = app();
+    let mut app = tall_card_app();
     card_up(&mut app, 1000);
     // A narrow window that ends just under the card, where the note goes.
     let narrow = (1000.0, SIZE.1);
@@ -2246,4 +2270,131 @@ fn a_card_the_queued_note_covers_is_unarmed_until_it_goes() {
     up(&mut app, confirm, 7501);
     see_at(&mut app, size, 7502);
     assert_eq!(runs(&mut app), 1);
+}
+
+// ---- the one Update action of a game page ----
+
+/// The names of the buttons that update the game, as assistive technology is told them.
+/// "Updates" in the navigation and the "Switch to build" rows are other things.
+fn update_buttons(app: &mut App) -> Vec<String> {
+    app.accessibility_tree()
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Button)
+        .filter_map(|(_, n)| n.label())
+        .filter(|label| label.starts_with("Update "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The texts of the page that name version `to` or say the status word, outside the
+/// tables, whose build rows keep their versions.
+fn update_texts(app: &App, to: &str) -> Vec<String> {
+    let tree = &app.shown.screen.as_ref().expect("a screen").tree;
+    tree.iter()
+        .filter(|&id| {
+            !std::iter::successors(Some(id), |&i| tree.parent(i)).any(|i| {
+                tree.get(i)
+                    .is_some_and(|n| n.a11y.role == gogo_ui_ir::Role::Table)
+            })
+        })
+        .filter_map(|id| match &tree.get(id)?.kind {
+            gogo_ui_ir::Kind::Text { text, .. } => Some(text.to_string()),
+            _ => None,
+        })
+        .filter(|text| text.contains(to) || text.to_lowercase().contains("update available"))
+        .collect()
+}
+
+/// The version the fictional game updates to.
+const TO: &str = "1.1.0";
+
+#[test]
+fn a_game_page_has_one_update_action_on_every_tab_of_every_built_in_skin() {
+    let tabs = [
+        "overview",
+        "builds",
+        "dlc",
+        "saves",
+        "snapshots",
+        "setup",
+        "files",
+    ];
+    for skin in ["default", "instrument", "slab"] {
+        for tab in tabs {
+            let mut app = app().with_skins(None, Some(skin));
+            assert_eq!(app.on_screen, skin);
+            assert_eq!(app.data.location().route, "game");
+            app.set_ui("tab", Value::str(tab));
+            card_up(&mut app, 1000);
+
+            let buttons = update_buttons(&mut app);
+            // The name holds the button's visible words (WCAG 2.5.3).
+            let name = match skin {
+                "default" => "Update to 1.1.0: Example Quest",
+                _ => "Update Example Quest",
+            };
+            assert_eq!(buttons, [name], "{skin}, {tab}");
+            let said = update_texts(&app, TO);
+            assert_eq!(said.len(), 1, "{skin}, {tab}: {said:?}");
+            // No card on the page plans the update by itself or has its own confirm.
+            assert_eq!(plans(&mut app), 0, "{skin}, {tab}");
+            assert!(
+                !heard(&mut app, "Nothing changes until you confirm."),
+                "{skin}, {tab}"
+            );
+
+            // The button leads to the plan card dialog, and only that runs it.
+            click(&mut app, &buttons[0], 1100);
+            card_up(&mut app, 1200);
+            assert_eq!(screen(&app), "card", "{skin}, {tab}");
+            assert_eq!(app.data.backend().planned, ["game.update"], "{skin}, {tab}");
+            assert_eq!(runs(&mut app), 0, "{skin}, {tab}");
+            click(&mut app, "Do", 2000);
+            assert_eq!(runs(&mut app), 1, "{skin}, {tab}");
+        }
+    }
+}
+
+/// The game the page shows, with an update stopped in `state`.
+fn stop_update(app: &mut App, state: &str) {
+    let backend = app.data.backend();
+    let (key, slot) = backend
+        .subscriptions
+        .iter()
+        .find(|(k, _)| k.name() == "game")
+        .expect("watched");
+    let mut value = app.data.value_of(key).expect("a value");
+    let Value::Map(fields) = &mut value else {
+        panic!("not a game: {value:?}");
+    };
+    fields.insert("update_state".to_owned(), Value::str(state));
+    slot.set(value);
+    app.data.pump();
+}
+
+#[test]
+fn a_stopped_update_leaves_only_its_own_card_in_every_built_in_skin() {
+    let states: [(&str, &[&str]); 2] = [
+        ("download_stopped", &["Continue update"]),
+        ("half_laid", &["Finish update", "Undo update"]),
+    ];
+    for skin in ["default", "instrument", "slab"] {
+        for (state, actions) in states {
+            let mut app = app().with_skins(None, Some(skin));
+            see(&mut app, 900);
+            assert_eq!(update_buttons(&mut app).len(), 1, "{skin}");
+            stop_update(&mut app, state);
+            card_up(&mut app, 1000);
+
+            let buttons = update_buttons(&mut app);
+            assert!(buttons.is_empty(), "{skin}, {state}: {buttons:?}");
+            let said = update_texts(&app, TO);
+            assert!(said.is_empty(), "{skin}, {state}: {said:?}");
+            for action in actions {
+                // Panics if the card's button is not there.
+                bounds(&mut app, Role::Button, action);
+            }
+        }
+    }
 }

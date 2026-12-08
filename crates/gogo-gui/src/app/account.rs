@@ -272,7 +272,7 @@ fn before_it_is_on_the_display_only_esc_acts() {
     let who = bounds(&mut app, Role::Button, "Who");
     click_at(&mut app, who, 10);
     assert!(!app.popups.is_empty() && !is_open(&app));
-    // The page's own inline plan card has been planned already.
+    // Whatever the page had planned already.
     let planned = app.data.backend().planned.clone();
     let button = PointerButton::Primary;
     let (x, y) = who;

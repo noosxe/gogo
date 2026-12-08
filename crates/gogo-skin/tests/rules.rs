@@ -11,7 +11,21 @@ use gogo_skin::{Code, Level, SkinPackage};
 
 type Files = Vec<(String, Vec<u8>)>;
 
-/// The Default skin with its dark set only: the cases build their own second mode.
+/// A `game.update` plan card ahead of the game route's tabs. The shipped page has none,
+/// and the rules about an app widget are tried on this one.
+const GAME_PLAN_CARD: &str = r#"    plan-card for="game.update" args="{$id}" placement="inline" labels="verb" layout="stacked" markers="number" id="plan" {
+        part "frame" style="plan-frame"
+        part "title" style="plan-title"
+        part "badge" style="plan-badge"
+        part "step" style="plan-step"
+        part "warning" style="plan-warning"
+        part "confirm" style="plan-confirm"
+        part "cancel" style="plan-cancel"
+    }
+    tabs "#;
+
+/// The Default skin with its dark set only: the cases build their own second mode. It
+/// has [`GAME_PLAN_CARD`] too.
 fn base() -> Files {
     fn walk(root: &Path, dir: &Path, out: &mut Files) {
         let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
@@ -34,6 +48,7 @@ fn base() -> Files {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gogo-skins/skins/default");
     let mut out = Vec::new();
     walk(&root, &root, &mut out);
+    rep(&mut out, "routes/game.kdl", "    tabs ", GAME_PLAN_CARD);
     rep(
         &mut out,
         "skin.kdl",

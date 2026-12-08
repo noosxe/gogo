@@ -235,8 +235,8 @@ this machine has cached, so every entry is for it.
 download|replace|delete|snapshot|move|info, text, bytes? }>, totals{ download?, disk_delta? },
 warnings: [Text], reversible }`.
 
-- **A preview is read-only.** It lets a skin place a plan inline, for example an update
-  plan on the game page, before the user asks.
+- **A preview is read-only.** It lets a skin place a plan inline, for example the
+  update-all card on the Updates page, before the user asks.
 - **It is only ever shown through the app-owned `plan-card`.**
 - **Confirming it runs the real action.** The action re-plans and refuses if the plan
   changed meanwhile (design 25 §4).

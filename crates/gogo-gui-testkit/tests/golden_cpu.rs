@@ -241,7 +241,7 @@ fn the_default_inline_plan_card_matches_at_narrow_widths() {
             let name: &'static str =
                 Box::leak(format!("default-{mode_name}-plan-{width:.0}").into_boxed_str());
             let scene =
-                scenes::game_page_with_plan(gogo_skins::default(), name, mode, (width, 1400.0));
+                scenes::updates_page_with_plan(gogo_skins::default(), name, mode, (width, 1400.0));
             check_at(scene.unwrap_or_else(|e| panic!("{e}")), &[1]);
         }
     }

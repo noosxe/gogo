@@ -278,8 +278,8 @@ pub fn env_table(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Sc
     )
 }
 
-/// A built-in skin's `game` route with a plan ready in its inline `plan-card`, as the app
-/// shows an update it planned.
+/// A built-in skin's `updates` route with a plan ready in its inline `plan-card`, as the
+/// app shows the updates it planned.
 ///
 /// # Errors
 /// [`SceneError`].
@@ -294,11 +294,11 @@ pub fn plan_card(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Sc
         default: None,
     };
     let skin_error = |e: gogo_skin::BindError| SceneError::Skin(format!("{e:?}"));
-    let first = package.bind("game", &binding).map_err(skin_error)?;
+    let first = package.bind("updates", &binding).map_err(skin_error)?;
     let key = first
         .plans
         .first()
-        .ok_or_else(|| SceneError::Skin("the game route has no inline plan card".to_owned()))?
+        .ok_or_else(|| SceneError::Skin("the updates route has no inline plan card".to_owned()))?
         .key
         .clone();
     let mut lists = Lists {
@@ -307,7 +307,7 @@ pub fn plan_card(skin: BuiltinSkin, name: &'static str, mode: Mode) -> Result<Sc
     };
     lists.plans.insert(key, plan_view());
     let bound = package
-        .bind_windowed("game", &binding, &lists)
+        .bind_windowed("updates", &binding, &lists)
         .map_err(skin_error)?;
     let laid = layout(
         &bound.tree,
@@ -341,7 +341,7 @@ fn plan_view() -> gogo_skin::PlanView {
     }
 }
 
-/// The `game` page inside the shell with a plan ready in its inline `plan-card`, bound as
+/// The `updates` page inside the shell with a plan ready in its inline `plan-card`, bound as
 /// the window does, and the card's node.
 ///
 /// # Errors
@@ -353,7 +353,7 @@ pub fn plan_page(
 ) -> Result<(gogo_skin::Bound, gogo_ui_ir::NodeId), SceneError> {
     let package = package_of(skin)?;
     let mut scope = FixtureScope::new();
-    scope.set_route("game", Some(crate::GAME_ID));
+    scope.set_route("updates", None);
     scope.set_area(viewport);
     let ui = UiState::defaults(&package.manifest);
     let binding = Binding {
@@ -367,7 +367,7 @@ pub fn plan_page(
     let key = first
         .plans
         .first()
-        .ok_or_else(|| SceneError::Skin("the game page has no inline plan card".to_owned()))?
+        .ok_or_else(|| SceneError::Skin("the updates page has no inline plan card".to_owned()))?
         .key
         .clone();
     let mut lists = Lists {
@@ -390,7 +390,7 @@ pub fn plan_page(
 ///
 /// # Errors
 /// [`SceneError`].
-pub fn game_page_with_plan(
+pub fn updates_page_with_plan(
     skin: BuiltinSkin,
     name: &'static str,
     mode: Mode,

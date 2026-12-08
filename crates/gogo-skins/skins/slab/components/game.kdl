@@ -1,23 +1,18 @@
 // The sections of the `game` route, one component each.
 
-component "game.builds" {
+// The newer build, above the tabs: the button opens the app's plan dialog.
+component "update-banner" {
     let g="{game($id)}"
-    column style="block block-yellow" when="{g.update}" id="update" {
+    column style="block block-yellow" when="{g.update and g.update_state != half_laid and g.update_state != download_stopped}" id="update" {
         row gap=@space.4 {
             text "Update {g.update?.to} is available" style="game-title" grow=1
             button "Update" style="ink-button big" action="game.update" args="{$id}" label="Update {g.title}"
         }
     }
-    // app-owned (design 26 §5): placed inline, styled by parts; the content and buttons are the app's
-    plan-card for="game.update" args="{$id}" placement="inline" labels="verb" layout="side" markers="arrow" id="plan" {
-        part "frame" style="plan-frame"
-        part "title" style="plan-title"
-        part "badge" hidden=#true
-        part "step" style="plan-step"
-        part "warning" style="plan-warning"
-        part "confirm" style="plan-confirm"
-        part "cancel" style="plan-cancel"
-    }
+}
+
+component "game.builds" {
+    let g="{game($id)}"
     card title="Builds" id="builds" {
         data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
             col "Build" "{row.version}" mono=#true w=100
