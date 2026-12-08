@@ -36,6 +36,8 @@ const ACCENT_NOT_TEXT: &[&str] = &["instrument"];
 
 /// Text a skin draws on grounds of its own: the skin, the text colour, the ground.
 const OWN: &[(&str, &str, &str)] = &[
+    // The main button.
+    ("default", "on-primary", "primary"),
     ("instrument", "lcd", "display"),
     ("instrument", "lcd-dim", "display"),
     // Keys, plan buttons, lit pads and modules.

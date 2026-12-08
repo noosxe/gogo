@@ -216,7 +216,7 @@ fn styles_states_and_tokens_reach_the_nodes() {
     let page = t.get(t.root()).unwrap();
     assert!(matches!(&page.paint.fill, Some(Fill::Solid(c)) if c.0[3] == 255));
     let play = t.get(t.by_name("play").unwrap()).unwrap();
-    assert!(matches!(&play.paint.fill, Some(Fill::Solid(c)) if c.0 == [122, 162, 255, 255]));
+    assert!(matches!(&play.paint.fill, Some(Fill::Solid(c)) if c.0 == [59, 98, 196, 255]));
     // `:focus` is the focus paint, and only where the style has one.
     assert!(play.focus_paint.is_some());
     // `upper` is applied to the text a card title, a label and a text element show.
@@ -1559,8 +1559,8 @@ fn a_route_that_failed_to_load_is_the_default_skins_with_the_active_tokens() {
     rep(
         &mut f,
         "tokens.kdl",
-        "accent \"#7aa2ff\"",
-        "accent \"#ff0000\"",
+        "primary \"#3b62c4\"",
+        "primary \"#ff0000\"",
     );
     let other = skin_loose("other", f);
     assert!(!other.routes.contains_key("game"), "the route did not load");
@@ -1581,7 +1581,7 @@ fn a_route_that_failed_to_load_is_the_default_skins_with_the_active_tokens() {
     assert_eq!(bound.fallbacks[0].route, "game");
     assert!(matches!(bound.fallbacks[0].why, FallbackWhy::FailedToLoad));
     // The page is the shell of the active skin around the default skin's game route, and
-    // the button is drawn with the active skin's accent.
+    // the button is drawn with the active skin's own colour for it.
     let play = bound.tree.get(bound.tree.by_name("play").unwrap()).unwrap();
     assert!(matches!(&play.paint.fill, Some(Fill::Solid(c)) if c.0 == [255, 0, 0, 255]));
 }
