@@ -15,7 +15,7 @@ route "queue" {
         card title="Rate limit" id="rate-limit" {
             column style="card-body" {
                 row style="lcd" {
-                    text "{q.rate_limit ? fmt.rate(q.rate_limit) : 'off'}" style="lcd-big"
+                    text "{q.rate_limit ? fmt.rate(q.rate_limit) : 'unlimited'}" style="lcd-big"
                 }
                 // Preset keys, latched on the limit in force.
                 row gap=8 wrap=#true padding="0 0 4 0" {

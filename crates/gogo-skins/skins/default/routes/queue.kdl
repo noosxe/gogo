@@ -5,7 +5,7 @@ route "queue" {
     text "{q.active} active · {q.queued} queued{q.rate != null ? ' · ' : ''}{fmt.rate(q.rate)}" style="meta"
 
     row gap=@space.3 id="rate-limit" {
-        text "Rate limit: {q.rate_limit ? fmt.rate(q.rate_limit) : 'off'}" style="hint" grow=1
+        text "Rate limit: {q.rate_limit ? fmt.rate(q.rate_limit) : 'unlimited'}" style="hint" grow=1
         button "Unlimited" style="small choice" action="queue.set_rate_limit" on="{q.rate_limit == null}" label="Download without a rate limit"
         button "1 MB/s" style="small choice" action="queue.set_rate_limit" args="1000000" on="{q.rate_limit == 1000000}" label="Limit downloads to 1 MB/s"
         button "10 MB/s" style="small choice" action="queue.set_rate_limit" args="10000000" on="{q.rate_limit == 10000000}" label="Limit downloads to 10 MB/s"

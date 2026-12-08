@@ -136,9 +136,12 @@ const SETTINGS: &[Setting] = &[
     setting("download.parallel_files", "number", "Files at once", |c| {
         int(c.download.parallel_files)
     }),
-    setting(LIMIT, "bytes", "Download rate limit; 0 is unlimited", |c| {
-        num(c.download.limit)
-    }),
+    setting(
+        LIMIT,
+        "bytes",
+        "Download rate limit in bytes per second; 0 is unlimited",
+        |c| num(c.download.limit),
+    ),
     setting("library.dir", "text", "Where new games are built", |c| {
         folder(c.library.dir.as_deref())
     })

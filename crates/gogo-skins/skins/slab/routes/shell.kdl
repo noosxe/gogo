@@ -84,7 +84,7 @@ route "shell" {
                 text "commands" style="foot-text"
             }
             spacer
-            text "rate limit {queue.summary.rate_limit ? fmt.rate(queue.summary.rate_limit) : 'off'} · {queue.summary.queued} queued" style="foot-text" lines=1
+            text "rate limit: {queue.summary.rate_limit ? fmt.rate(queue.summary.rate_limit) : 'unlimited'} · {queue.summary.queued} queued" style="foot-text" lines=1
         }
     }
 }

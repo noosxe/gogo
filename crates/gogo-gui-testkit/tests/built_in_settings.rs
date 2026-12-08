@@ -1,19 +1,24 @@
 //! The choices every built-in skin offers on Settings and Queue: all the built-in skins
-//! are listed, and the chosen one of a row looks different from the others.
+//! are listed, and the chosen one of a row looks different from the others. The rate
+//! limit is worded the same wherever it is shown.
 
 use gogo_gui_testkit::{FixtureScope, built_in};
-use gogo_skin::ir::{Node, Tree};
-use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState};
+use gogo_skin::expr::Scope;
+use gogo_skin::ir::{Kind, Node, Tree};
+use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
 
 fn skins() -> impl Iterator<Item = SkinPackage> {
     gogo_skins::builtin().iter().map(|s| built_in(*s))
 }
 
 fn bind(pkg: &SkinPackage, route: &str) -> Tree {
-    let scope = FixtureScope::new().on(route, None);
+    bind_in(pkg, route, &FixtureScope::new().on(route, None))
+}
+
+fn bind_in(pkg: &SkinPackage, route: &str, scope: &FixtureScope) -> Tree {
     let ui = UiState::defaults(&pkg.manifest);
     let binding = Binding {
-        scope: &scope,
+        scope,
         ui: &ui,
         mode: Mode::Dark,
         default: Some(DefaultSkin { skin: pkg, ui: &ui }),
@@ -72,6 +77,67 @@ fn the_chosen_rate_limit_is_marked() {
             let tree = bind(&pkg, route);
             let name = format!("{}: {route}", pkg.manifest.name);
             marked(&name, &tree, "Download without a rate limit", &others);
+        }
+    }
+}
+
+/// The fixture on `route` with the download rate limit at `limit` bytes per second.
+fn limited(route: &str, limit: Option<f64>) -> FixtureScope {
+    // The shell draws the current route, so it needs one.
+    let current = if route == "shell" { "library" } else { route };
+    let mut scope = FixtureScope::new().on(current, None);
+    let Some(Value::Map(mut summary)) = scope.var("queue.summary").cloned() else {
+        panic!("the fixture has a queue summary");
+    };
+    summary.insert(
+        "rate_limit".to_owned(),
+        limit.map_or(Value::Null, Value::Num),
+    );
+    scope.set_var("queue.summary", Value::Map(summary));
+    let Some(Value::List(mut rows)) = scope.var("settings").cloned() else {
+        panic!("the fixture has settings");
+    };
+    for row in &mut rows {
+        if let Value::Map(row) = row
+            && row.get("key") == Some(&Value::str("download.limit"))
+        {
+            row.insert("value".to_owned(), Value::Num(limit.unwrap_or(0.0)));
+        }
+    }
+    scope.set_var("settings", Value::List(rows));
+    scope
+}
+
+#[test]
+fn the_rate_limit_is_worded_the_same_everywhere() {
+    for (limit, word) in [(None, "unlimited"), (Some(10_000_000.0), "10.0 MB/s")] {
+        let said = format!("rate limit: {}", word.to_lowercase());
+        for pkg in skins() {
+            for route in ["shell", "queue", "settings"] {
+                let tree = bind_in(&pkg, route, &limited(route, limit));
+                let texts: Vec<String> = tree
+                    .iter()
+                    .filter_map(|id| tree.get(id))
+                    .filter_map(|n| match &n.kind {
+                        Kind::Text { text, .. } => Some(text.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                let at = format!("{}: {route}, {limit:?}", pkg.manifest.name);
+                // Instrument's queue titles a card "Rate limit" and gives the value alone.
+                let carded = texts.iter().any(|t| t.eq_ignore_ascii_case("Rate limit"))
+                    && texts.iter().any(|t| t == word);
+                assert!(
+                    carded || texts.iter().any(|t| t.to_lowercase().contains(&said)),
+                    "{at}: no `{said}` in {texts:#?}"
+                );
+                assert!(
+                    !texts
+                        .iter()
+                        .any(|t| t == "off" || t.to_lowercase().contains("limit off")),
+                    "{at}: {texts:#?}"
+                );
+            }
         }
     }
 }

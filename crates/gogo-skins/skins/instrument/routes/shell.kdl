@@ -91,7 +91,7 @@ route "shell" {
             outlet
         }
         row style="strip" id="keys" when="{not compact}" {
-            text "Rate limit {queue.summary.rate_limit ? fmt.rate(queue.summary.rate_limit) : 'off'}"
+            text "Rate limit: {queue.summary.rate_limit ? fmt.rate(queue.summary.rate_limit) : 'unlimited'}"
             text "{queue.summary.queued} queued"
             text "P play" when="{route.current == game}"
             text "Esc back"

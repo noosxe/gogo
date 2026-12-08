@@ -61,7 +61,11 @@ route "shell" {
                         spacer
                         text "{fmt.eta(q.current.eta)}" style="mini-meta" when="{q.current.eta != null}"
                     }
-                    text "+{q.queued} queued · rate limit {q.rate_limit ? fmt.rate(q.rate_limit) : 'off'}" style="mini-foot"
+                    // Two lines: the card is too narrow for both on one.
+                    column gap=0 {
+                        text "+{q.queued} queued" style="mini-foot"
+                        text "Rate limit: {q.rate_limit ? fmt.rate(q.rate_limit) : 'unlimited'}" style="mini-foot"
+                    }
                 }
                 button style="account" label="Account: {account.username else 'signed in'}" action="account.menu" when="{account.signed_in}" id="account" {
                     dot tone="ready" style="dot-ok"
