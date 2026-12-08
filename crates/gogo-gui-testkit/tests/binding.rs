@@ -1,5 +1,5 @@
 //! Binding (design 24 §2, design 27 §9 step 4, design 26 §8): the skin is the built-in Default
-//! skin (`gogo_skins`) edited in memory, the data is the fixture scope.
+//! skin (`gogo_skins`) edited in memory (it always has [`GAME_PLAN_CARD`]), the data is the fixture scope.
 
 use std::collections::BTreeMap;
 
@@ -13,8 +13,23 @@ use gogo_skin::{
 
 type Files = Vec<(String, Vec<u8>)>;
 
+/// A `game.update` plan card ahead of the game route's tabs. The shipped page has none,
+/// and the rules about an app widget are tried on this one.
+const GAME_PLAN_CARD: &str = r#"    plan-card for="game.update" args="{$id}" placement="inline" labels="verb" layout="stacked" markers="number" id="plan" {
+        part "frame" style="plan-frame"
+        part "title" style="plan-title"
+        part "badge" style="plan-badge"
+        part "step" style="plan-step"
+        part "warning" style="plan-warning"
+        part "confirm" style="plan-confirm"
+        part "cancel" style="plan-cancel"
+    }
+    tabs "#;
+
 fn base() -> Files {
-    gogo_skins::default().to_files()
+    let mut f = gogo_skins::default().to_files();
+    rep(&mut f, GAME, "    tabs ", GAME_PLAN_CARD);
+    f
 }
 
 fn rep(f: &mut Files, path: &str, from: &str, to: &str) {
@@ -191,7 +206,9 @@ fn the_focus_order_is_the_document_order_of_the_actions() {
 
 #[test]
 fn styles_states_and_tokens_reach_the_nodes() {
-    let pkg = default_skin();
+    let mut f = base();
+    game_insert(&mut f, "chip \"Warned\" tone=\"warn\"");
+    let pkg = skin("default", f);
     let b = bind(&pkg, "game", &FixtureScope::new());
     let t = &b.tree;
     // The page style, then the primary style over the button style, with the token's
@@ -209,7 +226,7 @@ fn styles_states_and_tokens_reach_the_nodes() {
     let warn = t
         .iter()
         .find_map(|id| match &t.get(id)?.kind {
-            Kind::Text { text, style } if text == "Update 1.1.0 available" => Some(style.clone()),
+            Kind::Text { text, style } if text == "Warned" => Some(style.clone()),
             _ => None,
         })
         .unwrap();
@@ -1226,24 +1243,22 @@ fn every_built_in_skins_plan_card_words_are_in_its_own_colours() {
         let package =
             SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|e| panic!("{e:?}"));
         for (mode, warn) in [(Mode::Dark, warn[0]), (Mode::Light, warn[1])] {
-            for route in ["game", "updates"] {
-                let view = gogo_skin::PlanView {
-                    destructive: true,
-                    ..a_plan(1)
-                };
-                let b = with_plan_on(&package, route, mode, Some(view));
-                let texts = card_texts(&b);
-                let colour = |start: &str| {
-                    let found = texts.iter().find(|(t, _)| t.starts_with(start));
-                    found.unwrap_or_else(|| panic!("no {start}")).1.color
-                };
-                let at = format!("{} {route} {mode:?}", skin.name);
-                assert_eq!(colour("This replaces data."), rgb(warn), "{at}");
-                assert_eq!(colour("Warning: "), rgb(warn), "{at}");
-                // The fallback for a card that can't be read is black on white.
-                for plain in ["To download:", "Nothing changes"] {
-                    assert_ne!(colour(plain), BLACK, "{at}: {plain}");
-                }
+            let view = gogo_skin::PlanView {
+                destructive: true,
+                ..a_plan(1)
+            };
+            let b = with_plan_on(&package, "updates", mode, Some(view));
+            let texts = card_texts(&b);
+            let colour = |start: &str| {
+                let found = texts.iter().find(|(t, _)| t.starts_with(start));
+                found.unwrap_or_else(|| panic!("no {start}")).1.color
+            };
+            let at = format!("{} {mode:?}", skin.name);
+            assert_eq!(colour("This replaces data."), rgb(warn), "{at}");
+            assert_eq!(colour("Warning: "), rgb(warn), "{at}");
+            // The fallback for a card that can't be read is black on white.
+            for plain in ["To download:", "Nothing changes"] {
+                assert_ne!(colour(plain), BLACK, "{at}: {plain}");
             }
         }
     }

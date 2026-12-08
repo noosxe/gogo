@@ -44,10 +44,10 @@ route "game" {
                     }
                 }
             }
-            row gap=@space.3 wrap=#true id="chips" {
-                use "status-chip" status="{g.status}"
+            row gap=@space.3 wrap=#true id="chips" when="{g.status != update_available or not g.update or g.runs_via}" {
+                // An update is said once, by the banner below.
+                row when="{g.status != update_available or not g.update}" { use "status-chip" status="{g.status}" }
                 chip "Windows build · Linux via {g.runs_via}" tone="info" when="{g.runs_via}"
-                chip "Update {g.update?.to} available" tone="warn" when="{g.update}"
             }
             row gap=@space.4 wrap=#true margin="4 0 0 0" when="{not compact}" {
                 use "game-install"
@@ -58,6 +58,7 @@ route "game" {
             }
 
             use "update-stopped"
+            use "update-banner"
 
             tabs bind="ui.tab" sections="overview builds dlc saves snapshots setup files" id="tabs" margin="4 0 0 0"
 

@@ -447,9 +447,25 @@ fn warnings_and_fallbacks_are_listed() {
     assert!(said.contains("doesn't cover it"), "{said}");
 }
 
+/// [`dev_app`] on the Updates page, which has the Default skin's inline plan card.
+fn updates_dev_app() -> (TempDir, PathBuf, App) {
+    let (dir, skin, mut app) = dev_app();
+    super::safety::go(&mut app, "updates", 0);
+    frame(&mut app);
+    (dir, skin, app)
+}
+
+/// Edits the Updates page of the skin's copy.
+fn edit_updates(skin: &std::path::Path, from: &str, to: &str) {
+    let file = skin.join("routes/updates.kdl");
+    let text = fs::read_to_string(&file).expect("the route");
+    assert!(text.contains(from), "{from}");
+    fs::write(&file, text.replacen(from, to, 1)).expect("a write");
+}
+
 #[test]
 fn a_skin_element_pulled_over_the_inline_card_leaves_it_unarmed() {
-    let (_dir, skin, mut app) = dev_app();
+    let (_dir, skin, mut app) = updates_dev_app();
     frame(&mut app);
     app.wake();
     frame(&mut app);
@@ -460,11 +476,11 @@ fn a_skin_element_pulled_over_the_inline_card_leaves_it_unarmed() {
     app.wake();
     frame(&mut app);
     assert_eq!(app.inline.seen_count(), 1);
-    // The next card is pulled up over it with a negative margin.
-    edit(
+    // An element after it is pulled up over it with a negative margin.
+    edit_updates(
         &skin,
-        "card title=\"Builds\"",
-        "card title=\"Builds\" margin=\"-260 0 0 0\"",
+        "part \"cancel\" style=\"plan-cancel\"\n    }",
+        "part \"cancel\" style=\"plan-cancel\"\n    }\n    card title=\"Over\" margin=\"-260 0 0 0\" { text \"over\" }",
     );
     app.files_changed();
     frame(&mut app);
@@ -477,8 +493,23 @@ fn a_skin_element_pulled_over_the_inline_card_leaves_it_unarmed() {
 #[test]
 fn a_part_that_reaches_out_of_the_card_under_the_queued_note_leaves_it_unarmed() {
     let (_dir, skin, mut app) = dev_app();
-    // The columns stacked, so that nothing of the page is beside the card's.
-    edit(&skin, "row wrap=#true gap=@space.5", "column gap=@space.5");
+    // Planned on the page's first look, so set before going there.
+    app.data
+        .backend_mut()
+        .set_plan("updates.apply_all", super::safety::tall_plan());
+    super::safety::go(&mut app, "updates", 0);
+    frame(&mut app);
+    // The card in a narrow column.
+    edit_updates(
+        &skin,
+        "plan-card for=",
+        "column w=320 {\n    plan-card for=",
+    );
+    edit_updates(
+        &skin,
+        "style=\"plan-cancel\"\n    }",
+        "style=\"plan-cancel\"\n    }\n    }",
+    );
     // A frame far wider than the column the card is in.
     let styles = skin.join("styles.kdl");
     let text = fs::read_to_string(&styles).expect("the styles");
@@ -502,6 +533,11 @@ fn a_part_that_reaches_out_of_the_card_under_the_queued_note_leaves_it_unarmed()
     frame(&mut app);
     assert!(app.shown.panel.is_none(), "{:?}", app.problems);
     let size = (SIZE.0, places(&app).0.y1.ceil() as f32 + 20.0);
+    assert!(
+        size.1 >= 500.0,
+        "not a small window: {size:?} {:?}",
+        places(&app)
+    );
     for ms in [100, 200] {
         app.draw(size);
         app.show(at(ms));

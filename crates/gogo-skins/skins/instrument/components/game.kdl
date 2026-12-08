@@ -1,10 +1,9 @@
 // The sections of the `game` route, one component each.
 
-// The newer build, with an ordinary key that opens the app's plan dialog, and the slot
-// of the inline plan.
+// The newer build, above the tabs: an ordinary key that opens the app's plan dialog.
 component "update-module" {
     let g="{game($id)}"
-    card title="Update" when="{g.update}" id="update" {
+    card title="Update" when="{g.update and g.update_state != half_laid and g.update_state != download_stopped}" id="update" {
         row style="card-body" gap=@space.4 {
             row style="lcd" grow=1 {
                 text "VERSION {g.update?.to} IS AVAILABLE" grow=1
@@ -12,23 +11,10 @@ component "update-module" {
             button "Update" style="big key-blue" action="game.update" args="{$id}" label="Update {g.title}"
         }
     }
-    // app-owned (design 26 §5): placed inline, styled by parts; the content and buttons are the app's
-    plan-card for="game.update" args="{$id}" placement="inline" labels="verb" layout="side" markers="arrow" id="plan" {
-        part "frame" style="plan-frame"
-        part "title" style="plan-title"
-        part "badge" style="plan-badge" hidden=#true
-        part "step" style="plan-step"
-        part "totals" style="plan-note"
-        part "warning" style="plan-warning"
-        part "footnote" style="plan-note"
-        part "confirm" style="plan-confirm"
-        part "cancel" style="plan-cancel"
-    }
 }
 
 component "game.builds" {
     let g="{game($id)}"
-    use "update-module"
     card title="Builds" id="builds" {
         data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
             col "Build" "{row.version}" mono=#true w=100
@@ -50,7 +36,6 @@ component "game.overview" {
     let built="{g.lane == linux_app or g.lane == mac_app}"
     let run="{game.runner($id)}" snaps="{game.snapshots($id)}"
     column gap=@space.5 id="overview" {
-        use "update-module"
         card title="Latest builds" link="All builds ›" link-action="ui.set" link-args="tab builds" {
             data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.this_machine}" {
                 col "Build" "{row.version}" mono=#true w=100

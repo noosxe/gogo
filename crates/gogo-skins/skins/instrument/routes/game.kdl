@@ -13,7 +13,8 @@ route "game" {
             column style="bezel" id="cover" {
                 art "{g.art.cover}" h=280 fit="cover" style="cover" label="{g.title} cover"
             }
-            use "status-chip" status="{g.status}"
+            // An update is said once, by the card above the tabs.
+            column when="{g.status != update_available or not g.update}" { use "status-chip" status="{g.status}" }
             use "game-install"
             use "game-play"
             row gap=8 wrap=#true padding="0 0 4 0" {
@@ -52,13 +53,13 @@ route "game" {
                     }
                 }
             }
-            row style="lcd" wrap=#true id="chips" {
-                text "{status.word(g.status)}" grow=1
+            row style="lcd" wrap=#true id="chips" when="{g.status != update_available or not g.update or g.runs_via}" {
+                text "{status.word(g.status)}" grow=1 when="{g.status != update_available or not g.update}"
                 text "Windows build · Linux via {g.runs_via}" when="{g.runs_via}"
-                text "Update {g.update?.to}" style="lcd-dim" when="{g.update}"
             }
 
             use "update-stopped"
+            use "update-module"
 
             tabs bind="ui.tab" sections="overview builds dlc saves snapshots setup files" id="tabs"
 
