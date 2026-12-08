@@ -211,6 +211,27 @@ fn each_queue_job_state_is_a_chip_in_its_colour() {
 }
 
 #[test]
+fn the_main_button_has_its_own_legible_fill() {
+    let pkg = default_skin();
+    for &mode in &pkg.manifest.modes {
+        let tree = page(
+            &pkg,
+            mode,
+            "updates",
+            &FixtureScope::new().on("updates", None),
+        );
+        let (text, ground) = drawn(&tree, "Update all");
+        assert_eq!(text, token(&pkg, mode, "on-primary"), "{mode}");
+        assert_eq!(ground, token(&pkg, mode, "primary"), "{mode}");
+        assert!(contrast(text, ground) >= 4.5, "{mode}");
+    }
+    // In dark it is a deeper blue than the accent that links and bars are drawn in.
+    let dark = |name| token(&pkg, Mode::Dark, name);
+    assert_eq!(dark("primary"), Color([0x3b, 0x62, 0xc4, 0xff]));
+    assert_ne!(dark("primary"), dark("accent"));
+}
+
+#[test]
 fn a_state_the_skin_does_not_know_stays_grey() {
     let pkg = default_skin();
     for &mode in &pkg.manifest.modes {
