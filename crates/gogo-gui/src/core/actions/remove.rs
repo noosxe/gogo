@@ -14,6 +14,7 @@ use gogo::macapp::apps::{self, App};
 use gogo_gui_model::{ErrorView, Plan, PlanStep, StepKind};
 
 use super::super::{errors, text};
+use super::counted;
 use super::snapshots::{job_line, job_path, said, step};
 
 pub(super) const ACTIONS: &[&str] = &["game.remove", "apps.prune_orphaned"];
@@ -309,7 +310,10 @@ pub(super) fn run(
     };
     let removed = apps::remove_with(&app, keep_override, backends)?;
     if removed.snapshots > 0 {
-        lines.push(format!("Deleted {} snapshot(s)", removed.snapshots));
+        lines.push(format!(
+            "Deleted {}",
+            counted(removed.snapshots, "snapshot")
+        ));
     }
     if let Some(dir) = &removed.snapshots_left {
         lines.push(format!("Snapshots left at {}", job_path(dir)));

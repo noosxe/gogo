@@ -26,6 +26,7 @@ use super::super::engine::Engine;
 use super::super::errors;
 use super::super::install::UpdateRun;
 use super::super::meter::{self, Counted};
+use super::counted;
 
 pub(super) const ACTIONS: &[&str] = &[
     "game.update",
@@ -462,7 +463,7 @@ fn card(p: &UpdatePlan, title: &str) -> Plan {
     if p.dropped > 0 {
         steps.push(step(
             StepKind::Delete,
-            format!("{} file(s) the new build drops are removed", p.dropped),
+            format!("{} the new build drops", counted(p.dropped, "file")),
         ));
     }
     if !p.removing.is_empty() {

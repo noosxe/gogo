@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::errors;
 use super::super::meter::Counted;
+use super::counted;
 use super::snapshots::{failed, job_line, job_path, step};
 
 pub(super) const ACTIONS: &[&str] = &["game.move"];
@@ -140,14 +141,15 @@ pub(super) fn plan(
         match snapshots.action {
             SnapshotAction::Carry => steps.push(step(
                 StepKind::Move,
-                format!("Its {count} snapshot(s) move with it"),
+                format!("Its {} with it", counted(count, "snapshot")),
             )),
             SnapshotAction::Drop => {
                 let ids_said: Vec<String> = ids.iter().map(u32::to_string).collect();
                 steps.push(step(
                     StepKind::Delete,
                     format!(
-                        "Deletes snapshot(s) {}: they can't cross filesystems",
+                        "Snapshot{} {}, which can't cross filesystems",
+                        if count == 1 { "" } else { "s" },
                         ids_said.join(", ")
                     ),
                 ));

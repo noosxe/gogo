@@ -43,6 +43,12 @@ use super::install::{self, Installs};
 use super::local::Installed;
 use super::{errors, lock};
 
+/// "1 file", "2 files".
+fn counted(count: usize, noun: &str) -> String {
+    let s = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{s}")
+}
+
 /// What a planned action runs.
 enum Agreed {
     Write(Edit),
