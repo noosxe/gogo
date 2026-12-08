@@ -223,7 +223,10 @@ fn saves_shows_each_installed_games_state_and_offers_what_it_allows() {
             "Cloud saves off",
             "No cloud saves for this game",
             "Saves/campaign.sav",
-            "cloud writes",
+            "Uploading (Push and Sync)",
+            // Only the counts that are not zero.
+            "1 to upload",
+            "1 conflict",
             "Pull saves of Example Quest",
             "Back up saves of Example Quest",
             "Check saves of Stub Valley",
@@ -253,6 +256,24 @@ fn saves_shows_each_installed_games_state_and_offers_what_it_allows() {
     let mut scope = on("saves");
     scope.set_var("apps", list(Vec::new()));
     shows(&words(&bind("saves", &scope, &[])), &["No installed games"]);
+}
+
+#[test]
+fn the_saves_intro_says_uploading_is_off_only_while_it_is() {
+    const PULL: &str = "Pull downloads your saves from GOG.";
+    const OFF: &str = "isn't switched on yet";
+
+    let w = words(&bind("saves", &on("saves"), &[]));
+    shows(&w, &[PULL, OFF]);
+
+    // The flag is app-wide, so every game's saves carry it.
+    let mut scope = on("saves");
+    for id in 1..=12 {
+        scope.set_call("game.saves", &id.to_string(), writable("to_push"));
+    }
+    let w = words(&bind("saves", &scope, &[]));
+    shows(&w, &[PULL]);
+    hides(&w, &[OFF]);
 }
 
 /// A game's saves while cloud writes are on.
@@ -326,7 +347,10 @@ fn runtimes_lists_both_catalogs() {
 #[test]
 fn doctor_shows_one_games_checks_only_when_asked_for_it() {
     let all = words(&bind("doctor", &on("doctor"), &[]));
-    shows(&all, &["Sample Racer", "3 ok · 1 warnings · 0 failed"]);
+    shows(&all, &["Sample Racer", "3 ok · 1 warning · 0 failed"]);
+    // One game has a warning and the other is clean: one mark, a badge's name and text.
+    let marks = |word: &str| all.iter().filter(|w| *w == word).count();
+    assert_eq!((marks("Warning"), marks("Failed")), (2, 0), "{all:#?}");
     hides(&all, &["No Vulkan device found", "Run again"]);
 
     let one = FixtureScope::new().on("doctor", Some(GAME_ID));
@@ -414,5 +438,8 @@ fn settings_has_controls_for_the_skin_keys_and_lists_the_rest() {
 #[test]
 fn about_shows_what_the_app_says_of_itself() {
     let w = words(&bind("about", &on("about"), &[]));
-    shows(&w, &["Version 0.0.0-test", "Skin contract 1.0", "linux"]);
+    shows(
+        &w,
+        &["Version 0.0.0-test", "Skin format 1.0", "Running on Linux"],
+    );
 }

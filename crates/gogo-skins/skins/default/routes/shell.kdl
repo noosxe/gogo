@@ -14,7 +14,7 @@ route "shell" {
             use "nav-updates"
             // "More (1)"; beside a page's name the count is a badge of its own, so that it
             // doesn't read as the page's.
-            menu "{more}{warned > 0 and not in_more ? ' (' : ''}{warned > 0 and not in_more ? warned : ''}{warned > 0 and not in_more ? ')' : ''}" style="nav" shrink=0 gap=5 padding="0 7 0 4" on="{in_more}" label="{in_more ? more : 'More pages'}{in_more ? ', more pages' : ''}{not in_more and warned == 0 ? ': Cloud saves, Installed apps, Runtimes, Doctor, Settings' : ''}{warned > 0 ? ', Doctor has ' : ''}{warned > 0 ? warned : ''}" id="nav-more" {
+            menu "{more}{warned > 0 and not in_more ? ' (' : ''}{warned > 0 and not in_more ? warned : ''}{warned > 0 and not in_more ? ')' : ''}" style="nav" shrink=0 gap=5 padding="0 7 0 4" on="{in_more}" label="{in_more ? more : 'More pages'}{in_more ? ', more pages' : ''}{not in_more and warned == 0 ? ': Cloud saves, Installed apps, Runtimes, Doctor, Settings' : ''}{warned > 0 ? ', Doctor warnings in ' : ''}{warned > 0 ? fmt.count(warned, 'game', 'games') : ''}" id="nav-more" {
                 item "Cloud saves" action="nav.go" args="saves"
                 item "Installed apps" action="nav.go" args="apps"
                 item "Runtimes & renderers" action="nav.go" args="runtimes"

@@ -55,7 +55,7 @@ component "game.saves" {
             spacer
             button "Check now" action="saves.check" args="{$id}"
         }
-        data-table label="Save files" rows="{s.files}" {
+        data-table label="Save files" rows="{s.files}" when="{s.files}" {
             col "File" "{row.display_path}" mono=#true grow=1
             col "Action" "{fmt.label(row.action)}" w=122
             col "" { badge "Conflict" tone="warn" when="{row.conflict}" }
@@ -92,8 +92,10 @@ component "game.setup" {
     let built="{g.lane == linux_app or g.lane == mac_app}"
     let doc="{game.doctor($id)}"
     card title="Setup" when="{built}" {
-        row gap=@space.3 {
-            text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" when="{doc.checked_at != null}"
+        row gap=@space.3 padding="0 16" {
+            badge "Failed" tone="error" when="{doc.checked_at != null and doc.summary.fail > 0}"
+            badge "Warning" tone="warn" when="{doc.checked_at != null and doc.summary.fail == 0 and doc.summary.warn > 0}"
+            text "Doctor: {doc.summary.ok} ok · {fmt.count(doc.summary.warn, 'warning', 'warnings')} · {doc.summary.fail} failed" style="hint" when="{doc.checked_at != null}"
             text "Doctor: not checked yet" style="hint" when="{doc.checked_at == null}"
             spacer
             button "Run setup" action="game.setup" args="{$id}"

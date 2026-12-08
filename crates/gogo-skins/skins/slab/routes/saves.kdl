@@ -2,7 +2,9 @@ route "saves" {
     let installed="{apps}"
 
     use "page-title" title="Saves"
-    text "Push and Sync show only while cloud writes are on. They are off until tested live; Pull works." style="hint"
+    // Whether uploading is on comes with each game's saves; it is the same for all.
+    text "Pull downloads your saves from GOG." style="hint" when="{(installed | len) == 0}"
+    each "a" in="{installed | take 1}" { use "saves-intro" entry="{a.game}" }
     text "No installed games." style="hint" id="empty" when="{(installed | len) == 0}"
     each "a" in="{installed}" { use "game-cloud-saves" entry="{a.game}" }
 }

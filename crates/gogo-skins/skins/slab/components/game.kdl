@@ -48,6 +48,7 @@ component "game.overview" {
         // The status cards wrap: two to a line, then one, when the column is narrow.
         row gap=@space.4 align="stretch" wrap=#true id="status" {
             let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
+            let differ="{saves.files | where action != 'record' | where action != 'forget' | len}"
             let addable="{dlc | where owned == true and installed == false and in_this_build == true}"
             column style="stat" w=220 min-w=0 when="{saves.state == unchecked and built}" {
                 text "Saves not checked yet" style="strong"
@@ -55,7 +56,7 @@ component "game.overview" {
             }
             column style="stat" w=220 min-w=0 when="{saves.state != disabled and saves.state != no_remote_config and saves.state != unchecked}" {
                 text "{saves.state == in_sync ? 'Saves in sync' : 'Saves need attention'}" style="strong"
-                text "{saves.files | len} files{saves.last_sync != null ? ' · checked ' : ''}{fmt.ago(saves.last_sync)}" style="mono-lo" text-wrap=#true
+                text "{differ > 0 ? fmt.count(differ, 'file differs', 'files differ') : ''}{differ > 0 and saves.checked_at != null ? ' · ' : ''}{saves.checked_at != null ? 'checked ' : ''}{fmt.ago(saves.checked_at)}" style="mono-lo" text-wrap=#true
             }
             column style="stat" w=220 min-w=0 when="{dlc}" {
                 text "DLC {dlc | where installed | len} of {dlc | len}" style="strong"
@@ -63,7 +64,7 @@ component "game.overview" {
                 button "Add…" style="small" action="dlc.add" args="{$id} all" when="{app.os == linux and g.lane == linux_app and g.dlc_state == none and (addable | len) > 0}"
             }
             column style="stat block-yellow" w=220 min-w=0 when="{doc.summary.warn > 0}" {
-                text "Doctor: {doc.summary.warn} warning" style="strong"
+                text "Doctor: {fmt.count(doc.summary.warn, 'warning', 'warnings')}" style="strong"
                 text "{doc.checks | where result == warn | first?.message}" style="mono-lo" text-wrap=#true
             }
         }
@@ -140,7 +141,7 @@ component "game.saves" {
             spacer
             button "Check now" style="small" action="saves.check" args="{$id}"
         }
-        data-table label="Save files" rows="{s.files}" {
+        data-table label="Save files" rows="{s.files}" when="{s.files}" {
             col "File" "{row.display_path}" mono=#true grow=1
             col "Action" "{fmt.label(row.action)}" w=100
             col "" w=120 { badge "Conflict" tone="warn" when="{row.conflict}" }
@@ -177,7 +178,9 @@ component "game.setup" {
     let doc="{game.doctor($id)}"
     card title="Setup" when="{built}" {
         row style="card-body" {
-            text "Doctor: {doc.summary.ok} ok · {doc.summary.warn} warnings · {doc.summary.fail} failed" style="hint" grow=1 when="{doc.checked_at != null}"
+            badge "Failed" tone="error" when="{doc.checked_at != null and doc.summary.fail > 0}"
+            badge "Warning" tone="warn" when="{doc.checked_at != null and doc.summary.fail == 0 and doc.summary.warn > 0}"
+            text "Doctor: {doc.summary.ok} ok · {fmt.count(doc.summary.warn, 'warning', 'warnings')} · {doc.summary.fail} failed" style="hint" grow=1 when="{doc.checked_at != null}"
             text "Doctor: not checked yet" style="hint" grow=1 when="{doc.checked_at == null}"
             button "Run setup" style="small key-lime" action="game.setup" args="{$id}"
             button "Run doctor" style="small" action="doctor.run" args="{$id}"

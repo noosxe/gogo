@@ -139,14 +139,19 @@ fn the_more_menu_says_what_it_holds_and_which_of_it_is_on_screen() {
         // The fixture's Doctor has one game with warnings.
         assert_eq!(
             at(skin, &scope_on("library", false)),
-            says("More (1)", None, "More pages, Doctor has 1", false)
+            says(
+                "More (1)",
+                None,
+                "More pages, Doctor warnings in 1 game",
+                false
+            )
         );
         assert_eq!(
             at(skin, &scope_on("settings", false)),
             says(
                 "Settings",
                 Some("1"),
-                "Settings, more pages, Doctor has 1",
+                "Settings, more pages, Doctor warnings in 1 game",
                 true
             )
         );

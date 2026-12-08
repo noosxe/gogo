@@ -4,8 +4,8 @@ route "about" {
     text "About gogo" style="h1"
     column style="panel" w=520 id="versions" {
         text "Version {info.version}" style="tile-title"
-        text "Skin contract {info.contract}" style="hint"
-        text "System: {info.os} · locale {info.locale}" style="hint"
+        text "Skin format {info.contract}" style="hint"
+        text "Running on {fmt.label(info.os)}" style="hint"
         row gap=6 {
             button "Documentation" style="small" action="app.open_url" args="docs"
             button "Support" style="small" action="app.open_url" args="support"

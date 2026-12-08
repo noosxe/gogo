@@ -1,7 +1,7 @@
 route "library" {
     let stats="{library.stats}" games="{library}"
     let compact="{app.width < 800 or app.height < 500}"
-    let counts="{stats.count} games · {stats.installed} installed · updates: {stats.updates}"
+    let counts="{fmt.count(stats.count, 'game', 'games')} · {stats.installed} installed · updates: {stats.updates}"
 
     row gap=@space.5 align="start" {
         column w=220 shrink=0 gap=@space.4 id="panel" when="{not compact}" {

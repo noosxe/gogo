@@ -646,7 +646,7 @@ scenario_input() {
 # after Updates, Enter opens it, Down and Up move in it, and Esc closes it with focus
 # back on the menu's button.
 input_more() { # command…
-    local more="More pages, Doctor has 1"
+    local more="More pages, Doctor warnings in 1 game"
     resize_output 640x400 1
     start_app "$@" --fixture
     wait_log "gui: frame presented" || return 1
