@@ -125,7 +125,8 @@ fn problems(f: &LibraryFrame, to: &str) -> Vec<String> {
             if t.width() > k.width() as f32 + 1.0 {
                 out.push(format!("{}: text wider than its box", key(kid)));
             }
-            if text(tree, kid).is_some_and(|s| s.contains(to)) {
+            // A skin may capitalise it.
+            if text(tree, kid).is_some_and(|s| s.to_lowercase().contains(&to.to_lowercase())) {
                 notes += 1;
                 if t.line_count() > 1 {
                     let n = t.line_count();
@@ -198,4 +199,40 @@ fn the_instrument_grid_keeps_a_long_update_note_to_one_line_inside_the_card() {
 #[test]
 fn the_slab_grid_keeps_a_long_update_note_to_one_line_inside_the_card() {
     check(gogo_skins::SLAB, &viewports());
+}
+
+/// A card says there is an update once, names the version once and has one button for it
+/// (issue #888).
+#[test]
+fn a_card_says_an_update_once() {
+    let (scope, to) = scope();
+    let to = to.to_lowercase();
+    for skin in gogo_skins::builtin() {
+        let f = grid(*skin, Mode::Dark, &scope, Viewport::new(1280.0, 900.0));
+        let tree = &f.tree;
+        let mut updates = 0;
+        for cell in tree
+            .iter()
+            .filter(|&id| tree.get(id).is_some_and(|n| n.item.is_some()))
+        {
+            let words: Vec<String> = under(tree, cell)
+                .filter_map(|id| text(tree, id))
+                .map(str::to_lowercase)
+                .collect();
+            if !words.iter().any(|w| w.contains(&to)) {
+                continue;
+            }
+            updates += 1;
+            let at = format!("{}: {words:?}", skin.name);
+            assert_eq!(words.iter().filter(|w| w.contains(&to)).count(), 1, "{at}");
+            // The button's own word aside.
+            let said = words
+                .iter()
+                .filter(|w| w.contains("update") && *w != "update")
+                .count();
+            assert_eq!(said, 1, "{at}");
+            assert_eq!(words.iter().filter(|w| *w == "update").count(), 1, "{at}");
+        }
+        assert!(updates > 0, "{}: no card with an update", skin.name);
+    }
 }

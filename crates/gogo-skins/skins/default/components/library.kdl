@@ -13,12 +13,14 @@ component "game-card" params="game cover" {
     column style="game-card" grow=1 {
         art "{game.art.cover}" h="{cover}" fit="cover" style="cover" label="{game.title} cover"
         text "{game.title}" style="tile-title" lines=2
-        row { use "status-badge" status="{game.status}" }
+        row when="{game.status != update_available or not game.update}" { use "status-badge" status="{game.status}" }
+        // An update is said once, with its version, in the status's place.
+        // A box, not a `chip`: a long version has to be cut.
+        row style="chip" align-self="start" max-w="100%" when="{game.status == update_available and game.update}" { dot style="dot-note" shrink=0; text "Update {game.update?.to}" min-w=0 lines=1 }
         column gap=4 when="{game.progress}" {
             box style="bar" { box style="bar-fill" progress="{game.progress}" }
             text "{fmt.pct(game.progress)} done" style="tile-sub"
         }
-        text "Update {game.update?.to} available" style="tile-sub" when="{game.update}" lines=1
         use "game-actions" game="{game}"
     }
 }

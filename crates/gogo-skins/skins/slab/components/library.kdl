@@ -15,7 +15,10 @@ component "game-card" params="game cover" {
         column style="game-card" grow=1 {
             art "{game.art.cover}" h="{cover}" fit="cover" style="card-art" label="{game.title} cover"
             column style="band" {
-                row { use "status-chip" status="{game.status}" }
+                row when="{game.status != update_available or not game.update}" { use "status-chip" status="{game.status}" }
+                // An update is said once, with its version, in the status's place.
+                // A box, not a `chip`: a long version has to be cut.
+                row style="chip chip.update_available" align-self="start" max-w="100%" when="{game.status == update_available and game.update}" { text "Update {game.update?.to}" min-w=0 lines=1 }
                 text "{game.title}" style="game-title" lines=1
                 row gap=@space.2 {
                     each "p" in="{game.platforms}" { text "{p}" style="mono-lo" }
@@ -25,7 +28,6 @@ component "game-card" params="game cover" {
                     box style="bar" { box style="bar-fill" progress="{game.progress}" }
                     text "{fmt.pct(game.progress)} done" style="mono-lo"
                 }
-                text "Update {game.update?.to} available" style="mono-lo" when="{game.update}" lines=1
                 use "game-actions" game="{game}"
             }
         }
