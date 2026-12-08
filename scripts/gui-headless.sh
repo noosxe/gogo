@@ -115,7 +115,8 @@
 #   saves route, presses Back up cloud saves and closes its card, then presses
 #   Pull, answers the conflict it asks about, confirms the card and holds its
 #   strong confirmation. A screenshot of each (1-start, 2-saves, 3-backup,
-#   4-closed, 5-conflict, 6-card, 7-hold, 8-queued). Takes run's options.
+#   4-closed, 5-conflict, 6-card, 7-hold, 8-queued, 9-noted-gone: after the note of
+#   the queued job is gone). Takes run's options.
 #
 # account [options] -- GOGO_GUI
 #   the account menu and DLC check: starts GOGO_GUI on fictional data, opens the
@@ -724,6 +725,8 @@ scenario_saves() {
     sleep 1.5 # longer than the hold
     swaymsg -q seat - cursor release button1
     shot_changed 8-queued 7-hold || return 1
+    # The note of the queued job goes on the app's own timer, with nothing pressed.
+    shot_changed 9-noted-gone 8-queued || return 1
     stop_app
     grep -F "gui: dialog" "$OUT/app.log" >&2
 }

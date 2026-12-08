@@ -11,6 +11,7 @@ use tempfile::TempDir;
 use super::safety::{HOLD_LABEL, hold_screen};
 use super::tests::{SIZE, app, at, bounds, click_at, frame, key, middle};
 use super::*;
+use gogo_gui_model::JobId;
 
 /// The built-in skin written out as a folder.
 pub(super) fn copy_of_default() -> (TempDir, PathBuf) {
@@ -470,5 +471,50 @@ fn a_skin_element_pulled_over_the_inline_card_leaves_it_unarmed() {
     app.wake();
     frame(&mut app);
     assert!(app.shown.panel.is_none(), "the skin still loads");
+    assert_eq!(app.inline.seen_count(), 0);
+}
+
+#[test]
+fn a_part_that_reaches_out_of_the_card_under_the_queued_note_leaves_it_unarmed() {
+    let (_dir, skin, mut app) = dev_app();
+    // The columns stacked, so that nothing of the page is beside the card's.
+    edit(&skin, "row wrap=#true gap=@space.5", "column gap=@space.5");
+    // A frame far wider than the column the card is in.
+    let styles = skin.join("styles.kdl");
+    let text = fs::read_to_string(&styles).expect("the styles");
+    let from = "style \"plan-frame\" { ";
+    assert!(text.contains(from));
+    let wide = format!("{from}min-w 700; ");
+    fs::write(&styles, text.replacen(from, &wide, 1)).expect("a write");
+    app.files_changed();
+    // The slot and Confirm of the card, in a window that ends just under it.
+    let places = |app: &App| {
+        let screen = app.shown.screen.as_ref().expect("a screen");
+        let slot = &screen.plans[0];
+        let confirm = slot.confirm.expect("a button");
+        let rect = |id| screen.laid.rect(id).expect("laid out");
+        (rect(slot.node), rect(confirm))
+    };
+    for _ in 0..2 {
+        frame(&mut app);
+        app.wake();
+    }
+    frame(&mut app);
+    assert!(app.shown.panel.is_none(), "{:?}", app.problems);
+    let size = (SIZE.0, places(&app).0.y1.ceil() as f32 + 20.0);
+    for ms in [100, 200] {
+        app.draw(size);
+        app.show(at(ms));
+    }
+    assert_eq!(app.inline.seen_count(), 1, "in sight, all of it");
+
+    app.toasts
+        .push(JobId::new("1"), "Added to the queue".to_owned());
+    app.draw(size);
+    app.show(at(300));
+    let (slot, confirm) = places(&app);
+    let toast = app.shown.toast.as_ref().expect("the note");
+    assert!(!toast.covers(slot), "{slot:?} {:?}", toast.area());
+    assert!(toast.covers(confirm), "{confirm:?} {:?}", toast.area());
     assert_eq!(app.inline.seen_count(), 0);
 }

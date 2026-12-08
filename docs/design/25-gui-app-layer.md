@@ -242,7 +242,7 @@ app control is told apart by its `DrawnBy::App` part and tree key.
   document order wins.
 - **Focus.** Tab walks document order over the layers that take input; the topmost dialog
   traps focus and pointer, and while it is up only it takes input: what is drawn over it
-  (a toast) is shown but can't be reached, and a click on it goes nowhere. Left and Right move among the tabs of a tab list without
+  is shown but can't be reached, and a click on it goes nowhere. Left and Right move among the tabs of a tab list without
   activating; there is no other arrow navigation. The ring shows after the keyboard or a
   screen reader moved focus, not after a click. A route starts on nothing; a rebuild keeps
   focus by key, else the nearest earlier control; closing a dialog gives focus back.
@@ -431,8 +431,15 @@ cancels none of them: only the user does. Fixed colours (#640).
   be confirmed.
 - **The hold's progress** is a 10 px rounded track with an edge, there before the hold
   starts, so that how far there is to go shows in both modes and nothing moves.
-- **Not drawn yet:** toasts, so a confirmed plan that turned out empty closes without a
-  word.
+- **Queued jobs** get a note, bottom right: "Added to the queue: what · game", for every
+  job the queue lists, gone after 5 s. It has nothing to press, a screen reader is told
+  of each new line, and it names the newest three jobs and counts the rest (the count is
+  not announced). It is shown only while no dialog, panel or popup is up and no value is
+  revealed, so it never hides a question. Its 5 s run from when it is on the display, and
+  start over when a new job joins it or it comes back after being hidden. A click on it
+  goes nowhere: it never reaches a control of the page the note hides.
+- **Not drawn yet:** the toasts for a job that finished or failed, and anything for a
+  confirmed plan that turned out empty, which closes without a word (#665).
 
 ### As built: the inline plan card (#663)
 
@@ -458,7 +465,8 @@ cancels none of them: only the user does. Fixed colours (#640).
   reported as presented only for a frame in which every node under its slot is plainly
   shown (inside its clips and the window, opaque, not offset), no text is cut off or spills
   out of its box, and the topmost thing at the centre and four corners of each of its
-  nodes is that node or one under it (a skin element over it leaves it unarmed). A card
+  nodes is that node or one under it (a skin element over it, or the note of a queued job,
+  leaves it unarmed). A card
   that moved, was resized, was covered or went is not presented any more, and takes the full dwell when it
   is again. Confirm is answered by a press that began after the dwell and is not a repeat;
   it plans again and compares, then asks for the strong confirmation if the tier needs it,

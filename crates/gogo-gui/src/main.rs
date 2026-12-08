@@ -47,6 +47,7 @@ mod s1;
 mod skins;
 #[cfg(feature = "fixture")]
 mod targets;
+mod toast;
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
