@@ -256,6 +256,33 @@ fn tokens_and_formatters() {
         ev("fmt.label(3)"),
         Err(EvalError::FmtNeedsText { .. })
     ));
+    // Only exactly 1 is singular.
+    for (n, said) in [
+        ("0", "0 files"),
+        ("1", "1 file"),
+        ("2", "2 files"),
+        ("-1", "-1 files"),
+        ("1.5", "1.5 files"),
+    ] {
+        let call = format!("fmt.count({n}, 'file', 'files')");
+        assert_eq!(ev(&call).unwrap(), Value::str(said));
+    }
+    assert_eq!(
+        ev("fmt.count(g.update, 'file', 'files')").unwrap(),
+        Value::Null
+    );
+    assert!(matches!(
+        ev("fmt.count('1', 'file', 'files')"),
+        Err(EvalError::FmtNeedsNumber { .. })
+    ));
+    assert!(matches!(
+        ev("fmt.count(1, 'file', 2)"),
+        Err(EvalError::FmtNeedsText { .. })
+    ));
+    assert!(matches!(
+        ev("fmt.count(1, 'file')"),
+        Err(EvalError::Arity { .. })
+    ));
     assert!(matches!(ev("fmt.bytes()"), Err(EvalError::Arity { .. })));
     assert!(matches!(
         ev("fmt.bytes(1, 2)"),
