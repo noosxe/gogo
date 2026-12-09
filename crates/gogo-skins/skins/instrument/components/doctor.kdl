@@ -15,13 +15,13 @@ component "doctor-detail" params="game_id" {
                     led tone="{c.result}"
                     text "{fmt.label(c.result)}" style="status-word"
                     text "{c.name}" style="snap-label"
-                    text "{c.message}" style="hint" grow=1
+                    text "{c.message}" style="check-note" grow=1
                 }
                 text "{c.hint}" style="mono-lo" when="{c.hint != ''}"
             }
         }
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
-            button "Run again" style="small key-blue" action="doctor.run" args="{game_id}"
+            button "Run again" style="small" action="doctor.run" args="{game_id}"
             button "Run setup" style="small" action="game.setup" args="{game_id}"
             button "Stop leftover processes" style="small" action="doctor.stop_leftovers" args="{game_id}" when="{left != null and app.os == linux}"
             button "Close" style="small" action="nav.go" args="doctor"
