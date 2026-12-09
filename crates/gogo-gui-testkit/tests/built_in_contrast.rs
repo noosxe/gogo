@@ -65,8 +65,9 @@ const OWN: &[(&str, &str, &str)] = &[
     ("slab", "on-solid", "solid"),
     ("slab", "on-solid", "error-fill"),
     ("slab", "lime", "solid"),
-    ("slab", "text-hi", "yellow-block"),
-    ("slab", "text-lo", "yellow-block"),
+    // The deep green of a done state, and the warning yellow, in both modes.
+    ("slab", "on-solid", "ok-fill"),
+    ("slab", "on-bright", "yellow-block"),
     ("slab", "text-hi", "cream-block"),
     ("slab", "text-lo", "cream-block"),
 ];

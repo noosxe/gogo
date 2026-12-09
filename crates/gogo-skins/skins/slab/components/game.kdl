@@ -5,7 +5,7 @@ component "update-banner" {
     let g="{game($id)}"
     column style="block block-yellow" when="{g.update and g.update_state != half_laid and g.update_state != download_stopped}" id="update" {
         row gap=@space.4 {
-            text "Update {g.update?.to} is available" style="game-title" grow=1
+            text "Update {g.update?.to} is available" style="game-title on-yellow" grow=1
             button "Update" style="ink-button big" action="game.update" args="{$id}" label="Update {g.title}"
         }
     }
@@ -64,8 +64,8 @@ component "game.overview" {
                 button "Add…" style="small" action="dlc.add" args="{$id} all" when="{app.os == linux and g.lane == linux_app and g.dlc_state == none and (addable | len) > 0}"
             }
             column style="stat block-yellow" w=220 min-w=0 when="{doc.summary.warn > 0}" {
-                text "Doctor: {fmt.count(doc.summary.warn, 'warning', 'warnings')}" style="strong"
-                text "{doc.checks | where result == warn | first?.message}" style="mono-lo" text-wrap=#true
+                text "Doctor: {fmt.count(doc.summary.warn, 'warning', 'warnings')}" style="strong on-yellow"
+                text "{doc.checks | where result == warn | first?.message}" style="mono-lo on-yellow" text-wrap=#true
             }
         }
         card title="Runs with" id="runs-with" when="{built and run.renderer != ''}" {
@@ -206,10 +206,13 @@ component "game.setup" {
 }
 
 component "game.files" {
+    // Primary only while there is something left to download.
+    let todo="{(game.files($id) | where downloaded == false | len) > 0}"
     card title="Files" {
         row style="card-body" {
             spacer
-            button "Download" style="small key-lime" action="game.download" args="{$id}"
+            button "Download" style="small key-lime" action="game.download" args="{$id}" when="{todo}"
+            button "Download" style="small" action="game.download" args="{$id}" when="{not todo}"
             button "Verify files" style="small" action="game.verify" args="{$id}"
         }
         data-table label="Files" rows="{game.files($id)}" {

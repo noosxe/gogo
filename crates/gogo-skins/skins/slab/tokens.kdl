@@ -2,7 +2,9 @@
 // read as text, so `success`, `warn` and `error` contrast with the paper for that; the loud
 // block colours are the skin's own. `ink` is lines and text on paper. The bright fills are
 // the same in both sets and carry `on-bright`; the `-block` fills hold text of their own and
-// turn deep in the dark set; `solid` and the other solid fills carry `on-solid`.
+// turn deep in the dark set (`cream-block` only: `yellow-block` stays the warning yellow
+// with `on-bright` text). `ok-fill` is the deep green of a done state: lime means "do this",
+// green means "is fine". `solid` and the other solid fills carry `on-solid`.
 tokens "light" {
     bg0 "#e9ecf1"
     bg1 "#ffffff"
@@ -67,6 +69,7 @@ tokens "light" {
     error-fill "#b3182e"
     yellow-block "#ffd84a"
     cream-block "#fde7c0"
+    ok-fill "#1a6b2f"
 }
 
 tokens "dark" {
@@ -131,6 +134,7 @@ tokens "dark" {
     solid "#000000"
     on-solid "#ffffff"
     error-fill "#b3182e"
-    yellow-block "#3d3208"
-    cream-block "#33291a"
+    yellow-block "#ffd84a"
+    cream-block "@raised"
+    ok-fill "#1f7a3a"
 }

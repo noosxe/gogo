@@ -31,9 +31,11 @@ route "settings" {
         form style="flush" {
             field "Reduced motion" when="{motion}" {
                 toggle on="{motion?.value == true}" action="settings.set" args="gui.reduced_motion {not on}"
+                text "{motion?.value == true ? 'On' : 'Off'}" style="status-word"
             }
             field "Big screen" when="{big}" {
                 toggle on="{big?.value == true}" action="settings.set" args="gui.big_screen {not on}"
+                text "{big?.value == true ? 'On' : 'Off'}" style="status-word"
             }
         }
     }

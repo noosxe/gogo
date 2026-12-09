@@ -8,16 +8,16 @@ component "catalog-entry" params="entry install prune" {
         }
         row gap=@space.3 wrap=#true {
             text "Cached" style="field-label"
-            each "v" in="{entry.cached}" { chip "{v}" }
+            each "v" in="{entry.cached}" { text "{v}" style="chip-flat" }
             text "none" style="mono-lo" when="{(entry.cached | len) == 0}"
         }
         row gap=@space.3 wrap=#true {
             text "Used by" style="field-label"
-            each "g" in="{entry.used_by}" { chip "{g.title}" }
+            each "g" in="{entry.used_by}" { text "{g.title}" style="chip-flat" }
             text "no game" style="mono-lo" when="{(entry.used_by | len) == 0}"
         }
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
-            button "Install latest" style="small key-lime" action="{install}" args="{entry.id}" label="Install the latest {entry.id}"
+            button "Install latest" style="small" action="{install}" args="{entry.id}" label="Install the latest {entry.id}"
             spacer
             button "Remove unused versions" style="small danger" action="{prune}" args="{entry.id}" label="Remove unused versions of {entry.id}" when="{entry.cached}"
         }
