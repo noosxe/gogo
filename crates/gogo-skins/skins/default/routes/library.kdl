@@ -8,14 +8,9 @@ route "library" {
         button "Search…" action="palette.open" label="Search the library" id="library-search"
         button "Refresh" action="library.refresh" label="Refresh the library" id="library-refresh"
     }
-    text "{counts}" style="meta" id="stats" when="{not compact}"
-    row gap=@space.3 id="views" when="{not compact}" {
-        use "view-grid"
-        use "view-list"
-    }
-    // One row in a small window, so the games start higher.
-    row gap=@space.3 wrap=#true id="views-compact" when="{compact}" {
-        text "{counts}" style="meta" grow=1 w=240 min-w=0 id="stats-compact"
+    // The counts and the view choice share a row, so the games start higher.
+    row gap=@space.3 wrap=#true id="views" {
+        text "{counts}" style="meta" grow=1 w=240 min-w=0 id="stats"
         use "view-grid"
         use "view-list"
     }

@@ -1,6 +1,6 @@
 // Pieces of the `library` route. `game-card` is the stock widget of design 26 §5, depth C.
 
-// A `Grid` or `List` choice. Both of the route's layouts have it, so each has an `id`.
+// A `Grid` or `List` choice.
 component "view-grid" {
     button "Grid" style="choice" action="ui.set" args="view grid" on="{ui.view == grid}" id="view-grid"
 }
@@ -21,7 +21,8 @@ component "game-card" params="game cover" {
             box style="bar" { box style="bar-fill" progress="{game.progress}" }
             text "{fmt.pct(game.progress)} done" style="tile-sub"
         }
-        use "game-actions" game="{game}"
+        // At the card's bottom, so a row of cards has its buttons on one line.
+        column grow=1 justify="end" { use "game-actions" game="{game}" }
     }
 }
 
