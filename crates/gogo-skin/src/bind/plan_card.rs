@@ -22,6 +22,7 @@ use gogo_ui_ir::{
 };
 
 use super::env_table::{Control, Table};
+use super::paint_rules::{LEAST_CONTRAST, blend, contrast};
 use super::style::Computed;
 use super::{Binder, Cx, R, WidgetSlot};
 
@@ -35,8 +36,6 @@ const LEAST_WIDTH: f32 = 280.0;
 const LEAST_TARGET: f32 = 24.0;
 /// The least size of text, in px.
 const LEAST_TEXT: f32 = 11.0;
-/// The least contrast of text against the fill under it.
-const LEAST_CONTRAST: f64 = 4.5;
 /// The least width of a focus ring, in px.
 const LEAST_RING: f32 = 2.0;
 
@@ -238,35 +237,6 @@ pub(super) fn clamp_focus(focus: &mut Paint, own: &Paint, text: Color) {
         },
     };
     focus.ring = Some(ring);
-}
-
-fn luminance(c: Color) -> f64 {
-    let channel = |v: u8| {
-        let v = f64::from(v) / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(c.0[0]) + 0.7152 * channel(c.0[1]) + 0.0722 * channel(c.0[2])
-}
-
-/// `top` painted over the opaque `under`.
-fn blend(top: Color, under: Color) -> Color {
-    let a = f32::from(top.0[3]) / 255.0;
-    let mix = |t: u8, u: u8| (f32::from(t) * a + f32::from(u) * (1.0 - a)).round() as u8;
-    Color([
-        mix(top.0[0], under.0[0]),
-        mix(top.0[1], under.0[1]),
-        mix(top.0[2], under.0[2]),
-        255,
-    ])
-}
-
-fn contrast(a: Color, b: Color) -> f64 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// The parts whose fill can be under the text of `part`, nearest first.
