@@ -424,6 +424,11 @@ pub static SAVE_FILE: Shape = shape(
     ],
 );
 
+pub static SKIPPED_LOCATION: Shape = shape(
+    "SkippedLocation",
+    &[f("name", T::Text), f("reason", T::Text)],
+);
+
 pub static SAVES: Shape = shape(
     "game.saves",
     &[
@@ -445,6 +450,7 @@ pub static SAVES: Shape = shape(
         f("quota", OPT_BYTES),
         f("checked_at", OPT_TIME),
         f("notes", T::List(&T::Text)),
+        f("skipped", T::List(&T::Record(&SKIPPED_LOCATION))),
         f("cloud_writes", T::Bool),
     ],
 );
@@ -779,6 +785,7 @@ pub static SHAPES: &[&Shape] = &[
     &DLC,
     &SAVE_COUNTS,
     &SAVE_FILE,
+    &SKIPPED_LOCATION,
     &SAVES,
     &SNAPSHOT,
     &SNAPSHOTS,

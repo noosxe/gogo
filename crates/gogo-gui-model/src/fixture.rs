@@ -169,6 +169,11 @@ fn dlc(id: &str, title: &str, installed: bool) -> Value {
     ])
 }
 
+/// A save location that can't be synced, and why in the app's words.
+fn skipped(name: &str, reason: &str) -> Value {
+    map(vec![("name", text(name)), ("reason", text(reason))])
+}
+
 fn check(name: &str, result: &str, message: &str) -> Value {
     map(vec![
         ("name", text(name)),
@@ -281,6 +286,13 @@ fn game_calls() -> Vec<(&'static str, Value)> {
                 ("quota", Value::Null),
                 ("checked_at", num(NOW - 60.0)),
                 ("notes", list(Vec::new())),
+                (
+                    "skipped",
+                    list(vec![skipped(
+                        "config",
+                        "In the game's own folder, and gogo couldn't get the list that tells saves from game files",
+                    )]),
+                ),
                 ("cloud_writes", Value::Bool(false)),
             ]),
         ),

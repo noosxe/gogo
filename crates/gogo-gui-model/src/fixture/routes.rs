@@ -368,6 +368,7 @@ fn saves(state: &str, pull: f64, push: f64, conflict: f64, files: Vec<Value>) ->
         ("quota", Value::Null),
         ("checked_at", num(NOW - 300.0)),
         ("notes", list(Vec::new())),
+        ("skipped", list(Vec::new())),
         ("cloud_writes", Value::Bool(false)),
     ])
 }
@@ -450,17 +451,26 @@ pub(super) fn install(f: &mut Fixture) {
             vec![save_file("Saves/career.sav", "upload", false)],
         ),
     );
-    f.set_call(
-        "game.saves",
-        "11",
-        saves(
-            "conflicts",
-            0.0,
-            0.0,
-            1.0,
-            vec![save_file("Saves/campaign.sav", "conflict", true)],
-        ),
+    // More save locations that can't be synced than a card lists.
+    let mut conflicts = saves(
+        "conflicts",
+        0.0,
+        0.0,
+        1.0,
+        vec![save_file("Saves/campaign.sav", "conflict", true)],
     );
+    if let Value::Map(fields) = &mut conflicts {
+        fields.insert(
+            "skipped".to_string(),
+            list(vec![
+                super::skipped("profiles", "Points outside the game and its Wine prefix"),
+                super::skipped("mods", "Another save location has the same name"),
+                super::skipped("mac", "Only for the macOS version of the game"),
+                super::skipped("legacy", "GOG gives a path gogo can't use"),
+            ]),
+        );
+    }
+    f.set_call("game.saves", "11", conflicts);
     f.set_call("game.saves", "12", saves("disabled", 0.0, 0.0, 0.0, vec![]));
     f.set_call(
         "game.saves",
