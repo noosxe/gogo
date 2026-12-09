@@ -2,9 +2,8 @@ route "about" {
     let info="{app}"
 
     use "page-title" title="About gogo"
-    column style="block" w=560 id="versions" {
-        text "Version {info.version}" style="game-title"
-        text "Skin format {info.contract}" style="hint"
+    column style="block" w=560 align-self="center" id="versions" {
+        text "Version {info.version}" style="h2"
         text "Running on {fmt.label(info.os)}" style="hint"
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
             button "Documentation" style="small" action="app.open_url" args="docs"

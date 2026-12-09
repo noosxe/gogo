@@ -1,20 +1,19 @@
 route "library" {
     let stats="{library.stats}" games="{library}" q="{queue.summary}"
     let compact="{app.width < 800 or app.height < 500}"
-    let counts="{fmt.count(stats.count, 'game', 'games')} · {stats.installed} installed · {fmt.bytes(stats.disk_bytes)} on disk · updates: {stats.updates}"
+    // The wide page says the size and the updates in its Disk and Updates cards, so its
+    // summary holds the counts only; a small window has no cards, so its line adds the size.
+    let counts="{fmt.count(stats.count, 'game', 'games')} · {stats.installed} installed"
 
     row gap=@space.5 align="start" {
-        // Not in a small window, which has no room for it. The header's percent chip, the
-        // nav's count and the stats line say some of it; the rate and the time left are not
-        // shown there.
+        // Not in a small window, which has no room for it. The wide header shows the percent,
+        // the rate and the time left; a small window's header shows the percent only.
         column w=220 shrink=0 gap=@space.5 id="now" when="{not compact}" {
             column style="block block-cobalt" when="{q.current}" id="downloading" {
                 text "Downloading" style="block-title"
                 text "{q.current.game?.title else fmt.label(q.current.kind)}" style="strong on-cobalt" lines=2
                 box style="bar" when="{q.current.fraction != null}" { box style="bar-fill" progress="{q.current.fraction}" }
-                text "{fmt.pct(q.current.fraction)}" when="{q.current.fraction != null}"
-                text "{fmt.rate(q.rate)}{q.rate != null and q.current.eta != null ? ' · ' : ''}{fmt.eta(q.current.eta)}" when="{q.rate != null or q.current.eta != null}"
-                button "Queue" style="small" action="nav.go" args="queue" label="Open the queue"
+                button "View queue" style="small" action="nav.go" args="queue"
             }
             column style="block block-yellow" when="{stats.updates > 0}" id="updates" {
                 text "{stats.updates}" style="block-number"
@@ -24,7 +23,6 @@ route "library" {
             column style="block" id="disk" {
                 text "Disk" style="block-title"
                 text "{fmt.bytes(stats.disk_bytes)}" style="block-number"
-                text "{stats.installed} installed" style="mono-lo"
             }
         }
         column grow=1 min-w=0 gap=@space.4 {
@@ -41,7 +39,7 @@ route "library" {
             }
             // One row in a small window, so the games start higher.
             row gap=@space.3 wrap=#true padding="0 4 4 0" id="views-compact" when="{compact}" {
-                text "{counts}" style="meta" grow=1 w=240 min-w=0 id="stats-compact"
+                text "{counts} · {fmt.bytes(stats.disk_bytes)} on disk" style="meta" grow=1 w=240 min-w=0 id="stats-compact"
                 use "view-grid"
                 use "view-list"
             }
@@ -69,7 +67,7 @@ route "library" {
                 }
                 else {
                     // A shorter cover in a small window, so the titles are on the first screen.
-                    list "g" in="{games}" columns=3 item-w=170 item-h="{compact ? 326 : 396}" gap=@space.3 label="Games" id="grid" {
+                    list "g" in="{games}" columns=3 item-w=170 item-h="{compact ? 340 : 396}" gap=@space.3 label="Games" id="grid" {
                         use "game-card" game="{g}" cover="{compact ? 110 : 180}"
                     }
                 }

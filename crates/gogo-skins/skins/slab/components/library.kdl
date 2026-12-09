@@ -14,7 +14,7 @@ component "game-card" params="game cover" {
     column padding="0 8 8 0" grow=1 {
         column style="game-card" grow=1 {
             art "{game.art.cover}" h="{cover}" fit="cover" style="card-art" label="{game.title} cover"
-            column style="band" {
+            column style="band" grow=1 {
                 row when="{game.status != update_available or not game.update}" { use "status-chip" status="{game.status}" }
                 // An update is said once, with its version, in the status's place.
                 // A box, not a `chip`: a long version has to be cut.
@@ -26,9 +26,10 @@ component "game-card" params="game cover" {
                 }
                 column gap=4 when="{game.progress}" {
                     box style="bar" { box style="bar-fill" progress="{game.progress}" }
-                    text "{fmt.pct(game.progress)} done" style="mono-lo"
+                    text "{fmt.pct(game.progress)}" style="mono-lo"
                 }
-                use "game-actions" game="{game}"
+                // At the card's bottom, so a row of cards has its keys on one line.
+                column grow=1 justify="end" { use "game-actions" game="{game}" }
             }
         }
     }
@@ -37,6 +38,7 @@ component "game-card" params="game cover" {
 component "game-actions" params="game" {
     row gap=8 wrap=#true padding="0 4 4 0" {
         button "Play" style="small key-lime" action="game.play" args="{game.id}" label="Play {game.title}" when="{game.status == ready or game.status == update_available}"
+        button "View queue" style="small key-lime" action="nav.go" args="queue" label="View queue for {game.title}" when="{game.status == downloading or game.status == setting_up}"
         button "Update" style="small key-yellow" action="game.update" args="{game.id}" label="Update {game.title}" when="{game.update}"
         button "Details" style="small" action="nav.go" args="game {game.id}" label="Details of {game.title}"
     }

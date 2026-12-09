@@ -8,8 +8,8 @@ route "runtimes" {
     text "No runtimes." style="hint" when="{(run | len) == 0}"
     each "e" in="{run}" { use "catalog-entry" entry="{e}" install="runtimes.install" prune="runtimes.prune" }
 
-    row gap=@space.4 {
-        use "page-title" title="Renderers" grow=1
+    row gap=@space.4 padding="12 0 0 0" {
+        text "Renderers" style="h2" grow=1
         button "Remove unused renderers" style="danger" action="renderers.prune" args="unused"
     }
     text "No renderers." style="hint" when="{(draw | len) == 0}"
