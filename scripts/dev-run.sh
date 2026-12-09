@@ -1,6 +1,11 @@
 #!/usr/bin/env sh
-# cargo `runner` for local development on macOS: re-sign the binary with a
-# STABLE identity, then exec it as-is.
+# cargo `runner` for local development: on macOS re-sign the binary with a
+# STABLE identity, then exec it as-is. Test binaries (deps/) also get the
+# no-audio guard env (scripts/test-audio/env.sh, #1056).
+#
+# Where it is the runner: `aarch64-apple-darwin` and `x86_64-apple-darwin` (signing) and Linux (guard
+# only, no signing), see .cargo/config.toml. On macOS the guard env is exported
+# but CoreAudio ignores it (#1057); other targets have no runner.
 #
 # Why: cargo debug builds carry an ad-hoc signature whose hash changes on every
 # rebuild, so the macOS keychain treats each rebuilt binary as a brand-new app
@@ -22,7 +27,19 @@ BIN="$1"; shift
 # 2026-10-11: escalating SIGKILL test failures). Tests never touch the keychain
 # (GOGO_HOME isolation), so they need no stable identity.
 case "$BIN" in
-    */deps/*) exec "$BIN" "$@" ;;
+    */deps/*)
+        # Test runs never reach the real sound devices (#1056): the guard env
+        # points sound at a dead server and null devices, on Linux and macOS
+        # alike. `cargo run` binaries are not in deps/, so the app keeps its audio.
+        AUDIO_DIR="$(cd "$(dirname "$0")" && pwd)/test-audio"
+        # Captured first: a failing env.sh inside the heredoc would not stop the run.
+        audio_env="$("$AUDIO_DIR/env.sh" "$AUDIO_DIR")" || exit 1
+        # shellcheck disable=SC2163  # kv is KEY=VALUE
+        while IFS= read -r kv; do export "$kv"; done <<EOF
+$audio_env
+EOF
+        exec "$BIN" "$@"
+        ;;
 esac
 
 if command -v codesign >/dev/null 2>&1; then

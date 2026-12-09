@@ -30,6 +30,8 @@ tools, or binaries from the host system — no exceptions.**
   `GOGO_CODESIGN_IDENTITY` overrides) — one "Always Allow" survives rebuilds. For direct
   `target/debug/gogo` runs, `scripts/dev-sign.sh` once. Best-effort: no identity → plain exec.
 
+- **Test runs never play sound** (#1056): cargo's runner (`scripts/dev-run.sh`) gives test binaries a dead sound server and null devices (`scripts/test-audio/`). Don't override the runner, and a harness that starts a process must pass that env on or run it with `env -i`. `cargo run` keeps normal audio.
+
 - **Launch-testing `.app` bundles / games**: never `open` them on the host (it steals the
   user's focus). Use `scripts/vm-test.sh run <X.app> [--secs N]` (Tart VM; how-to in
   `docs/vm-testing.md`) and read the summary JSON it prints.
@@ -79,7 +81,8 @@ cargo fmt --check              # formatting
 cargo clippy --all-targets -- -D warnings
 cargo nextest run              # tests (see docs/design/08-testing.md)
 cargo deny check               # licenses + advisories
-shellcheck scripts/*.sh scripts/tests/*.sh   # when scripts change
+shellcheck scripts/*.sh scripts/tests/*.sh scripts/test-audio/*.sh   # when scripts change
+scripts/tests/dev-run-audio-test.sh                 # when dev-run.sh or scripts/test-audio change
 python3 -I scripts/tests/linux-e2e-helper-test.py   # when the e2e helper or a manifest changes
 python3 -I scripts/tests/gui-deps-check-test.py     # when the GUI dependency check changes
 python3 -I scripts/tests/gui-targets-test.py        # when the headless runner's target reader changes

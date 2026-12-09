@@ -382,7 +382,7 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: shellcheck@0.11.0
-      - run: shellcheck scripts/*.sh scripts/tests/*.sh
+      - run: shellcheck scripts/*.sh scripts/tests/*.sh scripts/test-audio/*.sh
 
   host_pass_fake:
     name: host-pass fake bundles
@@ -397,6 +397,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/tests/host-pass-fake.sh
+      # The cargo runner's no-audio guard for test binaries (#1056).
+      - run: scripts/tests/dev-run-audio-test.sh
 
   linux_e2e_helper:
     name: linux-e2e helper tests
@@ -410,6 +412,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # stdlib only; the runner's Python has tomllib.
       - run: python3 -I scripts/tests/linux-e2e-helper-test.py
+      # The cargo runner's no-audio guard for test binaries (#1056).
+      - run: scripts/tests/dev-run-audio-test.sh
 
   linux_e2e_self_test:
     name: linux-e2e self-test

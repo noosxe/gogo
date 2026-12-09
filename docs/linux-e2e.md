@@ -131,6 +131,7 @@ the game isn't started.
 | `isolation_pidns` | a PID namespace of its own |
 | `isolation_tmp` | `/tmp` is a tmpfs with only the X server's files (none in Wayland mode) |
 | `isolation_runtime_dir` | `XDG_RUNTIME_DIR` is on the sandbox's own `/run` |
+| `isolation_audio_build` | the build's sound env points at nothing: `PULSE_SERVER` and `PIPEWIRE_REMOTE` at a dead socket, `PULSE_CLIENTCONFIG` (no autospawn, so the host's `/etc/pulse/client.conf` doesn't apply) and `ALSA_CONFIG_PATH` at the guard's files, no sound socket in `XDG_RUNTIME_DIR`. Build only (#1056) |
 | `isolation_env` | no `HYPRLAND_*` |
 | `isolation_paths` | the user's game dirs, menu entries, Steam, Downloads, session bus and sound sockets aren't visible |
 | `isolation_display` | `xwininfo -root` answers with the manifest's size, on this `/tmp`'s socket, and this sandbox's Xwayland serves that number, `:0`. In Wayland mode: the only listening Wayland socket is our sway's, in `XDG_RUNTIME_DIR`, and its one output has the manifest's size |
@@ -138,6 +139,8 @@ the game isn't started.
 | `isolation_headless` | sway's outputs are all `HEADLESS-*` |
 | `isolation_gpu_nodes` | exactly the chosen GPUs' device nodes, and none in software mode or in the build |
 | `audio` | the default device is the sandbox's null sink, the only sink, on its own socket, and it takes a test stream. Game phase only |
+
+The build has no sound server of its own; its env comes from `scripts/test-audio/env.sh`, the same guard `cargo test` gets (design 08 §6).
 
 The build's run of these checks appears in the summary as `build_<check>`.
 

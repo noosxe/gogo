@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the desktop GUI in a headless compositor, never on the host display
-# (design 24 §5). Linux only. Run it inside the dev shell, which provides the
+# (design 24 §5). Linux only. It has no sound path (`env -i`, no sound sockets;
+# the self-test pins that, #1056). Run it inside the dev shell, which provides the
 # libraries the application loads:
 #
 #   cargo build -p gogo-gui --features fixture   (without it there is no --fixture)
@@ -1707,13 +1708,13 @@ cmd_self_test() {
     log "self-test: a window is shown, and the host's display is not reachable"
     status=0
     # shellcheck disable=SC2016  # expanded inside the sandbox
-    out="$(WAYLAND_DISPLAY=host-decoy DISPLAY=:99 GOGO_DECOY=1 \
+    out="$(WAYLAND_DISPLAY=host-decoy DISPLAY=:99 GOGO_DECOY=1 PULSE_SERVER=host-decoy-pulse PIPEWIRE_REMOTE=host-decoy-pw \
         "$SELF" run --name st-window --ready "" --timeout 60 -- \
         bash -c 'env >"$GUI_OUT/env.txt"; ls -A "$1" >"$GUI_OUT/repo.txt"; exec python3 -I "$0"' \
         "$client" "$REPO" | tail -n 1)" || status=$?
     [ "$status" = 0 ] || st_fail "the window run ended with $status"
     if [ -f "$out/env.txt" ]; then
-        ! grep -qE 'host-decoy|^DISPLAY=|GOGO_DECOY' "$out/env.txt" ||
+        ! grep -qE 'host-decoy|^DISPLAY=|GOGO_DECOY|^PULSE_|^PIPEWIRE_|^ALSA_' "$out/env.txt" ||
             st_fail "the host's environment reached the application"
     else
         st_fail "the application did not run"

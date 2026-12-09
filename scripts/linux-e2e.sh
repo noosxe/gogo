@@ -212,6 +212,10 @@ start_sandbox() { # mode logfile command…
     sandbox_args "$mode"
     sandbox_env
     if [ "$mode" = build ]; then
+        # The host's /etc/pulse/client.conf and a default-server would apply
+        # otherwise (/etc is bound): the session bus is kept for the keyring only.
+        local kv
+        while IFS= read -r kv; do SE+=("$kv"); done < <("$REPO/scripts/test-audio/env.sh" "$RUN/audio")
         SE+=(DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNTIME_DIR/bus" "${SOFTWARE_COMPOSITOR_ENV[@]}"
             "${SOFTWARE_EGL[@]+"${SOFTWARE_EGL[@]}"}")
         [ -z "${INSTALLER_FILE:-}" ] || SE+=(GOGO_E2E_INSTALLER="$INSTALLER_FILE")
@@ -691,6 +695,10 @@ seed_scratch() {
     ln -s "$RUN/store/runtimes" "$GOGO_HOME_DIR/runtimes"
     ln -s "$RUN/store/renderers" "$GOGO_HOME_DIR/renderers"
     cp "$HELPER_SRC" "$RUN/harness/helper.py"
+    # The build phase has no sound server (#1056): its sound env points at
+    # nothing, with the guard's config files beside it.
+    mkdir -p "$RUN/audio"
+    cp "$REPO/scripts/test-audio/pulse-client.conf" "$REPO/scripts/test-audio/asound.conf" "$RUN/audio/"
     mkdir -p "$RUN/etc"
     printf '%s:x:%s:%s::%s:%s\n' "$(id -un)" "$(id -u)" "$(id -g)" "$RUN/home" "$TOOLS/bin/bash" >"$RUN/etc/passwd"
     printf '%s:x:%s:\n' "$(id -gn)" "$(id -g)" >"$RUN/etc/group"
