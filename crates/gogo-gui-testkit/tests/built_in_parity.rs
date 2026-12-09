@@ -20,8 +20,21 @@ const TABS: [&str; 7] = [
 ];
 
 /// What a skin does otherwise on purpose: the skin, the route, what the call starts with,
-/// and why. None today; add an entry with a reason.
-const LEFT_OUT: &[(&str, &str, &str, &str)] = &[];
+/// and why.
+const LEFT_OUT: &[(&str, &str, &str, &str)] = &[
+    (
+        "instrument",
+        "updates",
+        "nav.go route=Str(\"game\") params=Str(\"1\")",
+        "the row's \"All builds\" key goes to the game; only default's row, which has no such key, links its title",
+    ),
+    (
+        "slab",
+        "updates",
+        "nav.go route=Str(\"game\") params=Str(\"1\")",
+        "the row's \"All builds\" key goes to the game; only default's row, which has no such key, links its title",
+    ),
+];
 
 /// Every job in `state`, a verify that found damage, so the buttons that hang on a job's
 /// state are drawn.
