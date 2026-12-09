@@ -12,3 +12,12 @@
 [target.aarch64-apple-darwin]
 runner = ["scripts/dev-run.sh"]
 
+[target.x86_64-apple-darwin]
+runner = ["scripts/dev-run.sh"]
+
+# On Linux the same runner only guards test runs from the real sound devices
+# (#1056): test binaries (deps/) get a dead sound server and null devices;
+# `cargo run` is untouched. Covers `cargo test` and `cargo nextest run`.
+[target.'cfg(target_os = "linux")']
+runner = ["scripts/dev-run.sh"]
+

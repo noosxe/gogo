@@ -2033,5 +2033,37 @@ class LiveSocket(unittest.TestCase):
             helper.live_call(self.dir, {"cmd": "status", "args": []}, 1)
 
 
+class BuildAudio(unittest.TestCase):
+    """The build phase's sound env points at nothing (#1056)."""
+
+    def guard_env(self):
+        out = subprocess.run(
+            [os.path.join(REPO, "scripts", "test-audio", "env.sh"), os.path.join(REPO, "scripts", "test-audio")],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        return dict(line.split("=", 1) for line in out.splitlines())
+
+    def test_the_guard_env_passes(self):
+        with tempfile.TemporaryDirectory() as run:
+            self.assertIsNone(helper.build_audio_problem(self.guard_env(), run))
+
+    def test_a_host_server_fails(self):
+        with tempfile.TemporaryDirectory() as run:
+            env = self.guard_env()
+            env["PULSE_SERVER"] = "unix:/run/user/1000/pulse/native"
+            self.assertIn("PULSE_SERVER", helper.build_audio_problem(env, run))
+
+    def test_no_server_set_fails(self):
+        with tempfile.TemporaryDirectory() as run:
+            env = self.guard_env()
+            del env["PIPEWIRE_REMOTE"]
+            self.assertIn("PIPEWIRE_REMOTE", helper.build_audio_problem(env, run))
+
+    def test_a_socket_in_the_runtime_dir_fails(self):
+        with tempfile.TemporaryDirectory() as run:
+            os.mkdir(os.path.join(run, "pulse"))
+            self.assertIn("pulse", helper.build_audio_problem(self.guard_env(), run))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,28 @@ SUPPORT_LINES = (
 )
 
 
+def build_audio_problem(env, runtime_dir):
+    """Why the build phase could reach a sound server, or None (#1056). It has
+    none of its own: libpulse, PipeWire and ALSA clients must find nothing, and
+    the host's /etc/pulse/client.conf (bound read-only) must not apply."""
+    if not str(env.get("PULSE_SERVER", "")).startswith("unix:/nonexistent/"):
+        return f"PULSE_SERVER is {env.get('PULSE_SERVER')!r}"
+    if not str(env.get("PIPEWIRE_REMOTE", "")).startswith("/nonexistent/"):
+        return f"PIPEWIRE_REMOTE is {env.get('PIPEWIRE_REMOTE')!r}"
+    for name in ("PULSE_CLIENTCONFIG", "ALSA_CONFIG_PATH"):
+        if not os.path.isfile(env.get(name, "")):
+            return f"{name} is {env.get(name)!r}, not a file"
+    if env.get("SDL_AUDIODRIVER") != "dummy":
+        return "SDL_AUDIODRIVER is not dummy"
+    socket = env["PULSE_SERVER"][len("unix:"):]
+    if os.path.exists(socket):
+        return f"{socket} exists"
+    for name in ("pulse", "pipewire-0", "pipewire-0-manager"):
+        if os.path.lexists(os.path.join(runtime_dir, name)):
+            return f"{runtime_dir}/{name} exists"
+    return None
+
+
 def tmp_foreign(entries, bind_roots, tmp="/tmp"):
     """The /tmp entries that are neither X/sway sockets nor the parent
     directories bwrap made for the harness's own binds (#225: a checkout under
@@ -1876,6 +1898,10 @@ class Driver:
             runtime == c["runtime_dir"] and _mount_fstype("/run") == "tmpfs",
             runtime,
         )
+
+        if self.building:
+            problem = build_audio_problem(os.environ, self.env["XDG_RUNTIME_DIR"])
+            self.check("isolation_audio_build", problem is None, problem or "sound env points at nothing")
 
         leaked = sorted(k for k in os.environ if k.startswith("HYPRLAND_"))
         self.check("isolation_env", not leaked, f"inherited: {leaked}" if leaked else "")
