@@ -155,6 +155,7 @@ component "game.saves" {
             spacer
             button "Check now" style="small" action="saves.check" args="{$id}"
         }
+        column style="card-body" when="{s.skipped}" { use "saves-skipped" s="{s}"; }
         data-table label="Save files" rows="{s.files}" when="{s.files}" {
             col "File" "{row.display_path}" mono=#true grow=1
             col "Action" "{fmt.label(row.action)}" w=100
