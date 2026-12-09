@@ -51,6 +51,18 @@ fn page(pkg: &SkinPackage, mode: Mode, route: &str, scope: &FixtureScope) -> Tre
         .tree
 }
 
+/// The fixture's `updates` route with its one update twice: "Update all" shows from two.
+fn two_updates() -> FixtureScope {
+    use gogo_skin::expr::Scope as _;
+    let mut scope = FixtureScope::new().on("updates", None);
+    let Some(Value::List(hints)) = scope.var("updates").cloned() else {
+        panic!("no updates")
+    };
+    let one = hints.first().cloned().expect("an update in the fixture");
+    scope.set_var("updates", Value::List(vec![one; 2]));
+    scope
+}
+
 fn nodes(tree: &Tree) -> impl Iterator<Item = &Node> {
     tree.iter().filter_map(|id| tree.get(id))
 }
@@ -214,12 +226,7 @@ fn each_queue_job_state_is_a_chip_in_its_colour() {
 fn the_main_button_has_its_own_legible_fill() {
     let pkg = default_skin();
     for &mode in &pkg.manifest.modes {
-        let tree = page(
-            &pkg,
-            mode,
-            "updates",
-            &FixtureScope::new().on("updates", None),
-        );
+        let tree = page(&pkg, mode, "updates", &two_updates());
         let (text, ground) = drawn(&tree, "Update all");
         assert_eq!(text, token(&pkg, mode, "on-primary"), "{mode}");
         assert_eq!(ground, token(&pkg, mode, "primary"), "{mode}");
