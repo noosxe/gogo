@@ -191,3 +191,95 @@ fn an_item_that_changes_something_shows_the_plan_first() {
     assert!(!is_open(&app));
     assert!(ran(&app).is_empty(), "nothing ran before the confirm");
 }
+
+/// What the open popup draws: its box's fill and border colour, and the colour and family
+/// of its first row's text.
+fn drawn(
+    app: &App,
+) -> (
+    Option<gogo_ui_ir::Fill>,
+    Option<gogo_ui_ir::Color>,
+    gogo_ui_ir::TextStyle,
+) {
+    let popup = app.shown.popup.as_ref().expect("a popup");
+    let tree = popup.tree();
+    let card = tree
+        .get(tree.by_key("popup/box").expect("its box"))
+        .expect("node");
+    let text = tree
+        .get(tree.by_key("popup/item/0/text").expect("a row"))
+        .expect("node");
+    let gogo_ui_ir::Kind::Text { style, .. } = &text.kind else {
+        panic!("the row's text");
+    };
+    (
+        card.paint.fill.clone(),
+        card.paint.border[0].map(|s| s.color),
+        style.clone(),
+    )
+}
+
+#[test]
+fn a_skins_menu_is_drawn_in_its_colours_and_font_not_the_apps() {
+    use gogo_ui_ir::Fill;
+    let mut fonts = Vec::new();
+    for skin in ["default", "instrument", "slab"] {
+        for mode in ["dark", "light"] {
+            let mut app = app();
+            app.set_skin(skin);
+            app.set_mode(mode);
+            frame(&mut app);
+            open(&mut app, Role::Button, "More", 10);
+            let (fill, edge, text) = drawn(&app);
+            let own = crate::colors::of(Mode::from_name(mode).expect("a mode"));
+            let what = format!("{skin} {mode}");
+            // The skin's popup look, from the same bind the page came from.
+            let look = app
+                .shown
+                .screen
+                .as_ref()
+                .and_then(|s| s.popups.iter().find_map(|p| p.look.clone()))
+                .unwrap_or_else(|| panic!("{what}: the skin gives a look"));
+            assert_eq!(fill, look.frame.fill, "{what}");
+            assert_eq!(text.color, look.item.color, "{what}");
+            assert_eq!(text.family, look.item.family, "{what}");
+            // And it is not what the app draws with no skin.
+            let app_fill = Some(Fill::Solid(own.card));
+            // The text colour alone doesn't make a look: the box must differ.
+            let differs = fill != app_fill || edge != Some(own.edge);
+            assert!(differs, "{what}: the box is the app's own");
+            fonts.push((skin, text.family.clone()));
+        }
+    }
+    // Instrument's face is not Default's.
+    let family = |name: &str| fonts.iter().find(|f| f.0 == name).expect("drawn").1.clone();
+    assert_ne!(family("instrument"), family("default"));
+}
+
+#[test]
+fn a_skin_without_a_popup_style_keeps_the_apps_look() {
+    let mut app = app();
+    app.set_mode("dark");
+    app.page.replace_built_in(
+        gogo_skins::DEFAULT
+            .to_files()
+            .into_iter()
+            .map(|(path, bytes)| {
+                if path == "styles.kdl" {
+                    let text = String::from_utf8(bytes).expect("text");
+                    let cut = text.find("// ---- popups").expect("popup styles");
+                    (path, text.as_bytes()[..cut].to_vec())
+                } else {
+                    (path, bytes)
+                }
+            })
+            .collect(),
+    );
+    frame(&mut app);
+    open(&mut app, Role::Button, "More", 10);
+    let (fill, edge, text) = drawn(&app);
+    let own = crate::colors::of(Mode::Dark);
+    assert_eq!(fill, Some(gogo_ui_ir::Fill::Solid(own.card)));
+    assert_eq!(edge, Some(own.edge));
+    assert_eq!(text.color, own.text);
+}

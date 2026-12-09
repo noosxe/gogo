@@ -306,7 +306,7 @@ impl Inspector {
         let more_before = self.first > 0;
         let more_after = self.first + count < items.len();
         if more_before {
-            builder.end(side, EARLIER, "Earlier")?;
+            builder.end(side, EARLIER, "Earlier", None)?;
         }
         let mut picks = Vec::new();
         for (i, item) in items.into_iter().skip(self.first).take(count).enumerate() {
@@ -334,7 +334,7 @@ impl Inspector {
             }
         }
         if more_after {
-            builder.end(side, LATER, "Later")?;
+            builder.end(side, LATER, "Later", None)?;
         }
 
         let (tree, identity) = builder.into_parts();

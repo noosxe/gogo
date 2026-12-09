@@ -30,10 +30,13 @@ fn print(finding: &Finding) {
 /// Prints the findings to stderr and a summary to stdout. `true` when there are no errors;
 /// warnings alone fail nothing.
 pub(crate) fn run(dir: &Path) -> bool {
-    let (report, loaded) = match SkinPackage::load(dir) {
-        Ok(package) => (package.report().clone(), true),
-        Err(report) => (report, false),
+    let (report, loaded, problems) = match SkinPackage::load(dir) {
+        Ok(package) => (package.report().clone(), true, package.popup_problems()),
+        Err(report) => (report, false, Vec::new()),
     };
+    for problem in &problems {
+        eprintln!("warning: {problem}");
+    }
     for finding in report.findings() {
         print(finding);
     }
@@ -45,7 +48,7 @@ pub(crate) fn run(dir: &Path) -> bool {
         "{}: {} errors, {} warnings{}",
         dir.display(),
         report.error_total(),
-        report.warning_total(),
+        report.warning_total() + problems.len(),
         if loaded {
             ""
         } else {

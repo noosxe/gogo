@@ -398,7 +398,7 @@ impl Open {
         list.a11y.name = Some("Commands".to_owned());
         let list = b.add(card, "palette/list", list)?;
         if self.first > 0 {
-            b.end(list, EARLIER, &format!("{} more above", self.first))?;
+            b.end(list, EARLIER, &format!("{} more above", self.first), None)?;
         }
         for (i, command) in found.iter().enumerate().skip(self.first).take(rows) {
             let key = format!("{ITEM}{i}");
@@ -422,7 +422,7 @@ impl Open {
         }
         if self.first + rows < total {
             let below = total - self.first - rows;
-            b.end(list, LATER, &format!("{below} more below"))?;
+            b.end(list, LATER, &format!("{below} more below"), None)?;
         }
         if total == 0 {
             let mut node = row(colors, colors.card);
