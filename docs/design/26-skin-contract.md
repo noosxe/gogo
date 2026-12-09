@@ -143,7 +143,14 @@ installed.
 
 `GameSummary` = `{ id: GameId, title, art: Art, status: Status, platforms: [Os], runs_via: Text?, size_on_disk:
 Bytes?, playtime: Duration?, last_played: Time?, progress: Fraction? (while a job runs),
-update: UpdateHint? }`. `BuildRef` = `{ version, build_id }`.
+update: UpdateHint?, update_state: none|download_stopped|half_laid }`. `BuildRef` = `{ version, build_id }`.
+
+`update_state` says an update of the game stopped part way: `download_stopped` while it
+downloaded, `half_laid` while it laid its files, else `none`. It is on the summary and not
+only on the game page, so a library card and an Updates row replace their "Update" key
+with "Continue update" (`game.update`, which plans and asks again) or "Finish update"
+(opens the game page, where `game.update_finish` and `game.update_undo` have their own
+confirms). The summary has it for a game set up on this machine; every other has `none`.
 
 `platforms` are the systems a cached catalog entry has installers for, else the ones the
 library listing's `worksOn` names; empty when neither says.
@@ -152,7 +159,7 @@ library listing's `worksOn` names; empty when neither says.
 
 | Source | Shape | Live | From |
 |---|---|---|---|
-| `game(id)` | `GameSummary` + `{ slug, genre, year: Number, developer, publisher, description: RichText, languages: [Text], installed_build: BuildRef?, lane: installer\|depot\|linux_app\|mac_app\|none, running: Bool, update_state: none\|download_stopped\|half_laid, dlc_state: none\|add_stopped\|remove_stopped, dlc_abandonable: Bool }` | event | `info`, `apps show` |
+| `game(id)` | `GameSummary` + `{ slug, genre, year: Number, developer, publisher, description: RichText, languages: [Text], installed_build: BuildRef?, lane: installer\|depot\|linux_app\|mac_app\|none, running: Bool, dlc_state: none\|add_stopped\|remove_stopped, dlc_abandonable: Bool }` | event | `info`, `apps show` |
 | `game.builds(id, os?)` | `List<Build{ version, build_id, date: Time, size: Bytes, generation: 1\|2, legacy: Bool, newest: Bool, this_machine: Bool }>` | on demand | `builds` |
 | `game.files(id)` | `List<FileEntry{ kind: installer\|patch\|extra\|lang_pack, os: Os, lang, name, size: Bytes, downloaded: Bool, verified: Bool? }>` | event | `download --dry-run`, `verify` |
 | `game.dlc(id)` | `List<Dlc{ id: GameId, title, owned: Bool, installed: Bool, download_size: Bytes, disk_size: Bytes, in_this_build: Bool }>` | event | `linux-app dlc list` |
@@ -399,7 +406,7 @@ The list can grow in a minor version.
 
 `dlc.add`, `dlc.remove` and `dlc.finish` are refused while the game runs or starts and
 while anything but a plain download of it is queued or running. An update that stopped is
-not theirs: `update_state` says that one.
+not theirs: `game(id).update_state` says that one.
 
 ### 4.7 Snapshots
 

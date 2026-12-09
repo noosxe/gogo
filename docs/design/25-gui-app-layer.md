@@ -1188,14 +1188,17 @@ As built: updates (#803, #782):
   resumed or retried: pressing Update again shows a new card, which continues a stopped
   download. Core checks that the game is still as planned.
 - **Finish and undo** (`game.update_finish`, `game.update_undo`). For a lay that
-  stopped: `game(id).update_state` says `half_laid`, and the built-in skins' game page
-  offers both. Unlike core's automatic recovery, the way is the user's:
-  `update::settle_half_laid` refuses to finish when the files it needs are gone, to undo
-  once the new build is recorded, and either way when the stopped update is no longer as
-  the card showed it. Both are unstoppable `update` jobs. A DLC change that stopped is
-  not theirs: `dlc.finish` and `dlc.abandon` settle it. Finishing a lay that takes DLC out asks for the title. `download_stopped`
-  offers "Continue update", which is `game.update`; it isn't said once the cached builds
-  list no longer has the build it was getting.
+  stopped: `update_state` (on every `GameSummary`, so the library and the Updates page
+  see it) says `half_laid`, and the built-in skins' game page offers both; their cards
+  and rows say "Finish update" and open that page. Unlike core's automatic recovery, the
+  way is the user's: `update::settle_half_laid` refuses to finish when the files it
+  needs are gone, to undo once the new build is recorded, and either way when the
+  stopped update is no longer as the card showed it. Both are unstoppable `update` jobs.
+  A DLC change that stopped is not theirs: `dlc.finish` and `dlc.abandon` settle it.
+  Finishing a lay that takes DLC out asks for the title. `download_stopped` offers
+  "Continue update" on the game page, the library card and the Updates row, which is
+  `game.update`; it isn't said once the cached builds list no longer has the build it
+  was getting.
 - **The check** (`core/update_check.rs`, `updates.check`). Only the "Check for updates"
   button starts it. For each Linux game set up here it refreshes the builds list in
   core's cache (an offline-installer game: its catalog entry) and, for a newer depot
