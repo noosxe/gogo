@@ -23,8 +23,10 @@ route "updates" {
             col "New" "{row.state == available ? row.to : 'not checked'}" mono=#true w=94
             col "Download" "{row.size != null ? fmt.bytes(row.size) : '—'}" mono=#true w=84 when="{compact ? app.width >= 660 : app.width >= 884}"
             col "Actions" w=200 {
-                badge "Removes DLC" tone="warn" when="{row.removes_dlc}"
-                button "Update" style="small" action="game.update" args="{row.game.id}" label="Update {row.game.title}" when="{row.state == available}"
+                badge "Removes DLC" tone="warn" when="{row.removes_dlc and row.game.update_state == none}"
+                button "Update" style="small" action="game.update" args="{row.game.id}" label="Update {row.game.title}" when="{row.state == available and row.game.update_state == none}"
+                button "Continue update" style="small" action="game.update" args="{row.game.id}" label="Continue update of {row.game.title}" when="{row.state == available and row.game.update_state == download_stopped}"
+                button "Finish update" style="small" action="nav.go" args="game {row.game.id}" label="Finish update of {row.game.title}" when="{row.game.update_state == half_laid}"
             }
         }
     }

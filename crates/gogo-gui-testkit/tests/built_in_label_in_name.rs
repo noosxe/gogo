@@ -2,6 +2,9 @@
 //! button, tab or menu entry contains the text it shows, ignoring case, so a voice-control
 //! user who says what they see finds the control.
 
+mod common;
+
+use common::with_update_state;
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::ir::Kind;
@@ -162,12 +165,19 @@ fn every_built_in_skins_controls_name_the_text_they_show() {
                 };
                 let mut in_route = 0;
                 for tab in &tabs {
-                    let scope = FixtureScope::new().on(route, (route == "game").then_some(GAME_ID));
-                    let b = bind_shell(&pkg, mode, &scope, *tab);
-                    let what = format!("{} {mode:?} {route} {tab:?}", listed.name);
-                    let before = seen.in_main;
-                    look(&b, &what, &mut seen);
-                    in_route += seen.in_main - before;
+                    let base = FixtureScope::new().on(route, (route == "game").then_some(GAME_ID));
+                    // The cards and rows of a stopped update have keys of their own (#1037).
+                    let mut scopes = vec![("", base.clone())];
+                    for state in ["download_stopped", "half_laid"] {
+                        scopes.push((state, with_update_state(&base, state)));
+                    }
+                    for (state, scope) in scopes {
+                        let b = bind_shell(&pkg, mode, &scope, *tab);
+                        let what = format!("{} {mode:?} {route} {tab:?} {state}", listed.name);
+                        let before = seen.in_main;
+                        look(&b, &what, &mut seen);
+                        in_route += seen.in_main - before;
+                    }
                 }
                 // Not vacuous per page: each route has a control of its own to check.
                 assert!(

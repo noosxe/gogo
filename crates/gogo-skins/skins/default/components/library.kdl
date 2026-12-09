@@ -29,7 +29,10 @@ component "game-card" params="game cover" {
 component "game-actions" params="game" {
     row gap=6 wrap=#true {
         button "Play" style="small" action="game.play" args="{game.id}" label="Play {game.title}" when="{game.status == ready or game.status == update_available}"
-        button "Update" style="small" action="game.update" args="{game.id}" label="Update {game.title}" when="{game.update}"
-        button "Details" style="small" action="nav.go" args="game {game.id}" label="Details of {game.title}"
+        button "Update" style="small" action="game.update" args="{game.id}" label="Update {game.title}" when="{game.update and game.update_state == none}"
+        // A stopped update is not a new one: the download goes on from the plan, and a lay that stopped is settled on the game page.
+        button "Continue update" style="small" action="game.update" args="{game.id}" label="Continue update of {game.title}" when="{game.update and game.update_state == download_stopped and game.status != downloading and game.status != setting_up}"
+        button "Finish update" style="small" action="nav.go" args="game {game.id}" label="Finish update of {game.title}" when="{game.update_state == half_laid and game.status != downloading and game.status != setting_up}"
+        button "Details" style="small" action="nav.go" args="game {game.id}" label="Details of {game.title}" when="{game.update_state == none or game.status == downloading or game.status == setting_up or (game.update_state == download_stopped and not game.update)}"
     }
 }
