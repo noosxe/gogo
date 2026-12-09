@@ -38,7 +38,7 @@ component "queue-job" params="job" {
             }
             box style="bar" when="{job.fraction != null}" { box style="bar-fill" progress="{job.fraction}" }
         }
-        row gap=@space.3 wrap=#true padding="0 0 4 0" when="{job.steps}" {
+        row gap=@space.3 wrap=#true align="stretch" padding="0 0 4 0" when="{job.steps}" {
             each "s" in="{job.steps}" { use "step-pad" step="{s}" }
         }
         column style="inset" when="{job.files}" {

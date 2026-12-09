@@ -11,7 +11,7 @@ component "mode-library" {
 
 component "mode-queue" {
     column style="mode" {
-        led on="{route.current == queue}" tone="{queue.summary.active > 0 ? 'running' : 'idle'}"
+        led on="{route.current == queue}"
         button "Queue" style="small" action="nav.go" args="queue" on="{route.current == queue}" id="nav-queue" {
             badge "{queue.summary.active}"
         }
@@ -20,7 +20,7 @@ component "mode-queue" {
 
 component "mode-updates" {
     column style="mode" {
-        led on="{route.current == updates}" tone="{library.stats.updates > 0 ? 'update_available' : 'idle'}"
+        led on="{route.current == updates}"
         button "Updates" style="small" action="nav.go" args="updates" on="{route.current == updates}" id="nav-updates" {
             badge "{library.stats.updates}"
         }

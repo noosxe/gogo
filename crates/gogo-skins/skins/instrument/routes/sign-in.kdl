@@ -1,11 +1,11 @@
 route "sign-in" {
     let who="{account}"
 
-    column style="block" w=560 gap=@space.4 id="signed-out" when="{not who.signed_in}" {
+    column style="block" w=560 gap=@space.4 align-self="center" id="signed-out" when="{not who.signed_in}" {
         text "Sign in to GOG" style="h1"
         text "The app opens the GOG login page in your browser, then asks for the code it gives you." style="meta"
         // The code is typed into the app's own secret input (design 26 §5); a skin never sees it.
-        row { button "Sign in" style="primary" action="account.sign_in" id="sign-in" }
+        row { button "Sign in" style="big key-blue" action="account.sign_in" id="sign-in" }
         row gap=@space.3 wrap=#true {
             button "Login page" style="small" action="app.open_url" args="login"
             button "Documentation" style="small" action="app.open_url" args="docs"
@@ -13,10 +13,10 @@ route "sign-in" {
         }
     }
 
-    column style="block" w=560 gap=@space.4 id="signed-in" when="{who.signed_in}" {
+    column style="block" w=560 gap=@space.4 align-self="center" id="signed-in" when="{who.signed_in}" {
         text "Signed in" style="h1"
         text "{who.username}" style="meta" when="{who.username}"
-        row { button "Go to library" style="primary" action="nav.go" args="library" }
+        row { button "Go to library" style="big key-blue" action="nav.go" args="library" }
         row padding="0 4 4 0" { button "Sign out" style="small" action="account.sign_out" args="false" }
         box style="rule"
         row padding="0 4 4 0" { button "Sign out and delete local data" style="small danger" action="account.sign_out" args="true" }

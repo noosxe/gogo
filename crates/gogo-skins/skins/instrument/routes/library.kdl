@@ -18,10 +18,10 @@ route "library" {
             card title="Count" id="count" {
                 column style="card-body" {
                     row style="lcd" {
-                        text "{stats.count} / {stats.installed}" style="lcd-big" grow=1
-                        text "inst." style="lcd-dim"
+                        text "{stats.count}" style="lcd-big" grow=1
+                        text "{stats.count == 1 ? 'game' : 'games'}" style="lcd-dim"
                     }
-                    text "{counts}" style="hint" id="stats"
+                    text "{stats.installed} installed · updates: {stats.updates}" style="hint" id="stats"
                 }
             }
             card title="Disk" id="disk" {
@@ -67,7 +67,7 @@ route "library" {
                 }
                 else {
                     // A shorter cover in a small window, so the titles are on the first screen.
-                    list "g" in="{games}" columns=3 item-w="{compact ? 170 : 206}" item-h="{compact ? 362 : 400}" gap=@space.3 label="Games" id="grid" {
+                    list "g" in="{games}" columns=3 item-w="{compact ? 170 : 206}" item-h="{compact ? 386 : 400}" gap=@space.3 label="Games" id="grid" {
                         use "game-card" game="{g}" cover="{compact ? 110 : 170}" tight="{compact}"
                     }
                 }

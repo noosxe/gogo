@@ -27,11 +27,10 @@ component "game-card" params="game cover tight" {
             }
             text "{game.title}" style="game-title" lines=1
             use "status-chip" status="{game.status}"
-            row style="lcd" {
-                text "{fmt.pct(game.progress)} done" grow=1 when="{game.progress}"
+            // The status says ready or not installed; the readout is for what it adds.
+            row style="lcd" when="{game.progress or game.update}" {
+                text "{fmt.pct(game.progress)}" grow=1 when="{game.progress}"
                 text "Version {game.update?.to}" grow=1 min-w=0 when="{not game.progress and game.update}" lines=1
-                text "OK" grow=1 when="{not game.progress and not game.update and game.status == ready}"
-                text "- - -" grow=1 when="{not game.progress and not game.update and game.status != ready}"
             }
             box style="bar" when="{game.progress}" { box style="bar-fill" progress="{game.progress}" }
             // Wraps: in a small window the card has no room for the size beside the badges.
@@ -40,7 +39,8 @@ component "game-card" params="game cover tight" {
                 spacer
                 text "{fmt.bytes(game.size_on_disk)}" style="mono-lo" when="{game.size_on_disk != null}"
             }
-            use "game-actions" game="{game}"
+            // At the card's bottom, so a row of cards has its keys on one line.
+            column grow=1 justify="end" { use "game-actions" game="{game}" }
         }
     }
 }
@@ -48,6 +48,7 @@ component "game-card" params="game cover tight" {
 component "game-actions" params="game" {
     row gap=8 wrap=#true padding="0 0 4 0" {
         button "Play" style="small key-blue" action="game.play" args="{game.id}" label="Play {game.title}" when="{game.status == ready or game.status == update_available}"
+        button "View queue" style="small key-blue" action="nav.go" args="queue" label="View queue for {game.title}" when="{game.status == downloading or game.status == setting_up}"
         button "Update" style="small" action="game.update" args="{game.id}" label="Update {game.title}" when="{game.update}"
         button "Details" style="small" action="nav.go" args="game {game.id}" label="Details of {game.title}"
     }
