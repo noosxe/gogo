@@ -223,3 +223,10 @@ style "env-table.menu" {
     :focus { ring 2 @focus }
 }
 style "env-table.source" { font "@font.label"; tracking 0.1; upper #true; color @text-lo }
+
+// ---- popups: what a `menu` or a `select` opens (design 26 §5). A hairline panel, with the
+// label face of the keys (tracking kept small: its longest label must fit the narrowest box).
+style "popup" { fill @raised; border 1 @text-lo; radius 5; shadow 0 4 7 @shade; color @text-hi; font "@font.mono"; font-size 12; tracking 0.04; upper #true }
+style "popup.item" { color @text-hi }
+style "popup.item.chosen" { fill @accent; color @on-accent }
+style "popup.hint" { color @text-md }

@@ -191,3 +191,9 @@ style "setting-head" { gap 6 12 }
 style "setting-key" { family "JetBrains Mono"; font-size 13; weight 600; color @text-hi; text-wrap #true }
 style "setting-value" { family "JetBrains Mono"; font-size 13; color @text-md; text-wrap #true }
 style "setting-from" { font-size 12.5; color @text-lo }
+
+// ---- popups: what a `menu` or a `select` opens (design 26 §5). Paint and font only.
+style "popup" { fill @surface; border 1 @text-lo; radius 8; shadow 0 6 18 @cover-shadow; color @text-hi; weight 500 }
+style "popup.item" { color @text-hi }
+style "popup.item.chosen" { fill @raised; border 1 @accent; color @text-hi }
+style "popup.hint" { color @text-md }
