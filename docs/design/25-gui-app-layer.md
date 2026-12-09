@@ -548,8 +548,17 @@ cancels none of them: only the user does. Fixed colours (#640).
 ### As built: popups (#546)
 
 - A skin `menu` or `select` opens the app's popup by the control, from the items and
-  options the binder kept, in fixed colours (#640). It is below the control, or above when
-  only that fits, and kept inside the window.
+  options the binder kept. It is below the control, or above when only that fits, and kept
+  inside the window.
+- **Its look is the skin's** (#1021). The binder computes the styles `popup`,
+  `popup.item`, `popup.item.chosen` and `popup.hint` once per bind per skin (not per
+  control) into a `PopupLook`
+  (design 26 §5), and the app draws the box, rows, text and focus ring from it. Only paint
+  and font reach it: row height, padding, gaps and place are the app's. A skin without a
+  `popup` style, or whose look fails S7 as a whole, gets the app's own colours of the mode
+  (the account menu, the palette and the inspector always do). `--check-skin` reports the
+  check that failed, for each mode, as a warning; the loader's own report does not carry it
+  yet.
 - It starts on the menu's first item or the select's current option. Choosing closes it
   and runs the control's call through the same `Model::invoke` as a button, so the same
   checks, plan card and confirmation apply. A press opens, another chooses (S4).
