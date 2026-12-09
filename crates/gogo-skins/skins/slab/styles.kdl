@@ -206,3 +206,10 @@ style "env-table.menu" {
     :focus { ring 3 @focus }
 }
 style "env-table.source" { font-size 11; weight 800; upper #true; color @text-lo }
+
+// ---- popups: what a `menu` or a `select` opens (design 26 §5). The menu button's own block,
+// with the chosen row printed inverted.
+style "popup" { fill @paper; border 3 @ink; shadow 4 4 0 @ink; color @ink; weight 800; upper #true; font-size 12 }
+style "popup.item" { color @ink }
+style "popup.item.chosen" { fill @ink; color @paper }
+style "popup.hint" { color @text-lo }
