@@ -12,6 +12,7 @@ use gogo::auth::TokenProvider;
 use gogo::cloud::auth::CloudAuth;
 use gogo::cloud::error::CloudError;
 use gogo::cloud::http::StorageClient;
+use gogo::cloud::locations::SkipReason;
 use gogo::cloud::record::{self, FileRecord, Record, SyncLock};
 use gogo::cloud::storage::{gzip, md5_hex};
 use gogo::cloud::testing::{FixedExchange, MainSession, NoManifests, SECRET, keep_manifest};
@@ -1102,6 +1103,88 @@ fn a_check_says_nothing_is_in_sync_that_was_not_compared() {
             panic!("notes: {saves:?}");
         };
         assert!(format!("{notes:?}").contains("no place"), "{notes:?}");
+    });
+}
+
+/// Every reason is said in the app's words: no variable, command or core wording, and
+/// none of the detail core carries (a path part, a variable's name).
+#[test]
+fn every_skip_reason_has_the_apps_words() {
+    let detail = "XDETAILX";
+    for reason in [
+        SkipReason::NotAVariable(detail.into()),
+        SkipReason::UnknownVariable(detail.into()),
+        SkipReason::NotForWindowsBuild,
+        SkipReason::BadPath(detail.into()),
+        SkipReason::BadName(detail.into()),
+        SkipReason::DuplicateName,
+        SkipReason::Ambiguous(detail.into()),
+        SkipReason::EscapesPrefix,
+        SkipReason::BuildFilesUnknown(detail.into()),
+    ] {
+        let said = super::skip_reason(&reason);
+        assert!(!said.is_empty());
+        assert_ne!(said, reason.to_string());
+        for core in ["<?", "`", detail, "gogo saves"] {
+            assert!(!said.contains(core), "{reason:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn skipped_locations_are_named_on_the_check_and_counted_on_the_card() {
+    if !isolated("skipped_locations_are_named_on_the_check_and_counted_on_the_card") {
+        return;
+    }
+    game();
+    // One usable location, one with a variable gogo doesn't know, one with a `..` part.
+    let config = r#"{"content":{"Windows":{"cloudStorage":{"enabled":true,
+        "locations":[{"name":"saves","location":"<?DOCUMENTS?>/G"},
+                     {"name":"odd","location":"<?NOPE?>/G"},
+                     {"name":"up","location":"<?DOCUMENTS?>/../G"}]}}}}"#;
+    let expected = [
+        ("odd", SkipReason::UnknownVariable("NOPE".into())),
+        ("up", SkipReason::BadPath("..".into())),
+    ];
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud
+            .serve_config(config, &[("saves/theirs.sav", b"only there")])
+            .await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.check", &[]);
+        let checked = saves_when(&mut app, "to_pull").await;
+        assert_shape("game.saves", &checked);
+        let Value::List(skipped) = field(&checked, "skipped") else {
+            panic!("skipped: {checked:?}");
+        };
+        let got: Vec<(&Value, &Value)> = skipped
+            .iter()
+            .map(|s| (field(s, "name"), field(s, "reason")))
+            .collect();
+        let want: Vec<(Value, Value)> = expected
+            .iter()
+            .map(|(n, r)| (Value::str(*n), Value::str(super::skip_reason(r))))
+            .collect();
+        assert_eq!(got, want.iter().map(|(n, r)| (n, r)).collect::<Vec<_>>());
+        let said = format!("{checked:?}");
+        assert!(
+            !said.contains("<?") && !said.contains("saves locations"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("can't be synced"),
+            "the note is gone: {said}"
+        );
+
+        // The card counts them and says where they are named.
+        app.invoke("saves.pull", &[]);
+        let (text, _) = card(&mut app).await;
+        assert!(
+            text.contains("2 save locations can't be synced; the Cloud saves tab says why"),
+            "{text}"
+        );
+        assert!(!text.contains("<?") && !text.contains("\"odd\""), "{text}");
     });
 }
 

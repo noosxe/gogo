@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gogo::cloud::backup;
 use gogo::cloud::error::CloudError;
-use gogo::cloud::locations::Game;
+use gogo::cloud::locations::{Game, Skipped};
 use gogo::cloud::pull::{
     self, Choice, Confirm, Consent, Decide, FileResult, Host, LeftReason, LiveHost, Mode, Op,
     PullOptions, PullReport, Seen, State,
@@ -604,11 +604,7 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
                 .into(),
         );
     }
-    let skipped = report.plan.skipped.len();
-    if skipped > 0 {
-        let locations = counted(skipped, "save location");
-        warnings.push(format!("{locations} can't be synced"));
-    }
+    warnings.extend(skipped_warning(&report.plan.skipped));
 
     let verb = match asked.mode {
         Mode::Pull => "Pull",
@@ -628,6 +624,18 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
         reversible: !writes_cloud,
     };
     (plan, facts)
+}
+
+/// The card's warning for the save locations that can't be synced: how many, and where
+/// they are named with their reasons. One line, so the card fits the smallest window.
+pub(crate) fn skipped_warning(skipped: &[Skipped]) -> Option<String> {
+    match skipped.len() {
+        0 => None,
+        1 => Some("1 save location can't be synced; the Cloud saves tab says why".into()),
+        n => Some(format!(
+            "{n} save locations can't be synced; the Cloud saves tab says why"
+        )),
+    }
 }
 
 /// Why a file the run leaves alone is left, for the card's warnings.
@@ -875,5 +883,78 @@ mod unit {
         );
         assert_eq!(pair(12, 12), ("12 B".into(), "12 B".into()));
         assert_eq!(size_pair(Some(4096), None).0, "4.1 KB");
+    }
+
+    use gogo::cloud::locations::SkipReason;
+
+    fn skipped(n: usize) -> Vec<Skipped> {
+        (0..n)
+            .map(|i| Skipped {
+                name: format!("loc{i}"),
+                location: format!("<?INSTALL?>/../loc{i}"),
+                message: SkipReason::EscapesPrefix.to_string(),
+                reason: SkipReason::EscapesPrefix,
+            })
+            .collect()
+    }
+
+    /// The card counts the skipped locations in one line and names none: the Cloud
+    /// saves tab names them with their reasons.
+    #[test]
+    fn the_card_counts_the_skipped_locations_in_one_line() {
+        assert_eq!(skipped_warning(&[]), None);
+        assert_eq!(
+            skipped_warning(&skipped(1)).as_deref(),
+            Some("1 save location can't be synced; the Cloud saves tab says why")
+        );
+        for n in [2, 4, 30] {
+            let all = skipped(n);
+            let said = skipped_warning(&all).expect("a warning");
+            assert_eq!(
+                said,
+                format!("{n} save locations can't be synced; the Cloud saves tab says why")
+            );
+            assert!(all.iter().all(|s| !said.contains(&s.name)), "{said}");
+        }
+    }
+
+    /// GOG's name can't turn the app's sentence around in a skin: no direction
+    /// embedding, override, isolate or mark, and no zero-width character is left.
+    #[test]
+    fn a_location_name_is_made_plain() {
+        let odd = |c: char| {
+            matches!(c,
+                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                | '\u{200b}'..='\u{200f}' | '\u{061c}' | '\u{2060}' | '\u{feff}')
+        };
+        for (name, plain) in [
+            ("x\u{202e}cnys", "xcnys"),
+            ("\u{2066}saves\u{2069}", "saves"),
+            ("sa\u{200f}ves\u{200e}", "saves"),
+            ("sa\u{200b}v\u{feff}es\u{2060}", "saves"),
+            (
+                "\u{202a}a\u{202b}b\u{202c}c\u{202d}d\u{2067}e\u{2068}f\u{061c}",
+                "abcdef",
+            ),
+        ] {
+            let got = cloud::location_name(name).expect("a name");
+            assert!(!got.chars().any(odd), "{got:?}");
+            assert_eq!(got, plain);
+        }
+    }
+
+    /// An empty name, an address and a long name.
+    #[test]
+    fn a_location_name_that_is_empty_an_address_or_long() {
+        assert_eq!(cloud::location_name(" \u{202e}\u{200b} "), None);
+        assert_eq!(
+            cloud::location_name("https://example.com/x").as_deref(),
+            Some(text::HIDDEN)
+        );
+        let cut = cloud::location_name(&"n".repeat(500)).expect("a name");
+        assert!(
+            cut.chars().count() <= 61 && cut.ends_with('\u{2026}'),
+            "{cut}"
+        );
     }
 }

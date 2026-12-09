@@ -8,6 +8,8 @@
 
 pub(crate) mod account;
 mod actions;
+#[cfg(test)]
+pub(crate) use actions::skipped_warning;
 pub(crate) mod art;
 pub(crate) mod browser;
 mod doctor;

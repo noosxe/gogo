@@ -15,7 +15,7 @@ use gogo::cloud::build_files;
 use gogo::cloud::classify::Action;
 use gogo::cloud::error::CloudError;
 use gogo::cloud::http::StorageClient;
-use gogo::cloud::locations::{Game, Lane, Resolved};
+use gogo::cloud::locations::{Game, Lane, Resolved, SkipReason};
 use gogo::cloud::pull;
 use gogo::cloud::record;
 use gogo::cloud::remote_config::{self, Source};
@@ -221,6 +221,14 @@ impl Engine {
 
     /// Keep what `plan` says for `game.saves`, unless the game changed meanwhile.
     fn keep_check(&self, check: &Checking, plan: &Plan) {
+        for skipped in &plan.skipped {
+            tracing::debug!(
+                "game {}: save location {:?} can't be synced: {}",
+                check.id,
+                location_name(&skipped.name).unwrap_or(UNNAMED.into()),
+                errors::clean(&skipped.message)
+            );
+        }
         let mut checks = lock(&self.saves);
         if checks.stale.get(&check.id).copied().unwrap_or(0) != check.mine {
             return;
@@ -359,6 +367,18 @@ pub(super) fn check_value(plan: &Plan, now: f64) -> Value {
             ),
             ("checked_at", Value::Num(now)),
             ("notes", list(notes(plan).into_iter().map(str))),
+            (
+                "skipped",
+                list(plan.skipped.iter().map(|s| {
+                    map([
+                        (
+                            "name",
+                            str(location_name(&s.name).unwrap_or(UNNAMED.into())),
+                        ),
+                        ("reason", str(skip_reason(&s.reason))),
+                    ])
+                })),
+            ),
         ] {
             fields.insert(name.to_string(), field);
         }
@@ -391,12 +411,6 @@ fn notes(plan: &Plan) -> Vec<String> {
     if plan.pending_push {
         notes.push("A push from an earlier run is still pending".into());
     }
-    if !plan.skipped.is_empty() {
-        notes.push(format!(
-            "Save locations that can't be synced: {}; `saves locations` says why",
-            plan.skipped.len()
-        ));
-    }
     if !plan.unmapped.is_empty() {
         notes.push(format!(
             "Cloud files with no place on this computer: {}",
@@ -404,6 +418,51 @@ fn notes(plan: &Plan) -> Vec<String> {
         ));
     }
     notes
+}
+
+/// The longest save location name shown, in characters.
+const NAME_MAX: usize = 60;
+
+/// What stands for a save location whose name is empty once made plain.
+const UNNAMED: &str = "a save location";
+
+/// A save location's name from GOG's configuration, fit for a skin:
+/// one plain line without direction marks or invisible characters, which could turn the
+/// app's own sentence around it; an address is hidden, and a long name is cut. `None`
+/// when nothing is left.
+pub(super) fn location_name(name: &str) -> Option<String> {
+    let visible: String = name
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{200b}'..='\u{200f}' | '\u{061c}' | '\u{2060}' | '\u{feff}'
+            )
+        })
+        .collect();
+    let plain = crate::plain::name(&visible, NAME_MAX);
+    if plain.contains("://") {
+        return Some(text::HIDDEN.to_string());
+    }
+    (!plain.is_empty()).then_some(plain)
+}
+
+/// Why a save location can't be synced, in the app's words. Core's message names
+/// variables and the prefix, so it only goes to the log.
+pub(super) fn skip_reason(reason: &SkipReason) -> &'static str {
+    match reason {
+        SkipReason::NotAVariable(_)
+        | SkipReason::UnknownVariable(_)
+        | SkipReason::BadPath(_)
+        | SkipReason::BadName(_) => "GOG gives a path gogo can't use",
+        SkipReason::NotForWindowsBuild => "Only for the macOS version of the game",
+        SkipReason::DuplicateName => "Another save location has the same name",
+        SkipReason::Ambiguous(_) => "Two folders match, differing only in upper and lower case",
+        SkipReason::EscapesPrefix => "Points outside the game and its Wine prefix",
+        SkipReason::BuildFilesUnknown(_) => {
+            "In the game's own folder, and gogo couldn't get the list that tells saves from game files"
+        }
+    }
 }
 
 /// The listing writes its times in UTC without saying so.

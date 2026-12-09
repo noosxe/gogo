@@ -1203,6 +1203,52 @@ fn card_in(size: (f32, f32), warnings: usize, big_screen: bool) -> (bool, f64) {
     (answerable, scale)
 }
 
+/// A pull's card with the app's count line for `skipped` save locations that can't be
+/// synced (#1040) and two of the run's other warnings: whether it can be answered in a
+/// window of `size`, once it is drawn with that line.
+fn saves_card_in(size: (f32, f32), skipped: usize) -> bool {
+    use gogo::cloud::locations::{SkipReason, Skipped};
+    let all: Vec<Skipped> = (0..skipped)
+        .map(|i| Skipped {
+            name: format!("location-{i}"),
+            location: format!("<?INSTALL?>/../location-{i}"),
+            message: SkipReason::EscapesPrefix.to_string(),
+            reason: SkipReason::EscapesPrefix,
+        })
+        .collect();
+    let line = crate::core::skipped_warning(&all).expect("a count line");
+    let mut plan = long_plan(0);
+    plan.plan.verb = "Pull".to_owned();
+    plan.plan.title = "Pull the saves".to_owned();
+    plan.plan.steps.truncate(3);
+    plan.plan.warnings = vec![
+        "Skipped and left alone: 2 files".to_owned(),
+        "The game was rolled back since the last sync".to_owned(),
+        line.clone(),
+    ];
+    let mut app = super::tests::app();
+    script(&mut app, "game.update", plan);
+    invoke_update(&mut app);
+    app.frame(size.0, size.1, 1.0);
+    let answerable = app.pending.dialog.as_ref().expect("a card").answerable();
+    app.show(at(1000));
+    assert!(
+        heard(&mut app, &format!("Warning: {line}")),
+        "the card has `{line}`"
+    );
+    answerable
+}
+
+#[test]
+fn a_pull_card_that_counts_skipped_locations_fits_the_smallest_window() {
+    for skipped in [1, 4, 120] {
+        assert!(
+            saves_card_in(SMALL, skipped),
+            "{skipped} skipped at 640x400"
+        );
+    }
+}
+
 #[test]
 fn big_screen_never_leaves_a_card_that_could_be_answered_without_it_unanswerable() {
     let sizes = [
