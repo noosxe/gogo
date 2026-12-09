@@ -14,6 +14,8 @@ mod relocate;
 mod remove;
 mod runner;
 mod saves;
+#[cfg(test)]
+pub(crate) use saves::skipped_warning;
 mod shelf;
 mod snapshots;
 #[cfg(all(test, target_os = "linux"))]
