@@ -351,6 +351,14 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
   out; one without an `action` is shown and does nothing. A select's options are a list or
   words: an option with an `id` gives that as `value` and shows its `name`. The option the
   select shows is marked current, whatever case it is shown in.
+  **A popup's look** is the skin's styles named `popup` (the box), `popup.item`,
+  `popup.item.chosen` (the current or highlighted row) and `popup.hint` (design 26 §5):
+  fill, border, radius, `shadow`, and the font and colour. Each takes what the one before
+  sets, so `popup.item` need only change what differs; `popup` starts from the app's own
+  text (14 px). A `popup.item.chosen` with no `fill` is the item's colours swapped, as when
+  it is missing. Rows have a fixed 6 px radius, height and padding. The bounds, and the
+  checks a look must pass or the app's own is drawn (`--check-skin` names the one that
+  failed), are in design 26 §5. Without a `popup` style the popup is the app's own.
 - **Inputs.** `value` belongs to `select` and `on` to `toggle` (and `dot`, `led`). Only
   `toggle` and `select` may use `value` and `on` in `args`; any other element that does is a
   load error.
