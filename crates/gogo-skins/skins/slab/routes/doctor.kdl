@@ -20,7 +20,7 @@ route "doctor" {
                 badge "OK" tone="success" when="{compact and row.summary.fail == 0 and row.summary.warn == 0}"
             }
             col "" w=210 {
-                button "Details" style="small" action="nav.go" args="doctor {row.game.id}" label="Checks of {row.game.title}"
+                button "Details" style="small" action="nav.go" args="doctor {row.game.id}" label="Details: checks of {row.game.title}"
                 button "Setup" style="small" action="nav.go" args="game {row.game.id} setup" label="Setup of {row.game.title}"
             }
         }

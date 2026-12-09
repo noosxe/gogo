@@ -682,7 +682,7 @@ saves_to_hold() { # before saves backup closed conflict card hold
     wait_log "gui: route saves" $((routes + 1)) || return 1
     shot_changed "$2" "$1" || return 1
 
-    click_on Button "Back up saves of Example Quest" || return 1
+    click_on Button "Back up cloud saves of Example Quest" || return 1
     wait_log "gui: dialog plan card" $((cards + 1)) || return 1
     shot_changed "$3" "$2" || return 1
     key Escape

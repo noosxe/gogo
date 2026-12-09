@@ -42,7 +42,7 @@ route "settings" {
         text "Downloads" style="card-title"
         text "Rate limit: {limit?.value == 0 ? 'unlimited' : fmt.rate(limit?.value)}" style="hint"
         row gap=6 {
-            button "Unlimited" style="small choice" action="settings.set" args="download.limit 0" on="{limit?.value == 0}" label="Download without a rate limit"
+            button "Unlimited" style="small choice" action="settings.set" args="download.limit 0" on="{limit?.value == 0}" label="Unlimited download rate"
             button "1 MB/s" style="small choice" action="settings.set" args="download.limit 1000000" on="{limit?.value == 1000000}" label="Limit downloads to 1 MB/s"
             button "10 MB/s" style="small choice" action="settings.set" args="download.limit 10000000" on="{limit?.value == 10000000}" label="Limit downloads to 10 MB/s"
             button "50 MB/s" style="small choice" action="settings.set" args="download.limit 50000000" on="{limit?.value == 50000000}" label="Limit downloads to 50 MB/s"

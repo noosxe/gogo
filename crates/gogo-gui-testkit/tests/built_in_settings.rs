@@ -76,7 +76,7 @@ fn the_chosen_rate_limit_is_marked() {
         for route in ["settings", "queue"] {
             let tree = bind(&pkg, route);
             let name = format!("{}: {route}", pkg.manifest.name);
-            marked(&name, &tree, "Download without a rate limit", &others);
+            marked(&name, &tree, "Unlimited download rate", &others);
         }
     }
 }

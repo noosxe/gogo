@@ -360,9 +360,12 @@ fn every_skin_says_saves_were_not_checked_and_offers_only_to_check() {
         let mode = pkg.manifest.drawn_mode(None);
         let w = words(&bind_in(&pkg, mode, "saves", &route, None));
         let any = |start: &str| w.iter().any(|w| w.starts_with(start));
-        assert!(any("Not checked yet") && any("Check saves of"), "{w:#?}");
+        assert!(
+            any("Not checked yet") && any("Check now: saves of"),
+            "{w:#?}"
+        );
         // A backup reads the cloud itself: it needs no check first.
-        assert!(any("Back up saves of"), "{w:#?}");
+        assert!(any("Back up cloud saves of"), "{w:#?}");
         for start in [
             "Pull saves of",
             "Push saves of",
