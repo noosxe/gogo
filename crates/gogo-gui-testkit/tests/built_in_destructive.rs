@@ -4,13 +4,13 @@
 
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::ir::Kind;
-use gogo_skin::{ArgValue, Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
+use gogo_skin::{ArgValue, Binding, DefaultSkin, Mode, PopupContent, SkinPackage, UiState, Value};
 
 fn skins() -> impl Iterator<Item = SkinPackage> {
     gogo_skins::builtin().iter().map(|s| built_in(*s))
 }
 
-/// Every text drawn and every accessible name of `route`.
+/// Every text drawn and every accessible name of `route`, its menus' entries included.
 fn words(pkg: &SkinPackage, route: &str, scope: &FixtureScope, tab: Option<&str>) -> Vec<String> {
     let mut ui = UiState::defaults(&pkg.manifest);
     if let Some(tab) = tab {
@@ -34,6 +34,11 @@ fn words(pkg: &SkinPackage, route: &str, scope: &FixtureScope, tab: Option<&str>
         }
         if let Some(name) = &node.a11y.name {
             out.push(name.to_string());
+        }
+    }
+    for popup in &bound.popups {
+        if let PopupContent::Menu(entries) = &popup.content {
+            out.extend(entries.iter().map(|e| e.name.clone()));
         }
     }
     out
