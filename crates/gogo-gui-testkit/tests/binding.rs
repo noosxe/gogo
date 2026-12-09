@@ -1234,11 +1234,12 @@ fn every_built_in_skins_plan_card_words_are_in_its_own_colours() {
         let [_, r, g, b] = hex.to_be_bytes();
         Color([r, g, b, 255])
     };
-    // The warning colour of each skin, dark then light.
+    // The warning colour of each skin, dark then light. Slab's card is the warning yellow in
+    // both modes, so its warning words are its dark ink in both.
     for (skin, warn) in [
         (gogo_skins::default(), [0x00e8_b95a, 0x0074_4c00]),
         (gogo_skins::INSTRUMENT, [0x00ff_b547, 0x00ff_b547]),
-        (gogo_skins::SLAB, [0x00ff_d84a, 0x007a_5000]),
+        (gogo_skins::SLAB, [0x000e_0e10, 0x000e_0e10]),
     ] {
         let package =
             SkinPackage::from_files(skin.name, skin.to_files()).unwrap_or_else(|e| panic!("{e:?}"));

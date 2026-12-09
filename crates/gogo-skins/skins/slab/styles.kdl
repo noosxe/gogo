@@ -36,14 +36,18 @@ style "h1" { family "Noto Sans"; font-size 44; weight 800; tracking -0.02; color
 style "page-title" { family "Noto Sans"; font-size 64; weight 800; stretch 75; upper #true; color @ink; line-height 1 }
 style "meta" { color @text-lo; font-size 13; text-wrap #true }
 style "hint" { color @text-md; text-wrap #true }
+// What a toggle says beside it.
+style "status-word" { weight 800; color @ink }
 style "section-title" { font-size 12; weight 800; tracking 0.08; upper #true; color @ink }
 style "problem" { weight 800; color @error; text-wrap #true }
 style "strong" { weight 800; color @ink }
 style "mono-lo" { font-size 12; color @text-lo }
+// A cached version or a user in a catalog row: plain text, not a block that looks pressable.
+style "chip-flat" { family "JetBrains Mono"; font-size 12; weight 800; color @text-md }
 
 // ---- blocks
 style "block" { fill @paper; border 3 @ink; shadow 6 6 0 @ink; padding 14; gap 10 }
-style "block-yellow" { fill @yellow-block }
+style "block-yellow" { fill @yellow-block; color @on-bright }
 style "key-lime" { fill @lime; color @on-bright }
 style "key-yellow" { fill @yellow; color @on-bright }
 style "block-cobalt" { fill @cobalt; color @on-solid }
@@ -53,6 +57,8 @@ style "log-mark" { color @lime; font-size 12; weight 800 }
 style "block-title" { font-size 12; weight 800; tracking 0.08; upper #true }
 style "block-number" { family "Noto Sans"; font-size 26; weight 800 }
 style "on-cobalt" { color @on-solid }
+// Text on a yellow block: dark in both modes (the yellow is the same in both).
+style "on-yellow" { color @on-bright }
 style "bar" { h 18; border 3 @ink; fill @paper }
 style "bar-fill" { h 12; fill @lime; border-right 3 @ink }
 
@@ -71,25 +77,25 @@ style "table-row" {
 style "table-cell" { padding 0 14; color @ink }
 style "badge" { font-size 11; weight 800; padding 2 7; border 2 @ink; upper #true; color @ink; fill @paper }
 style "badge.warn" { fill @yellow; color @on-bright }
-style "badge.success" { fill @lime; color @on-bright }
+style "badge.success" { fill @ok-fill; color @on-solid }
 style "badge.error" { fill @error-fill; color @on-solid }
 style "badge.neutral" { fill @paper }
 style "badge.running" { fill @cobalt; color @on-solid }
 style "badge.queued" { fill @paper }
 style "badge.paused" { fill @peri; color @on-bright }
 style "badge.failed" { fill @error-fill; color @on-solid }
-style "badge.done" { fill @lime; color @on-bright }
+style "badge.done" { fill @ok-fill; color @on-solid }
 style "badge.cancelled" { fill @raised }
 style "badge.now" { fill @peri; color @on-bright }
 style "badge.pending" { fill @raised }
 style "badge.asks_first" { fill @paper }
-style "badge.ok" { fill @lime; color @on-bright }
+style "badge.ok" { fill @ok-fill; color @on-solid }
 style "badge.fail" { fill @error-fill; color @on-solid }
 
 // ---- status chips: a filled block with its word
 style "chip" { h 28; padding 0 9; gap 6; border 2 @ink; shadow 3 3 0 @ink; fill @paper; color @ink; font-size 11; weight 800; upper #true }
-style "chip.ready" { fill @lime; color @on-bright }
-style "chip.success" { fill @lime; color @on-bright }
+style "chip.ready" { fill @ok-fill; color @on-solid }
+style "chip.success" { fill @ok-fill; color @on-solid }
 style "chip.running" { fill @cobalt; color @on-solid }
 style "chip.downloading" { fill @cobalt; color @on-solid }
 style "chip.setting_up" { fill @peri; color @on-bright }
@@ -143,7 +149,7 @@ style "toggle-knob" {
     :on { fill @on-bright }
 }
 style "dot" { size 12; shape "rect"; border 2 @ink; fill @paper }
-style "dot.success" { fill @lime }
+style "dot.success" { fill @ok-fill }
 style "dot.warn" { fill @yellow }
 style "dot.error" { fill @error }
 style "snap-row" { gap 12; padding 8 14; border-bottom 2 @ink }
@@ -162,11 +168,11 @@ style "stat-number" { family "Noto Sans"; font-size 22; weight 800; color @ink }
 style "stat-label" { font-size 11; weight 800; tracking 0.08; upper #true; color @text-lo }
 
 // ---- app widget parts (design 26 §5, depth B)
-style "plan-frame" { fill @yellow-block; border 3 @ink; shadow 6 6 0 @ink; padding 18 20; gap 12 }
-style "plan-title" { family "Noto Sans"; font-size 24; weight 800; color @ink }
+style "plan-frame" { fill @yellow-block; color @on-bright; border 3 @ink; shadow 6 6 0 @ink; padding 18 20; gap 12 }
+style "plan-title" { family "Noto Sans"; font-size 24; weight 800; color @on-bright }
 style "plan-badge" { fill @paper; border 2 @ink; font-size 11; weight 800; padding 2 7 }
-style "plan-step" { color @ink }
-style "plan-warning" { color @warn; weight 800 }
+style "plan-step" { color @on-bright }
+style "plan-warning" { color @on-bright; weight 800 }
 style "plan-confirm" { fill @solid; color @on-solid; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
 style "plan-cancel" { fill @paper; color @ink; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
 style "env-head" { padding 10 14 }

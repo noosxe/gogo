@@ -5,7 +5,7 @@ route "updates" {
     row gap=@space.4 {
         use "page-title" title="Updates" grow=1
         button "Check for updates" style="big" action="updates.check" id="check"
-        button "Update all" style="big key-yellow" action="updates.apply_all" when="{known}" id="apply-all"
+        button "Update all" style="big key-lime" action="updates.apply_all" when="{known}" id="apply-all"
     }
     text "No updates found." style="hint" id="empty" when="{(hints | len) == 0}"
 
@@ -29,7 +29,9 @@ route "updates" {
         part "title" style="plan-title"
         part "badge" style="plan-badge"
         part "step" style="plan-step"
+        part "totals" style="plan-step"
         part "warning" style="plan-warning"
+        part "footnote" style="plan-step"
         part "confirm" style="plan-confirm"
         part "cancel" style="plan-cancel"
     }
