@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::page_at;
+use common::{buttons, has_text, page_at, with_update_state};
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
 use gogo_skin::expr::Scope as _;
-use gogo_skin::{ArgValue, Bound, Mode, Value};
+use gogo_skin::{Bound, Mode, Value};
 use gogo_skins::BuiltinSkin;
 use gogo_ui_ir::{Kind, Role};
 use gogo_ui_layout::Viewport;
@@ -32,40 +32,6 @@ fn updates(n: usize) -> FixtureScope {
     let one = hints.first().cloned().expect("an update in the fixture");
     scope.set_var("updates", Value::List(vec![one; n]));
     scope
-}
-
-/// The names, actions and arguments of the buttons whose name starts with `start`.
-fn buttons(bound: &Bound, start: &str) -> Vec<(String, &'static str, Vec<String>)> {
-    bound
-        .tree
-        .iter()
-        .filter_map(|id| bound.tree.get(id))
-        .filter(|n| n.a11y.role == Role::Button)
-        .filter_map(|n| {
-            let name = n.a11y.name.clone()?.to_string();
-            let call = bound.actions.get(n.action?)?;
-            let args = call
-                .args
-                .iter()
-                .map(|a| match &a.value {
-                    ArgValue::Value(v) => v.display(),
-                    other => panic!("{other:?}"),
-                })
-                .collect();
-            name.starts_with(start)
-                .then_some((name, call.spec.name, args))
-        })
-        .collect()
-}
-
-/// Every text of the page, lower case.
-fn has_text(b: &Bound, word: &str) -> bool {
-    b.tree
-        .iter()
-        .any(|id| match b.tree.get(id).map(|n| &n.kind) {
-            Some(Kind::Text { text, .. }) => text.eq_ignore_ascii_case(word),
-            _ => false,
-        })
 }
 
 fn plans_apply_all(b: &Bound) -> bool {
@@ -166,7 +132,7 @@ const TITLE_MIN: f64 = 160.0;
 
 /// The one update, as a worst case row: a long or short title, a long version and a
 /// "Removes DLC" badge beside the two keys.
-fn worst_row(title: &str) -> FixtureScope {
+fn worst_row(title: &str, state: &str) -> FixtureScope {
     let mut scope = updates(1);
     let Some(Value::List(hints)) = scope.var("updates").cloned() else {
         panic!("no updates")
@@ -183,7 +149,7 @@ fn worst_row(title: &str) -> FixtureScope {
     hint.insert("to".to_owned(), Value::str("87.65.43.21"));
     hint.insert("removes_dlc".to_owned(), Value::Bool(true));
     scope.set_var("updates", Value::List(vec![Value::Map(hint)]));
-    scope
+    with_update_state(&scope, state)
 }
 
 /// The title keeps room to be told apart at every width, in both modes and all skins, and
@@ -191,7 +157,10 @@ fn worst_row(title: &str) -> FixtureScope {
 /// fixed height, so the table drops columns (the skins' `when` on a `col`) rather than
 /// wrap; the Installed one goes in a compact window, below 800 px wide or 500 px high
 /// (`let compact` in each skin's `updates.kdl`).
-fn sweep(skin: BuiltinSkin) {
+fn sweep(skin: BuiltinSkin, state: &str) {
+    // A stopped update's key reads "Continue update" or "Finish update", longer than "Update":
+    // the same rows at the usual widths and the thresholds, in the light mode.
+    let full = state == "none";
     let long = "A Very Long Game Title That Keeps Going On And On Forever";
     let mut fonts = FontSet::bundled();
     let mut report = String::new();
@@ -208,27 +177,38 @@ fn sweep(skin: BuiltinSkin) {
         for mode in [Mode::Light, Mode::Dark] {
             // Both modes at the usual sizes; the light one at every width in between.
             let sizes: Vec<(f32, f32)> = if mode == Mode::Light {
-                every_width()
-                    .chain(
-                        thresholds(skin.name)
-                            .iter()
-                            .flat_map(|t| [t - 1.0, *t, t + 1.0]),
-                    )
-                    // 640 is the smallest window the app opens.
-                    .filter(|w| *w >= 640.0)
-                    .map(|w| (w, 600.0))
-                    .collect()
-            } else {
+                if full {
+                    every_width().collect()
+                } else {
+                    WIDTHS.to_vec()
+                }
+                .into_iter()
+                .chain(
+                    thresholds(skin.name)
+                        .iter()
+                        .flat_map(|t| [t - 1.0, *t, t + 1.0]),
+                )
+                // 640 is the smallest window the app opens.
+                .filter(|w| *w >= 640.0)
+                .map(|w| (w, 600.0))
+                .collect()
+            } else if full {
                 WIDTHS.iter().map(|&w| (w, 600.0)).collect()
+            } else {
+                Vec::new()
             };
-            for (w, h) in sizes.into_iter().chain([(640.0, 400.0)]) {
+            for (w, h) in sizes.into_iter().chain(
+                [(640.0, 400.0)]
+                    .into_iter()
+                    .filter(|_| mode == Mode::Light || full),
+            ) {
                 // A short title only at the usual sizes; the long one is the hard case.
                 let usual = WIDTHS.contains(&w) || h < 500.0;
                 for title in ["Example Quest", long]
                     .into_iter()
                     .skip(usize::from(!usual))
                 {
-                    let scope = worst_row(title);
+                    let scope = worst_row(title, state);
                     let viewport = Viewport::new(w, h);
                     let b = page_at(skin, mode, &scope, viewport);
                     let laid = layout(&b.tree, &mut fonts, viewport, &Scroll::none())
@@ -303,7 +283,10 @@ fn sweep(skin: BuiltinSkin) {
                             b.tree.get(id).is_some_and(|n| {
                                 n.a11y.role == Role::Button
                                     && n.a11y.name.as_deref().is_some_and(|n| {
-                                        n.starts_with("Update ") || n.starts_with("All builds of")
+                                        n.starts_with("Update ")
+                                            || n.starts_with("Continue update")
+                                            || n.starts_with("Finish update")
+                                            || n.starts_with("All builds of")
                                     })
                             })
                         })
@@ -313,7 +296,12 @@ fn sweep(skin: BuiltinSkin) {
                     let expected = if skin.name == "default" { 1 } else { 2 };
                     assert_eq!(keys.len(), expected, "{what}: the row's keys {keys:?}");
                     let mut inside = keys;
-                    inside.push(one("Removes DLC"));
+                    // A stopped update has no badge: its plan card says what goes.
+                    if full {
+                        inside.push(one("Removes DLC"));
+                    } else {
+                        assert!(texts("Removes DLC").is_empty(), "{what}: a badge");
+                    }
                     for r in inside {
                         ok!(
                             r.x0 >= actions.x0 - 0.5
@@ -336,16 +324,22 @@ fn sweep(skin: BuiltinSkin) {
 
 // One test per skin, so the runner lays them out side by side.
 macro_rules! sweeps {
-    ($($test:ident: $skin:literal,)+) => {$(
+    ($($test:ident: $skin:literal $state:literal,)+) => {$(
         #[test]
         fn $test() {
-            sweep(skins().into_iter().find(|s| s.name == $skin).expect("a built-in skin"));
+            sweep(skins().into_iter().find(|s| s.name == $skin).expect("a built-in skin"), $state);
         }
     )+};
 }
 
 sweeps! {
-    the_default_title_keeps_room_and_the_row_stays_inside_its_column: "default",
-    the_instrument_title_keeps_room_and_the_row_stays_inside_its_column: "instrument",
-    the_slab_title_keeps_room_and_the_row_stays_inside_its_column: "slab",
+    the_default_title_keeps_room_and_the_row_stays_inside_its_column: "default" "none",
+    the_instrument_title_keeps_room_and_the_row_stays_inside_its_column: "instrument" "none",
+    the_slab_title_keeps_room_and_the_row_stays_inside_its_column: "slab" "none",
+    the_default_row_of_a_stopped_download_fits: "default" "download_stopped",
+    the_instrument_row_of_a_stopped_download_fits: "instrument" "download_stopped",
+    the_slab_row_of_a_stopped_download_fits: "slab" "download_stopped",
+    the_default_row_of_a_half_laid_update_fits: "default" "half_laid",
+    the_instrument_row_of_a_half_laid_update_fits: "instrument" "half_laid",
+    the_slab_row_of_a_half_laid_update_fits: "slab" "half_laid",
 }

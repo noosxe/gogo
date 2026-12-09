@@ -2,12 +2,15 @@
 //! card's long update note keeps to one line, cut with `…`, and everything the card draws,
 //! its buttons included, stays inside the card's cell.
 
+mod common;
+
+use common::with_update_state;
 use gogo_gui_model::fixture::FixtureState;
 use gogo_gui_testkit::FixtureScope;
 use gogo_gui_testkit::scenes::{LibraryFrame, big_screen, settle};
 use gogo_skin::expr::Scope;
 use gogo_skin::{Binding, Mode, SkinPackage, UiState, Value};
-use gogo_ui_ir::{Kind, NodeId, Tree};
+use gogo_ui_ir::{Kind, NodeId, Role, Tree};
 use gogo_ui_layout::Viewport;
 
 /// The library of the `long` fixture, where every title and update version runs long,
@@ -161,11 +164,40 @@ fn big() -> Vec<(String, Viewport)> {
 }
 
 fn check(skin: gogo_skins::BuiltinSkin, viewports: &[(String, Viewport)]) {
+    check_in(skin, viewports, "none");
+}
+
+/// [`check`] with every game's update stopped as `state` says: "Continue update" and
+/// "Finish update" are longer than "Update" and have to fit the fixed-height cell too.
+fn check_in(skin: gogo_skins::BuiltinSkin, viewports: &[(String, Viewport)], state: &str) {
     let (scope, to) = scope();
+    let scope = with_update_state(&scope, state);
     let mut failed = Vec::new();
     for mode in [Mode::Dark, Mode::Light] {
         for (size, v) in viewports {
-            let bad = problems(&grid(skin, mode, &scope, *v), &to);
+            let f = grid(skin, mode, &scope, *v);
+            let mut bad = problems(&f, &to);
+            // The stopped key is laid out, so the checks above ran over it.
+            if state != "none" {
+                let word = if state == "half_laid" {
+                    "Finish"
+                } else {
+                    "Continue"
+                };
+                let start = format!("{word} update of ");
+                let has = f.tree.iter().any(|id| {
+                    f.tree.get(id).is_some_and(|n| {
+                        n.a11y.role == Role::Button
+                            && n.a11y
+                                .name
+                                .as_deref()
+                                .is_some_and(|n| n.starts_with(&start))
+                    })
+                });
+                if !has {
+                    bad.push(format!("no `{start}…` key"));
+                }
+            }
             if !bad.is_empty() {
                 failed.push(format!(
                     "{} {mode:?} {size}: {}",
@@ -176,6 +208,37 @@ fn check(skin: gogo_skins::BuiltinSkin, viewports: &[(String, Viewport)]) {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Every window size of [`viewports`] and the compact ones, 640 and 700 wide at 900 and
+/// 400 high, where a card is 170 px wide.
+fn stopped_viewports() -> Vec<(String, Viewport)> {
+    let mut v = viewports();
+    v.extend([
+        ("640x400".to_owned(), Viewport::new(640.0, 400.0)),
+        ("700x480".to_owned(), Viewport::new(700.0, 480.0)),
+        // Compact by its height alone.
+        ("1000x450".to_owned(), Viewport::new(1000.0, 450.0)),
+    ]);
+    v
+}
+
+macro_rules! stopped {
+    ($($test:ident: $skin:expr, $state:literal,)+) => {$(
+        #[test]
+        fn $test() {
+            check_in($skin, &stopped_viewports(), $state);
+        }
+    )+};
+}
+
+stopped! {
+    the_default_card_of_a_stopped_download_fits_its_cell: gogo_skins::default(), "download_stopped",
+    the_instrument_card_of_a_stopped_download_fits_its_cell: gogo_skins::INSTRUMENT, "download_stopped",
+    the_slab_card_of_a_stopped_download_fits_its_cell: gogo_skins::SLAB, "download_stopped",
+    the_default_card_of_a_half_laid_update_fits_its_cell: gogo_skins::default(), "half_laid",
+    the_instrument_card_of_a_half_laid_update_fits_its_cell: gogo_skins::INSTRUMENT, "half_laid",
+    the_slab_card_of_a_half_laid_update_fits_its_cell: gogo_skins::SLAB, "half_laid",
 }
 
 /// 640, 800 (where Instrument and Slab once had three columns too narrow for their

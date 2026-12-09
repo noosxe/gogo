@@ -4,6 +4,9 @@
 //! keeps room for a title. With a row for every status, with long titles and with a
 //! transfer running or none.
 
+mod common;
+
+use common::with_update_state;
 use gogo_contract::Status;
 use gogo_gui_model::fixture::FixtureState;
 use gogo_gui_testkit::FixtureScope;
@@ -84,6 +87,42 @@ fn scope(long: bool, transfer: bool) -> FixtureScope {
     if !transfer {
         scope.set_field("queue.summary", "current", Value::Null);
     }
+    scope
+}
+
+/// Whether the tree has a button whose name starts with `start`.
+fn has_button(tree: &Tree, start: &str) -> bool {
+    tree.iter().any(|id| {
+        tree.get(id).is_some_and(|n| {
+            n.a11y.role == Role::Button
+                && n.a11y.name.as_deref().is_some_and(|n| n.starts_with(start))
+        })
+    })
+}
+
+/// The library with a row of status `update_available` that has an update hint, first,
+/// so it is in view in a short window: the one row a download that stopped is offered on.
+fn hinted_first(mut scope: FixtureScope) -> FixtureScope {
+    let Some(Value::List(mut rows)) = scope.var("library").cloned() else {
+        panic!("no library")
+    };
+    let hint = match FixtureScope::new().var("library") {
+        Some(Value::List(games)) => match &games[0] {
+            Value::Map(g) => g["update"].clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    let at = rows
+        .iter()
+        .position(|r| matches!(r, Value::Map(m) if m.get("status") == Some(&Value::str("update_available"))))
+        .expect("a row that has an update");
+    let mut row = rows.remove(at);
+    if let Value::Map(m) = &mut row {
+        m.insert("update".to_owned(), hint);
+    }
+    rows.insert(0, row);
+    scope.set_var("library", Value::List(rows));
     scope
 }
 
@@ -200,14 +239,41 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
 }
 
 fn check(skins: &[gogo_skins::BuiltinSkin]) {
+    check_in(skins, "none");
+}
+
+/// [`check`] with every row's update stopped as `state` says: the longer keys have to
+/// fit the row's one line too.
+fn check_in(skins: &[gogo_skins::BuiltinSkin], state: &str) {
     let mut failed = Vec::new();
+    let mut viewports = viewports().to_vec();
+    if state != "none" {
+        // Compact by its height alone.
+        viewports.push(("1000x450", Viewport::new(1000.0, 450.0)));
+    }
     for &skin in skins {
         for mode in [Mode::Dark, Mode::Light] {
             for long in [false, true] {
                 for transfer in [true, false] {
-                    let scope = scope(long, transfer);
-                    for (size, v) in viewports() {
-                        let bad = problems(&list_view(skin, mode, &scope, v));
+                    let scope = with_update_state(&hinted_first(scope(long, transfer)), state);
+                    for &(size, v) in &viewports {
+                        let mut bad = problems(&list_view(skin, mode, &scope, v));
+                        // Only a game with something to continue or finish has actions.
+                        if state != "none" {
+                            bad.retain(|b| !b.contains("rows with actions"));
+                        }
+                        // The stopped key is laid out, so the checks above ran over it.
+                        if state != "none" {
+                            let word = if state == "half_laid" {
+                                "Finish"
+                            } else {
+                                "Continue"
+                            };
+                            let f = list_view(skin, mode, &scope, v);
+                            if !has_button(&f.tree, &format!("{word} update of ")) {
+                                bad.push(format!("no `{word} update of …` key"));
+                            }
+                        }
                         if !bad.is_empty() {
                             failed.push(format!(
                                 "{} {mode:?} {size} long={long} transfer={transfer}: {}",
@@ -231,6 +297,20 @@ fn the_default_list_keeps_each_rows_actions_on_one_line_inside_the_row() {
 #[test]
 fn the_instrument_and_slab_lists_keep_each_rows_actions_on_one_line_inside_the_row() {
     check(&[gogo_skins::INSTRUMENT, gogo_skins::SLAB]);
+}
+
+#[test]
+fn a_stopped_updates_keys_stay_on_one_line_inside_the_row_in_every_skin() {
+    for state in ["download_stopped", "half_laid"] {
+        check_in(
+            &[
+                gogo_skins::default(),
+                gogo_skins::INSTRUMENT,
+                gogo_skins::SLAB,
+            ],
+            state,
+        );
+    }
 }
 
 #[test]

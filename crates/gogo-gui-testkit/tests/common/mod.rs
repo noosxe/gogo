@@ -3,7 +3,8 @@
 #![allow(dead_code)]
 
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
-use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
+use gogo_skin::{ArgValue, Binding, Bound, Mode, SkinPackage, UiState, Value};
+use gogo_ui_ir::{Kind, Role};
 use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
 
@@ -129,4 +130,66 @@ pub fn unreadable(bound: &Bound, laid: &Laid, card: gogo_ui_ir::NodeId) -> Vec<S
         }
     }
     out
+}
+
+/// The names, actions and arguments of the buttons whose name starts with `start`.
+pub fn buttons(bound: &Bound, start: &str) -> Vec<(String, &'static str, Vec<String>)> {
+    bound
+        .tree
+        .iter()
+        .filter_map(|id| bound.tree.get(id))
+        .filter(|n| n.a11y.role == Role::Button)
+        .filter_map(|n| {
+            let name = n.a11y.name.clone()?.to_string();
+            let call = bound.actions.get(n.action?)?;
+            let args = call
+                .args
+                .iter()
+                .map(|a| match &a.value {
+                    ArgValue::Value(v) => v.display(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            name.starts_with(start)
+                .then_some((name, call.spec.name, args))
+        })
+        .collect()
+}
+
+/// Whether the page has a text equal to `word`, ignoring ASCII case.
+pub fn has_text(b: &Bound, word: &str) -> bool {
+    b.tree
+        .iter()
+        .any(|id| match b.tree.get(id).map(|n| &n.kind) {
+            Some(Kind::Text { text, .. }) => text.eq_ignore_ascii_case(word),
+            _ => false,
+        })
+}
+
+/// `scope` with every game's `update_state` set to `state`: the library's games, the
+/// Updates page's rows and the game page's own answer.
+pub fn with_update_state(scope: &FixtureScope, state: &str) -> FixtureScope {
+    use gogo_skin::expr::Scope as _;
+    fn set(game: &mut Value, state: &str) {
+        if let Value::Map(fields) = game {
+            fields.insert("update_state".to_owned(), Value::str(state));
+        }
+    }
+    let mut scope = scope.clone();
+    if let Some(Value::List(mut games)) = scope.var("library").cloned() {
+        games.iter_mut().for_each(|g| set(g, state));
+        scope.set_var("library", Value::List(games));
+    }
+    if let Some(Value::List(mut hints)) = scope.var("updates").cloned() {
+        for hint in &mut hints {
+            if let Value::Map(h) = hint
+                && let Some(game) = h.get_mut("game")
+            {
+                set(game, state);
+            }
+        }
+        scope.set_var("updates", Value::List(hints));
+    }
+    scope.set_in_call("game", GAME_ID, "update_state", Value::str(state));
+    scope
 }
