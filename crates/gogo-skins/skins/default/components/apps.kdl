@@ -22,7 +22,7 @@ component "app-entry" params="entry" {
                 button "Play" style="small" action="game.play" args="{id}" label="Play {title}" when="{entry.game.status == ready or entry.game.status == update_available}"
                 button "Details" style="small" action="nav.go" args="game {id}" label="Details of {title}"
                 menu "More" style="button small" label="More actions for {title}" {
-                    item "Open folder" action="game.open_folder" args="{id} game" label="Open the folder of {title}"
+                    item "Open folder" action="game.open_folder" args="{id} game" label="Open folder of {title}"
                     item "Verify" action="game.verify" args="{id}" label="Verify {title}" when="{not busy}"
                     item "Run setup" action="game.setup" args="{id}" label="Run setup for {title}" when="{not busy}"
                     item "Move…" action="game.move" args="{id} chosen" label="Move {title}" when="{not busy}"

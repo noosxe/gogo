@@ -190,10 +190,28 @@ fn the_queue_shows_steps_files_errors_and_the_empty_state() {
     shows(&words(&bind("queue", &scope, &[])), &["Nothing is queued"]);
 }
 
+/// The fixture's `updates` route with its one update twice: "Update all" shows from two.
+fn two_updates() -> FixtureScope {
+    use gogo_skin::expr::Scope as _;
+    let mut scope = FixtureScope::new().on("updates", None);
+    let Some(Value::List(hints)) = scope.var("updates").cloned() else {
+        panic!("no updates")
+    };
+    let one = hints.first().cloned().expect("an update in the fixture");
+    scope.set_var("updates", Value::List(vec![one; 2]));
+    scope
+}
+
 #[test]
 fn updates_lists_the_hints_and_says_when_there_are_none() {
+    // One update is its row's own "Update"; two add "Update all".
     let w = words(&bind("updates", &on("updates"), &[]));
-    shows(&w, &["Update all", "Example Quest", "1.0.2", "1.1.0"]);
+    shows(&w, &["Example Quest", "1.0.2", "1.1.0"]);
+    hides(&w, &["Update all"]);
+    shows(
+        &words(&bind("updates", &two_updates(), &[])),
+        &["Update all"],
+    );
     hides(&w, &["Removes DLC", "up to date"]);
 
     let mut scope = on("updates");
@@ -228,8 +246,8 @@ fn saves_shows_each_installed_games_state_and_offers_what_it_allows() {
             "1 to upload",
             "1 conflict",
             "Pull saves of Example Quest",
-            "Back up saves of Example Quest",
-            "Check saves of Stub Valley",
+            "Back up cloud saves of Example Quest",
+            "Check now: saves of Stub Valley",
         ],
     );
     // Off or unsupported: nothing to move. And while cloud writes are off, nothing
@@ -239,8 +257,8 @@ fn saves_shows_each_installed_games_state_and_offers_what_it_allows() {
         &[
             "Push saves of Mock Harbor",
             "Pull saves of Stub Valley",
-            "Back up saves of Mock Harbor",
-            "Back up saves of Stub Valley",
+            "Back up cloud saves of Mock Harbor",
+            "Back up cloud saves of Stub Valley",
             "Push saves of Example Quest",
             "Sync saves of Example Quest",
         ],
@@ -329,7 +347,7 @@ fn runtimes_lists_both_catalogs() {
             "8.0-5",
             "no game",
             "none",
-            "Install the latest d7vk",
+            "Install latest d7vk",
             "Remove unused versions of dxvk",
         ],
     );

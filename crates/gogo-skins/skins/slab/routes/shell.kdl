@@ -10,7 +10,7 @@ route "shell" {
             let more="{route.current == saves ? 'Saves' : route.current == apps ? 'Apps' : route.current == runtimes ? 'Runtimes' : route.current == doctor ? 'Doctor' : route.current == settings ? 'Settings' : 'More'}"
             row gap=@space.4 {
                 text "gogo" style="logo" shrink=0
-                button "> type a command or a game…" style="command" key="Ctrl K" key-hint=#false action="palette.open" label="Search and commands" id="search"
+                button "> type a command or a game…" style="command" key="Ctrl K" key-hint=#false action="palette.open" label="Type a command or a game, to search and run commands" id="search"
                 use "account"
             }
             row style="nav-row" {
@@ -37,7 +37,7 @@ route "shell" {
         column style="topbar" id="nav" when="{not compact}" {
             row gap=@space.4 wrap=#true {
                 text "gogo" style="logo" shrink=0
-                button "> type a command or a game…" style="command" key="Ctrl K" action="palette.open" label="Search and commands" id="search"
+                button "> type a command or a game…" style="command" key="Ctrl K" action="palette.open" label="Type a command or a game, to search and run commands" id="search"
                 let q="{queue.summary}"
                 // The slot keeps its width while nothing runs, so the bar wraps the same way.
                 box style="transfer-slot" w=330 max-w="100%" when="{not q.current}"

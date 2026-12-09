@@ -280,7 +280,7 @@ fn an_idle_apps_row_shows_five_actions_and_keeps_the_rest_in_its_menu() {
     assert_eq!(
         menu(&bound),
         [
-            entry("Open the folder of", "game.open_folder", &[GAME_ID, "game"]),
+            entry("Open folder of", "game.open_folder", &[GAME_ID, "game"]),
             entry("Verify", "game.verify", &[GAME_ID]),
             entry("Run setup for", "game.setup", &[GAME_ID]),
             entry("Move", "game.move", &[GAME_ID, "chosen"]),
@@ -301,7 +301,7 @@ fn a_download_or_set_up_under_way_leaves_only_the_folder_in_the_menu() {
             .map(|(name, ..)| name)
             .collect()
     };
-    let folder = [format!("Open the folder of {TITLE}")];
+    let folder = [format!("Open folder of {TITLE}")];
     // The app says so in the queue, and leaves the installed game's status as it was.
     let kinds = [
         "download",
