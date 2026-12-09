@@ -337,6 +337,16 @@ fn stage<'a>(v: Cow<'a, Value>, st: &Stage, s: &dyn Scope) -> Result<Cow<'a, Val
                 }
             }))
         }
+        Stage::Skip(n) => {
+            let n = count(n, "skip", s)?;
+            Cow::Owned(Value::List(match items(v, "skip")? {
+                Cow::Borrowed(l) => l.iter().skip(n).cloned().collect(),
+                Cow::Owned(mut l) => {
+                    l.drain(..n.min(l.len()));
+                    l
+                }
+            }))
+        }
         Stage::Where(p) => {
             let mut out = Vec::new();
             for item in items(v, "where")?.iter() {
