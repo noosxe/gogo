@@ -310,6 +310,7 @@ fn writable(state: &str) -> Value {
         ("quota", Value::Null),
         ("checked_at", Value::Null),
         ("notes", list(Vec::new())),
+        ("skipped", list(Vec::new())),
         ("cloud_writes", Value::Bool(true)),
     ])
 }
