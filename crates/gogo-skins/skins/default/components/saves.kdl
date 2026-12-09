@@ -27,6 +27,7 @@ component "game-cloud-saves" params="entry" {
             text "Last sync {fmt.ago(s.last_sync)}" style="tile-sub" when="{s.last_sync != null}"
         }
         each "note" in="{s.notes}" { text "{note}" style="tile-sub" }
+        use "saves-skipped" s="{s}"
         data-table label="Save files of {entry.title}" rows="{s.files}" when="{s.files}" {
             col "File" "{row.display_path}" mono=#true grow=1
             col "Action" "{fmt.label(row.action)}" w=122
@@ -44,5 +45,20 @@ component "game-cloud-saves" params="entry" {
             button "Back up cloud saves" style="small" action="saves.backup" args="{entry.id}" label="Back up cloud saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config}"
             button "Open folder" style="small ghost" action="game.open_folder" args="{entry.id} saves" label="Open folder: saves of {entry.title}" when="{app.os == linux}"
         }
+    }
+}
+
+// The save locations that can't be synced: three by name, then how many more. One line
+// each, so a narrow window cuts the reason instead of wrapping it.
+component "saves-skipped" params="s" {
+    column gap=4 min-w=0 label="Can't sync" when="{s.skipped}" {
+        row gap=@space.2 {
+            badge "Can't sync" tone="warn"
+            text "{fmt.count(s.skipped | len, 'save location', 'save locations')}" style="tile-sub"
+        }
+        each "loc" in="{s.skipped | take 3}" {
+            text "{loc.name}: {loc.reason}" style="tile-sub" lines=1 min-w=0
+        }
+        text "and {s.skipped | skip 3 | len} more" style="tile-sub" when="{(s.skipped | len) > 3}"
     }
 }
