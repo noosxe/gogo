@@ -841,14 +841,27 @@ As built (PR F1, `CoreBackend`, read-only):
   while a job holds the game or it is starting. A game with cloud saves off is told so
   without a sign-in. The token is refreshed one at a time with everything else that uses
   the session.
-  - **What it keeps**, in memory for the session: the state, counts, files, quota, notes
-    and the check time. `state` is one word: `conflicts` first, else `to_pull` (downloads
-    or local deletions), else `to_push` (or a push left pending), else `in_sync`;
-    `unchecked` when the only differences are files that couldn't be read or a damaged
-    cloud object, or when locations or cloud files were left out and nothing was compared.
+  - **What it keeps**, in memory for the session: the state, counts, files, quota, notes,
+    skipped locations and the check time. `state` is one word: `conflicts` first, else
+    `to_pull` (downloads or local deletions), else `to_push` (or a push left pending),
+    else `in_sync`; `unchecked` when the only differences are files that couldn't be read
+    or a damaged cloud object, or when locations or cloud files were left out and nothing
+    was compared.
   - **Notes** are what `saves status` says beside its table: an old copy of the locations,
     a record for another client (which is then no record, in this source's `last_sync`
-    too), a pending rollback or push, and what was left out of the comparison.
+    too), a pending rollback or push, and cloud files with no place on this computer.
+  - **Skipped locations** (#1040) are each a location's name and why it can't be synced,
+    in the app's words, with no path: a path gogo can't use (also an unknown variable or
+    an unusable name), a location for the macOS version only, another location of the same
+    name, two folders that differ only in case, one outside the game and its Wine prefix,
+    and one in the game's folder whose list of the game's own files gogo couldn't get.
+    Core's own message names variables and the prefix, so it only goes to the log (debug).
+    They replace the note that counted them, so a skin shows them or says nothing about
+    them.
+  - **A location's name** is GOG's, so it is made plain before a skin sees it:
+    one line without direction embeddings, overrides, isolates or marks and without
+    zero-width characters (any of which could turn the app's sentence around it), cut at
+    60 characters, an address hidden, and "a save location" when nothing is left.
   - **It is dropped** when a job on the game ends (not when it starts), when the game's
     settings change, when the app starts the game, when its launcher registers and when it
     exits, at a sign-in, and when the sync record's `last_sync` is no longer the one it was
@@ -873,7 +886,9 @@ As built (PR F1, `CoreBackend`, read-only):
     take is refused. The card still lists every file.
   - **The card** has a line for every save that is overwritten, deleted or kept aside,
     with the size and time of both sides; the files added are counted. It names the backup
-    folder (home as `~`) and the snapshot, and warns of what is left alone. A conflict
+    folder (home as `~`) and the snapshot, and warns of what is left alone. The save
+    locations that can't be synced are one warning, how many and that the Cloud saves tab
+    says why: named with their reasons, they would not fit the smallest window. A conflict
     says who settled it: the user, or the skin's `prefer`. Anything overwritten or deleted
     on this computer makes it destructive (a 1 s hold). A `both` loses nothing, a copy
     being kept under another name, and core takes no snapshot for it: it keeps the plain
@@ -917,7 +932,9 @@ As built (PR F1, `CoreBackend`, read-only):
   are decided in the app's dialog; the inline `saves-conflicts` widget is not drawn yet.
   Back up cloud saves is on the saves page too, before any check, and hidden for a game
   whose state is `disabled` or `no_remote_config`. The game page's saves tab and games
-  not set up here don't offer it. `scripts/gui-headless.sh saves` walks a backup's card
+  not set up here don't offer it. The saves page's card and the game page's saves tab list
+  the skipped locations under "Can't sync", one line each with the name and the reason,
+  three at most, then how many more. `scripts/gui-headless.sh saves` walks a backup's card
   and a pull on fictional data.
 - **Neutral values** (#648) pick the careful word (`galaxy.setting` `default`, `state`
   `not_installed`) and a null `checked_at`.

@@ -56,7 +56,7 @@ flowchart LR
 | `RichText` | a game's description as paragraphs, with links and HTML removed | shown whole, as text; never parsed by a skin |
 | `ActionRef` | an action and its arguments, chosen by the app (a doctor check's fix) | opaque in skins: only tested for null in contract 1.0 |
 | `Masked<T>` | a value, or `•••` with `secret: true`; the clear value is never in the binding scope | |
-| `List<T>` | ordered; a `list` or `data-table` virtualises it (design 27 §5.4) | `where`, `sort`, `take`, `len`, `first` in expressions |
+| `List<T>` | ordered; a `list` or `data-table` virtualises it (design 27 §5.4) | `where`, `sort`, `take`, `skip`, `len`, `first` in expressions |
 | `Option<T>` | may be null | `?.` and `else` in expressions |
 
 **Identifiers are not words.** A field that holds one of a fixed set of identifiers (a job's
@@ -163,7 +163,7 @@ library listing's `worksOn` names; empty when neither says.
 | `game.builds(id, os?)` | `List<Build{ version, build_id, date: Time, size: Bytes, generation: 1\|2, legacy: Bool, newest: Bool, this_machine: Bool }>` | on demand | `builds` |
 | `game.files(id)` | `List<FileEntry{ kind: installer\|patch\|extra\|lang_pack, os: Os, lang, name, size: Bytes, downloaded: Bool, verified: Bool? }>` | event | `download --dry-run`, `verify` |
 | `game.dlc(id)` | `List<Dlc{ id: GameId, title, owned: Bool, installed: Bool, download_size: Bytes, disk_size: Bytes, in_this_build: Bool }>` | event | `linux-app dlc list` |
-| `game.saves(id)` | `{ state: in_sync\|to_pull\|to_push\|conflicts\|disabled\|no_remote_config\|unchecked, last_sync: Time?, counts{pull: Number, push: Number, delete: Number, conflict: Number}, files: List<SaveFile{ display_path, action, conflict: Bool, local_time: Time?, cloud_time: Time? }>, quota: Bytes?, checked_at: Time?, notes: List<Text>, cloud_writes: Bool }` | on demand + event | `saves status`, `saves locations` |
+| `game.saves(id)` | `{ state: in_sync\|to_pull\|to_push\|conflicts\|disabled\|no_remote_config\|unchecked, last_sync: Time?, counts{pull: Number, push: Number, delete: Number, conflict: Number}, files: List<SaveFile{ display_path, action, conflict: Bool, local_time: Time?, cloud_time: Time? }>, quota: Bytes?, checked_at: Time?, notes: List<Text>, skipped: List<SkippedLocation{ name, reason }>, cloud_writes: Bool }` | on demand + event | `saves status`, `saves locations` |
 | `game.snapshots(id)` | `{ auto: Bool, items: List<Snapshot{ n: Number, date: Time, kind: initial\|manual\|auto, label, build, dlc_count: Number, exclusive: Bytes?, estimate: Bool }> }` | event | `snapshot list` |
 | `game.runner(id)` | `{ platform: linux\|mac, renderer, renderer_options: [Text], runtime{id, version}, runtime_options: [Text], display{mode: wayland\|x11, hdr: Bool, monitor?}, galaxy{setting: on\|off\|default, state: signed_in\|signed_out\|not_installed, on: Bool}, wrapper: [Text], args: [Text] }` | event | `compat`, `galaxy`, `display`, `args`, `wrapper` |
 | `game.env(id)` | `List<EnvVar{ name, value: Masked<Text>, source: default\|renderer\|compat\|override\|launcher\|protonfix, beats: [source], locked: Bool, own: Bool }>` | event | `env list` |
@@ -337,7 +337,7 @@ The list can grow in a minor version.
 - The loader refuses a literal, a template, an expression, `else`, `? :`, a call, a route
   parameter and a `value` or `on` input (design 27 §7).
 - The value must be traced to a source: through `let`, `each`, `where`, `sort`, `take`,
-  `first`, component parameters and forwarded `args`. What can't be traced is refused.
+  `skip`, `first`, component parameters and forwarded `args`. What can't be traced is refused.
 - Text borrowed with `use default` can't copy: the action is refused when the route is
   bound, however it and its argument got there.
 - The binder marks the argument when the skin wrote it as a plain field path, and the model

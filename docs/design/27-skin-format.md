@@ -606,7 +606,7 @@ expression.
 | optional | `g.update?.to else "—"` | `else` gives a default when the value is null |
 | compare, logic | `g.status == ready and not g.running` | enum values are bare words |
 | ternary | `s.kind == auto ? "auto" : "manual"` | |
-| list pipes | `game.builds($id) \| sort -date \| take 4` | also `where`, `len`, `first`, `upper`, `lower`, `trim n` (at most n characters, an ellipsis last when cut), `before x`, `after x` |
+| list pipes | `game.builds($id) \| sort -date \| take 4` | also `where`, `skip n` (the list without its first n items), `len`, `first`, `upper`, `lower`, `trim n` (at most n characters, an ellipsis last when cut), `before x`, `after x` |
 | formatters | `fmt.bytes(x)`, `fmt.ago(t)`, `fmt.count(n, 'file', 'files')` | the fixed list in design 26 §2. `fmt.count` gives the number and the first word when it is 1, else the second |
 | status helpers | `status.word(s)`, `status.tone(s)` | |
 | tokens | `@accent` | |
@@ -713,7 +713,7 @@ A formatter or status helper is checked by name only.
   a `let` first), an operator, `else`, `? :`, a pipe, a route parameter or an input
   variable written there is a load error, and so is a field the list does not have.
   - The loader follows where each value comes from: a source, then field access, a `let`
-    that is one expression, `each`, `row`, `where`, `sort`, `take`, `first`, a component
+    that is one expression, `each`, `row`, `where`, `sort`, `take`, `skip`, `first`, a component
     parameter and forwarded `args`. A value that passed through `else`, `? :`, `before`,
     `after`, any other operator, formatter or text pipe, or a template with text around
     it, is no longer the app's, and nothing under it can be copied.
@@ -737,7 +737,7 @@ checks pass, these can still fail, because they depend on the data:
 - a field that a record does not have, or a field of a value that has none;
 - a call that returns an error, or a source the app cannot answer;
 - a type mismatch the load-time checks don't cover: `-x` or `fmt.bytes(x)` on text,
-  `take n` with a non-number, `<` between a number and text, an `alpha=` that is not a
+  `take n` or `skip n` with a non-number, `<` between a number and text, an `alpha=` that is not a
   number, a status helper on a word that is not a status;
 - a list stage (`sort`, `where`, `take`, …) on a value that is not a list or null.
 - an action argument a component receives as an optional field: a required parameter given
