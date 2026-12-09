@@ -45,6 +45,7 @@ mod elements;
 mod env_table;
 mod error;
 mod list;
+mod paint_rules;
 mod plan_card;
 mod popups;
 mod provenance;
@@ -70,7 +71,7 @@ use crate::tokens::TokenSet;
 
 pub use actions::{ActionCall, ActionTable, ArgValue, CallArg, Input, PendingArg, PendingError};
 pub use error::{BindError, BindErrorKind};
-pub use popups::{MenuEntry, PopupContent, PopupSlot, SelectOption};
+pub use popups::{MenuEntry, PopupContent, PopupLook, PopupSlot, SelectOption};
 pub use provenance::{
     ActionOrigin, BoundValue, LeftOut, MAX_SHOWN, MAX_TRACED, Origin, Provenance,
 };
@@ -388,6 +389,8 @@ pub(crate) struct Binder<'a> {
     pub(crate) actions: ActionTable,
     pub(crate) widgets: Vec<WidgetSlot>,
     pub(crate) popups: Vec<PopupSlot>,
+    /// The popup look of the skin the last menu came from, and the skin.
+    popup_cache: Option<(*const SkinPackage, Result<PopupLook, String>)>,
     pub(crate) reveals: Vec<RevealSlot>,
     pub(crate) plans: Vec<PlanSlot>,
     notes: Vec<Fallback>,
@@ -506,6 +509,7 @@ impl<'a> Binder<'a> {
             actions: ActionTable::default(),
             widgets: Vec::new(),
             popups: Vec::new(),
+            popup_cache: None,
             reveals: Vec::new(),
             plans: Vec::new(),
             notes: Vec::new(),

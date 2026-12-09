@@ -1109,9 +1109,11 @@ impl<'a> Binder<'a> {
             node.action = action;
             node.focus_paint = focus;
         }
+        let look = self.popup_look()?;
         self.popups.push(PopupSlot {
             node: id,
             content: PopupContent::Select(choices),
+            look,
         });
         Ok(id)
     }
@@ -1254,9 +1256,11 @@ impl<'a> Binder<'a> {
             }
             entries.push(self.menu_entry(item, cx)?);
         }
+        let look = self.popup_look()?;
         self.popups.push(PopupSlot {
             node: id,
             content: PopupContent::Menu(entries),
+            look,
         });
         Ok(id)
     }

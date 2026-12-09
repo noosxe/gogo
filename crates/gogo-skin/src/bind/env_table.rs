@@ -12,10 +12,11 @@ use gogo_contract::actions::action;
 use gogo_contract::label::label;
 use gogo_contract::widgets::AppWidget;
 use gogo_ui_ir::{
-    ActionRef, Align, AppPart, Color, Dim, DrawnBy, Effect, Justify, Node, NodeId, Paint, PartId,
-    Role, Sides, Stroke, WidgetId,
+    ActionRef, Align, AppPart, Color, Dim, DrawnBy, Justify, Node, NodeId, PartId, Role, Sides,
+    Stroke, WidgetId,
 };
 
+use super::paint_rules::plain_paint;
 use super::style::Computed;
 use super::{
     ActionCall, ArgValue, Binder, CallArg, Cx, MenuEntry, PopupContent, PopupSlot, R, WidgetSlot,
@@ -199,9 +200,6 @@ fn pinned(part: &str) -> bool {
     matches!(part, "reveal" | "value" | "masked")
 }
 
-/// The most a border or a ring of a pinned part may be, in px.
-const MOST_LINE: f32 = 4.0;
-
 /// The app's own look of a pinned part, with what of the skin's `look` is only paint:
 /// colours, border, radius, box shadows and the font, its size bounded.
 fn only_paint(name: &str, look: &Computed, cx: &Cx) -> Computed {
@@ -219,28 +217,6 @@ fn only_paint(name: &str, look: &Computed, cx: &Cx) -> Computed {
     text.tracking = skin.tracking.clamp(-0.05, 0.3);
     text.color = skin.color;
     text.upper = skin.upper;
-    own
-}
-
-/// `own` with the colours, border, radius, ring and box shadows of `skin`. Opacity,
-/// offset, shape and every other effect stay `own`'s.
-fn plain_paint(mut own: Paint, skin: &Paint) -> Paint {
-    let line = |stroke: Option<Stroke>| {
-        stroke.map(|s| Stroke {
-            width: s.width.min(MOST_LINE),
-            ..s
-        })
-    };
-    own.fill = skin.fill.clone();
-    own.border = skin.border.map(line);
-    own.radius = skin.radius;
-    own.ring = line(skin.ring);
-    own.effects = skin
-        .effects
-        .iter()
-        .filter(|e| matches!(e, Effect::Shadow { .. } | Effect::InnerShadow { .. }))
-        .cloned()
-        .collect();
     own
 }
 
@@ -539,8 +515,10 @@ impl<'a> Binder<'a> {
         if let Some(n) = self.tree.node_mut(node) {
             n.a11y.role = Role::MenuButton;
         }
+        let look = self.popup_look()?;
         self.popups.push(PopupSlot {
             node,
+            look,
             content: PopupContent::Menu(
                 offered
                     .into_iter()
