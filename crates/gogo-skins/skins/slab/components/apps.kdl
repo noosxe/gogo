@@ -2,6 +2,10 @@
 
 component "app-entry" params="entry" {
     let id="{entry.game.id}" title="{entry.game.title}"
+    // A job on the game's files that is queued, running or paused: they are not to be
+    // checked, set up or moved under it. The queue says so; a game's status may too.
+    let jobs="{queue | where game?.id == entry.game.id | where kind == download or kind == update or kind == setup or kind == dlc_add or kind == dlc_remove or kind == move or kind == verify or kind == rollback | where state == queued or state == running or state == paused | len}"
+    let busy="{jobs > 0 or entry.game.status == downloading or entry.game.status == setting_up or entry.game.status == queued or entry.game.status == paused}"
     column style="block" {
         row gap=@space.3 {
             text "{title}" style="game-title" grow=1
@@ -9,24 +13,28 @@ component "app-entry" params="entry" {
         }
         text "{entry.runtime} · {entry.renderer} · DLC {entry.dlc} · {fmt.bytes(entry.size)}" style="mono-lo"
         row gap=@space.3 {
-            text "{entry.entry_kind == app_bundle ? 'App bundle' : 'Menu entry'}" style="mono-lo"
+            text "Launcher: {entry.entry_kind == app_bundle ? 'app bundle' : 'menu entry'}" style="mono-lo"
             text "Last launched {fmt.ago(entry.last_launch)}" style="mono-lo" when="{entry.last_launch != null}"
             text "Never launched" style="mono-lo" when="{entry.last_launch == null}"
         }
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
-            button "Play" style="small key-lime" action="game.play" args="{id}" label="Play {title}" when="{entry.game.status == ready or entry.game.status == update_available}"
-            button "Details" style="small" action="nav.go" args="game {id}" label="Details of {title}"
-            button "Open folder" style="small" action="game.open_folder" args="{id} game" label="Open the folder of {title}"
-            button "Verify" style="small" action="game.verify" args="{id}" label="Verify {title}"
-            button "Run setup" style="small" action="game.setup" args="{id}" label="Run setup for {title}"
-            button "Move…" style="small" action="game.move" args="{id} chosen" label="Move {title}"
-            button "Move to default folder" style="small" action="game.move" args="{id} default" label="Move to default folder: {title}"
-        }
-        box style="rule"
-        row gap=@space.3 wrap=#true padding="0 4 4 0" {
-            spacer
-            button "Remove game…" style="small danger" action="game.remove" args="{id} false" label="Remove game {title}"
-            button "Remove game, keep settings…" style="small danger" action="game.remove" args="{id} true" label="Remove game, keep settings: {title}"
+            row gap=@space.2 {
+                button "Play" style="small key-lime" action="game.play" args="{id}" label="Play {title}" when="{entry.game.status == ready or entry.game.status == update_available}"
+                button "Details" style="small" action="nav.go" args="game {id}" label="Details of {title}"
+                menu "More" style="menu small" label="More actions for {title}" {
+                    item "Open folder" action="game.open_folder" args="{id} game" label="Open folder of {title}"
+                    item "Verify" action="game.verify" args="{id}" label="Verify {title}" when="{not busy}"
+                    item "Run setup" action="game.setup" args="{id}" label="Run setup for {title}" when="{not busy}"
+                    item "Move…" action="game.move" args="{id} chosen" label="Move {title}" when="{not busy}"
+                    item "Move to default folder" action="game.move" args="{id} default" label="Move to default folder: {title}" when="{not busy}"
+                }
+            }
+            // What removes the game stays in view, marked and at the far end: a menu's
+            // entry can't be marked.
+            row gap=@space.2 grow=1 justify="end" wrap=#true {
+                button "Remove game…" style="small danger" action="game.remove" args="{id} false" label="Remove game {title}"
+                button "Remove game, keep settings…" style="small danger" action="game.remove" args="{id} true" label="Remove game, keep settings: {title}"
+            }
         }
     }
 }

@@ -5,7 +5,7 @@ route "updates" {
     row gap=@space.4 {
         use "page-title" title="Updates" grow=1
         button "Check for updates" style="big" action="updates.check" id="check"
-        button "Update all" style="big key-lime" action="updates.apply_all" when="{known}" id="apply-all"
+        button "Update all" style="big key-lime" action="updates.apply_all" when="{(known | len) > 1}" id="apply-all"
     }
     text "No updates found." style="hint" id="empty" when="{(hints | len) == 0}"
 
@@ -15,10 +15,10 @@ route "updates" {
             col "Installed" "{row.from}" mono=#true w=100
             col "New" "{row.state == available ? row.to : 'not checked'}" mono=#true w=90
             col "Download" "{row.size != null ? fmt.bytes(row.size) : '—'}" mono=#true w=100
-            col "" w=320 {
+            col "Actions" w=320 {
                 badge "Removes DLC" tone="warn" when="{row.removes_dlc}"
                 button "Update" style="small" action="game.update" args="{row.game.id}" label="Update {row.game.title}" when="{row.state == available}"
-                button "Builds" style="small" action="nav.go" args="game {row.game.id} builds" label="Builds of {row.game.title}"
+                button "All builds" style="small" action="nav.go" args="game {row.game.id} builds" label="All builds of {row.game.title}"
             }
         }
     }

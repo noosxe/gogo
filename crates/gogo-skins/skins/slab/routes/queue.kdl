@@ -3,8 +3,6 @@ route "queue" {
 
     row gap=@space.4 {
         use "page-title" title="Queue"
-        chip "{q.active} active" tone="{q.active > 0 ? 'running' : 'queued'}"
-        chip "{q.queued} queued" tone="queued"
         text "{fmt.rate(q.rate)}" style="strong" when="{q.rate != null}"
     }
 
