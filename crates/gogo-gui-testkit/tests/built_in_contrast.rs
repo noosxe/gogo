@@ -43,6 +43,9 @@ const OWN: &[(&str, &str, &str)] = &[
     // Keys, plan buttons, lit pads and modules.
     ("instrument", "text-hi", "key-1"),
     ("instrument", "text-hi", "key-3"),
+    // A latched key.
+    ("instrument", "text-hi", "key-on-1"),
+    ("instrument", "text-hi", "key-on-2"),
     ("instrument", "error", "key-1"),
     ("instrument", "error", "key-3"),
     // The red key.

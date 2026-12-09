@@ -6,7 +6,7 @@ component "step-pad" params="step" {
             column style="pad pad-lit" {
                 led tone="now"
                 text "{step.name}" style="pad-name"
-                text "now" style="status-word"
+                text "in progress" style="status-word"
             }
         }
         else {
