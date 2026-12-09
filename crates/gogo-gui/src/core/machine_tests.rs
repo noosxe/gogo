@@ -432,3 +432,47 @@ async fn a_settings_file_saved_by_an_editor_is_read_again() {
     assert_eq!(field(&limit, "source"), &Value::str("file"));
     assert_eq!(rate(&mut rig).await, Value::Num(3_000_000.0));
 }
+
+/// A stopped update is on every `GameSummary` (design 26 §3.2): the library card and the
+/// Updates row read it there, and it is the app's own answer, `none` where none stopped.
+#[test]
+fn a_summary_says_whether_an_update_stopped() {
+    use super::engine::summary;
+    use super::local::{Built, Machine};
+
+    let state = |stopped: Option<&'static str>, known: bool| {
+        let mut machine = Machine::default();
+        if known {
+            machine.built.insert(
+                7,
+                Built {
+                    linux: true,
+                    stopped_update: stopped,
+                    ..Built::default()
+                },
+            );
+        }
+        let fields = summary(7, "Made Up", &machine);
+        let (_, v) = fields
+            .iter()
+            .find(|(k, _)| *k == "update_state")
+            .expect("update_state");
+        v.display()
+    };
+    assert_eq!(state(Some("download_stopped"), true), "download_stopped");
+    assert_eq!(state(Some("half_laid"), true), "half_laid");
+    assert_eq!(state(None, true), "none");
+    // A game that is not set up here has none to finish.
+    assert_eq!(state(None, false), "none");
+    // Every field the shape names is there, and no other.
+    let names: std::collections::BTreeSet<_> = summary(7, "Made Up", &Machine::default())
+        .iter()
+        .map(|(k, _)| (*k).to_owned())
+        .collect();
+    let shape: std::collections::BTreeSet<_> = gogo_contract::shapes::GAME_SUMMARY
+        .all_fields()
+        .iter()
+        .map(|f| f.name.to_owned())
+        .collect();
+    assert_eq!(names, shape);
+}

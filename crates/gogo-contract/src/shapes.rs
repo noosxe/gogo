@@ -259,6 +259,10 @@ pub static GAME_SUMMARY: Shape = shape(
         f("last_played", OPT_TIME),
         f("progress", T::Option(&T::Fraction)),
         f("update", OPT_UPDATE),
+        f(
+            "update_state",
+            T::OneOf(&["none", "download_stopped", "half_laid"]),
+        ),
     ],
 );
 
@@ -348,10 +352,6 @@ pub static GAME_DETAIL: Shape = Shape {
             T::OneOf(&["installer", "depot", "linux_app", "mac_app", "none"]),
         ),
         f("running", T::Bool),
-        f(
-            "update_state",
-            T::OneOf(&["none", "download_stopped", "half_laid"]),
-        ),
         f(
             "dlc_state",
             T::OneOf(&["none", "add_stopped", "remove_stopped"]),
@@ -942,6 +942,28 @@ mod tests {
             Some(FieldType::Status)
         );
         assert!(game.field("titel").is_none());
+        // A stopped update is on every game summary, so a card and an Updates row can
+        // say it; the game page has it through `extends` and does not declare it again.
+        let state = FieldType::OneOf(&["none", "download_stopped", "half_laid"]);
+        assert_eq!(
+            GAME_SUMMARY.field("update_state").map(|f| f.ty),
+            Some(state)
+        );
+        assert_eq!(game.field("update_state").map(|f| f.ty), Some(state));
+        assert!(GAME_DETAIL.fields.iter().all(|f| f.name != "update_state"));
+        let library = source_shape("library").expect("library");
+        assert_eq!(
+            library
+                .item()
+                .and_then(|g| g.field("update_state"))
+                .map(|f| f.ty),
+            Some(state)
+        );
+        let hint = game.field("update").and_then(|u| u.ty.field("game"));
+        assert_eq!(
+            hint.and_then(|g| g.ty.field("update_state")).map(|f| f.ty),
+            Some(state)
+        );
         let builds = source_shape("game.builds").expect("builds");
         assert!(builds.item().and_then(|b| b.field("newest")).is_some());
         assert!(builds.field("newest").is_none(), "a list has no fields");

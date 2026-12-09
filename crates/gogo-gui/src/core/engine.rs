@@ -1228,7 +1228,7 @@ pub(super) fn listed_platforms(machine: &mut Machine, products: &[LibraryProduct
 }
 
 /// The `GameSummary` fields of an owned product.
-pub(super) fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 11] {
+pub(super) fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 12] {
     let mut fields = plain_summary(id, title, machine);
     let built = machine.built.get(&id);
     if let Some((from, to)) = built.and_then(|b| b.update.as_ref()) {
@@ -1250,7 +1250,7 @@ pub(super) fn summary(id: u64, title: &str, machine: &Machine) -> [(&'static str
 }
 
 /// [`summary`] without its update hint, which names the game itself.
-fn plain_summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 11] {
+fn plain_summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Value); 12] {
     let built = machine.built.get(&id);
     let status = match built {
         Some(b) if b.running => "running",
@@ -1283,6 +1283,10 @@ fn plain_summary(id: u64, title: &str, machine: &Machine) -> [(&'static str, Val
         ),
         ("progress", Value::Null),
         ("update", Value::Null),
+        (
+            "update_state",
+            str(built.and_then(|b| b.stopped_update).unwrap_or("none")),
+        ),
     ]
 }
 
@@ -1400,10 +1404,6 @@ fn game(
         ),
         ("lane", str(lane)),
         ("running", Value::Bool(built.is_some_and(|b| b.running))),
-        (
-            "update_state",
-            str(built.and_then(|b| b.stopped_update).unwrap_or("none")),
-        ),
         (
             "dlc_state",
             str(built
