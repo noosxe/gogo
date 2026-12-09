@@ -96,6 +96,8 @@ pub enum Stage {
         desc: bool,
     },
     Take(Box<Expr>),
+    /// `list | skip n`: the list without its first `n` items.
+    Skip(Box<Expr>),
     /// `text | trim n`: at most `n` characters, the last an ellipsis when cut.
     Trim(Box<Expr>),
     /// The predicate sees each item's fields as variables.
@@ -202,6 +204,7 @@ impl Stage {
     pub(super) fn expr(&self) -> Option<&Expr> {
         match self {
             Stage::Take(e)
+            | Stage::Skip(e)
             | Stage::Trim(e)
             | Stage::Where(e)
             | Stage::Before(e)
@@ -399,6 +402,7 @@ impl Parser {
                     Stage::Sort { key, desc }
                 }
                 "take" => Stage::Take(Box::new(self.postfix()?)),
+                "skip" => Stage::Skip(Box::new(self.postfix()?)),
                 "trim" => Stage::Trim(Box::new(self.postfix()?)),
                 "where" => Stage::Where(Box::new(self.or()?)),
                 "before" => Stage::Before(Box::new(self.postfix()?)),

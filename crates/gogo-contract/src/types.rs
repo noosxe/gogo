@@ -97,7 +97,7 @@ impl ValueType {
             Self::Duration => &["fmt.hours", "fmt.eta"],
             Self::Fraction => &["fmt.pct"],
             Self::Status => &["status.word(s)", "status.tone(s)"],
-            Self::List => &["where", "sort", "take", "len", "first"],
+            Self::List => &["where", "sort", "take", "skip", "len", "first"],
             Self::Option => &["?.", "else"],
             Self::Bool => &["not", "and", "or"],
             Self::Number => &["fmt.count(n, one, many)"],

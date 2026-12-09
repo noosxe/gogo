@@ -162,6 +162,26 @@ fn pipes() {
         ev("game.builds($id) | sort date | take 2 | len").unwrap(),
         Value::Num(2.0)
     );
+    assert_eq!(
+        ev("game.builds($id) | sort date | skip 1 | first.date").unwrap(),
+        ev("game.builds($id) | sort date | take 2 | sort -date | first.date").unwrap()
+    );
+    assert_eq!(
+        ev("game.builds($id) | skip 2 | len").unwrap(),
+        Value::Num(1.0)
+    );
+    assert_eq!(
+        ev("game.builds($id) | skip 9 | len").unwrap(),
+        Value::Num(0.0)
+    );
+    assert_eq!(
+        ev("game.builds($id) | skip (-1) | len").unwrap(),
+        Value::Num(3.0)
+    );
+    assert!(matches!(
+        ev("game.builds($id) | skip 'x'"),
+        Err(EvalError::StageNeedsNumber { stage: "skip", .. })
+    ));
     assert_eq!(ev("g.title | upper").unwrap(), Value::str("HOLLOW LANTERN"));
     assert_eq!(ev("g.title | lower").unwrap(), Value::str("hollow lantern"));
     assert_eq!(ev("none() | first").unwrap(), Value::Null);

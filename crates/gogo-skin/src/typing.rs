@@ -694,7 +694,7 @@ impl Checker<'_> {
                     ..bt.not_plain()
                 }
             }
-            Stage::Take(x) => {
+            Stage::Take(x) | Stage::Skip(x) => {
                 self.expr(x, loc, k);
                 Ty {
                     from: bt.from.items(),
