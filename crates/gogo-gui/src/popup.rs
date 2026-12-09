@@ -9,13 +9,14 @@
 //! Nothing scrolls yet: a list that does not fit shows a window of rows, which follows
 //! focus, with a button at an end that has more.
 //!
-//! Fixed colours for now, as the app's dialogs have (#640).
+//! A skin's menu or select takes the skin's look (#1021); the account menu and the palette
+//! keep the app's fixed colours, as its dialogs have (#640).
 
 use std::hash::{DefaultHasher, Hasher as _};
 
 use gogo_contract::actions;
 use gogo_gui_model::Invocation;
-use gogo_skin::{ActionCall, PopupContent, PopupSlot, Value};
+use gogo_skin::{ActionCall, PopupContent, PopupLook, PopupSlot, Value};
 use gogo_ui_interact::{Layer, LayerId, LayerKind, Placement, place};
 use gogo_ui_ir::{
     A11y, ActionRef, Align, AppPart, Color, Dim, Direction, DrawnBy, Kind, Node, NodeId, Paint,
@@ -45,6 +46,9 @@ const WIDGET: WidgetId = WidgetId::new(u32::MAX - 1);
 pub(crate) const ROW: f32 = 36.0;
 pub(crate) const PADDING: f32 = 6.0;
 const NARROWEST: f64 = 220.0;
+/// A row's inset from the box's side, and the gap between its parts.
+pub(crate) const ROW_INSET: f32 = 10.0;
+pub(crate) const ROW_GAP: f32 = 8.0;
 const WIDEST: f64 = 360.0;
 /// The account menu's least width: its longest entry in one line.
 const ACCOUNT_WIDTH: f64 = 280.0;
@@ -331,12 +335,28 @@ impl Builder {
     }
 
     /// A button at an end of a window of rows.
-    pub(crate) fn end(&mut self, parent: NodeId, key: &str, label: &str) -> Result<(), PanelError> {
+    pub(crate) fn end(
+        &mut self,
+        parent: NodeId,
+        key: &str,
+        label: &str,
+        look: Option<&PopupLook>,
+    ) -> Result<(), PanelError> {
         let mut node = row(self.colors, self.colors.card);
+        if let Some(look) = look {
+            skinned(&mut node, look, false);
+        }
         node.a11y = A11y::control(Role::Button, label);
         self.control(&mut node, hash(key));
         let id = self.add(parent, key, node)?;
-        self.text(id, &format!("{key}/text"), label, self.colors.dim, 1.0)
+        match look {
+            Some(look) => {
+                let mut style = look.item.clone();
+                style.color = look.dim;
+                self.text_styled(id, &format!("{key}/text"), label, style, 1.0)
+            }
+            None => self.text(id, &format!("{key}/text"), label, self.colors.dim, 1.0),
+        }
     }
 
     /// Makes `node` a control the app drew, which does `what`.
@@ -373,6 +393,18 @@ impl Builder {
             max_lines: 1,
             ..TextStyle::default()
         };
+        self.text_styled(parent, key, text, style, grow)
+    }
+
+    /// `text` in `style`.
+    pub(crate) fn text_styled(
+        &mut self,
+        parent: NodeId,
+        key: &str,
+        text: &str,
+        style: TextStyle,
+        grow: f32,
+    ) -> Result<(), PanelError> {
         let mut node = Node::new(Kind::Text {
             text: text.to_owned(),
             style,
@@ -381,6 +413,44 @@ impl Builder {
         self.add(parent, key, node)?;
         Ok(())
     }
+}
+
+/// The colour of a row's text. The chosen fill is drawn under the chosen row, whether or
+/// not it can be chosen, so its text is the chosen text, never the fainter one.
+fn row_color(
+    look: Option<&PopupLook>,
+    colors: &Colors,
+    enabled: bool,
+    chosen: bool,
+    danger: bool,
+) -> Color {
+    match (look, enabled, danger) {
+        (Some(look), _, _) if chosen => look.chosen_text.color,
+        (Some(look), true, _) => look.item.color,
+        (Some(look), false, _) => look.dim,
+        (None, false, _) => colors.dim,
+        (None, true, true) => colors.bad,
+        (None, true, false) => colors.text,
+    }
+}
+
+/// A skin's look on a row of the list: the row's own fill, and the focus ring.
+fn skinned(node: &mut Node, look: &PopupLook, chosen: bool) {
+    let ground = match &look.frame.fill {
+        Some(fill) => Paint {
+            fill: Some(fill.clone()),
+            ..Paint::default()
+        },
+        None => Paint::default(),
+    };
+    let mut paint = if chosen { look.chosen.clone() } else { ground };
+    paint.radius = [6.0; 4];
+    node.paint = paint.clone();
+    paint.ring = Some(Stroke {
+        width: 2.0,
+        color: look.ring,
+    });
+    node.focus_paint = Some(paint);
 }
 
 /// A line along the top of a row. Out of the flow, so the list is as tall as without it.
@@ -403,14 +473,14 @@ pub(crate) fn row(colors: &Colors, fill: Color) -> Node {
     let mut node = Node::new(Kind::Box);
     node.layout.direction = Direction::Row;
     node.layout.align_items = Some(Align::Center);
-    node.layout.column_gap = 8.0;
+    node.layout.column_gap = ROW_GAP;
     node.layout.height = Dim::Px(ROW);
     node.layout.shrink = 0.0;
     node.layout.padding = Sides {
         top: 0.0,
-        right: 10.0,
+        right: ROW_INSET,
         bottom: 0.0,
-        left: 10.0,
+        left: ROW_INSET,
     };
     let mut paint = Paint::solid(fill);
     paint.radius = [6.0; 4];
@@ -543,6 +613,7 @@ impl Drawn {
         };
         // The entries, where they hang, the list's name, whether it is a select, and
         // whether what is listed is to be held to.
+        let mut look = None;
         let (entries, anchor, name, select, settled) = match &open.hangs {
             Hangs::Control(key) => {
                 let Some((node, anchor)) = by_key(key) else {
@@ -557,6 +628,7 @@ impl Drawn {
                     .and_then(|n| n.a11y.name.clone())
                     .unwrap_or_default();
                 let select = matches!(slot.content, PopupContent::Select(_));
+                look = slot.look.as_ref();
                 (entries(screen, slot), anchor, name, select, true)
             }
             Hangs::Account(key) => {
@@ -618,19 +690,24 @@ impl Drawn {
             bottom: PADDING,
             left: PADDING,
         };
-        card.paint = Paint::solid(colors.card);
-        card.paint.radius = [8.0; 4];
-        card.paint.border = [Some(Stroke {
-            width: 1.0,
-            color: colors.edge,
-        }); 4];
+        match look {
+            Some(look) => card.paint = look.frame.clone(),
+            None => {
+                card.paint = Paint::solid(colors.card);
+                card.paint.radius = [8.0; 4];
+                card.paint.border = [Some(Stroke {
+                    width: 1.0,
+                    color: colors.edge,
+                }); 4];
+            }
+        }
         card.a11y.role = if select { Role::ListBox } else { Role::Menu };
         card.a11y.name = Some(name);
         let top = b.root();
         let card = b.add(top, "popup/box", card)?;
 
         if earlier {
-            b.end(card, EARLIER, "More above")?;
+            b.end(card, EARLIER, "More above", look)?;
         }
         let mut initial = None;
         let mut fallback = None;
@@ -639,6 +716,9 @@ impl Drawn {
             let chosen = entry.current == Some(true);
             let mut node = row(colors, if chosen { colors.chosen } else { colors.card });
             node.layout.height = Dim::Px(shown.row);
+            if let Some(look) = look {
+                skinned(&mut node, look, chosen);
+            }
             let role = if select {
                 Role::ListOption
             } else {
@@ -657,11 +737,7 @@ impl Drawn {
                 node.a11y.disabled = true;
             }
             let id = b.add(card, &key, node)?;
-            let color = match (enabled, entry.danger) {
-                (false, _) => colors.dim,
-                (true, true) => colors.bad,
-                (true, false) => colors.text,
-            };
+            let color = row_color(look, colors, enabled, chosen, entry.danger);
             if entry.danger {
                 b.add(id, &format!("{key}/rule"), rule(colors))?;
             }
@@ -672,15 +748,42 @@ impl Drawn {
                 mark.paint = Paint::solid(color);
                 b.add(id, &format!("{key}/icon"), mark)?;
             }
-            b.text(id, &format!("{key}/text"), &entry.label, color, 1.0)?;
-            if let Some(hint) = &entry.hint {
-                // Dim text is too faint on the chosen row.
-                let color = if chosen { colors.text } else { colors.dim };
-                b.text(id, &format!("{key}/hint"), hint, color, 0.0)?;
+            match look {
+                Some(look) => {
+                    let mut style = if chosen {
+                        look.chosen_text.clone()
+                    } else {
+                        look.item.clone()
+                    };
+                    style.color = color;
+                    let label = if look.upper {
+                        entry.label.to_uppercase()
+                    } else {
+                        entry.label.clone()
+                    };
+                    b.text_styled(id, &format!("{key}/text"), &label, style, 1.0)?;
+                    if let Some(hint) = &entry.hint {
+                        // The chosen row's own text: the hint's colour is for the box's fill.
+                        let style = if chosen {
+                            look.chosen_text.clone()
+                        } else {
+                            look.hint.clone()
+                        };
+                        b.text_styled(id, &format!("{key}/hint"), hint, style, 0.0)?;
+                    }
+                }
+                None => {
+                    b.text(id, &format!("{key}/text"), &entry.label, color, 1.0)?;
+                    if let Some(hint) = &entry.hint {
+                        // Dim text is too faint on the chosen row.
+                        let color = if chosen { colors.text } else { colors.dim };
+                        b.text(id, &format!("{key}/hint"), hint, color, 0.0)?;
+                    }
+                }
             }
         }
         if later {
-            b.end(card, LATER, "More below")?;
+            b.end(card, LATER, "More below", look)?;
         }
 
         let choices = entries.into_iter().map(|e| e.choice).collect();
@@ -806,5 +909,126 @@ mod tests {
                 "{height}: {y} {tall}"
             );
         }
+    }
+
+    /// The least text room of a row in the narrowest box.
+    const ROOM: f32 = NARROWEST as f32 - 2.0 * PADDING - 2.0 * ROW_INSET;
+
+    /// Every label of every menu and select the built-in skins show, on each route, in a
+    /// wide and a compact window and both modes, fits the narrowest box whole, in the item
+    /// style and in the chosen one (a select's value and the row focus is on).
+    #[test]
+    fn the_built_in_labels_fit_the_narrowest_box() {
+        use gogo_gui_testkit::{FixtureScope, GAME_ID};
+        use gogo_skin::{Binding, Mode, SkinPackage, UiState};
+        let mut fonts = FontSet::bundled();
+        let mut widest = 0.0_f32;
+        let (mut seen, mut selects) = (0, 0);
+        for skin in gogo_skins::builtin() {
+            let pkg = SkinPackage::from_files(skin.name, skin.to_files()).expect("a skin");
+            for route in pkg.manifest.routes.iter().filter(|r| *r != "shell") {
+                for (w, h) in [(960.0, 600.0), (640.0, 400.0)] {
+                    for mode in Mode::ALL.iter() {
+                        let mut scope = FixtureScope::new();
+                        scope.set_route(route, (route == "game").then_some(GAME_ID));
+                        scope.set_area(Viewport::new(w, h));
+                        let ui = UiState::defaults(&pkg.manifest);
+                        let binding = Binding {
+                            scope: &scope,
+                            ui: &ui,
+                            mode: pkg.manifest.drawn_mode(Some(*mode)),
+                            default: None,
+                        };
+                        let bound = pkg.bind("shell", &binding).expect("binds");
+                        for slot in &bound.popups {
+                            let Some(look) = &slot.look else { continue };
+                            let rows: Vec<(String, Option<String>)> = match &slot.content {
+                                PopupContent::Menu(items) => items
+                                    .iter()
+                                    .map(|i| (i.label.clone(), i.key.clone()))
+                                    .collect(),
+                                PopupContent::Select(options) => {
+                                    selects += options.len();
+                                    options.iter().map(|o| (o.label.clone(), None)).collect()
+                                }
+                                _ => continue,
+                            };
+                            for (label, key) in rows {
+                                let label = if look.upper {
+                                    label.to_uppercase()
+                                } else {
+                                    label
+                                };
+                                for (text, hint) in [
+                                    (&look.item, &look.hint),
+                                    (&look.chosen_text, &look.chosen_text),
+                                ] {
+                                    let mut width = fonts.layout(&label, text).width();
+                                    if let Some(key) = &key {
+                                        width += ROW_GAP + fonts.layout(key, hint).width();
+                                    }
+                                    widest = widest.max(width);
+                                    assert!(
+                                        width <= ROOM,
+                                        "{} {route} {mode:?} {w}x{h}: `{label}` is {width} px of {ROOM}",
+                                        skin.name
+                                    );
+                                    seen += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 100 && widest > 50.0, "{seen} rows, widest {widest}");
+        assert!(selects > 0, "no select option was measured");
+    }
+
+    /// A row that is the select's value but can't be chosen is drawn on the chosen fill, so
+    /// its text is the chosen text, not the dimmed one the chosen fill could hide.
+    #[test]
+    fn a_disabled_current_row_draws_the_chosen_text() {
+        use gogo_skin::Mode;
+        let look = {
+            let pkg = gogo_skin::SkinPackage::from_files(
+                gogo_skins::DEFAULT.name,
+                gogo_skins::DEFAULT.to_files(),
+            )
+            .expect("a skin");
+            let scope = gogo_gui_testkit::FixtureScope::new();
+            let ui = gogo_skin::UiState::defaults(&pkg.manifest);
+            let binding = gogo_skin::Binding {
+                scope: &scope,
+                ui: &ui,
+                mode: pkg.manifest.drawn_mode(Some(Mode::Dark)),
+                default: None,
+            };
+            let bound = pkg.bind("shell", &binding).expect("binds");
+            bound
+                .popups
+                .iter()
+                .find_map(|p| p.look.clone())
+                .expect("a look")
+        };
+        let colors = crate::colors::of(Mode::Dark);
+        assert_ne!(look.dim, look.chosen_text.color, "the two differ");
+        assert_eq!(
+            row_color(Some(&look), colors, false, true, false),
+            look.chosen_text.color
+        );
+        assert_eq!(
+            row_color(Some(&look), colors, true, true, false),
+            look.chosen_text.color
+        );
+        assert_eq!(
+            row_color(Some(&look), colors, false, false, false),
+            look.dim
+        );
+        assert_eq!(
+            row_color(Some(&look), colors, true, false, false),
+            look.item.color
+        );
+        assert_eq!(row_color(None, colors, false, true, false), colors.dim);
     }
 }

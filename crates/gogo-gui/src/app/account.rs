@@ -286,3 +286,19 @@ fn before_it_is_on_the_display_only_esc_acts() {
     app.input(enter, at(22));
     assert_eq!(app.data.backend().planned, planned);
 }
+
+#[test]
+fn a_skins_popup_look_does_not_reach_the_account_menu() {
+    let mut app = with_button();
+    app.set_mode("dark");
+    frame(&mut app);
+    open(&mut app, 10);
+    let own = crate::colors::of(gogo_skin::Mode::Dark);
+    let popup = app.shown.popup.as_ref().expect("a menu");
+    let tree = popup.tree();
+    let card = tree
+        .get(tree.by_key("popup/box").expect("its box"))
+        .expect("node");
+    assert_eq!(card.paint.fill, Some(gogo_ui_ir::Fill::Solid(own.card)));
+    assert_eq!(card.paint.border[0].map(|s| s.color), Some(own.edge));
+}
