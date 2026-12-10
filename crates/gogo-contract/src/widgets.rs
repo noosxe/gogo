@@ -110,7 +110,8 @@ const fn stock(name: &'static str) -> AppWidget {
 /// Every app-owned widget and stock component in contract 1.0, in the doc's order.
 ///
 /// The prototype built `plan-card` (inline; the `labels`, `layout` and `markers` variants;
-/// all parts but `step.kind-icon`, `totals` and `warning`). `env-table` is built. The
+/// all parts but `step.kind-icon`, `totals` and `warning`). `env-table` and
+/// `setting-toggle` are built. The
 /// rest is specified but not yet built, and each entry is reconciled when its widget is.
 pub const WIDGETS: &[AppWidget] = &[
     AppWidget {
@@ -199,6 +200,14 @@ pub const WIDGETS: &[AppWidget] = &[
         ],
         &[variant("row-actions", &["inline", "menu"])],
     ),
+    // One app-only setting's switch (design 26 §4.9): its words and state are the app's.
+    AppWidget {
+        name: "setting-toggle",
+        depth: Depth::B,
+        parts: &[req("frame"), req("label"), req("switch"), req("hint")],
+        variants: &[],
+        placements: &[Placement::Inline],
+    },
     widget(
         "log-view",
         Depth::B,

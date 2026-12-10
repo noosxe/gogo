@@ -329,6 +329,14 @@ fn settings() -> Value {
             "Download rate limit in bytes per second; 0 is unlimited",
         ),
         setting(
+            "gameplay.report_sessions",
+            "bool",
+            off(),
+            off(),
+            "default",
+            "Report play sessions to GOG",
+        ),
+        setting(
             "download.workers",
             "number",
             num(3.0),

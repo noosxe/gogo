@@ -458,6 +458,7 @@ had back:
 | `doctor.run` | `id?` | immediate / safe |
 | `doctor.stop_leftovers` | `id` | plan / confirm (Linux; the card names each process; refused while the game runs) |
 | `settings.set` | `key, value` | immediate / safe, **only for the skin-settable keys below**; validated like `config set` |
+| `settings.set_app` | `key, on` | **app-only** (not bindable by skins: only the `setting-toggle` widget's own switch runs it, for a key the app has a toggle for) |
 | `settings.open_file` | — | immediate / safe |
 | `app.open_url` | `kind: store_page\|support\|login\|docs, id?` | immediate / safe (the app makes the address; `store_page` needs `id`, the others take none) |
 
@@ -474,12 +475,18 @@ that change looks or comfort, never safety. In contract 1.0 these are:
 - `download.limit` (05; also reachable through `queue.set_rate_limit`, which saves it the
   same way).
 
-A setting is **app-only** when it gates an action or weakens a confirmation. Examples are
-the cloud-writes gate on `saves.push`/`saves.sync`, anything that skips a prompt or a plan,
-and auth settings. Today the cloud-writes gate is only the `GOGO_CLOUD_WRITES=1`
-environment variable; its settings key, `cloud_saves.writes`, is reserved as app-only now,
-so S21 covers it as soon as a settings route can change it. Only the app's own settings
-route changes an app-only setting, through an app-owned control. The validator rejects a skin that binds `settings.set` to a key
+A setting is **app-only** when it gates an action, weakens a confirmation, or sends the
+user's data to GOG. Examples are the cloud-writes gate on `saves.push`/`saves.sync`, anything
+that skips a prompt or a plan, auth settings, and `gameplay.report_sessions`, which reports
+the play sessions to GOG (`docs/24-gog-playtime.md` §8). Today the cloud-writes gate is only
+the `GOGO_CLOUD_WRITES=1` environment variable; its settings key, `cloud_saves.writes`, is
+reserved as app-only now, so S21 covers it as soon as a settings route can change it. Only an
+app-owned control changes an app-only setting: the `setting-toggle` widget (§5), which a skin
+places on its settings route and whose label, hint and switch are the app's; its switch runs
+`settings.set_app`. A setting that sends the user's data (`gameplay.report_sessions`) is
+turned on only from the app's own confirmation dialog, which the switch opens: no skin styles,
+places or covers it, and its confirm is answered through the safety flow (design 25 §4), with
+Cancel the default. Turning it off is one press. The validator rejects a skin that binds `settings.set` to a key
 outside the list (S21). The list only grows in minor versions (§8).
 
 ### 4.10 Deliberately not actions
@@ -510,6 +517,7 @@ semantic tokens (§6.1). They come in three **depths**:
 | `picker` | B | variant `layout: list\|grid\|keys` | Choices inside a plan flow (runtime, renderer, build, DLC). Skins build their own selectors for immediate actions from `game.runner` |
 | `saves-conflicts` | B | parts `row, side.local, side.cloud, choice` | One decision per file; nothing applied until all are decided |
 | `env-table` | B | parts `frame, header, title, row, name, value, source, masked, reveal, edit, unset, add, menu`; variant `row-actions: inline\|menu` | Masking and reveal are the app's: `reveal` is on each masked row and becomes Hide. A reveal shows the value for 30 s at most, inside the widget only, one at a time; the app masks it earlier whenever something else takes the screen or the attention. Of a skin's style, `reveal`, `value` and `masked` take only colours, border, radius, box shadows and the font, its size bounded: their place and size are the app's (design 25, "As built: the env table"). Its own controls run `env.edit` (a row, or `add` without a name) and `env.unset` (a row the override sets, `own`); with `menu` those two are behind the row's `menu` button |
+| `setting-toggle` | B | parts `frame, label, switch, hint`; placement `inline(slot)` | One app-only setting that is on or off (§4.9), named by `setting=` (today `gameplay.report_sessions`). The label, the hint and the switch's state are the app's, read from the `settings` source; a skin styles the parts and places the slot. The switch runs `settings.set_app` and nothing else; it is the whole line (label, track, state word), at least 24 px tall. Of a skin's style, `switch` takes only paint. S7: parts at least 0.9 opaque, not offset, no negative margin; text at least 11 px and at 4.5:1 on the fills under it; the knob and the track's edge or fill at 3:1. A look that fails is the app's own, and `--check-skin` warns. A key the app has no toggle for is a bind error |
 | `log-view` | B | parts `frame, line, line.warn, line.error, timestamp` | Virtualised, scrubbed text; skins never get log lines as data |
 | `error` | B | parts `frame, title, message, hint, actions` | The class word is always shown |
 | `toast` | B | parts `frame, icon, title, message, action, dismiss`; variant `corner: bottom-right\|bottom-left\|top-right\|top-left` | Start, finish and failure only. Always an overlay on top of the page, never inline; the corner defaults to `bottom-right` |
@@ -521,7 +529,7 @@ semantic tokens (§6.1). They come in three **depths**:
 - **What the prototype has proven.** `plan-card` with `placement=inline`, the `labels`,
   `layout` and `markers` variants, and the parts `frame, body, header, title, badge, steps,
   step, footnote, actions, confirm, cancel`. `env-table` with every part listed here except
-  `source`. `env-table` is built, with all its parts and variants. Everything else in this table is
+  `source`. `env-table` is built, with all its parts and variants, and so is `setting-toggle`. Everything else in this table is
   **specified but not yet built**: the other widgets, `placement=modal`, `density`,
   `step.kind-icon`, `totals` and `warning`. PR B2 encodes the table, and each is reconciled when its widget
   is built.
@@ -634,7 +642,10 @@ Where each is enforced is in design 25 §4.
     cover one, except an inline widget, which sits in the page: a skin's own element placed
     after it, or pulled over it by a negative margin or an absolute position, can cover it.
     An inline `plan-card` is therefore never armed while any of its nodes has something else
-    on top at those points (design 25, "As built: the inline plan card").
+    on top at those points (design 25, "As built: the inline plan card"), nor a
+    `setting-toggle`. The bind-time checks of a `setting-toggle` are not all a skin can do to
+    an inline widget's look (effects, an underlay of its own), so the consent it asks for
+    is given in the app's own dialog, not by the switch alone (§4.9).
 
   A failing skin's values are replaced with the default skin's for that widget, and the
   loader reports it. Static checks are planned (#563).
@@ -690,8 +701,11 @@ Where each is enforced is in design 25 §4.
   Expressions are total and side-effect-free.
 - **S21. Skins can't weaken the safety flow through settings.** `settings.set` from a skin
   takes only keys on the contract's skin-settable list (§4.9). An app-only setting (one
-  that gates an action or weakens a confirmation, such as cloud writes) can't be bound by a
-  skin; the validator rejects the skin's route.
+  that gates an action, weakens a confirmation or sends the user's data to GOG, such as
+  cloud writes or reporting play sessions) can't be bound by a skin; the validator rejects
+  the skin's route. Only the app's `setting-toggle` changes one, through
+  `settings.set_app`, which no skin can bind; turning on one that sends the user's data
+  takes the app's own confirmation dialog besides (§4.9).
 - **S22. Input reaches only what is seen.** A pointer press never lands on what a scroll
   container clips, a scroll cancels the press inside it, and a key or a shortcut doesn't
   activate a control scrolled out of sight; it is brought back first. An app-drawn control

@@ -52,7 +52,7 @@ pub use bind::{
     BoundValue, CallArg, DefaultSkin, Fallback, FallbackWhy, Input, LeftOut, Lists, MAX_ITEMS,
     MAX_SHOWN, MAX_STEPS, MAX_TRACED, MenuEntry, OVERSCAN, Origin, PartStyle, PendingArg,
     PendingError, PlanSlot, PlanView, PopupContent, PopupLook, PopupSlot, Provenance, RevealSlot,
-    RevealView, SelectOption, UiState, UiStateError, WidgetSlot,
+    RevealView, SelectOption, ToggleSlot, UiState, UiStateError, WidgetSlot,
 };
 pub use diag::{Code, Finding, Level, Report};
 /// The dynamic value expressions compute with: what a source answers and a scope lends.

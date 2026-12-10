@@ -193,6 +193,9 @@ impl<'a> Binder<'a> {
         if w.name == "env-table" {
             self.env_table(n, &slot, key, cx)?;
         }
+        if w.name == "setting-toggle" {
+            self.setting_toggle(n, &slot, key, cx)?;
+        }
         if w.name == "plan-card" && slot.placement == Some(Placement::Inline) {
             self.plan_card(n, &slot, key, cx)?;
         }

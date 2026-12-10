@@ -178,6 +178,9 @@ codes! {
     SourceArgs = "source_args",
     /// A value of the wrong type where an element or an action parameter needs one.
     TypeMismatch = "type_mismatch",
+    /// A `let`, `each` or component parameter named like a source an app-owned widget
+    /// reads, which it would stand in for in the skin's own expressions.
+    ShadowsSource = "shadows_source",
     // Components.
     /// `use` of a component the skin doesn't define.
     UnknownComponent = "unknown_component",
