@@ -49,6 +49,7 @@ mod paint_rules;
 mod plan_card;
 mod popups;
 mod provenance;
+mod setting_toggle;
 mod state;
 mod style;
 mod tokens;
@@ -118,6 +119,7 @@ pub struct DefaultSkin<'a> {
 pub use env_table::RevealSlot;
 pub use list::{Lists, MAX_ITEMS, OVERSCAN, RevealView};
 pub use plan_card::{MAX_STEPS, PlanSlot, PlanView};
+pub use setting_toggle::ToggleSlot;
 
 /// A route, bound.
 #[derive(Debug, Clone)]
@@ -131,6 +133,11 @@ pub struct Bound {
     pub popups: Vec<PopupSlot>,
     /// The Reveal controls of the tree's env tables.
     pub reveals: Vec<RevealSlot>,
+    /// The switches of the tree's setting toggles.
+    pub toggles: Vec<ToggleSlot>,
+    /// The setting toggles whose skin look would disguise them (S7), drawn in the app's
+    /// own look instead: their settings' keys.
+    pub disguised: Vec<&'static str>,
     /// The inline plan cards of the tree.
     pub plans: Vec<PlanSlot>,
     /// The routes of this page the default skin drew instead (design 26 §8).
@@ -302,6 +309,8 @@ fn run<'a>(
         widgets: bn.widgets,
         popups: bn.popups,
         reveals: bn.reveals,
+        toggles: bn.toggles,
+        disguised: bn.disguised,
         plans: bn.plans,
         fallbacks: bn.notes,
         provenance: bn.trace.map(|t| t.out),
@@ -392,6 +401,8 @@ pub(crate) struct Binder<'a> {
     /// The popup look of the skin the last menu came from, and the skin.
     popup_cache: Option<(*const SkinPackage, Result<PopupLook, String>)>,
     pub(crate) reveals: Vec<RevealSlot>,
+    pub(crate) toggles: Vec<ToggleSlot>,
+    pub(crate) disguised: Vec<&'static str>,
     pub(crate) plans: Vec<PlanSlot>,
     notes: Vec<Fallback>,
     nodes: usize,
@@ -511,6 +522,8 @@ impl<'a> Binder<'a> {
             popups: Vec::new(),
             popup_cache: None,
             reveals: Vec::new(),
+            toggles: Vec::new(),
+            disguised: Vec::new(),
             plans: Vec::new(),
             notes: Vec::new(),
             nodes: 1,

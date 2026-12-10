@@ -76,6 +76,7 @@ pub(super) struct Table<'a> {
     /// `row-actions="menu"`: the row's actions are behind one button.
     pub(super) menu: bool,
     /// A plan card whose text can't be read as the skin styled it: drawn black on white.
+    /// A setting toggle the skin's look would disguise: drawn in the app's own look.
     pub(super) safe: bool,
 }
 
@@ -130,6 +131,9 @@ fn source_of(m: &BTreeMap<String, Value>) -> String {
 fn defaults(widget: &str, part: &str, c: &mut Computed) {
     if widget == "plan-card" {
         return super::plan_card::defaults(part, c);
+    }
+    if widget == "setting-toggle" {
+        return super::setting_toggle::defaults(part, c);
     }
     let layout = &mut c.layout;
     match part {
@@ -194,20 +198,24 @@ fn defaults(widget: &str, part: &str, c: &mut Computed) {
 }
 
 /// The parts a skin may only paint: the control that shows a secret and the cells it
-/// shows in. Otherwise a skin could make an unseen Reveal control the size of the page,
-/// so that any click shows a secret, or put the value somewhere else.
-fn pinned(part: &str) -> bool {
-    matches!(part, "reveal" | "value" | "masked")
+/// shows in, and a setting's switch. Otherwise a skin could make an unseen Reveal control
+/// or switch the size of the page, so that any click shows a secret or turns a setting
+/// on, or put the value somewhere else.
+fn pinned(widget: &str, part: &str) -> bool {
+    match widget {
+        "setting-toggle" => part == "switch",
+        _ => matches!(part, "reveal" | "value" | "masked"),
+    }
 }
 
 /// The app's own look of a pinned part, with what of the skin's `look` is only paint:
 /// colours, border, radius, box shadows and the font, its size bounded.
-fn only_paint(name: &str, look: &Computed, cx: &Cx) -> Computed {
+fn only_paint(widget: &str, name: &str, look: &Computed, cx: &Cx) -> Computed {
     let mut own = Computed {
         text: cx.text.clone(),
         ..Computed::default()
     };
-    defaults("env-table", name, &mut own);
+    defaults(widget, name, &mut own);
     own.paint = plain_paint(own.paint, &look.paint);
     let (text, skin) = (&mut own.text, &look.text);
     text.family = skin.family.clone();
@@ -606,7 +614,26 @@ impl<'a> Binder<'a> {
         text.drawn_by = self.tree.get(id).map(|n| n.drawn_by).unwrap_or_default();
         self.add(id, &text_key, text, table.at)?;
 
-        let name = control.part;
+        let focus = self.part_focus(table, control.part, &look, cx)?;
+        if let Some(node) = self.tree.node_mut(id) {
+            node.a11y.role = Role::Button;
+            node.a11y.name = Some(control.name);
+            node.a11y.focusable = true;
+            node.action = control.action;
+            node.focus_paint = Some(focus);
+        }
+        Ok(id)
+    }
+
+    /// The paint of a control part while it has the focus: the skin's, else a ring in
+    /// its text's colour.
+    pub(super) fn part_focus(
+        &self,
+        table: &Table<'a>,
+        name: &'static str,
+        look: &Computed,
+        cx: &Cx,
+    ) -> R<gogo_ui_ir::Paint> {
         let styled = styled_part(table, name);
         let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
         let focus = self
@@ -621,7 +648,7 @@ impl<'a> Binder<'a> {
                 });
                 paint
             });
-        let mut focus = if pinned(name) {
+        let mut focus = if pinned(table.widget.name, name) {
             plain_paint(look.paint.clone(), &focus)
         } else {
             focus
@@ -629,14 +656,7 @@ impl<'a> Binder<'a> {
         if table.widget.name == "plan-card" {
             super::plan_card::clamp_focus(&mut focus, &look.paint, look.text.color);
         }
-        if let Some(node) = self.tree.node_mut(id) {
-            node.a11y.role = Role::Button;
-            node.a11y.name = Some(control.name);
-            node.a11y.focusable = true;
-            node.action = control.action;
-            node.focus_paint = Some(focus);
-        }
-        Ok(id)
+        Ok(focus)
     }
 
     /// A line in the place of the rows.
@@ -657,12 +677,22 @@ impl<'a> Binder<'a> {
     /// A part's look: the app's layout, then the skin's styles for it.
     pub(super) fn part_look(&self, table: &Table<'a>, name: &'static str, cx: &Cx) -> R<Part> {
         let styled = styled_part(table, name);
-        let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
-        let mut look = self.compute_with(&layers, styled, true, &[], &cx.text, |c| {
-            defaults(table.widget.name, name, c)
-        })?;
-        if pinned(name) {
-            look = only_paint(name, &look, cx);
+        let mut look = if table.safe && table.widget.name == "setting-toggle" {
+            // The skin's look would disguise the switch: the app's own.
+            let mut own = Computed {
+                text: cx.text.clone(),
+                ..Computed::default()
+            };
+            defaults(table.widget.name, name, &mut own);
+            own
+        } else {
+            let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
+            self.compute_with(&layers, styled, true, &[], &cx.text, |c| {
+                defaults(table.widget.name, name, c)
+            })?
+        };
+        if pinned(table.widget.name, name) {
+            look = only_paint(table.widget.name, name, &look, cx);
         }
         if table.widget.name == "plan-card" {
             super::plan_card::clamp(name, &mut look, table.safe);

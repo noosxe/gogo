@@ -346,8 +346,12 @@ don't always tell the timeout kinds apart reliably, so the design keeps **every*
   (maybe refreshing it) may take 10 s and counts in the 30 s: the time is checked after
   it, and again after the claim, where a report that no longer fits leaves the session
   `pending` with its carry given back. The whole pass, reading included, is cut off a
-  little after that; a report cut off there may count as `maybe-sent`. The GUI reads with the setting but
-  doesn't send yet.
+  little after that; a report cut off there may count as `maybe-sent`. The GUI sends in
+  the same way at its start, after a game exits and when its Settings switch turns
+  reporting on, one pass at a time, cut off after 2 minutes (its claim then `maybe-sent`
+  at once), then reads the figure of each game sent again (design 25, "As built: GOG's
+  playtime"). A sign-out, another sign-in or reporting turned off starts no further
+  report in a pass under way.
 - *Claims.* The claim, the carry and the outcome are as above. The claim is written
   with its folder synced; if that fails, nothing is sent, and a claim written but not
   synced is taken back to `pending` if it can be. A send only tries the store's
@@ -366,8 +370,18 @@ don't always tell the timeout kinds apart reliably, so the design keeps **every*
   only when that gives another one is the report made once more.
 - *Redirects.* A followed redirect (same host) gives another address's answer: only a
   201 is taken at its word; anything else after a redirect is `maybe-sent`.
-- *Shown.* "Played" is still GOG's figure alone: a session GOG took shows inside it, and
-  one not sent yet doesn't show (§8.2's sum comes with the GUI's switch).
+- *Shown.* "Played" is §8.2's sum: GOG's figure, plus the local sessions it doesn't hold
+  yet, also while reporting is off. The base B of "Confirming a send" is the figure asked
+  for last before the first unconfirmed send, kept per game in `sessions.json`. "After the
+  k-th send" is by when the fetch was asked for and when the send's report ended, in
+  milliseconds, so a fetch made while a report went (from its claim to its end) confirms
+  nothing and is never a base. The carry (under a minute) is left
+  out.
+- *Setting.* The GUI's Settings page has the switch "Report play sessions to GOG"
+  (hint: "Off: GOG's total still shows here; sessions played while this is off are never
+  sent."), an app-only setting (design 26 §4.9) no skin can bind. Turning it on asks first,
+  in the app's own dialog ("Report play sessions to GOG?", Cancel the default, Turn on);
+  turning it off doesn't.
 - *Room.* A read of the sessions leaves 256 KB of the store's 32 MB unused, so a send's
   state changes are always written.
 

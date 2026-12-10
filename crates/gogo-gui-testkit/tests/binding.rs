@@ -1225,6 +1225,131 @@ fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
     assert_eq!(table_texts(&b), ["ENVIRONMENT", "Add", "Nothing to show"]);
 }
 
+// ---- the setting toggle ----
+
+const SETTINGS: &str = "routes/settings.kdl";
+
+/// The default skin's files with a `setting-toggle` on its settings route.
+fn toggle_files() -> Files {
+    let mut f = gogo_skins::default().to_files();
+    rep(
+        &mut f,
+        SETTINGS,
+        "    column style=\"panel\" id=\"appearance\" {",
+        "    setting-toggle setting=\"gameplay.report_sessions\" placement=\"inline\"\n    column style=\"panel\" id=\"appearance\" {",
+    );
+    f
+}
+
+fn toggle_skin() -> SkinPackage {
+    skin("default", toggle_files())
+}
+
+/// The texts under the `setting-toggle` slot.
+fn toggle_texts(b: &Bound) -> Vec<String> {
+    let w = b
+        .widgets
+        .iter()
+        .find(|w| w.widget.name == "setting-toggle")
+        .expect("a setting-toggle");
+    b.tree
+        .iter()
+        .filter_map(|id| {
+            let node = b.tree.get(id)?;
+            match (&node.kind, node.drawn_by) {
+                (Kind::Text { text, .. }, DrawnBy::App(p)) if p.widget == w.id => {
+                    Some(text.clone())
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The `settings` source with reporting `on`.
+fn reporting(on: bool) -> FixtureScope {
+    let mut scope = FixtureScope::new();
+    let Some(Value::List(mut rows)) = scope.var("settings").cloned() else {
+        panic!("no settings");
+    };
+    for row in &mut rows {
+        if let Value::Map(m) = row
+            && m.get("key") == Some(&Value::str("gameplay.report_sessions"))
+        {
+            m.insert("value".into(), Value::Bool(on));
+        }
+    }
+    scope.set_var("settings", Value::List(rows));
+    scope
+}
+
+#[test]
+fn the_setting_toggle_says_the_apps_words_and_the_settings_state() {
+    let pkg = toggle_skin();
+    for on in [false, true] {
+        let b = bind(&pkg, "settings", &reporting(on));
+        assert_eq!(
+            toggle_texts(&b),
+            [
+                "Report play sessions to GOG",
+                if on { "On" } else { "Off" },
+                "Off: GOG's total still shows here; sessions played while this is off are never sent."
+            ]
+        );
+        assert_eq!(b.toggles.len(), 1);
+        let slot = &b.toggles[0];
+        assert_eq!((slot.key, slot.on), ("gameplay.report_sessions", on));
+        let switch = b.tree.get(slot.switch).expect("the switch");
+        assert_eq!(switch.a11y.role, gogo_skin::ir::Role::Switch);
+        assert_eq!(switch.a11y.checked, Some(on));
+        assert!(switch.a11y.focusable);
+        // The app takes the press: nothing in the skin's table runs it.
+        assert!(switch.action.is_none());
+        assert!(
+            b.actions
+                .iter()
+                .all(|(_, c)| c.spec.name != "settings.set_app"),
+            "settings.set_app is never in the action table"
+        );
+    }
+}
+
+#[test]
+fn a_setting_toggle_without_its_row_has_no_switch() {
+    let mut scope = FixtureScope::new();
+    scope.set_var("settings", Value::List(Vec::new()));
+    let b = bind(&toggle_skin(), "settings", &scope);
+    assert!(b.toggles.is_empty());
+    assert!(toggle_texts(&b).contains(&"Not available".to_owned()));
+}
+
+/// The switch's track: the `switch` part under the switch, which is the whole line.
+fn track(b: &Bound) -> &gogo_skin::ir::Node {
+    let line = b.toggles[0].switch;
+    let id = b
+        .tree
+        .children(line)
+        .iter()
+        .copied()
+        .find(|&c| b.tree.key(c).is_some_and(|k| k.ends_with("/switch")))
+        .expect("the track");
+    b.tree.get(id).expect("the track")
+}
+
+#[test]
+fn a_skin_style_cannot_move_or_size_the_switch() {
+    let mut f = toggle_files();
+    append(
+        &mut f,
+        "styles.kdl",
+        "\nstyle \"setting-toggle.switch\" { w 2000; h 2000 }\n",
+    );
+    let b = bind(&skin("default", f), "settings", &reporting(false));
+    let track = track(&b);
+    assert_eq!(track.layout.width, gogo_skin::ir::Dim::Px(34.0));
+    assert_eq!(track.layout.height, gogo_skin::ir::Dim::Px(18.0));
+}
+
 // ---- the inline plan card ----
 
 #[test]

@@ -545,6 +545,46 @@ cancels none of them: only the user does. Fixed colours (#640).
   `env-table.<part>` and the skin's `part`. Unstyled parts therefore stay in the page's
   text colour, on its background. The built-in skins style the parts in both modes.
 
+### As built: the setting toggle (#964)
+
+- `setting-toggle setting="gameplay.report_sessions" placement="inline"` puts one app-only
+  setting (design 26 §4.9) on a skin's settings route. The binder builds it under the
+  slot: a frame holding the label, the switch and the hint. The words are the app's
+  (contract `settings::APP_TOGGLES`), never the skin's, so no skin can reword a privacy
+  switch; a skin styles `setting-toggle.<part>` and places the slot. The switch's state is
+  the key's value in the `settings` source, said in words beside it too (On, Off);
+  without that row the widget says "Not available" and has no switch. The track is
+  pinned as Reveal is: a skin's style paints it, never moves or sizes it. The state comes
+  from the app's data alone, never a skin variable, and the loader refuses a `let`,
+  `each` or component parameter named `settings` or `app` (`shadows_source`).
+- **The switch is the whole line**: the label, the track and the state word, at least
+  24 px tall however slim the track looks. Its accessible name is the label, and a press
+  on the label turns it.
+- **No disguise (S7).** The binder checks the skin's look of the toggle before using it:
+  every part at least 0.9 opaque, not offset, no negative margin; the label and hint
+  opaque, at least 11 px and at 4.5:1 against the fills under them (a gradient's every
+  stop); the knob at 3:1 against the track, and the track set apart by its edge or its
+  fill at 3:1. A look that fails is dropped for the app's own, and `--check-skin` warns.
+  The app arms the switch only while all of the widget is plainly in sight and nothing
+  covers it, as it does the inline plan card.
+- **The switch** is an app control, as Reveal is: it has no action in the skin's action
+  table. A press on it goes to `Model::set_app_setting`, which checks the key against the
+  toggles and hands it to `Backend::set_app_setting`. A skin can't bind
+  `settings.set_app` (it is app-only), so a skin's button can't turn reporting on.
+- **Turning it on or off** writes the settings file the way `download.limit` does (the
+  `config set` writer, keeping the rest of the file). The engine then reads the play sessions at once, with the new
+  setting, so the watermarks are set (turned on) or the waiting sessions skipped (turned
+  off) before any game starts, and reads `settings` again. Turned on, a send pass follows.
+  **Turning it on asks first**, in the app's own dialog (`AppToggle::on_asks`): "Report play
+  sessions to GOG?", "gogo will send the time you play each game to your GOG account.
+  Sessions played while this was off are never sent. You can turn it off any time.", Cancel
+  (the default) and Turn on. The press on the switch only opens it
+  (`Model::set_app_setting` shows a prompt of the safety flow, `Asking::Setting`); only its
+  Turn on, answered as any screen of the flow is (seen, dwell, a fresh press), calls
+  `Backend::set_app_setting(key, true)`. Cancel and Esc write nothing. Turning it off is one
+  press, no dialog. The dialog is the consent, because a skin can still make an inline
+  switch look like something else in ways the bind-time checks don't see.
+
 ### As built: popups (#546)
 
 - A skin `menu` or `select` opens the app's popup by the control, from the items and
@@ -974,7 +1014,35 @@ As built: GOG's playtime (#964, `core/playtime.rs`):
   is signed in: the CLI's `apps --json` reads it as it is, without the token store.
 - A failure keeps what was there and is logged, redacted (07 §4); no error shows.
 - `gameplay.read_playtime = false` (05 §3): GOG is not asked and nothing shows.
-- Local play sessions that GOG doesn't hold yet are added later (§8.2 of docs/24).
+- **Played** is GOG's figure plus the local play GOG doesn't hold yet (docs/24 §8.2),
+  read from `sessions.json` after each read or send pass: sessions not sent (waiting,
+  sending, or never to be sent but played: reporting off, no account, the suspend clock,
+  too late, rejected) by their seconds, and sends GOG hasn't confirmed by their minutes.
+  Sessions the checks don't trust and other accounts' never count. This holds with
+  reporting off too. Nothing shows while GOG's figure is unknown.
+- **Confirming a send.** A send keeps when it was claimed and when its report ended
+  (taken once GOG's answer was in), and a figure when it was asked for (taken just before
+  the request goes, the token got), all in milliseconds by the wall clock. A figure asked
+  for from a send's end on holds it; one asked for between its claim and its end is no
+  proof of it, whenever it came back, and is never a base. An ask answered after a later
+  one doesn't replace its figure. The engine keeps a per-game base in `sessions.json`:
+  the figure asked for last before the first send not yet confirmed (written when a newer figure replaces it,
+  dropped once no send after it is left; kept in memory over a read of the store until
+  the store has it). Send k counts until a figure asked for after it reaches the base plus
+  the minutes of the sends claimed after the base up to k, or 24 h after it. A send with no base
+  (made before any figure was read) counts until a figure is asked for after it.
+  `local_play` is a pure function of the sessions, the base, the figure and the time.
+- **Sending** (reporting on): at backend start, after a game exits, and after the toggle
+  turns reporting on. A pass reads the sessions, sends what waits (core's `send_pending`,
+  each report with its own 20 s), then asks GOG again for the figure of each game sent,
+  however fresh the kept one, and reads those pages again. One pass at a time: a pass
+  asked for while one runs runs once more after it. A pass is spawned, never awaited by a
+  page, and cut off after 2 minutes; this process's claim cut off there is settled
+  `maybe_sent` at once (D5), tried again while the store is busy, and the games it sent
+  before the cut-off still get their figure asked for again. A sign-out or sign-in
+  meanwhile (the account epoch), or reporting turned off, starts no further report: the
+  pass's token is refused, asked again just before each report, and the pass ends before
+  the fetch. A failure is logged, never shown.
 
 As built (PR F2, sign-in):
 

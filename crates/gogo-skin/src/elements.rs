@@ -174,7 +174,7 @@ const ITEM: Spec = el(
 const COL: Spec = el("col", Args::OneOrTwo, &["w", "mono", "lines"], Kids::Any);
 
 /// The widget properties besides its variants.
-const WIDGET_PROPS: &[&str] = &["for", "args", "placement", "game", "title"];
+const WIDGET_PROPS: &[&str] = &["for", "args", "placement", "game", "title", "setting"];
 
 /// Every element name, for a help line.
 fn element_names() -> Vec<&'static str> {
@@ -606,16 +606,22 @@ impl Walk<'_, '_> {
                     && gogo_contract::actions::skin_action(action).is_none()
                 {
                     let names = gogo_contract::actions::ACTIONS.iter().map(|x| x.name);
-                    let help = match suggest(action, names) {
-                        Some(s) => format!("did you mean `{s}`?"),
-                        None => "design 26 §4 lists the actions a skin may bind".to_owned(),
+                    let (message, help) = if gogo_contract::actions::action(action).is_some() {
+                        (
+                            format!("`{action}` is app-only: a skin can't bind it (S16, S21)"),
+                            "only an app-owned widget's own control runs it".to_owned(),
+                        )
+                    } else {
+                        (
+                            format!("unknown action `{action}` (S16)"),
+                            match suggest(action, names) {
+                                Some(s) => format!("did you mean `{s}`?"),
+                                None => "design 26 §4 lists the actions a skin may bind".to_owned(),
+                            },
+                        )
                     };
                     self.col
-                        .error(
-                            Code::UnknownAction,
-                            a.span,
-                            format!("unknown action `{action}` (S16)"),
-                        )
+                        .error(Code::UnknownAction, a.span, message)
                         .help(help);
                 }
             }

@@ -2664,6 +2664,88 @@ fn contract_cases() -> Vec<Case> {
         ),
         case(
             "§4.9 S21",
+            "settings.set of reporting play sessions",
+            |f| {
+                rep(
+                    f,
+                    SHELL,
+                    "action=\"nav.go\" args=\"saves\"",
+                    "action=\"settings.set\" args=\"gameplay.report_sessions #true\"",
+                )
+            },
+            SettingKey,
+            Route("shell"),
+            Some("gameplay.report_sessions"),
+        ),
+        case(
+            "§4.9 S21",
+            "settings.set_app bound by a skin",
+            |f| {
+                rep(
+                    f,
+                    GAME,
+                    "action=\"game.verify\"",
+                    "action=\"settings.set_app\"",
+                )
+            },
+            UnknownAction,
+            Route("game"),
+            Some("\"settings.set_app\""),
+        ),
+        case(
+            "§4.9 S21",
+            "a setting-toggle of a key the app has no switch for",
+            |f| {
+                rep(
+                    f,
+                    GAME,
+                    "    tabs ",
+                    "    setting-toggle setting=\"gui.mode\" placement=\"inline\"\n    tabs ",
+                )
+            },
+            SettingKey,
+            Route("game"),
+            Some("gui.mode"),
+        ),
+        case(
+            "§4.9",
+            "a let named like a source the app's widgets read",
+            |f| rep(f, GAME, "    tabs ", "    let settings=\"x\"\n    tabs "),
+            ShadowsSource,
+            Route("game"),
+            Some("settings"),
+        ),
+        case(
+            "§4.9",
+            "an each named like a source the app's widgets read",
+            |f| {
+                rep(
+                    f,
+                    GAME,
+                    "    tabs ",
+                    "    each \"settings\" in=\"{game.builds($id)}\" { }\n    tabs ",
+                )
+            },
+            ShadowsSource,
+            Route("game"),
+            Some("\"settings\""),
+        ),
+        case(
+            "§4.9",
+            "a component parameter named like a source the app's widgets read",
+            |f| {
+                append(
+                    f,
+                    "components/stock.kdl",
+                    "component \"r\" params=\"app\" { }\n",
+                )
+            },
+            ShadowsSource,
+            Skin,
+            None,
+        ),
+        case(
+            "§4.9 S21",
             "settings.set of an auth key",
             |f| {
                 rep(

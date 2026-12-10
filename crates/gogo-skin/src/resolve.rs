@@ -115,9 +115,16 @@ pub(crate) fn components(
         };
         ck.env = c.params.iter().map(|p| (p.clone(), undecided)).collect();
         ck.nparams = ck.env.len();
+        for p in &c.params {
+            ck.shadows(p, c.span, "a component parameter");
+        }
         ck.nodes(&mut c.body, Parent::default());
     }
 }
+
+/// The sources an app-owned widget reads by name: a skin's variable of the same name
+/// would be read in its place in the skin's own expressions, so none may have it.
+const WIDGET_SOURCES: [&str; 2] = ["app", "settings"];
 
 /// Check a fragment of the default skin against another skin's manifest (design 27 §5.7):
 /// its `ui.*` paths and enum words resolve against `manifest`, not against the skin the
@@ -310,6 +317,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Refuses a variable named like a source an app-owned widget reads.
+    fn shadows(&mut self, name: &str, span: Span, what: &str) {
+        if WIDGET_SOURCES.contains(&name) {
+            self.emit(
+                None,
+                Code::ShadowsSource,
+                span,
+                format!("{what} named `{name}` would stand in for the `{name}` source"),
+                Some("name it something else".to_owned()),
+            );
+        }
+    }
+
     // ---- trees ----
 
     pub fn nodes(&mut self, list: &mut [Node], parent: Parent) {
@@ -432,6 +452,7 @@ impl<'a> Checker<'a> {
                 Val::Bool(_) => Ty::of(FieldType::Bool),
                 _ => Ty::default(),
             };
+            self.shadows(&name, n.props[i].name_span, "`let`");
             // Bound for the rest of the block: `nodes` drops it with the block.
             self.env.push((name, ty));
         }
@@ -456,6 +477,9 @@ impl<'a> Checker<'a> {
             }
         }
         let var = n.plain_arg(0).map(str::to_owned);
+        if let (Some(v), Some(arg)) = (&var, n.args.first()) {
+            self.shadows(v, arg.span, "`each`");
+        }
         let mark = self.env.len();
         if let Some(v) = var {
             self.env.push((v, item));
@@ -702,8 +726,33 @@ impl<'a> Checker<'a> {
                 self.placement(n, i, w);
             }
         }
+        if w.name == "setting-toggle" {
+            self.toggled_setting(n);
+        }
         self.actions(n);
         self.nodes(&mut n.children, Parent { widget: Some(w) });
+    }
+
+    /// A `setting-toggle`'s `setting=`: a plain key the app draws a switch for.
+    fn toggled_setting(&mut self, n: &Node) {
+        let prop = n.props.iter().find(|p| p.name == "setting");
+        let text = prop.and_then(|p| p.arg.val.plain());
+        if text.is_some_and(|t| settings::app_toggle(t).is_some()) {
+            return;
+        }
+        let span = prop.map_or(n.span, |p| self.inner_span(&p.arg, 0, None));
+        let keys: Vec<&str> = settings::APP_TOGGLES.iter().map(|t| t.key).collect();
+        let msg = match text {
+            Some(t) => format!("`setting-toggle` has no switch for `{t}` (S21)"),
+            None => "`setting-toggle` needs a plain `setting=` (S21)".to_owned(),
+        };
+        self.emit(
+            None,
+            Code::SettingKey,
+            span,
+            msg,
+            Some(format!("its keys are {}", list(&keys))),
+        );
     }
 
     fn placement(&mut self, n: &Node, i: usize, w: &'static AppWidget) {
@@ -1477,7 +1526,7 @@ impl<'a> Checker<'a> {
                                 format!(
                                     "`{text}` is an app-only setting: a skin can't bind it (S21)"
                                 ),
-                                "only the app's own settings route changes an app-only setting"
+                                "only an app-owned control (`setting-toggle`) changes an app-only setting"
                                     .to_owned(),
                             )
                         } else {

@@ -204,7 +204,8 @@ impl Decision {
 pub enum Binding {
     /// Any skin.
     Skin,
-    /// Only an app-owned widget's own control (`env.reveal` in `env-table`).
+    /// Only an app-owned widget's own control (`env.reveal` in `env-table`,
+    /// `settings.set_app` in `setting-toggle`).
     AppOnly,
 }
 
@@ -786,6 +787,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         Immediate,
         Safe,
     ),
+    // Only the `setting-toggle` widget's own switch: an app-only key (§4.9).
+    ActionSpec {
+        name: "settings.set_app",
+        params: &[p("key", T::SettingKey), p("on", T::Bool)],
+        kind: Immediate,
+        tier: Safe,
+        escalation: None,
+        binding: Binding::AppOnly,
+    },
     act("settings.open_file", &[], Immediate, Safe),
     act(
         "app.open_url",
@@ -863,15 +873,16 @@ mod tests {
     }
 
     #[test]
-    fn env_reveal_is_not_bindable() {
+    fn app_only_actions_are_not_bindable() {
         assert!(skin_action("env.reveal").is_none());
+        assert!(skin_action("settings.set_app").is_none());
         assert!(skin_action("env.edit").is_some());
         assert_eq!(
             ACTIONS
                 .iter()
                 .filter(|a| a.binding == Binding::AppOnly)
                 .count(),
-            1
+            2
         );
     }
 
