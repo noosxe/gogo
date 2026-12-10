@@ -7,9 +7,11 @@
 //! `settings.set_app`, which no skin can bind.
 //!
 //! A skin may style the parts, but not so as to disguise a consent switch (S7): every part
-//! opaque (at least 0.9), in its place (no offset, no negative margin), its text at least
-//! 11 px and opaque at 4.5:1 against the solid fill under it, and the knob and the
-//! switch's edge at 3:1. A skin's look that is not is dropped for the app's own, and
+//! opaque (at least 0.9), in its place (no offset, no negative margin), its text opaque
+//! at 4.5:1 against the solid fill under it (and raised to 11 px), and the knob and the
+//! switch's edge at 3:1, with what every guarded part is held to (`paint_rules`: drawn
+//! lifted, its frame opaque, its text judged against every colour that can be under it).
+//! A skin's look that is not is dropped for the app's own, and
 //! [`Bound::disguised`](super::Bound) says so, for `--check-skin` to warn about
 //! ([`SkinPackage::toggle_problems`]).
 //!
@@ -25,7 +27,9 @@ use gogo_ui_ir::{
 };
 
 use super::env_table::Table;
-use super::paint_rules::{LEAST_CONTRAST, LEAST_EDGE, blend, contrast};
+use super::paint_rules::{
+    LEAST_CONTRAST, LEAST_EDGE, against, backing, colours, contrast, ground, on,
+};
 use super::style::Computed;
 use super::{BindErrorKind, Binder, Cx, R, WidgetSlot};
 use crate::ast::Node as AstNode;
@@ -44,8 +48,6 @@ pub struct ToggleSlot {
     pub node: NodeId,
 }
 
-/// The least size of the text, in px.
-const LEAST_TEXT: f32 = 11.0;
 /// The least opacity of a part.
 const LEAST_OPACITY: f32 = 0.9;
 /// The least height of the switch's target, in px.
@@ -196,24 +198,29 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    /// Whether the skin's look of the toggle under `slot` keeps to S7 (see the module).
+    /// Whether the skin's look of the toggle under `slot` keeps to S7 (see the module):
+    /// its frame backed by the page under it ([`backing`]), and its text and switch judged
+    /// against every colour under them ([`ground`]).
     fn held(&self, table: &Table<'a>, slot: NodeId, cx: &Cx) -> R<bool> {
         let outer = self.ground_under(slot);
-        let frame = self.part_look(table, "frame", cx)?.look;
+        let mut frame = self.part_look(table, "frame", cx)?.look;
         let label = self.part_look(table, "label", cx)?.look;
         let switch = self.part_look(table, "switch", cx)?.look;
         let hint = self.part_look(table, "hint", cx)?.look;
         if ![&frame, &label, &switch, &hint].iter().all(|l| in_place(l)) {
             return Ok(false);
         }
-        let inner = over(frame.paint.fill.as_ref(), outer);
+        let Some(fill) = backing(frame.paint.fill.as_ref(), outer.as_deref()) else {
+            return Ok(false);
+        };
+        frame.paint.fill = Some(fill);
+        let inner = ground(&frame.paint, None);
         let reads = |look: &Computed| {
             let text = look.text.color;
             text.0[3] == 255
-                && look.text.size >= LEAST_TEXT
                 && against(
                     text,
-                    over(look.paint.fill.as_ref(), inner.clone()),
+                    ground(&look.paint, inner.clone()).as_deref(),
                     LEAST_CONTRAST,
                 )
         };
@@ -222,10 +229,10 @@ impl<'a> Binder<'a> {
         }
         // The knob on the track, and the track against what it is on: by its edge or by
         // its fill.
-        let track = over(switch.paint.fill.as_ref(), inner.clone());
+        let track = ground(&switch.paint, inner.clone());
         let knob = switch.text.color;
         let edge = switch.paint.border.iter().flatten().any(|s| {
-            s.width > 0.0 && s.color.0[3] == 255 && against(s.color, inner.clone(), LEAST_EDGE)
+            s.width > 0.0 && s.color.0[3] == 255 && against(s.color, inner.as_deref(), LEAST_EDGE)
         });
         let set_apart = match (&track, &inner) {
             (Some(track), Some(inner)) => track
@@ -233,12 +240,12 @@ impl<'a> Binder<'a> {
                 .all(|t| inner.iter().all(|i| contrast(*t, *i) >= LEAST_EDGE)),
             _ => false,
         };
-        Ok(knob.0[3] == 255 && against(knob, track, LEAST_EDGE) && (edge || set_apart))
+        Ok(knob.0[3] == 255 && against(knob, track.as_deref(), LEAST_EDGE) && (edge || set_apart))
     }
 
     /// The colours under `node`, from the fills of it and its ancestors: every colour a
     /// gradient goes through. `None` when nothing opaque is there.
-    fn ground_under(&self, node: NodeId) -> Option<Vec<Color>> {
+    pub(super) fn ground_under(&self, node: NodeId) -> Option<Vec<Color>> {
         let mut layers = Vec::new();
         let mut at = Some(node);
         while let Some(id) = at {
@@ -323,47 +330,13 @@ impl<'a> Binder<'a> {
         if on {
             knob.paint.fill = Some(Fill::Solid(color));
         }
-        knob.drawn_by = self.tree.get(id).map(|n| n.drawn_by).unwrap_or_default();
+        knob.drawn_by = self.drawn_inside(id);
         self.add(id, &format!("{key}/knob"), knob, table.at)?;
         if let Some(node) = self.tree.node_mut(id) {
             node.layout.justify = Some(if on { Justify::End } else { Justify::Start });
         }
         Ok(id)
     }
-}
-
-/// The colours `fill` makes over `under`.
-fn over(fill: Option<&Fill>, under: Option<Vec<Color>>) -> Option<Vec<Color>> {
-    let Some(fill) = fill else { return under };
-    let top = colours(fill);
-    if top.iter().all(|c| c.0[3] == 255) {
-        return Some(top);
-    }
-    under.map(|under| on(&top, &under))
-}
-
-/// Each of `top` over each of `under`.
-fn on(top: &[Color], under: &[Color]) -> Vec<Color> {
-    top.iter()
-        .flat_map(|t| under.iter().map(|u| blend(*t, *u)))
-        .collect()
-}
-
-/// The colours of a fill: a gradient's stops.
-fn colours(fill: &Fill) -> Vec<Color> {
-    match fill {
-        Fill::Solid(c) => vec![*c],
-        Fill::Linear { stops, .. } | Fill::Radial { stops } => {
-            stops.iter().map(|s| s.color).collect()
-        }
-        // A fill this binder doesn't know: nothing to judge against.
-        _ => Vec::new(),
-    }
-}
-
-/// Whether `c` stands out from every one of `ground` by `least`; never on an unknown one.
-fn against(c: Color, ground: Option<Vec<Color>>, least: f64) -> bool {
-    ground.is_some_and(|g| !g.is_empty() && g.iter().all(|g| contrast(c, *g) >= least))
 }
 
 /// A part opaque enough and where the layout put it.

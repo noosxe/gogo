@@ -16,7 +16,9 @@ use gogo_ui_ir::{
     Stroke, WidgetId,
 };
 
-use super::paint_rules::plain_paint;
+use super::paint_rules::{
+    LEAST_CONTRAST, against, backing, ground, guarded, hold, hold_paint, lifted_root, plain_paint,
+};
 use super::style::Computed;
 use super::{
     ActionCall, ArgValue, Binder, CallArg, Cx, MenuEntry, PopupContent, PopupSlot, R, WidgetSlot,
@@ -225,6 +227,21 @@ fn only_paint(widget: &str, name: &str, look: &Computed, cx: &Cx) -> Computed {
     text.tracking = skin.tracking.clamp(-0.05, 0.3);
     text.color = skin.color;
     text.upper = skin.upper;
+    own
+}
+
+/// The app's own look of a guarded part: its layout, black text, and the root filled
+/// white.
+fn app_look(widget: &str, name: &str, cx: &Cx) -> Computed {
+    let mut own = Computed {
+        text: cx.text.clone(),
+        ..Computed::default()
+    };
+    own.text.color = Color::BLACK;
+    defaults(widget, name, &mut own);
+    if lifted_root(widget, name) {
+        own.paint.fill = Some(gogo_ui_ir::Fill::Solid(Color::WHITE));
+    }
     own
 }
 
@@ -614,7 +631,7 @@ impl<'a> Binder<'a> {
         if let gogo_ui_ir::Kind::Text { style, .. } = &mut text.kind {
             *style = look.text.run();
         }
-        text.drawn_by = self.tree.get(id).map(|n| n.drawn_by).unwrap_or_default();
+        text.drawn_by = self.drawn_inside(id);
         self.add(id, &text_key, text, table.at)?;
 
         let focus = self.part_focus(table, control.part, &look, cx)?;
@@ -656,8 +673,9 @@ impl<'a> Binder<'a> {
         } else {
             focus
         };
-        if table.widget.name == "plan-card" {
+        if guarded(table.widget.name, name) {
             super::plan_card::clamp_focus(&mut focus, &look.paint, look.text.color);
+            hold_paint(&mut focus, lifted_root(table.widget.name, name));
         }
         Ok(focus)
     }
@@ -682,12 +700,7 @@ impl<'a> Binder<'a> {
         let styled = styled_part(table, name);
         let mut look = if table.safe && table.widget.name == "setting-toggle" {
             // The skin's look would disguise the switch: the app's own.
-            let mut own = Computed {
-                text: cx.text.clone(),
-                ..Computed::default()
-            };
-            defaults(table.widget.name, name, &mut own);
-            own
+            app_look(table.widget.name, name, cx)
         } else {
             let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
             self.compute_with(&layers, styled, true, &[], &cx.text, |c| {
@@ -699,6 +712,9 @@ impl<'a> Binder<'a> {
         }
         if table.widget.name == "plan-card" {
             super::plan_card::clamp(name, &mut look, table.safe);
+        }
+        if guarded(table.widget.name, name) {
+            hold(&mut look, lifted_root(table.widget.name, name));
         }
         let index = table.widget.parts.iter().position(|p| p.name == name);
         let id = PartId::new(
@@ -717,15 +733,50 @@ impl<'a> Binder<'a> {
         key: &str,
         cx: &Cx,
     ) -> R<(NodeId, Computed)> {
-        let part = self.part_look(table, name, cx)?;
+        let mut part = self.part_look(table, name, cx)?;
+        let lifted = lifted_root(table.widget.name, name);
+        if lifted {
+            self.back(table.widget.name, name, parent, &mut part.look, cx);
+        }
         let mut node = Self::node_of(&part.look);
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: Some(part.id),
-            lifted: false,
+            lifted,
         });
         let id = self.add(parent, key, node, table.at)?;
         Ok((id, part.look))
+    }
+
+    /// Who draws a node inside the part `id`: the same widget and part, never a lifted
+    /// root of its own (only the widget's root is lifted, with all under it).
+    pub(super) fn drawn_inside(&self, id: NodeId) -> DrawnBy {
+        match self.tree.get(id).map(|n| n.drawn_by) {
+            Some(DrawnBy::App(p)) => DrawnBy::App(AppPart { lifted: false, ..p }),
+            other => other.unwrap_or_default(),
+        }
+    }
+
+    /// The look of the root of a lifted widget under `parent`: filled with the colour
+    /// under it when the skin left it clear ([`backing`]). A Reveal whose text can't then
+    /// be read, or that has nothing to be backed with, is drawn in the app's own look; a
+    /// card or a toggle was judged as a whole before it was built (`Table::safe`).
+    fn back(&self, widget: &str, name: &str, parent: NodeId, look: &mut Computed, cx: &Cx) {
+        let under = self.ground_under(parent);
+        let fill = backing(look.paint.fill.as_ref(), under.as_deref());
+        let reads = |fill: &gogo_ui_ir::Fill| {
+            let mut paint = look.paint.clone();
+            paint.fill = Some(fill.clone());
+            let text = look.text.color;
+            text.0[3] == 255 && against(text, ground(&paint, None).as_deref(), LEAST_CONTRAST)
+        };
+        match fill {
+            Some(fill) if name != "reveal" || reads(&fill) => look.paint.fill = Some(fill),
+            _ => {
+                *look = app_look(widget, name, cx);
+                hold(look, true);
+            }
+        }
     }
 
     pub(super) fn part_text(

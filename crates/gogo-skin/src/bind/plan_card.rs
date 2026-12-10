@@ -10,11 +10,12 @@
 //! What a skin may do to the card is bounded as S7 asks, here at bind time because the
 //! static checks of the loader are not built: text of at least 11 px, controls of at least
 //! 24 × 24 px, a card at least 280 px wide, parts opaque, no part moved out of the flow or
-//! visually offset, no margin that pulls a part over another, no shadow, glow or blur, text
-//! that wraps in full (no line limit, no negative tracking, a line height of at least 1)
-//! and is opaque at 4.5:1 against the solid fill under it. Text that is not falls back, with
-//! the whole card, to black on white. The app also refuses to arm a card it can't read in
-//! full or that something covers.
+//! visually offset, no margin that pulls a part over another, no drop shadow, text that
+//! wraps in full (no line limit, no negative tracking, a line height of at least 1), and
+//! what every guarded part is held to (`paint_rules`): the card is drawn lifted over the
+//! page, its frame opaque, and its text opaque at 4.5:1 against every colour that can be
+//! under it. Text that is not falls back, with the whole card, to black on white. The app
+//! also refuses to arm a card it can't read in full or that something covers.
 
 use gogo_ui_ir::{
     ActionRef, Align, Color, Dim, Direction, Effect, Fill, Justify, NodeId, Paint, Position, Role,
@@ -22,7 +23,7 @@ use gogo_ui_ir::{
 };
 
 use super::env_table::{Control, Table};
-use super::paint_rules::{LEAST_CONTRAST, blend, contrast};
+use super::paint_rules::{LEAST_CONTRAST, against, backing, ground};
 use super::style::Computed;
 use super::{Binder, Cx, R, WidgetSlot};
 
@@ -179,12 +180,11 @@ pub(super) fn clamp(part: &str, look: &mut Computed, safe: bool) {
         bottom: m.bottom.max(0.0),
         left: m.left.max(0.0),
     };
-    look.paint.effects.retain(|e| {
-        !matches!(
-            e,
-            Effect::Shadow { .. } | Effect::Glow { .. } | Effect::BackdropBlur { .. }
-        )
-    });
+    // No drop shadow: one part's would lie over the next. The rest of what may be drawn
+    // is held for every guarded part (`paint_rules::hold`).
+    look.paint
+        .effects
+        .retain(|e| !matches!(e, Effect::Shadow { .. }));
     if TEXT_PARTS.contains(&part) {
         // Sized by what it holds, so no text is cut by a box too small for it. A control
         // keeps the height the skin gave it: its least size is below.
@@ -213,19 +213,15 @@ pub(super) fn clamp(part: &str, look: &mut Computed, safe: bool) {
     }
 }
 
-/// The focus paint of a control: what shows when it is focused. Only a ring may differ from
-/// the control's own look, so a focused control is as readable as it is, and always shows
-/// that it is focused.
+/// The focus paint of a guarded control: what shows when it is focused. Only the border,
+/// the radius and a ring may differ from the control's own look, so a focused control is
+/// as readable as it is, and always shows that it is focused.
 pub(super) fn clamp_focus(focus: &mut Paint, own: &Paint, text: Color) {
     focus.opacity = 1.0;
     focus.offset = (0.0, 0.0);
     focus.fill = own.fill.clone();
-    focus.effects.retain(|e| {
-        !matches!(
-            e,
-            Effect::Shadow { .. } | Effect::Glow { .. } | Effect::BackdropBlur { .. }
-        )
-    });
+    focus.effects = own.effects.clone();
+    focus.shape = own.shape;
     let ring = match focus.ring {
         Some(r) if r.color.0[3] == 255 => Stroke {
             width: r.width.max(LEAST_RING),
@@ -290,7 +286,7 @@ impl<'a> Binder<'a> {
                 safe: false,
             };
             let table = Table {
-                safe: !self.legible(&table, cx)?,
+                safe: !self.legible(&table, slot.node, cx)?,
                 ..table
             };
             let variant = |name: &str| {
@@ -311,39 +307,29 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    /// Whether the text of the skin's card can be read as it styled it: opaque, and at
-    /// 4.5:1 against the nearest solid fill under it. A gradient or a translucent fill, or
-    /// none at all, can't be judged.
-    fn legible(&self, table: &Table<'a>, cx: &Cx) -> R<bool> {
+    /// Whether the text of the skin's card under `slot` can be read as it styled it:
+    /// opaque, and at 4.5:1 against every colour that can be under it, from the frame
+    /// (backed by the page under it, `paint_rules::backing`) in to the part, with the
+    /// effects drawn over each fill (`paint_rules::ground`).
+    fn legible(&self, table: &Table<'a>, slot: NodeId, cx: &Cx) -> R<bool> {
+        let mut frame = self.part_look(table, "frame", cx)?.look.paint;
+        let Some(fill) = backing(frame.fill.as_ref(), self.ground_under(slot).as_deref()) else {
+            return Ok(false);
+        };
+        frame.fill = Some(fill);
+        let base = ground(&frame, None);
         for part in TEXT_PARTS {
             let look = self.part_look(table, part, cx)?.look;
             let text = look.text.color;
             if text.0[3] != 255 {
                 return Ok(false);
             }
-            // From the part out to the first opaque fill, then back in: a translucent
-            // fill is seen over what is under it.
-            let mut over = Vec::new();
-            let mut ground = None;
-            for name in std::iter::once(part).chain(grounds(part).iter().copied()) {
-                let paint = if name == part {
-                    look.paint.clone()
-                } else {
-                    self.part_look(table, name, cx)?.look.paint
-                };
-                match paint.fill {
-                    None => {}
-                    Some(Fill::Solid(c)) if c.0[3] == 255 => {
-                        ground = Some(c);
-                        break;
-                    }
-                    Some(Fill::Solid(c)) => over.push(c),
-                    Some(_) => return Ok(false),
-                }
+            let mut under = base.clone();
+            for name in grounds(part).iter().rev().filter(|n| **n != "frame") {
+                under = ground(&self.part_look(table, name, cx)?.look.paint, under);
             }
-            let ground =
-                ground.map(|base| over.iter().rev().fold(base, |under, c| blend(*c, under)));
-            if !ground.is_some_and(|g| contrast(text, g) >= LEAST_CONTRAST) {
+            let under = ground(&look.paint, under);
+            if !against(text, under.as_deref(), LEAST_CONTRAST) {
                 return Ok(false);
             }
         }

@@ -463,31 +463,48 @@ fn edit_updates(skin: &std::path::Path, from: &str, to: &str) {
     fs::write(&file, text.replacen(from, to, 1)).expect("a write");
 }
 
-#[test]
-fn a_skin_element_pulled_over_the_inline_card_leaves_it_unarmed() {
+/// How many cards are armed after the Updates page's `from` is made `to` and `styles`
+/// are added, reloaded.
+fn armed_after(from: &str, to: &str, styles: &str) -> usize {
     let (_dir, skin, mut app) = updates_dev_app();
-    frame(&mut app);
-    app.wake();
-    frame(&mut app);
-    assert_eq!(app.inline.seen_count(), 1);
-    // A reload alone changes nothing.
+    edit_updates(&skin, from, to);
+    let file = skin.join("styles.kdl");
+    let mut text = fs::read_to_string(&file).expect("the styles");
+    text.push_str(&format!("\n{styles}\n"));
+    fs::write(&file, text).expect("a write");
     app.files_changed();
     frame(&mut app);
     app.wake();
     frame(&mut app);
-    assert_eq!(app.inline.seen_count(), 1);
-    // An element after it is pulled up over it with a negative margin.
-    edit_updates(
-        &skin,
-        "part \"cancel\" style=\"plan-cancel\"\n    }",
-        "part \"cancel\" style=\"plan-cancel\"\n    }\n    card title=\"Over\" margin=\"-260 0 0 0\" { text \"over\" }",
+    assert!(
+        app.shown.panel.is_none(),
+        "the skin still loads: {:?}",
+        app.problems
     );
-    app.files_changed();
+    app.inline.seen_count()
+}
+
+/// The end of the Updates page's plan card, where an element after it goes.
+const CARD_END: &str = "part \"cancel\" style=\"plan-cancel\"\n    }";
+
+#[test]
+fn nothing_the_skin_draws_after_the_inline_card_lies_over_it() {
+    let (_dir, _skin, mut app) = updates_dev_app();
     frame(&mut app);
     app.wake();
     frame(&mut app);
-    assert!(app.shown.panel.is_none(), "the skin still loads");
-    assert_eq!(app.inline.seen_count(), 0);
+    assert_eq!(app.inline.seen_count(), 1);
+    // An element after it, pulled up over it with a negative margin, or reaching over it
+    // with what it draws outside its box: the card is drawn and hit above it.
+    for after in [
+        "card title=\"Over\" margin=\"-260 0 0 0\" { text \"over\" }",
+        "column style=\"t-over\" { text \"over\" }",
+    ] {
+        let to = format!("{CARD_END}\n    {after}");
+        let styles = "style \"t-over\" { fill \"#000000\"; shadow 0 -200 0 \"#000000\"; \
+                      glow 300 \"#000000\" }";
+        assert_eq!(armed_after(CARD_END, &to, styles), 1, "{after}");
+    }
 }
 
 #[test]
