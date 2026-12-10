@@ -260,6 +260,25 @@ fn tokens_and_formatters() {
     assert_eq!(ev("fmt.ago(999990)").unwrap(), Value::str("just now"));
     assert_eq!(ev("fmt.ago(996400)").unwrap(), Value::str("1 h ago"));
     assert_eq!(ev("fmt.hours(147600)").unwrap(), Value::str("41 h"));
+    for (secs, shown) in [
+        (0, "0 min"),
+        (1, "1 min"),
+        (89, "1 min"),
+        (90, "2 min"),
+        (1500, "25 min"),
+        (3569, "59 min"),
+        // 59.5 minutes is an hour, not "60 min".
+        (3570, "1 h"),
+        (3600, "1 h"),
+        (5399, "1 h"),
+        (5400, "2 h"),
+    ] {
+        assert_eq!(
+            ev(&format!("fmt.hours({secs})")).unwrap(),
+            Value::str(shown),
+            "{secs}"
+        );
+    }
     assert_eq!(ev("fmt.eta(720)").unwrap(), Value::str("12 min left"));
     assert_eq!(ev("fmt.pct(0.62)").unwrap(), Value::str("62%"));
     assert_eq!(ev("fmt.pct(g.update)").unwrap(), Value::Null);
