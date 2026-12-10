@@ -31,7 +31,11 @@ fn print(finding: &Finding) {
 /// warnings alone fail nothing.
 pub(crate) fn run(dir: &Path) -> bool {
     let (report, loaded, problems) = match SkinPackage::load(dir) {
-        Ok(package) => (package.report().clone(), true, package.popup_problems()),
+        Ok(package) => {
+            let mut problems = package.popup_problems();
+            problems.extend(package.toggle_problems());
+            (package.report().clone(), true, problems)
+        }
         Err(report) => (report, false, Vec::new()),
     };
     for problem in &problems {

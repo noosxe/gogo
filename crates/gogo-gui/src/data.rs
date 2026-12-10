@@ -76,6 +76,10 @@ impl Backend for Engine {
         engine!(self, e => e.reveal(id, name, reply))
     }
 
+    fn set_app_setting(&mut self, key: &str, on: bool) -> Result<(), ErrorView> {
+        engine!(self, e => e.set_app_setting(key, on))
+    }
+
     fn prompt_for(&mut self, call: &Call) -> Result<PromptSpec, ErrorView> {
         engine!(self, e => e.prompt_for(call))
     }
@@ -471,6 +475,13 @@ impl Data {
         let wait = self.model.reveal(id, name, event);
         self.take();
         wait
+    }
+
+    /// `settings.set_app`, which only the app's setting switch asks.
+    pub(crate) fn set_app_setting(&mut self, key: &str, on: bool, event: InputEvent) -> bool {
+        let asked = self.model.set_app_setting(key, on, event);
+        self.take();
+        asked
     }
 
     /// An action a control invoked.

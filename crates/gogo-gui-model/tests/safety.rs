@@ -1523,3 +1523,125 @@ fn a_backend_can_refuse_every_restart() {
         assert_eq!(app.invoke(&job_call(control, &id)), Outcome::Accepted);
     }
 }
+
+#[test]
+fn only_the_apps_switch_keys_are_set_and_once_per_input() {
+    let mut app = App::new();
+    // A key the app draws no switch for, app-only or not, is never asked.
+    assert!(!app.model.set_app_setting("gui.mode", true, InputEvent(1)));
+    assert!(
+        !app.model
+            .set_app_setting("cloud_saves.writes", true, InputEvent(2))
+    );
+    assert!(
+        app.model
+            .set_app_setting("gameplay.report_sessions", false, InputEvent(3))
+    );
+    // The same input does nothing twice.
+    assert!(
+        !app.model
+            .set_app_setting("gameplay.report_sessions", false, InputEvent(3))
+    );
+    assert_eq!(
+        app.model.backend().app_settings,
+        [("gameplay.report_sessions".to_owned(), false)]
+    );
+}
+
+const REPORT: &str = "gameplay.report_sessions";
+
+/// The switch pressed to turn reporting on: the app's question, nothing written.
+fn asked_to_report(app: &mut App) -> gogo_gui_model::Ticket {
+    let event = app.input();
+    assert!(app.model.set_app_setting(REPORT, true, event));
+    app.model.pump();
+    assert!(
+        app.model.backend().app_settings.is_empty(),
+        "nothing written yet"
+    );
+    match app.model.modal() {
+        Some(Modal::Prompt {
+            spec: PromptSpec::Offer { title, label, yes },
+            action,
+            ..
+        }) => {
+            assert_eq!(*title, "Report play sessions to GOG?");
+            assert!(
+                label.starts_with("gogo will send the time you play"),
+                "{label}"
+            );
+            assert_eq!(*yes, "Turn on");
+            assert_eq!(action, Some("settings.set_app"));
+        }
+        other => panic!("no question: {other:?}"),
+    }
+    app.ticket()
+}
+
+#[test]
+fn turning_reporting_on_asks_first_and_only_its_yes_turns_it_on() {
+    let mut app = App::new();
+    let ticket = asked_to_report(&mut app);
+    // Not answerable before it was seen for a while.
+    let early = app.press();
+    assert_eq!(
+        app.model.answer(ticket, PromptAnswer::Yes, early),
+        Outcome::Ignored
+    );
+    assert!(app.model.backend().app_settings.is_empty());
+    app.show(ticket);
+    let press = app.press();
+    assert_eq!(
+        app.model.answer(ticket, PromptAnswer::Yes, press),
+        Outcome::Accepted
+    );
+    assert_eq!(
+        app.model.backend().app_settings,
+        [(REPORT.to_owned(), true)]
+    );
+    assert_eq!(app.screen(), "none");
+}
+
+#[test]
+fn cancelling_the_question_writes_nothing() {
+    let mut app = App::new();
+    let ticket = asked_to_report(&mut app);
+    app.show(ticket);
+    app.model.cancel(ticket);
+    assert_eq!(app.screen(), "none");
+    // Esc too.
+    asked_to_report(&mut app);
+    assert_eq!(app.model.dismiss(), Outcome::Accepted);
+    assert!(app.model.backend().app_settings.is_empty());
+}
+
+#[test]
+fn turning_reporting_off_asks_nothing() {
+    let mut app = App::new();
+    let event = app.input();
+    assert!(app.model.set_app_setting(REPORT, false, event));
+    assert_eq!(app.screen(), "none");
+    assert_eq!(
+        app.model.backend().app_settings,
+        [(REPORT.to_owned(), false)]
+    );
+}
+
+#[test]
+fn a_skin_cannot_answer_the_question() {
+    let mut app = App::new();
+    let ticket = asked_to_report(&mut app);
+    app.show(ticket);
+    // Behind the question a skin's call does nothing, the app's own call included.
+    let set = Invocation::new(
+        gogo_contract::actions::action("settings.set_app").expect("settings.set_app"),
+    )
+    .arg("key", Value::str(REPORT))
+    .arg("on", Value::Bool(true));
+    assert_ne!(app.invoke(&set), Outcome::Accepted);
+    // Another press of the switch while it is up neither answers nor writes.
+    let event = app.input();
+    assert!(!app.model.set_app_setting(REPORT, true, event));
+    assert!(app.model.backend().app_settings.is_empty());
+    assert_eq!(app.ticket(), ticket);
+}

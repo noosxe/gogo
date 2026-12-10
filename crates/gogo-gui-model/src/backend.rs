@@ -62,6 +62,21 @@ pub trait Backend {
         reply.send(None);
     }
 
+    /// Turn the app-only setting `key` on or off, from the app's own switch
+    /// (`settings.set_app`, design 26 §4.9). Only
+    /// [`Model::set_app_setting`](crate::Model::set_app_setting) asks, and only for a key
+    /// the app draws a switch for. A backend without it refuses.
+    ///
+    /// # Errors
+    /// The setting could not be changed.
+    fn set_app_setting(&mut self, key: &str, on: bool) -> Result<(), ErrorView> {
+        let _ = (key, on);
+        Err(ErrorView::usage(
+            "This setting can't change here",
+            "There is nothing to change it in.",
+        ))
+    }
+
     /// What an action of kind `prompt` asks.
     ///
     /// # Errors

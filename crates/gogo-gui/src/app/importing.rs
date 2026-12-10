@@ -60,7 +60,7 @@ impl Case {
         match self.app.data.modal()? {
             Modal::Prompt { spec, .. } => Some(match spec {
                 PromptSpec::Text { label, .. } | PromptSpec::Confirm { label } => label.clone(),
-                PromptSpec::Offer { label, yes } => format!("{yes}: {label}"),
+                PromptSpec::Offer { label, yes, .. } => format!("{yes}: {label}"),
                 _ => "another".to_owned(),
             }),
             Modal::Error { error, .. } => Some(format!("{}: {}", error.title, error.message)),

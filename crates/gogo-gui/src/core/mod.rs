@@ -286,11 +286,15 @@ impl Shared {
         });
     }
 
-    /// Read the play sessions the launchers recorded, off the UI thread.
-    fn ingest_sessions(self: &Arc<Self>) {
+    /// Read the play sessions the launchers recorded, and send what waits when
+    /// reporting is on, off the UI thread; then read the game pages again, as what they
+    /// show as played may have changed. Never awaited by a page.
+    fn sync_sessions(self: &Arc<Self>) {
         let shared = Arc::clone(self);
-        self.runtime
-            .spawn(async move { shared.engine.ingest_sessions().await });
+        self.runtime.spawn(async move {
+            shared.engine.sync_sessions().await;
+            shared.refresh_where(|key| key.name() == "game");
+        });
     }
 
     /// [`Shared::ask_playtime`] of every game whose page is being fed.
@@ -468,7 +472,7 @@ impl CoreBackend {
             Arc::clone(&actions),
             move |id| {
                 played.refresh_setup(id);
-                played.ingest_sessions();
+                played.sync_sessions();
             },
             move |error| failed.report(error),
         );
@@ -482,7 +486,7 @@ impl CoreBackend {
         };
         backend.watch_settings(false);
         // What was played while the app was closed.
-        backend.shared.ingest_sessions();
+        backend.shared.sync_sessions();
         backend
     }
 
@@ -634,6 +638,18 @@ impl CoreBackend {
             (Some("download.limit"), Some(value)) => self.store_limit(&value),
             _ => Err(errors::unavailable()),
         }
+    }
+
+    /// `gameplay.report_sessions`, from the app's own switch: saved in the settings
+    /// file, then the sessions are read at once with it (turned on, the watermarks are
+    /// set before another game starts; turned off, what waits is skipped), and sent
+    /// when it is on. Turned on only by the Turn on of the app's own question, which a
+    /// press of the switch opens (the model's `set_app_setting`); turned off at once.
+    fn store_reporting(&self, on: bool) -> Result<(), ErrorView> {
+        self.shared.engine.store_report_sessions(on)?;
+        self.shared.refresh_where(|key| key.name() == "settings");
+        self.shared.sync_sessions();
+        Ok(())
     }
 
     /// `download.limit`, from Settings or the queue: saved in the settings file, taken
@@ -820,6 +836,17 @@ impl Backend for CoreBackend {
 
     fn reveal(&mut self, id: &str, name: &str, reply: RevealReply) {
         self.actions.reveal(id, name, reply);
+    }
+
+    /// `settings.set_app`, from the app's own switch.
+    fn set_app_setting(&mut self, key: &str, on: bool) -> Result<(), ErrorView> {
+        if self.shared.engine.signing_out() {
+            return Err(sign_out::going());
+        }
+        match key {
+            "gameplay.report_sessions" => self.store_reporting(on),
+            _ => Err(errors::unavailable()),
+        }
     }
 
     fn prompt_for(&mut self, call: &Call) -> Result<PromptSpec, ErrorView> {

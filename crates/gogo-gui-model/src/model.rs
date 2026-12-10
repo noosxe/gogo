@@ -404,6 +404,37 @@ impl<B: Backend> Model<B> {
         Some(wait)
     }
 
+    /// `settings.set_app`: turn the app-only setting `key` on or off, for the app's own
+    /// `setting-toggle` switch, from one real input (S4). No skin can bind it. `false`
+    /// when nothing was asked: the input was used already, a screen of the safety flow
+    /// is up, or the app draws no switch for `key`. A refusal shows as an action's does.
+    ///
+    /// Turning on a setting whose toggle asks first ([`AppToggle::on_asks`]) only opens
+    /// the app's own question, Cancel its default: its yes, answered as any screen of the
+    /// safety flow is, turns it on. Turning it off is the press alone.
+    ///
+    /// [`AppToggle::on_asks`]: gogo_contract::settings::AppToggle::on_asks
+    pub fn set_app_setting(&mut self, key: &str, on: bool, event: InputEvent) -> bool {
+        let Some(toggle) = gogo_contract::settings::app_toggle(key) else {
+            return false;
+        };
+        if !self.flow.own_press(event) {
+            return false;
+        }
+        if on && let Some(consent) = toggle.on_asks {
+            let spec = PromptSpec::Offer {
+                title: consent.title,
+                label: consent.body.to_owned(),
+                yes: consent.yes,
+            };
+            return self.flow.ask_setting(toggle.key, spec).is_some();
+        }
+        if let Err(error) = self.backend.set_app_setting(key, on) {
+            self.flow.fail(error);
+        }
+        true
+    }
+
     /// Cancel a screen or preview, or dismiss an error (S8).
     pub fn cancel(&mut self, ticket: Ticket) {
         self.flow.cancel(ticket);

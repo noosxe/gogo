@@ -21,6 +21,7 @@ use super::values::{line, list, map, num, opt, str};
 const CUSTOM_PATH: &str = "custom path";
 
 const LIMIT: &str = "download.limit";
+const REPORT: &str = "gameplay.report_sessions";
 
 struct Setting {
     key: &'static str,
@@ -244,10 +245,11 @@ const LINUX: &[Setting] = &[
 ];
 
 /// Whether a change of `key` in the settings file applies without a restart: the
-/// queue takes `download.limit` at once, and core reads the `linux.*` keys from the
-/// file each time it needs them. The rest is what the engine was made with.
+/// queue takes `download.limit` at once, the play sessions are sent as
+/// `gameplay.report_sessions` says at the next pass, and core reads the `linux.*` keys
+/// from the file each time it needs them. The rest is what the engine was made with.
 fn live(key: &str) -> bool {
-    key == LIMIT || key.starts_with("linux.")
+    key == LIMIT || key == REPORT || key.starts_with("linux.")
 }
 
 /// The rows for `config`, whose keys `origins` places. A row's `restart` says that
@@ -302,6 +304,18 @@ impl Engine {
         Ok(rate)
     }
 
+    /// `settings.set_app gameplay.report_sessions`, from the app's own switch: into the
+    /// settings file, as `config set` would, into the `settings` source, and into what
+    /// the next pass of the play sessions reads. On the UI thread, as
+    /// [`store_download_limit`](Self::store_download_limit).
+    pub(super) fn store_report_sessions(&self, on: bool) -> Result<(), ErrorView> {
+        let _turn = self.settings_turn();
+        gogo::config::store_report_sessions(&self.parts.config_path, on).map_err(unwritten)?;
+        self.read_settings(false);
+        self.set_reporting(on);
+        Ok(())
+    }
+
     /// Read the settings file into the `settings` source again, and give `apply` the
     /// download rate limit it gives, `GOGO_LIMIT` first, in one turn with the app's
     /// writes. A file that no longer loads leaves the source as it was, and gives no
@@ -326,6 +340,7 @@ impl Engine {
             Ok(loaded) => {
                 let config = &loaded.config;
                 *lock(&self.settings) = rows(config, &Origins::read(path, env), &self.parts.config);
+                self.set_reporting(config.gameplay.report_sessions);
                 Some(config.download.limit)
             }
             Err(_) => {

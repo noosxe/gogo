@@ -9,7 +9,7 @@ use std::path::Path;
 use gogo_skin::{
     ActionTable, BindError, Binding, Bound, DefaultSkin, Fallback, FallbackWhy, Lists, Mode,
     PlanSlot, PlanView, PopupSlot, Provenance, Report, RevealSlot, RevealView, SkinPackage,
-    UiState, UiStateError, Value,
+    ToggleSlot, UiState, UiStateError, Value,
 };
 use gogo_skins::BuiltinSkin;
 use gogo_ui_interact::{Interaction, Layer, LayerId, LayerKind};
@@ -68,6 +68,8 @@ pub(crate) struct Screen {
     pub(crate) popups: Vec<PopupSlot>,
     /// The Reveal controls of its env tables.
     pub(crate) reveals: Vec<RevealSlot>,
+    /// The switches of its setting toggles.
+    pub(crate) toggles: Vec<ToggleSlot>,
     /// Its inline plan cards.
     pub(crate) plans: Vec<PlanSlot>,
     /// Where the nodes came from, while the inspector is open.
@@ -412,6 +414,7 @@ impl Page {
             actions: bound.actions,
             popups: bound.popups,
             reveals: bound.reveals,
+            toggles: bound.toggles,
             plans: bound.plans,
             provenance: bound.provenance,
             fallbacks: bound.fallbacks,

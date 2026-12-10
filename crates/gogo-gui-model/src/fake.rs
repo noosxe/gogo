@@ -116,6 +116,8 @@ pub struct FakeBackend {
     pub hold_reveals: bool,
     /// The names asked to be revealed and not yet answered, oldest first.
     pub held_reveals: Vec<(String, RevealReply)>,
+    /// The app-only settings set by the app's switches, in order.
+    pub app_settings: Vec<(String, bool)>,
     /// The question per action name.
     pub prompts: HashMap<&'static str, PromptSpec>,
     /// What planning an action asks, in order, before it plans.
@@ -287,6 +289,11 @@ impl Backend for FakeBackend {
         } else {
             self.reply(call.name(), reply);
         }
+    }
+
+    fn set_app_setting(&mut self, key: &str, on: bool) -> Result<(), ErrorView> {
+        self.app_settings.push((key.to_owned(), on));
+        Ok(())
     }
 
     /// Over the fictional data every variable has a fictional value.

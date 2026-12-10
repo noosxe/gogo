@@ -213,7 +213,8 @@ fn content(modal: &Modal<'_>, entry: &Entry, changed: bool, hold: Hold, focused:
             PromptSpec::Confirm { label } => Content::YesNo {
                 label: label.clone(),
             },
-            PromptSpec::Offer { label, yes } => Content::Offer {
+            PromptSpec::Offer { title, label, yes } => Content::Offer {
+                title,
                 label: label.clone(),
                 yes,
             },
