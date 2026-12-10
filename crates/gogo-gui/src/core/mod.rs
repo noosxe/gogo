@@ -124,7 +124,11 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
         pipelines,
         cloud: Arc::new(saves::Gog),
         playtime: Some(gogo::state::playtime::PlaytimeStore::new()),
-        account: Arc::new(account::StoredAccount::new(store)),
+        sessions: Some(gogo::state::sessions::Sessions::new()),
+        account: Arc::new(account::StoredAccount::new(
+            store,
+            Some(gogo::state::state_dir()),
+        )),
         local: Arc::new(local::ThisMachine {
             download_dir: download_dir.clone(),
         }),
@@ -280,6 +284,13 @@ impl Shared {
                 shared.refresh_where(|key| key.name() == "game" && key.args().first() == Some(&id));
             }
         });
+    }
+
+    /// Read the play sessions the launchers recorded, off the UI thread.
+    fn ingest_sessions(self: &Arc<Self>) {
+        let shared = Arc::clone(self);
+        self.runtime
+            .spawn(async move { shared.engine.ingest_sessions().await });
     }
 
     /// [`Shared::ask_playtime`] of every game whose page is being fed.
@@ -455,7 +466,10 @@ impl CoreBackend {
             runtime,
             Arc::clone(&installs),
             Arc::clone(&actions),
-            move |id| played.refresh_setup(id),
+            move |id| {
+                played.refresh_setup(id);
+                played.ingest_sessions();
+            },
             move |error| failed.report(error),
         );
         let mut backend = CoreBackend {
@@ -467,6 +481,8 @@ impl CoreBackend {
             settings_watch: None,
         };
         backend.watch_settings(false);
+        // What was played while the app was closed.
+        backend.shared.ingest_sessions();
         backend
     }
 

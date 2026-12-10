@@ -130,7 +130,7 @@ impl Exchange {
     fn new() -> Arc<Self> {
         let store = Arc::new(Memory::default());
         Arc::new(Exchange {
-            stored: Mutex::new(Arc::new(StoredAccount::new(store.clone()))),
+            stored: Mutex::new(Arc::new(StoredAccount::new(store.clone(), None))),
             store,
             codes: Mutex::default(),
         })
@@ -174,7 +174,8 @@ impl Account for Exchange {
             )));
         }
         self.store.save(&blob())?;
-        *self.stored.lock().expect("account") = Arc::new(StoredAccount::new(self.store.clone()));
+        *self.stored.lock().expect("account") =
+            Arc::new(StoredAccount::new(self.store.clone(), None));
         Ok(())
     }
 
@@ -456,6 +457,7 @@ fn signed_out(dir: &Path, server: &MockServer, browser: Arc<Recorded>) -> Driven
         pipelines: Arc::new(crate::core::NoPipelines),
         cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
         playtime: None,
+        sessions: None,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(engine, tokio::runtime::Handle::current(), None);
@@ -541,6 +543,7 @@ async fn a_press_begun_before_the_dialog_cannot_paste() {
         pipelines: Arc::new(crate::core::NoPipelines),
         cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
         playtime: None,
+        sessions: None,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(engine, tokio::runtime::Handle::current(), None);
@@ -610,6 +613,7 @@ async fn s1_no_credential_reaches_anything() {
         pipelines: Arc::new(crate::core::NoPipelines),
         cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
         playtime: None,
+        sessions: None,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     };
     let engine = Arc::new(Engine::new(parts(account.clone())));

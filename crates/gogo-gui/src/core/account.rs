@@ -2,6 +2,7 @@
 //!
 //! A session never leaves this module as anything but a [`TokenProvider`].
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -48,14 +49,33 @@ pub(crate) struct StoredAccount {
     /// its reset of `session`: a write under way can't bring a sign-in back. Never
     /// taken while `session` is held.
     writes: Arc<Mutex<()>>,
+    /// The state dir that gets the account note for the game launchers' session
+    /// records; `None` writes none (tests).
+    notes: Option<PathBuf>,
 }
 
 impl StoredAccount {
-    pub(crate) fn new(store: Arc<dyn TokenStore>) -> Self {
+    pub(crate) fn new(store: Arc<dyn TokenStore>, notes: Option<PathBuf>) -> Self {
         StoredAccount {
             store,
             session: Mutex::new(None),
             writes: Arc::default(),
+            notes,
+        }
+    }
+
+    /// Note the account of `session` for the launchers, whenever one is loaded: a
+    /// sign-in from before the note existed gets one too.
+    fn note(&self, session: Option<&Session>) {
+        let Some(dir) = &self.notes else {
+            return;
+        };
+        let noted = match session.and_then(|s| s.user_id()) {
+            Some(id) => gogo::state::sessions::note_account_in(dir, id),
+            None => gogo::state::sessions::forget_account_in(dir),
+        };
+        if let Err(e) = noted {
+            tracing::warn!("the account note could not be written: {e:#}");
         }
     }
 
@@ -70,6 +90,7 @@ impl StoredAccount {
             // Not remembered: a keychain nobody answered is asked again next time.
             Err(e) => return Err(e),
         };
+        self.note(session.as_deref());
         *cached = Some(session.clone());
         Ok(session)
     }
@@ -94,6 +115,7 @@ impl Account for StoredAccount {
         })
         .await
         .map_err(|_| AuthError::Upstream("the sign-in did not finish".into()))??;
+        self.note(Some(&session));
         *self.session.lock().await = Some(Some(Arc::new(session)));
         Ok(())
     }
@@ -121,6 +143,7 @@ impl Account for StoredAccount {
             .await
             .map_err(|_| AuthError::Store("the token store write did not finish".into()))?;
         cleared?;
+        self.note(None);
         *self.session.lock().await = Some(None);
         drop(writing);
         Ok(())
@@ -188,7 +211,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_written_after_a_sign_out() {
         let store = signed_in(false);
-        let account = StoredAccount::new(store.clone());
+        let account = StoredAccount::new(store.clone(), None);
         assert!(account.session().await.unwrap().is_some());
 
         account.sign_out().await.unwrap();
@@ -205,7 +228,7 @@ mod tests {
         let (writing, written) = mpsc::channel();
         let (go, wait) = mpsc::channel();
         *store.hold.lock().unwrap() = Some((writing, wait));
-        let account = Arc::new(StoredAccount::new(store.clone()));
+        let account = Arc::new(StoredAccount::new(store.clone(), None));
         account.session().await.unwrap();
 
         let kept = Arc::clone(&account);
@@ -227,9 +250,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_loaded_sign_in_is_noted_and_a_sign_out_removes_the_note() {
+        let notes = tempfile::tempdir().unwrap();
+        let note = notes.path().join(gogo::state::sessions::ACCOUNT_FILE);
+        let store = signed_in(false);
+        let account = StoredAccount::new(store.clone(), Some(notes.path().to_path_buf()));
+        let session = account.session().await.unwrap().unwrap();
+        let id = session.user_id().unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), format!("{id}\n"));
+        account.sign_out().await.unwrap();
+        assert!(!note.exists());
+    }
+
+    #[tokio::test]
     async fn a_sign_in_that_cannot_be_removed_stays() {
         let store = signed_in(true);
-        let account = StoredAccount::new(store.clone());
+        let account = StoredAccount::new(store.clone(), None);
         account.session().await.unwrap();
 
         assert!(account.sign_out().await.is_err());

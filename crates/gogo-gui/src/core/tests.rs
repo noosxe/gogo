@@ -344,6 +344,11 @@ pub(crate) fn rig_configured(
         playtime: Some(gogo::state::playtime::PlaytimeStore::at(
             dir.path().join("playtime.json"),
         )),
+        sessions: Some(gogo::state::sessions::Sessions::at(
+            dir.path().join("sessions.json"),
+            dir.path().join("logs"),
+            dir.path().join("games"),
+        )),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(Arc::clone(&engine), tokio::runtime::Handle::current(), None);
@@ -734,7 +739,7 @@ async fn a_cover_a_purge_overtook_is_shown_but_not_kept() {
         .await;
     let rig = rig(
         &server,
-        Arc::new(super::account::StoredAccount::new(Arc::new(Empty))),
+        Arc::new(super::account::StoredAccount::new(Arc::new(Empty), None)),
     );
     let cache = rig.dir.path().join("covers");
     let origin = server.uri();

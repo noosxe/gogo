@@ -372,6 +372,7 @@ impl Scratch {
             config_path: self.root.path().join("config.toml"),
             cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
             playtime: None,
+            sessions: None,
             free_space: Arc::new(Space(free)),
             pipelines: Arc::clone(&self.fake) as Arc<dyn Pipelines>,
         }));
