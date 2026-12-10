@@ -1181,6 +1181,14 @@ pub fn setup(
         gogo_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     write_if_changed(&dirs.state_toml, &state.to_toml())?;
+    // Tells the play sessions of this game dir from those of a copy of it. A failure
+    // doesn't stop the setup.
+    if let Err(e) = crate::state::sessions::ensure_install_id(&dirs.root) {
+        tracing::warn!(
+            "the game dir's install id could not be written: {}",
+            e.kind()
+        );
+    }
     // The launcher and the menu entry (#177): rewritten when the template
     // changed (R30) or the data root moved.
     let exe_now = windows_to_unix(&dirs.prefix, &eff.exe);

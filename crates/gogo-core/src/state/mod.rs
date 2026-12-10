@@ -10,6 +10,7 @@ mod folder;
 pub mod local;
 pub mod playtime;
 pub mod records;
+pub mod sessions;
 mod store;
 
 pub use folder::PrivateDir;

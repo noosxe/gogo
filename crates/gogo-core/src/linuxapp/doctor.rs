@@ -227,6 +227,7 @@ pub fn doctor(gogid: &str, host: &Host) -> Result<Report, MacAppError> {
     });
     f.push(check_links(&g, proton_dir.as_deref()));
     f.push(check_processes(&g));
+    f.extend(check_sessions(host, gogid));
     f.push(check_log(&host.logs.join(gogid)));
     Ok(Report {
         gogid: gogid.to_string(),
@@ -1834,6 +1835,36 @@ fn check_build(g: &Game) -> Option<Finding> {
     })
 }
 
+/// The play sessions' store moved aside as unreadable: until it is removed, no play
+/// session is read (`docs/24-gog-playtime.md` §8.5).
+fn check_sessions(host: &Host, gogid: &str) -> Vec<Finding> {
+    use crate::state::sessions::{self, Sessions};
+    let mut f = Vec::new();
+    // The state dir holds the logs dir.
+    let state_dir = host.logs.parent().unwrap_or(Path::new(""));
+    let bad = Sessions::in_state(state_dir, &host.logs).quarantined();
+    if bad.symlink_metadata().is_ok() {
+        f.push(Finding::warn(
+            "play sessions",
+            format!(
+                "{} was unreadable and was moved aside. {}",
+                bad.display(),
+                sessions::RECOVER
+            ),
+            "look at it, then remove it".to_string(),
+        ));
+    }
+    let file = host.logs.join(gogid).join(sessions::SESSIONS);
+    if let Some(why) = sessions::rejected(&file) {
+        f.push(Finding::warn(
+            "play sessions",
+            format!("{} is not read: {why}", file.display()),
+            "remove it; the launcher makes a new one, private, at the next start".to_string(),
+        ));
+    }
+    f
+}
+
 /// Processes left in the prefix with no launcher (the launcher's own
 /// markers, [`game::prefix_procs`]). Reported, never stopped.
 /// The DLC the game has (design 19 §6.2), from `content.toml` or, for a game built
@@ -2066,6 +2097,36 @@ mod tests {
             signed_in: None,
             probe_galaxy: false,
         }
+    }
+
+    #[test]
+    fn play_sessions_moved_aside_or_a_session_file_not_read_are_warned_of() {
+        use crate::state::sessions::{SESSIONS, Sessions};
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let h = host(tmp.path(), &[]);
+        assert!(check_sessions(&h, "7").is_empty());
+        // The store of the host's state dir, never the real one.
+        let bad = Sessions::in_state(tmp.path(), &h.logs).quarantined();
+        assert!(bad.starts_with(tmp.path()));
+        write(&bad, "{");
+        let file = h.logs.join("7").join(SESSIONS);
+        write(&file, "");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o622)).unwrap();
+        let found = check_sessions(&h, "7");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].message.contains("moved aside"), "{found:?}");
+        assert!(
+            found[1].message.contains("others can write it"),
+            "{found:?}"
+        );
+        // A link isn't read either.
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("elsewhere"), &file).unwrap();
+        assert_eq!(check_sessions(&h, "7").len(), 2);
+        std::fs::remove_file(&bad).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(check_sessions(&h, "7").is_empty());
     }
 
     fn write(p: &Path, text: impl AsRef<[u8]>) {
