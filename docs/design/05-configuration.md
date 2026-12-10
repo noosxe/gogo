@@ -91,6 +91,15 @@ keep_backups = 20             # backup dirs kept per game under cloud-saves/back
 [gameplay]
 read_playtime = true          # show GOG's playtime of a game: its page asks GOG for it
 #                             # (docs/24-gog-playtime.md §8.1); false: never asked, not shown
+report_sessions = false       # report the play sessions the Linux launchers record to GOG
+#                             # (docs/24 §8.3, opt-in). The setting at a game's start
+#                             # decides: the launcher stamps it on the session, and a
+#                             # session started while it was off is never sent (D2). The
+#                             # first read of the sessions with it on (the GUI's start, a
+#                             # game's exit, a CLI command that loads the account) also
+#                             # marks where each game's file ends: nothing before is sent
+#                             # The launchers read it from GOGO_CONFIG or the default path,
+#                             # never from a command's --config
 ```
 
 ### Rate value grammar (`--limit`, `download.limit`)

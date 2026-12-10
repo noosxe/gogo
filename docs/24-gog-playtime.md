@@ -312,6 +312,65 @@ don't always tell the timeout kinds apart reliably, so the design keeps **every*
 - Turning reporting off leaves `pending` sessions alone; they become `skipped` if reporting is
   still off at the next send attempt.
 
+**As built: reporting (#964).** `[gameplay] report_sessions` (design 05) turns it on.
+
+- *The stamp.* The setting at a game's start decides: the launcher (21) asks gogo
+  (`gogo __reporting`, which reads the config only, from `GOGO_CONFIG` or the default
+  path, never a command's `--config`) and writes `on`, `off` or `-` on the
+  start record (design 18 §7.3). Only a start stamped `on` is ever sent; `off`, `-` and
+  a record from an older launcher never are. So a session started while reporting was
+  off is never sent, even when it was turned on again before any read.
+- *Watermarks.* The watermark is taken at the first read of the sessions with reporting
+  on, not when the setting changes: that read marks where each game's file ends (the
+  file's device and inode, and its length); a game with no file then is marked at the
+  start of its first one. Only a start record at or past its game's mark (and stamped
+  `on`) is sent. A failed listing of the logs dir marks nothing, so the next read
+  marks. A file that is not the one marked (replaced, restored) is marked again where
+  it ends. Turning reporting off takes effect at the next read (the GUI's, or a CLI
+  command that loads the account, which reads with reporting off too): it drops the
+  marks and the carry, and every `pending` session becomes `skipped` (reporting off),
+  so nothing recorded before is sent later. A new store has no marks, so a store rebuilt after
+  it was moved aside (design 06 §3) never sends what the files held before (D5).
+- *Who is sent.* Past the mark, a session whose start record names no account is
+  `skipped` (`no_account`), and one timed by `boot` (the clock that counts suspend) is
+  `skipped` (`boot_clock`); both count as played. The rest are `pending`. One of
+  another account than the signed-in one stays `pending` and is passed over, for when
+  that account signs in; one started over 30 days before is `skipped` (`too_late`) at
+  its turn. The `carried` state of §8.3 never comes up: a kept session is a minute at
+  least.
+- *A pass.* A CLI command that loads the account reads the sessions, then sends in a
+  pass, oldest first, one report at a time, once per process. Each report may take 20 s,
+  connecting included (gogo's HTTP client has no timeout of its own), and a timeout is
+  `maybe-sent`. The CLI gives a pass 30 s: a report starts only if its 20 s fit in what
+  is left (the 401 retry too), else the session stays `pending`. Getting the token
+  (maybe refreshing it) may take 10 s and counts in the 30 s: the time is checked after
+  it, and again after the claim, where a report that no longer fits leaves the session
+  `pending` with its carry given back. The whole pass, reading included, is cut off a
+  little after that; a report cut off there may count as `maybe-sent`. The GUI reads with the setting but
+  doesn't send yet.
+- *Claims.* The claim, the carry and the outcome are as above. The claim is written
+  with its folder synced; if that fails, nothing is sent, and a claim written but not
+  synced is taken back to `pending` if it can be. A send only tries the store's
+  lock: if a read or another sender holds it, the pass ends and the sessions wait. A
+  product with a live claim is left for a later pass, so only one sender takes a
+  product's carry at a time. The holder is the pid, its start time from `/proc` and the
+  boot's `boot_id`: a claim of another boot is a dead one. Nothing is sent where `/proc`
+  can't be read (macOS).
+- *Outcomes, as built.* A 403 or 408 leaves the session `pending` and passes over the
+  rest of that product for the pass; other products go on. A 429, a 401 with no new
+  token, a connect error and anything that may have landed (`maybe-sent`) end the pass.
+  A rejected report (other 4xx) is `skipped` and gives its carry back; it doesn't end
+  the pass. A report is counted (sent, maybe sent, rejected) as GOG answered, even when
+  writing its outcome fails.
+- *401.* gogo can't force a token refresh, so "refresh once" asks for the token again:
+  only when that gives another one is the report made once more.
+- *Redirects.* A followed redirect (same host) gives another address's answer: only a
+  201 is taken at its word; anything else after a redirect is `maybe-sent`.
+- *Shown.* "Played" is still GOG's figure alone: a session GOG took shows inside it, and
+  one not sent yet doesn't show (§8.2's sum comes with the GUI's switch).
+- *Room.* A read of the sessions leaves 256 KB of the store's 32 MB unused, so a send's
+  state changes are always written.
+
 ### 8.5 Record sessions locally
 
 - `launch.sh` (and later the Mac launcher) appends to a per-game session file outside the run
@@ -334,8 +393,7 @@ don't always tell the timeout kinds apart reliably, so the design keeps **every*
 
 **As built (launcher 20).** The session file is `logs/<gogid>/sessions` and its records
 are in design 18 §7.3; gogo's state of each session is `sessions.json` (design 06 §3). The
-GUI reads the files when it starts and after a game ends. Reporting isn't built yet, so
-every session is kept as `skipped` (reporting off) and "Played" is GOG's figure alone.
+GUI reads the files when it starts and after a game ends.
 The checks on a session (design 06 §3) are plausibility checks against clock trouble
 and crashes: a session shorter than a minute isn't kept, and one over 24 h, with clocks
 that can't be compared, or overlapping one of the same game counts nothing.

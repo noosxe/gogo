@@ -1550,7 +1550,7 @@ rewritten or pruned. Each record also starts with a `\n`, so one written after a
 line is read whole; gogo skips the empty lines:
 
 ```text
-S <run> <wall start> <launcher pid> <its start time|-> <account|-> <clock>:<secs>
+S <run> <wall start> <launcher pid> <its start time|-> <account|-> <clock>:<secs> <on|off|->
 E <run> <clock>:<secs>
 X <run>
 ```
@@ -1563,6 +1563,14 @@ X <run>
   one-off. `E` once the prefix is idle, on a signal after the game was asked to close, or by
   the watchdog of a killed launcher; the first `E` of a run counts. `X` when a wrapper never
   ran the game.
+- The last field of `S` (launcher 21) says whether reporting play sessions to GOG was on
+  (`gameplay.report_sessions`) when the game started, from the hidden `gogo __reporting`
+  (the settings only, no token); `-` when gogo couldn't say. gogo reads the config where
+  it always does, `GOGO_CONFIG` or else the default path: a `--config` given to a command
+  doesn't reach the launcher. It is asked before the start's clock is read, and like
+  `__clock` gets 5 s (`timeout -k 1 5`), so a hung gogo can't hold the launch. Only a
+  start stamped `on` is ever sent (`docs/24-gog-playtime.md` §8.4); a launcher 20 start
+  has no stamp.
 - `<clock>` is `mono`, gogo's `CLOCK_MONOTONIC` from the hidden `gogo __clock` (it stops while
   the machine sleeps), else `boot`, `/proc/uptime`'s whole seconds (it doesn't). The end is
   read from the start's kind; when that fails the end has no reading and gogo doesn't count
