@@ -253,14 +253,18 @@ is bounded, so a huge file can't fill memory or hold the lock).
 ```json
 { "sessions": { "<gogid>/<run id>": { "gogid": 1207658930, "started": 1765000000,
   "secs": 3600, "account": 42, "account_inferred": false,
-  "state": { "state": "skipped", "why": "reporting_off" } } },
-  "games": { "1207658930": { "offset": 4096, "file": [2049, 1835011] } } }
+  "state": { "state": "sent" }, "clock": "mono",
+  "send": { "minutes": 60, "carry_in": 12, "at": 1765003700 } } },
+  "games": { "1207658930": { "offset": 4096, "file": [2049, 1835011] } },
+  "marks": { "1207658930": { "file": [2049, 1835011], "offset": 2048 } },
+  "carry": { "42/1207658930": 12 } }
 ```
 
 - gogo's state of each play session a Linux game launcher recorded (design 18 §7.3), keyed
   by `<gogid>/<run id>`. A frontend reads the `logs/<gogid>/sessions` file of every
-  set-up Linux game into it when it starts and after a game ends; a session is added once
-  and never changed by a later read.
+  set-up Linux game into it when it starts and after a game ends; a session is added once.
+  A read changes a kept session only when reporting is off: a `pending` one becomes
+  `skipped` (`reporting_off`).
 - `games`: per game, where the last read left its file. `offset` is the byte before
   which every record is settled, and `file` the file it is of (device, inode); a read
   starts there, or at 0 when the file is another one or now shorter (a session already
@@ -281,19 +285,47 @@ is bounded, so a huge file can't fill memory or hold the lock).
   session file is opened without following a link, and only when it is a regular file
   of the user's that no one else can write (the launcher makes it `0600`; the logs dirs
   may be group-writable).
-- `why`: `reporting_off` (counts as played, never sent), and, counting nothing:
+- `state` (`docs/24-gog-playtime.md` §8.3): `pending` (to be sent), `sending` (claimed for
+  a report), `sent` (GOG took it, 201), `maybe_sent` (GOG may have taken it: never sent
+  again), `skipped` with a `why`. `clock`: `mono` or `boot`, the launcher's clock
+  (missing in a store from before reporting). Only a start record stamped `on` (the
+  setting at the game's start, design 18 §7.3) and at or past its game's mark is
+  `pending`.
+- `send`, once a report was claimed: the `minutes` sent, the product's carry it took
+  (`carry_in`), when it was claimed (`at`), its `holder` (`{pid, start, boot}`: the
+  process start time from `/proc` and the boot's `boot_id`) while it is `sending`, and
+  GOG's `status` when it rejected it. A `sending` session whose holder is gone, or of
+  another boot, is settled as `maybe_sent`.
+- `marks`: while reporting is on, each game's watermark (§8.4 of docs/24): the file it is
+  of and the byte where reporting began. Only a start record at or past it is sent.
+  Missing while reporting is off, and in a new store: the next read with reporting on
+  marks where every file ends.
+- `carry`: per `<account>/<gogid>`, the seconds no report took yet. A claim takes it,
+  and an outcome that isn't `sent` or `maybe_sent` gives it back. A read with reporting
+  off clears it, with the marks.
+- A `pending` session of another account than the signed-in one is passed over and
+  stays `pending` for that account; at its turn, one started over 30 days before becomes
+  `too_late`.
+- `why`: `reporting_off` (counts as played, never sent); also counting as played, never
+  sent: `no_account` (the start record names none), `boot_clock` (timed by a clock that
+  counts suspend), `too_late` (over 30 days old at its turn), `rejected` (GOG answered
+  400 or another 4xx); and, counting nothing:
   `too_long` (over 24 h), `bad_clock` (no comparable end reading), `overlaps` (shares
   more than 2 s with a session of the same game that counts: two launchers of one game
   at once), `orphan`. A session this gogo can't read (a newer state) counts for the
-  overlap. Reporting to GOG adds its own states (`docs/24-gog-playtime.md` §8.3).
+  overlap.
 - Written whole and atomically, `0600`, under a sibling `sessions.json.lock`, which a
-  read holds throughout, and never over 32 MB. What this gogo can't read (a newer one's
+  read holds throughout (a send only tries it, to claim and to settle, and never holds
+  it during a report; a claim is written with the folder synced, and fails if it can't be),
+  and never over 32 MB; a read adds no session past 32 MB less 256 KB, the room a send's
+  changes need. What this gogo can't read (a newer one's
   sessions, fields and game entries) is written back as it was. A file that is too
   large (over 32 MB) or can't be parsed is moved to `sessions.json.bad`, and from then
   on nothing is read until that file is removed (`gogo linux-app doctor` says so). A
   read that fails (an I/O error) moves nothing: the next read tries again.
 - To start again: look at the file, then remove it. A new store reads the launchers'
-  files from their start and takes every session in them again.
+  files from their start and takes every session in them again, as `reporting_off`: it
+  has no marks yet, so none of them is sent (D5).
 - Clocks. The duration comes from the start's clock kind: `mono` stops in suspend,
   `boot` doesn't, so a `boot` session left open across a suspend counts the time
   suspended. A wall clock that was ahead at a start, then set right, makes that session
