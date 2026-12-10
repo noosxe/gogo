@@ -531,6 +531,10 @@ async fn run(cli: Cli) -> Result<i32, AppError> {
         Command::Recipes(args) => recipes_cmd(args),
         Command::Shim { tool, args } => Ok(gogo_shims::run_tool(&tool, &args)),
         Command::PeScan { dir, exe, json } => pe_scan(&dir, exe.as_deref(), json),
+        Command::Clock => {
+            println!("{}", gogo::state::sessions::monotonic_secs());
+            Ok(cli::exit::OK)
+        }
         Command::Completions { shell } => completions(shell),
     }
 }
@@ -655,13 +659,26 @@ async fn login(code: Option<String>, print_url: bool, force: bool) -> Result<i32
         }
     };
 
-    gogo::auth::Session::login(&code, store.as_ref()).await?;
+    let session = gogo::auth::Session::login(&code, store.as_ref()).await?;
     // It may be another account: what was kept of the last one's playtime goes.
     if let Err(e) = gogo::state::playtime::PlaytimeStore::new().forget() {
         eprintln!("gogo: warning: the kept playtime could not be deleted: {e:#}");
     }
+    note_account(gogo::auth::TokenProvider::user_id(&session));
     println!("logged in");
     Ok(cli::exit::OK)
+}
+
+/// Note the signed-in account for the game launchers' session records, whenever a
+/// sign-in is loaded, or remove a stale note when the session names none.
+fn note_account(user_id: Option<u64>) {
+    let noted = match user_id {
+        Some(id) => gogo::state::sessions::note_account(id),
+        None => gogo::state::sessions::forget_account(),
+    };
+    if let Err(e) = noted {
+        eprintln!("gogo: warning: the account note could not be written: {e:#}");
+    }
 }
 
 fn load_config_quietly() -> Result<gogo::config::Loaded, ConfigError> {
@@ -697,6 +714,9 @@ fn logout(all_stores: bool, purge_state: bool) -> Result<i32, AppError> {
     // GOG's playtime of the account's games goes with the sign-in.
     if let Err(e) = gogo::state::playtime::PlaytimeStore::new().forget() {
         eprintln!("gogo: warning: the kept playtime could not be deleted: {e:#}");
+    }
+    if let Err(e) = gogo::state::sessions::forget_account() {
+        eprintln!("gogo: warning: the account note could not be deleted: {e:#}");
     }
     let failed = if purge_state {
         gogo::auth::sign_out::purge()
@@ -737,6 +757,7 @@ async fn session_ctx() -> Result<Arc<AppContext>, AppError> {
     // loudly, as class 3 with the switch hint.
     let store = gogo::auth::store::open(cfg.auth.token_store);
     let session = gogo::auth::Session::restore(store.clone()).await?;
+    note_account(gogo::auth::TokenProvider::user_id(&session));
     let ctx = AppContext::assemble(cfg, http, Some(Arc::new(session)))
         .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
     Ok(Arc::new(ctx))
@@ -1530,6 +1551,7 @@ async fn download(
     let http = gogo::gog::http().map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
     let store = gogo::auth::store::open(load_config_from_env()?.auth.token_store);
     let session = gogo::auth::Session::restore(store.clone()).await?;
+    note_account(gogo::auth::TokenProvider::user_id(&session));
     let mut built = AppContext::assemble(cfg, http, Some(Arc::new(session)))
         .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
     if no_disk_check {

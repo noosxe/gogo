@@ -334,6 +334,7 @@ async fn status(gogid: &str, json: bool) -> Result<i32, AppError> {
             return Ok(emit(Outcome::failed(&gogo::cloud::auth::auth_error(e))));
         }
     };
+    crate::note_account(gogo::auth::TokenProvider::user_id(&session));
     let auth = gogo::cloud::auth::CloudAuth::new(&session, &store);
     let storage = match gogo::cloud::http::StorageClient::new() {
         Ok(s) => s,
@@ -387,6 +388,7 @@ async fn backup(a: BackupArgs) -> Result<i32, AppError> {
         Ok(s) => s,
         Err(e) => return Ok(emit(Outcome::failed(&gogo::cloud::auth::auth_error(e)))),
     };
+    crate::note_account(gogo::auth::TokenProvider::user_id(&session));
     let auth = gogo::cloud::auth::CloudAuth::new(&session, &store);
     let storage = match gogo::cloud::http::StorageClient::new() {
         Ok(s) => s,
@@ -651,6 +653,7 @@ async fn transfer(a: Run) -> Result<i32, AppError> {
         Ok(s) => s,
         Err(e) => return Ok(emit(Outcome::failed(&gogo::cloud::auth::auth_error(e)))),
     };
+    crate::note_account(gogo::auth::TokenProvider::user_id(&session));
     let auth = gogo::cloud::auth::CloudAuth::new(&session, &store);
     let storage = match gogo::cloud::http::StorageClient::new() {
         Ok(s) => s,
