@@ -72,6 +72,27 @@ pub struct App {
     /// (design 23 §3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub galaxy: Option<crate::linuxapp::galaxy_switch::GalaxyView>,
+    /// Seconds played, as GOG last said when a frontend asked (`docs/24-gog-playtime.md`
+    /// §8.1); `None` when unknown, never played, or not read. Filled by
+    /// [`add_playtime`] from what is kept, never by asking GOG.
+    pub playtime_secs: Option<u64>,
+}
+
+/// Fill each game's [`App::playtime_secs`] from the playtime `store` keeps. Every
+/// sign-in and sign-out deletes the file, so what it holds is the signed-in account's,
+/// and no file means no one is signed in: no token store is read for it.
+pub fn add_playtime(apps: &mut [App], store: &crate::state::playtime::PlaytimeStore) {
+    let Some((_, known)) = store.load_any() else {
+        return;
+    };
+    for app in apps {
+        app.playtime_secs = app
+            .gogid
+            .parse::<u64>()
+            .ok()
+            .and_then(|id| known.get(&id))
+            .and_then(|k| k.seconds());
+    }
 }
 
 /// What `apps` shows of a game's content ([`crate::gog::content`]).
@@ -219,6 +240,7 @@ fn read(gogid: &str, logs: &Path, scan: bool) -> Result<App, MacAppError> {
         launcher: false,
         snapshots: None,
         galaxy: None,
+        playtime_secs: None,
     })
 }
 
@@ -270,6 +292,7 @@ fn read_linux(gogid: &str, dirs: GameDirs, logs: &Path, scan: bool) -> App {
         linux: true,
         desktop_present: desktop.is_file(),
         desktop: Some(desktop),
+        playtime_secs: None,
     }
 }
 
@@ -559,5 +582,38 @@ mod game_ids_tests {
             launch::record_location(id, &lib.join(id)).unwrap();
         }
         assert_eq!(game_ids().unwrap(), ["1111", "2222", "3333"]);
+    }
+}
+
+#[cfg(test)]
+mod playtime_tests {
+    use super::*;
+    use crate::state::playtime::{Known, PlaytimeStore};
+
+    fn app(gogid: &str) -> App {
+        App {
+            gogid: gogid.into(),
+            ..App::default()
+        }
+    }
+
+    #[test]
+    fn each_game_gets_the_playtime_kept_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlaytimeStore::at(dir.path().join("playtime.json"));
+        let mut apps = [app("7"), app("8"), app("9")];
+        add_playtime(&mut apps, &store);
+        assert!(apps.iter().all(|a| a.playtime_secs.is_none()));
+
+        store.keep(42, 7, Known::now(90)).unwrap();
+        store.keep(42, 8, Known::now(0)).unwrap();
+        add_playtime(&mut apps, &store);
+        assert_eq!(apps[0].playtime_secs, Some(5400));
+        // Never played and not read both show nothing.
+        assert_eq!(apps[1].playtime_secs, None);
+        assert_eq!(apps[2].playtime_secs, None);
+        let json = serde_json::to_value(&apps[0]).unwrap();
+        assert_eq!(json["playtime_secs"], 5400);
+        assert!(serde_json::to_value(&apps[2]).unwrap()["playtime_secs"].is_null());
     }
 }

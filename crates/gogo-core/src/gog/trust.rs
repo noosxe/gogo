@@ -9,7 +9,12 @@ use reqwest::{RequestBuilder, Url, redirect};
 use crate::gog::error::ApiError;
 
 /// GOG's API hosts, matched whole: no other name under `gog.com` gets the token.
-const TOKEN_HOSTS: [&str; 3] = ["api.gog.com", "embed.gog.com", "content-system.gog.com"];
+const TOKEN_HOSTS: [&str; 4] = [
+    "api.gog.com",
+    "embed.gog.com",
+    "content-system.gog.com",
+    "gameplay.gog.com",
+];
 
 /// Whether `url` is https on one of [`TOKEN_HOSTS`], with no user, password or
 /// port of its own.
@@ -124,6 +129,7 @@ mod tests {
             "https://api.gog.com/products/7/downlink/installer/en1installer0",
             "https://embed.gog.com/user/data/games",
             "https://content-system.gog.com/products/7/secure_link",
+            "https://gameplay.gog.com/games/7/users/42/sessions",
             "https://api.gog.com:443/products/7",
             "HTTPS://API.GOG.COM/products/7",
         ] {
@@ -142,6 +148,8 @@ mod tests {
             "https://exampleapi.gog.com/",
             "https://gog.com/",
             "https://cdn.gog.com/",
+            "http://gameplay.gog.com/games/7/users/42/sessions",
+            "https://gameplay.gog.com.example.com/",
             "https://api.gog.com./",
             // A Cyrillic `о`.
             "https://api.g\u{43e}g.com/",

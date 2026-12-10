@@ -4,6 +4,7 @@
 //! - embed API: `https://embed.gog.com` (Bearer) — games library (`getFilteredProducts`)
 //! - catalog:   `https://api.gog.com/products?ids=…` (Bearer) — batch product JSON
 //! - checksum:  public CDN XML — no auth (`docs/design/04` §2)
+//! - gameplay:  `https://gameplay.gog.com` (Bearer) — a game's playtime (docs/24)
 
 pub mod build_hint;
 pub mod build_manifest;
@@ -19,6 +20,7 @@ pub mod dlc_filter;
 pub mod downlink;
 pub mod endpoints;
 pub mod error;
+pub mod gameplay;
 pub mod lane;
 pub mod language;
 pub mod lay;

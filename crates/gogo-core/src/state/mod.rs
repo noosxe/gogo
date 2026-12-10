@@ -8,6 +8,7 @@ use crate::state::store::{StateDir, Store};
 pub mod cache;
 mod folder;
 pub mod local;
+pub mod playtime;
 pub mod records;
 mod store;
 
