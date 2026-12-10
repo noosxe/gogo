@@ -3763,7 +3763,14 @@ exit "${FAKE_GAME_EXIT:-0}"
 /// a reinstall would); `FAKE_SETUP_FAIL` fails it. `next-renderer` answers
 /// wined3d until L4 names it. `__clock` answers from `FAKE_CLOCK_FILE` and adds
 /// `FAKE_CLOCK_STEP` (100) to it; without one it fails, as a gogo from before the command does.
+/// `__reporting` answers `FAKE_REPORTING`, with `GOGO_HOME` (`FAKE_REPORTING_SEEN`); without
+/// it, it fails.
 const FAKE_GOGO: &str = r#"#!/bin/sh
+if [ "$1" = __reporting ]; then
+  [ -n "${FAKE_REPORTING:-}" ] || { echo "gogo: unknown command" >&2; exit 2; }
+  [ -z "${FAKE_REPORTING_SEEN:-}" ] || echo "${GOGO_HOME:-}" > "$FAKE_REPORTING_SEEN"
+  echo "$FAKE_REPORTING"; exit 0
+fi
 if [ "$1" = __clock ]; then
   [ -n "${FAKE_CLOCK_FILE:-}" ] || { echo "gogo: unknown command" >&2; exit 2; }
   n="$(cat "$FAKE_CLOCK_FILE")"; echo "$n"; echo $((n + ${FAKE_CLOCK_STEP:-100})) > "$FAKE_CLOCK_FILE"; exit 0
@@ -6037,7 +6044,9 @@ fn the_launcher_records_each_play_session() {
     let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split(' ').collect()).collect();
     assert_eq!(lines.len(), 2, "{text}");
     let (s, e) = (&lines[0], &lines[1]);
-    assert_eq!((s[0], s.len()), ("S", 7), "{text}");
+    assert_eq!((s[0], s.len()), ("S", 8), "{text}");
+    // A gogo that can't say whether reporting is on: never sent.
+    assert_eq!(s[7], "-", "{text}");
     let run = s[1];
     assert_eq!(run, format!("{id}-{}-{}", s[2], s[3]), "{text}");
     assert!(
@@ -6054,7 +6063,7 @@ fn the_launcher_records_each_play_session() {
         w.home.join("logs"),
         w.game().parent().unwrap(),
     );
-    assert_eq!(sessions.ingest(Signed::In(7)).unwrap().new, 1);
+    assert_eq!(sessions.ingest(Signed::In(7), false).unwrap().new, 1);
     let kept = &sessions.all()[&format!("{ID}/{run}")];
     assert_eq!((kept.secs, kept.account), (60, Some(42)));
     assert_eq!(kept.state, State::Skipped(Skip::ReportingOff));
@@ -6069,7 +6078,7 @@ fn the_launcher_records_each_play_session() {
     assert_eq!(s[5], "-", "{text}");
     assert!(s[6].starts_with("boot:"), "{text}");
     assert!(e.starts_with(&format!("E {} boot:", s[1])), "{text}");
-    let found = sessions.ingest(Signed::Out).unwrap();
+    let found = sessions.ingest(Signed::Out, false).unwrap();
     assert_eq!((found.new, found.passed), (0, 1));
 
     // A wrapper that never ran the game.
@@ -6083,7 +6092,7 @@ fn the_launcher_records_each_play_session() {
     assert!(last[0].starts_with("S "), "{text}");
     let run = last[0].split(' ').nth(1).unwrap();
     assert_eq!(last[1], format!("X {run}"), "{text}");
-    assert_eq!(sessions.ingest(Signed::Out).unwrap().new, 0);
+    assert_eq!(sessions.ingest(Signed::Out, false).unwrap().new, 0);
 }
 
 /// Under umask 002 too, the launcher makes the logs dir and the session file the
@@ -6110,7 +6119,9 @@ fn the_launcher_makes_its_logs_private_whatever_the_umask() {
         w.home.join("logs"),
         w.game().parent().unwrap(),
     );
-    let found = sessions.ingest(gogo::state::sessions::Signed::Out).unwrap();
+    let found = sessions
+        .ingest(gogo::state::sessions::Signed::Out, false)
+        .unwrap();
     assert_eq!(found.new, 1, "{found:?}");
 }
 
@@ -6183,10 +6194,77 @@ fn a_signal_ends_the_session_and_odd_paths_record() {
     );
     assert_eq!(
         sessions
-            .ingest(gogo::state::sessions::Signed::Out)
+            .ingest(gogo::state::sessions::Signed::Out, false)
             .unwrap()
             .new,
         1
+    );
+}
+
+/// The start record says whether reporting was on (launcher 21), as gogo's settings
+/// say at the start, and only a start stamped `on` is sent.
+#[test]
+fn the_launcher_stamps_whether_reporting_was_on() {
+    let Some(w) = World::launcher("sessions-stamp", false) else {
+        return;
+    };
+    let clock = w.root.join("clock");
+    let seen = w.root.join("reporting-seen");
+    std::fs::write(w.home.join("account-id"), "42\n").unwrap();
+    use gogo::state::sessions::{Signed, Skip, State};
+    let sessions = gogo::state::sessions::Sessions::at(
+        w.home.join("sessions.json"),
+        w.home.join("logs"),
+        w.game().parent().unwrap(),
+    );
+    // Reporting on before anything was played: every file is marked where it ends.
+    sessions.ingest(Signed::In(42), true).unwrap();
+    for stamp in ["off", "on"] {
+        std::fs::write(&clock, "1000\n").unwrap();
+        let out = w.launch(
+            &[
+                ("FAKE_CLOCK_FILE", clock.to_str().unwrap()),
+                ("FAKE_CLOCK_STEP", "60"),
+                ("FAKE_REPORTING", stamp),
+                ("FAKE_REPORTING_SEEN", seen.to_str().unwrap()),
+            ],
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+    // Asked with this game's data root.
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap().trim(),
+        w.home.to_str().unwrap()
+    );
+    let text = session_records(&w.logs().join("sessions"));
+    let stamps: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("S "))
+        .map(|l| l.rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(stamps, ["off", "on"], "{text}");
+    // The two runs are seconds apart by the wall clock and a minute long each: move the
+    // first an hour back, so the second doesn't overlap it.
+    let file = w.logs().join("sessions");
+    let moved: String = text
+        .lines()
+        .map(|l| match l.split(' ').collect::<Vec<_>>().as_slice() {
+            ["S", run, wall, rest @ ..] if rest.last() == Some(&"off") => {
+                let wall: u64 = wall.parse().unwrap();
+                format!("S {run} {} {}\n", wall - 3600, rest.join(" "))
+            }
+            _ => format!("{l}\n"),
+        })
+        .collect();
+    std::fs::write(&file, moved).unwrap();
+    sessions.ingest(Signed::In(42), true).unwrap();
+    let mut states: Vec<State> = sessions.all().into_values().map(|s| s.state).collect();
+    states.sort_by_key(|s| format!("{s:?}"));
+    assert_eq!(
+        states,
+        [State::Pending, State::Skipped(Skip::ReportingOff)],
+        "{text}"
     );
 }
 

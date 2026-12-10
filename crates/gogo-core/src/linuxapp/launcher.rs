@@ -23,7 +23,7 @@ use crate::macapp::launch::GameDirs;
 /// Bumped with every change to [`TEMPLATE`] that matters to a game set up
 /// before it. Setup rewrites `launch.sh` whenever its bytes differ, so this
 /// is for people: the run log header and `launch.log` name it.
-pub const LAUNCHER_VERSION: u32 = 20;
+pub const LAUNCHER_VERSION: u32 = 21;
 
 /// The environment variable a caller sets to a path to learn that the game
 /// ran, in a private dir of its own (the launcher won't write through a link):
@@ -1083,12 +1083,13 @@ fi
 # A clock reading, <kind>:<seconds>, or - when there is none. mono is gogo's
 # monotonic clock, which stops while the machine sleeps; boot is /proc/uptime,
 # which doesn't. $1 asks for that kind only: an end is timed as its start was.
+# gogo gets 5 s, as every call of it here, so a hung one can't hold the launch.
 clock_now() {
     local g s
     if [ "${1:-mono}" = mono ]; then
         g="$(find_gogo)"
         if [ -n "$g" ]; then
-            s="$("$g" __clock </dev/null 2>/dev/null)"
+            s="$(timeout -k 1 5 "$g" __clock </dev/null 2>/dev/null)"
             case "$s" in ''|*[!0-9]*) ;; *) printf 'mono:%s' "$s"; return ;; esac
         fi
         if [ -n "${1:-}" ]; then printf -- '-'; return; fi
@@ -1096,6 +1097,20 @@ clock_now() {
     s="$(cat /proc/uptime 2>/dev/null)"
     s="${s%%.*}"
     case "$s" in ''|*[!0-9]*) printf -- '-' ;; *) printf 'boot:%s' "$s" ;; esac
+}
+# Whether gogo reports play sessions to GOG, as its settings say now: on or off,
+# or - when gogo can't say (none, or one from before the command). A session is
+# sent only when it was on at the start (docs/24-gog-playtime.md section 8.4).
+# gogo reads its config where it always does (GOGO_CONFIG, else the default
+# path): a --config given to a command isn't seen here.
+reporting_now() {
+    local g s
+    g="$(find_gogo)"
+    if [ -n "$g" ]; then
+        s="$(run_gogo timeout -k 1 5 "$g" __reporting </dev/null 2>/dev/null)"
+        case "$s" in on|off) printf '%s' "$s"; return ;; esac
+    fi
+    printf -- '-'
 }
 # The first word of the regular file $1 when it matches the regex $2 and the
 # file is at most 64 bytes, else -. A FIFO or a device there can't hold the
@@ -1112,17 +1127,19 @@ first_word() {
 # on a new line, so one after a torn line is read whole (gogo skips empty lines).
 session_start() {
     [ -z "$ONE_OFF" ] || return 0
-    local id account wall clock
+    local id account wall clock report
     id="$(first_word "$HERE/.install-id" '^[0-9a-f]+$')"
     account="$(first_word "$STATE_DIR/account-id" '^[0-9]+$')"
+    # Asked first, so the time it takes isn't played time.
+    report="$(reporting_now)"
     wall="$(date +%s)"
     clock="$(clock_now)"
     if [ "$clock" = - ]; then log "no clock: this run is not recorded"; return 0; fi
     local run="$id-$wall-$$"
     # Made the user's alone: gogo doesn't read a file others can write.
     (umask 077 && : 2>/dev/null >>"$SESSIONS")
-    if printf '\nS %s %s %s %s %s %s\n' "$run" "$wall" "$$" "${ME_START:--}" "$account" \
-        "$clock" 2>/dev/null >>"$SESSIONS"; then
+    if printf '\nS %s %s %s %s %s %s %s\n' "$run" "$wall" "$$" "${ME_START:--}" "$account" \
+        "$clock" "$report" 2>/dev/null >>"$SESSIONS"; then
         SESSION="$run" SESSION_CLOCK="${clock%%:*}"
     else
         log "could not write $SESSIONS"

@@ -20,6 +20,7 @@
 //! Stopping Comet and the registry of launchers using it are `launch.sh`'s
 //! (design 23 §2.2): `$XDG_RUNTIME_DIR/gogo/comet/` ([`REGISTRY`]).
 
+use super::game::proc_start;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
@@ -877,15 +878,6 @@ fn owned_comet(registry: &Path) -> Option<u32> {
     let pid: u32 = it.next()?.parse().ok()?;
     let start = it.next()?;
     (proc_start(pid).as_deref() == Some(start)).then_some(pid)
-}
-
-/// Field 22 of `/proc/<pid>/stat` (the start time; a reused pid differs),
-/// for a process that isn't a zombie. As the launcher's `proc_start`.
-fn proc_start(pid: u32) -> Option<String> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &s[s.rfind(") ")? + 2..];
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    (f.first() != Some(&"Z")).then(|| f.get(19).map(|s| s.to_string()))?
 }
 
 /// No core dumps of this process or of the Comet it starts, which holds the

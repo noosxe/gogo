@@ -207,12 +207,16 @@ pub struct GameplayConfig {
     /// Read GOG's playtime of a game to show it (D1: on by default). It tells GOG
     /// nothing it doesn't know.
     pub read_playtime: bool,
+    /// Report the play sessions the launchers record to GOG (D1: opt-in). Sessions
+    /// played while this is off are never sent (D2).
+    pub report_sessions: bool,
 }
 
 impl Default for GameplayConfig {
     fn default() -> Self {
         Self {
             read_playtime: true,
+            report_sessions: false,
         }
     }
 }
@@ -872,7 +876,7 @@ fn unknown_keys(table: &toml::Table) -> Vec<String> {
             ],
         ),
         ("snapshots", &["auto", "keep_auto"]),
-        ("gameplay", &["read_playtime"]),
+        ("gameplay", &["read_playtime", "report_sessions"]),
     ];
     let mut out = Vec::new();
     for (section, value) in table {
@@ -1129,6 +1133,12 @@ mod tests {
         let loaded = Config::load_from(&path, no_env).unwrap();
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert!(!loaded.config.gameplay.read_playtime);
+        assert!(!loaded.config.gameplay.report_sessions);
+
+        std::fs::write(&path, "[gameplay]\nreport_sessions = true\n").unwrap();
+        let loaded = Config::load_from(&path, no_env).unwrap();
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(loaded.config.gameplay.report_sessions);
     }
 
     #[test]
