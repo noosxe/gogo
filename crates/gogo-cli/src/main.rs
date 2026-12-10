@@ -535,6 +535,12 @@ async fn run(cli: Cli) -> Result<i32, AppError> {
             println!("{}", gogo::state::sessions::monotonic_secs());
             Ok(cli::exit::OK)
         }
+        // A settings file that can't be read says nothing: the start isn't sent.
+        Command::Reporting => {
+            let on = load_config_quietly()?.config.gameplay.report_sessions;
+            println!("{}", if on { "on" } else { "off" });
+            Ok(cli::exit::OK)
+        }
         Command::Completions { shell } => completions(shell),
     }
 }
@@ -669,6 +675,76 @@ async fn login(code: Option<String>, print_url: bool, force: bool) -> Result<i32
     Ok(cli::exit::OK)
 }
 
+/// How long a command waits on reporting play sessions before it gets on. A report
+/// starts only when its whole timeout (20 s) still fits.
+const REPORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether this process reported play sessions already: once per process.
+static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Report the play sessions the launchers recorded to GOG, when reporting is on
+/// (`docs/24-gog-playtime.md` §8.3), before a command that loads the account gets on:
+/// once per process, within [`REPORT_BUDGET`], and quiet but for one line when
+/// something was sent or went wrong. Nothing here stops the command. With reporting
+/// off the sessions are only read, so that turning it off takes effect here too:
+/// nothing that waited is sent once it is on again (D2).
+pub(crate) async fn report_sessions(
+    cfg: &Config,
+    http: &reqwest::Client,
+    session: &gogo::auth::Session,
+    store: &Arc<dyn gogo::auth::store::TokenStore>,
+) {
+    use std::sync::atomic::Ordering;
+    if REPORTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let report = cfg.gameplay.report_sessions;
+    let pass = async {
+        let (read, sent) = gogo::state::sessions::Sessions::new()
+            .read_and_send(http, session, report, Some(REPORT_BUDGET))
+            .await;
+        if let Err(e) = read {
+            eprintln!("gogo: warning: the play sessions could not be read: {e:#}");
+        }
+        sent
+    };
+    // Whatever hangs (a store or a sign-in that doesn't answer), the command goes on.
+    match tokio::time::timeout(REPORT_BUDGET + std::time::Duration::from_secs(5), pass).await {
+        Ok(done) => {
+            if !done.sent.is_empty() {
+                let n = done.sent.len();
+                eprintln!(
+                    "gogo: reported {n} play session{} to GOG",
+                    if n == 1 { "" } else { "s" }
+                );
+            }
+            if done.maybe_sent > 0 {
+                eprintln!(
+                    "gogo: warning: GOG may or may not have taken {} play session(s); they are not sent again",
+                    done.maybe_sent
+                );
+            }
+            if done.rejected > 0 {
+                eprintln!(
+                    "gogo: warning: GOG turned down {} play session(s); they are not sent again",
+                    done.rejected
+                );
+            }
+            if let Some(why) = done.failed {
+                eprintln!("gogo: warning: the play sessions could not be reported: {why}");
+            }
+        }
+        Err(_) if report => eprintln!(
+            "gogo: warning: reporting the play sessions took too long: the rest is left for later, and a report under way may count as maybe sent"
+        ),
+        Err(_) => eprintln!("gogo: warning: reading the play sessions took too long"),
+    }
+    // A refreshed token is kept, as after any other use of the account.
+    if let Err(e) = session.persist_if_changed(store) {
+        eprintln!("gogo: warning: the refreshed sign-in could not be kept: {e}");
+    }
+}
+
 /// Note the signed-in account for the game launchers' session records, whenever a
 /// sign-in is loaded, or remove a stale note when the session names none.
 fn note_account(user_id: Option<u64>) {
@@ -758,6 +834,7 @@ async fn session_ctx() -> Result<Arc<AppContext>, AppError> {
     let store = gogo::auth::store::open(cfg.auth.token_store);
     let session = gogo::auth::Session::restore(store.clone()).await?;
     note_account(gogo::auth::TokenProvider::user_id(&session));
+    report_sessions(&cfg, &http, &session, &store).await;
     let ctx = AppContext::assemble(cfg, http, Some(Arc::new(session)))
         .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
     Ok(Arc::new(ctx))
