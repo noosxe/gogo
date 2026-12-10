@@ -123,6 +123,33 @@ impl Engine {
         shown(self) != before
     }
 
+    /// Read the play sessions the launchers recorded into gogo's state, for the
+    /// signed-in account. Reporting them is not built yet: each is kept as not sent.
+    pub(crate) async fn ingest_sessions(&self) {
+        let Some(sessions) = self.parts.sessions.clone() else {
+            return;
+        };
+        use gogo::state::sessions::Signed;
+        // A store that didn't answer isn't "signed out": sessions that need the
+        // account wait for a read that knows it.
+        let signed = match self.session().await {
+            Ok(Some(session)) => session.user_id().map_or(Signed::Out, Signed::In),
+            Ok(None) => Signed::Out,
+            Err(_) => Signed::Unknown,
+        };
+        match tokio::task::spawn_blocking(move || sessions.ingest(signed)).await {
+            Ok(Ok(found)) => tracing::debug!(
+                new = found.new,
+                live = found.live,
+                open = found.open,
+                passed = found.passed,
+                "play sessions read"
+            ),
+            Ok(Err(e)) => tracing::warn!("the play sessions could not be read: {e:#}"),
+            Err(_) => tracing::warn!("reading the play sessions did not finish"),
+        }
+    }
+
     async fn ask_playtime(&self, id: u64) {
         let epoch = self.account_epoch();
         let turn = *lock(&self.playtime_turn);

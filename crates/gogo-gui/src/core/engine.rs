@@ -65,6 +65,9 @@ pub(crate) struct Parts {
     /// Where GOG's playtime of each game is kept between runs; `None` keeps it in
     /// memory only.
     pub playtime: Option<PlaytimeStore>,
+    /// The play sessions the game launchers record, ingested after a game ends
+    /// (`docs/24-gog-playtime.md` §8.5); `None` ingests nothing.
+    pub sessions: Option<gogo::state::sessions::Sessions>,
 }
 
 /// The owned games and what is set up of them.

@@ -349,3 +349,48 @@ fn an_ask_that_ends_leaves_a_later_ask_of_the_game_marked() {
     kept.done(10, 2);
     assert!(kept.asking.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_session_is_kept_as_not_sent_for_the_signed_in_account() {
+    let server = gog().await;
+    let rig = rig(&server, Arc::new(SignedIn(true)));
+    let logs = rig.dir.path().join("logs").join("10");
+    std::fs::create_dir_all(&logs).unwrap();
+    // Game 10 set up, with install id `a`.
+    let game = rig.dir.path().join("games").join("10");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("launch.conf"), "").unwrap();
+    std::fs::write(game.join(gogo::state::sessions::INSTALL_ID), "a\n").unwrap();
+    // No account in the start record, and a launcher long gone (pid 0).
+    // In the last hour.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (a, b) = (now - 3600, now - 3000);
+    std::fs::write(
+        logs.join("sessions"),
+        format!("S a-1-1 {a} 0 1 - mono:100\nE a-1-1 mono:400\nS a-1-2 {b} 0 1 - mono:500\n"),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        logs.join("sessions"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    rig.engine.ingest_sessions().await;
+    let all = gogo::state::sessions::Sessions::at(
+        rig.dir.path().join("sessions.json"),
+        rig.dir.path().join("logs"),
+        &game,
+    )
+    .all();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let kept = &all["10/a-1-1"];
+    assert_eq!((kept.gogid, kept.secs, kept.account), (10, 300, Some(1)));
+    assert_eq!(
+        kept.state,
+        gogo::state::sessions::State::Skipped(gogo::state::sessions::Skip::ReportingOff)
+    );
+}

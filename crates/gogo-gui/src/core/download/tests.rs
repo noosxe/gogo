@@ -187,6 +187,7 @@ impl Scratch {
             pipelines: Arc::new(super::super::install::NoPipelines),
             cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
             playtime: None,
+            sessions: None,
             free_space: Arc::new(Space(free)),
         }
     }

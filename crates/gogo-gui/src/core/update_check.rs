@@ -187,7 +187,7 @@ mod tests {
         let server = gog().await;
         let rig = rig(
             &server,
-            std::sync::Arc::new(StoredAccount::new(std::sync::Arc::new(Empty))),
+            std::sync::Arc::new(StoredAccount::new(std::sync::Arc::new(Empty), None)),
         );
         let product = gogo::gog::catalog::Product {
             id: 10,
