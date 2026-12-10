@@ -43,7 +43,14 @@ impl AppContext {
         let state = crate::state::State::load()?;
         let session: Option<Arc<dyn crate::auth::TokenProvider>> = if with_session {
             let store = crate::auth::store::open(cfg.auth.token_store);
-            Some(Arc::new(crate::auth::Session::restore(store).await?))
+            let session = crate::auth::Session::restore(store).await?;
+            // For the game launchers' session records (design 06 §3, `account-id`).
+            if let Some(id) = crate::auth::TokenProvider::user_id(&session)
+                && let Err(e) = crate::state::sessions::note_account(id)
+            {
+                tracing::warn!("the account note could not be written: {e:#}");
+            }
+            Some(Arc::new(session))
         } else {
             None
         };

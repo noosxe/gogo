@@ -121,7 +121,7 @@ pub fn registered(game_root: &Path, pid: u32) -> bool {
 
 /// Is process `pid` alive, not a zombie, and started at `start` (field 22 of
 /// `/proc/<pid>/stat`)? A reused pid isn't.
-fn alive_since(pid: u32, start: &str) -> bool {
+pub(crate) fn alive_since(pid: u32, start: &str) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return false;
     };
