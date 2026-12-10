@@ -23,7 +23,7 @@ use crate::macapp::launch::GameDirs;
 /// Bumped with every change to [`TEMPLATE`] that matters to a game set up
 /// before it. Setup rewrites `launch.sh` whenever its bytes differ, so this
 /// is for people: the run log header and `launch.log` name it.
-pub const LAUNCHER_VERSION: u32 = 19;
+pub const LAUNCHER_VERSION: u32 = 20;
 
 /// The environment variable a caller sets to a path to learn that the game
 /// ran, in a private dir of its own (the launcher won't write through a link):
@@ -288,7 +288,8 @@ elif [ -n "$HOME_ROOT" ]; then
 else
     LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/gogo/logs/$GOGID"
 fi
-mkdir -p "$LOG_DIR"
+# The dirs it makes are the user's alone: they hold the play sessions.
+(umask 077 && mkdir -p "$LOG_DIR")
 LOG="$LOG_DIR/launch.log"
 # Only umu-run gets the game's environment: a process here carrying
 # WINEPREFIX would count as the game's at teardown.
@@ -1068,6 +1069,75 @@ unregister_launch() {
         rmdir "$ONE_OFF_DIR" 2>/dev/null
     fi
 }
+# Play sessions (design 18 section 7.3): one line per record in $SESSIONS, each
+# written whole by one printf and never rewritten; gogo reads them. S when the
+# game starts, then E when it ends, or X when a wrapper never ran it.
+SESSIONS="$LOG_DIR/sessions"
+SESSION="" SESSION_CLOCK=""
+# gogo's state dir, where gogo notes the signed-in account's user id.
+if [ -n "$HOME_ROOT" ]; then
+    STATE_DIR="$HOME_ROOT"
+else
+    STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/gogo"
+fi
+# A clock reading, <kind>:<seconds>, or - when there is none. mono is gogo's
+# monotonic clock, which stops while the machine sleeps; boot is /proc/uptime,
+# which doesn't. $1 asks for that kind only: an end is timed as its start was.
+clock_now() {
+    local g s
+    if [ "${1:-mono}" = mono ]; then
+        g="$(find_gogo)"
+        if [ -n "$g" ]; then
+            s="$("$g" __clock </dev/null 2>/dev/null)"
+            case "$s" in ''|*[!0-9]*) ;; *) printf 'mono:%s' "$s"; return ;; esac
+        fi
+        if [ -n "${1:-}" ]; then printf -- '-'; return; fi
+    fi
+    s="$(cat /proc/uptime 2>/dev/null)"
+    s="${s%%.*}"
+    case "$s" in ''|*[!0-9]*) printf -- '-' ;; *) printf 'boot:%s' "$s" ;; esac
+}
+# The first word of the regular file $1 when it matches the regex $2 and the
+# file is at most 64 bytes, else -. A FIFO or a device there can't hold the
+# launch up: only a regular file is opened, and only 65 bytes are read.
+first_word() {
+    local raw="" w=""
+    if [ -f "$1" ] && [ ! -L "$1" ]; then
+        raw="$(head -c 65 -- "$1" 2>/dev/null)"
+    fi
+    if [ "${#raw}" -le 64 ]; then IFS=' ' read -r w _ <<<"$raw"; fi
+    if [[ $w =~ $2 ]]; then printf '%s' "$w"; else printf -- '-'; fi
+}
+# The game is about to run. Not for a one-off: it plays nothing. Each record starts
+# on a new line, so one after a torn line is read whole (gogo skips empty lines).
+session_start() {
+    [ -z "$ONE_OFF" ] || return 0
+    local id account wall clock
+    id="$(first_word "$HERE/.install-id" '^[0-9a-f]+$')"
+    account="$(first_word "$STATE_DIR/account-id" '^[0-9]+$')"
+    wall="$(date +%s)"
+    clock="$(clock_now)"
+    if [ "$clock" = - ]; then log "no clock: this run is not recorded"; return 0; fi
+    local run="$id-$wall-$$"
+    # Made the user's alone: gogo doesn't read a file others can write.
+    (umask 077 && : 2>/dev/null >>"$SESSIONS")
+    if printf '\nS %s %s %s %s %s %s\n' "$run" "$wall" "$$" "${ME_START:--}" "$account" \
+        "$clock" 2>/dev/null >>"$SESSIONS"; then
+        SESSION="$run" SESSION_CLOCK="${clock%%:*}"
+    else
+        log "could not write $SESSIONS"
+    fi
+}
+# The game ended (E), or never ran (X). Once: a later call does nothing.
+session_end() {
+    [ -n "$SESSION" ] || return 0
+    if [ "$1" = X ]; then
+        printf '\nX %s\n' "$SESSION" 2>/dev/null >>"$SESSIONS"
+    else
+        printf '\nE %s %s\n' "$SESSION" "$(clock_now "$SESSION_CLOCK")" 2>/dev/null >>"$SESSIONS"
+    fi
+    SESSION=""
+}
 # A move of this game holds its lock right now. Without flock (util-linux) or
 # without the lock file, nothing says so: the launch goes on.
 moving() {
@@ -1230,6 +1300,7 @@ start_watchdog() {
         while alive_as "$$" "$ME_START"; do sleep 2; done
         log "watchdog: launcher $$ is gone (SIGKILL?): tearing down"
         teardown
+        session_end E
         # The tees see EOF once the game's last writer is gone; they ignore
         # TERM, so stragglers get KILL.
         for _ in 1 2 3 4 5 6 7 8; do
@@ -1266,6 +1337,7 @@ on_signal() {
     # The guard stays armed while the game is asked to close: a launcher
     # killed meanwhile is still torn down.
     close_game
+    session_end E
     stop_watchdog
     teardown
     galaxy_stop
@@ -1463,6 +1535,7 @@ fi
 # --- #464: the pre-launch cloud-save pull (design 22 section 6.2) goes here:
 # after the refusals, before Comet and the game (design 23 section 2.3).
 galaxy_start
+session_start
 # The run's duration and the early-exit clock are the game's.
 RUN_T0=$SECONDS
 set -m
@@ -1478,6 +1551,7 @@ if [ "${#WRAPPER[@]}" -gt 0 ]; then
     if ! wrapper_ran_game; then
         # The renderer has nothing to do with this: no early-exit dialog.
         log "wrapper ${WRAPPER[0]} never ran the game"
+        session_end X
         galaxy_stop
         stop_watchdog
         unregister_launch
@@ -1498,6 +1572,7 @@ if [ -z "$(other_launcher)" ]; then
     done
 fi
 log "prefix idle"
+session_end E
 # The game ran: every refusal, and a wrapper that never ran it, are behind us.
 if [ -n "$STARTED_FILE" ] && [ -z "$ONE_OFF" ]; then
     # Noclobber: a file or symlink put there since is refused, not written through.
