@@ -140,6 +140,7 @@ pub(super) fn all_shown(
     size: (f32, f32),
     toast: Option<&toast::Drawn>,
 ) -> bool {
+    let over = Overdraw::of(screen);
     let mut nodes = vec![root];
     while let Some(node) = nodes.pop() {
         nodes.extend_from_slice(screen.tree.children(node));
@@ -151,7 +152,7 @@ pub(super) fn all_shown(
         if noted
             || !plainly_shown(screen, node, size)
             || !readable(screen, node)
-            || !uncovered(screen, node)
+            || !uncovered(screen, node, &over)
         {
             return false;
         }
@@ -176,12 +177,64 @@ fn readable(screen: &Screen, node: NodeId) -> bool {
         && f64::from(h) <= content.y1 - content.y0 + 0.5
 }
 
+/// What the lifted widgets of a page draw (design 28 §1): drawn after the whole page in
+/// document order, one can lie over another with what it draws outside its boxes.
+pub(super) struct Overdraw {
+    /// The lifted root each node is under, by node index.
+    roots: Vec<Option<NodeId>>,
+    /// Each node under a lifted root, in the order drawn, with its root and where its
+    /// paint can reach.
+    paint: Vec<(NodeId, Rect)>,
+}
+
+impl Overdraw {
+    pub(super) fn of(screen: &Screen) -> Overdraw {
+        let order = screen.laid.order();
+        let mut roots = vec![None; order.iter().map(|id| id.index() + 1).max().unwrap_or(0)];
+        let mut paint = Vec::new();
+        for &id in order {
+            let Some(node) = screen.tree.get(id) else {
+                continue;
+            };
+            let own = matches!(node.drawn_by, gogo_ui_ir::DrawnBy::App(p) if p.lifted);
+            let above = screen.tree.parent(id).and_then(|p| roots[p.index()]);
+            let root = if own { Some(id) } else { above };
+            roots[id.index()] = root;
+            if let (Some(root), Some(placed)) = (root, screen.laid.get(id)) {
+                // Its focus look too, which is drawn while it has the focus.
+                let focus = node.focus_paint.as_ref().map_or(0.0, gogo_ui_scene::reach);
+                let reach = gogo_ui_scene::reach(&node.paint).max(focus);
+                let r = placed.rect;
+                let at = Rect::new(r.x0 - reach, r.y0 - reach, r.x1 + reach, r.y1 + reach);
+                paint.push((root, at));
+            }
+        }
+        Overdraw { roots, paint }
+    }
+
+    /// Whether a lifted widget drawn after the one `node` is in reaches over `r`.
+    fn covers(&self, node: NodeId, r: Rect) -> bool {
+        let Some(mine) = self.roots.get(node.index()).copied().flatten() else {
+            return false;
+        };
+        let Some(last) = self.paint.iter().rposition(|(root, _)| *root == mine) else {
+            return false;
+        };
+        self.paint[last + 1..]
+            .iter()
+            .any(|(_, at)| at.x0 < r.x1 && at.x1 > r.x0 && at.y0 < r.y1 && at.y1 > r.y0)
+    }
+}
+
 /// Whether the topmost thing at the centre and at the four corners of `node`, a little in,
-/// is the node or one under it.
-fn uncovered(screen: &Screen, node: NodeId) -> bool {
+/// is the node or one under it, and no lifted widget drawn after it reaches over it.
+pub(super) fn uncovered(screen: &Screen, node: NodeId, over: &Overdraw) -> bool {
     let Some(placed) = screen.laid.get(node) else {
         return false;
     };
+    if over.covers(node, placed.visible) {
+        return false;
+    }
     let r = placed.visible;
     let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
     if w <= 0.0 || h <= 0.0 {

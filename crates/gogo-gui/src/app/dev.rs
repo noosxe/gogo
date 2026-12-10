@@ -466,7 +466,14 @@ fn edit_updates(skin: &std::path::Path, from: &str, to: &str) {
 /// How many cards are armed after the Updates page's `from` is made `to` and `styles`
 /// are added, reloaded.
 fn armed_after(from: &str, to: &str, styles: &str) -> usize {
-    let (_dir, skin, mut app) = updates_dev_app();
+    let (_dir, app) = reloaded(from, to, styles);
+    app.inline.seen_count()
+}
+
+/// [`updates_dev_app`] with the Updates page's `from` made `to` and `styles` added,
+/// reloaded and drawn.
+fn reloaded(from: &str, to: &str, styles: &str) -> (TempDir, App) {
+    let (dir, skin, mut app) = updates_dev_app();
     edit_updates(&skin, from, to);
     let file = skin.join("styles.kdl");
     let mut text = fs::read_to_string(&file).expect("the styles");
@@ -481,7 +488,42 @@ fn armed_after(from: &str, to: &str, styles: &str) -> usize {
         "the skin still loads: {:?}",
         app.problems
     );
-    app.inline.seen_count()
+    (dir, app)
+}
+
+/// The lifted roots of the page on the display, in document order.
+fn lifted_roots(app: &App) -> Vec<gogo_ui_ir::NodeId> {
+    let screen = app.shown.screen.as_ref().expect("a page");
+    screen
+        .laid
+        .order()
+        .iter()
+        .copied()
+        .filter(|id| {
+            screen
+                .tree
+                .get(*id)
+                .is_some_and(|n| matches!(n.drawn_by, gogo_ui_ir::DrawnBy::App(p) if p.lifted))
+        })
+        .collect()
+}
+
+/// Whether the box of `node` is filled in the frame's list where layout put it.
+fn drawn_in_place(app: &App, node: gogo_ui_ir::NodeId) -> bool {
+    let screen = app.shown.screen.as_ref().expect("a page");
+    let r = screen.laid.get(node).expect("placed").rect;
+    let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+    app.list.ops.iter().any(|op| {
+        let gogo_ui_scene::Op::Fill { shape, .. } = op else {
+            return false;
+        };
+        let b = match shape {
+            gogo_ui_scene::Shape::Rect(b) => *b,
+            gogo_ui_scene::Shape::RoundedRect(b) => b.rect(),
+            _ => return false,
+        };
+        near(b.x0, r.x0) && near(b.y0, r.y0) && near(b.x1, r.x1) && near(b.y1, r.y1)
+    })
 }
 
 /// The end of the Updates page's plan card, where an element after it goes.
@@ -505,6 +547,41 @@ fn nothing_the_skin_draws_after_the_inline_card_lies_over_it() {
                       glow 300 \"#000000\" }";
         assert_eq!(armed_after(CARD_END, &to, styles), 1, "{after}");
     }
+}
+
+#[test]
+fn an_offset_above_an_app_widget_never_moves_it_over_the_card() {
+    // Wrapped in an element the skin draws 300 px higher: the widget is drawn where it is
+    // hit, below the card, not over its Confirm.
+    let up = "style \"t-up\" { offset 0 -300 }";
+    for widget in [
+        "plan-card for=\"updates.apply_all\" args=\"\" placement=\"inline\" id=\"plan2\" { }",
+        "setting-toggle setting=\"gameplay.report_sessions\" placement=\"inline\"",
+        "env-table game=\"1\" row-actions=\"menu\" title=\"Environment\" id=\"env\" { }",
+    ] {
+        let to = format!("{CARD_END}\n    column style=\"t-up\" {{\n        {widget}\n    }}");
+        let (_dir, app) = reloaded(CARD_END, &to, up);
+        // The first card stays armed: nothing is drawn over it.
+        assert!(app.inline.seen_count() >= 1, "{widget}");
+        let roots = lifted_roots(&app);
+        assert!(
+            roots.len() > 1,
+            "{widget}: the card and the widget are lifted"
+        );
+        for root in roots {
+            assert!(drawn_in_place(&app, root), "{widget}");
+        }
+    }
+}
+
+#[test]
+fn an_app_widget_drawn_after_the_card_and_reaching_over_it_leaves_it_unarmed() {
+    let toggle = "setting-toggle setting=\"gameplay.report_sessions\" placement=\"inline\"";
+    let after = format!("{CARD_END}\n    {toggle}");
+    assert_eq!(armed_after(CARD_END, &after, ""), 1);
+    // Its frame's drop shadow, as large as the app lets it be, reaches up into the card.
+    let shadow = "style \"setting-toggle.frame\" { shadow 0 -16 16 \"#000000\" }";
+    assert_eq!(armed_after(CARD_END, &after, shadow), 0);
 }
 
 #[test]

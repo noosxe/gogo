@@ -199,7 +199,11 @@ impl App {
         self.mask();
         // A control the user could not plainly see shows nothing.
         let size = self.shown.size;
-        if again || !shown_in_its_row(&screen, slot, size) {
+        let over = super::inline::Overdraw::of(&screen);
+        if again
+            || !shown_in_its_row(&screen, slot, size)
+            || !super::inline::uncovered(&screen, slot.button, &over)
+        {
             return;
         }
         let game = slot.game.display();
