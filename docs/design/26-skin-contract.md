@@ -639,13 +639,18 @@ Where each is enforced is in design 25 §4.
     the window;
   - not covered: hit-testing the centre and the four inset corners of each control returns
     that control. App widgets are drawn on the top layer, so only another app widget can
-    cover one, except an inline widget, which sits in the page: a skin's own element placed
-    after it, or pulled over it by a negative margin or an absolute position, can cover it.
-    An inline `plan-card` is therefore never armed while any of its nodes has something else
-    on top at those points (design 25, "As built: the inline plan card"), nor a
-    `setting-toggle`. The bind-time checks of a `setting-toggle` are not all a skin can do to
-    an inline widget's look (effects, an underlay of its own), so the consent it asks for
-    is given in the app's own dialog, not by the switch alone (§4.9).
+    cover one. An inline one (the `plan-card`, the `setting-toggle`, the env table's
+    Reveal) keeps its place in the page but is drawn and hit after all of it (design 28
+    §1), so nothing the skin draws, inside its boxes or outside them, lies over it. It is
+    never armed while another app widget drawn after it reaches over any of its nodes, or a
+    queued job's note covers it (design 25, "Guarded widgets");
+  - the look of an inline widget held as a whole: plain boxes with no glow, backdrop blur
+    or text bloom, and a small drop shadow on the root only; text of 11 to 24 px judged
+    against every colour that can be under it, each effect drawn over its fill included,
+    all on one side of the text; and a root that
+    is opaque, filled with the colour under it when a skin leaves it clear, so no skin
+    paint shows through. Consent to send the user's data is still given in the app's own
+    dialog, not by a `setting-toggle`'s switch alone (§4.9).
 
   A failing skin's values are replaced with the default skin's for that widget, and the
   loader reports it. Static checks are planned (#563).
