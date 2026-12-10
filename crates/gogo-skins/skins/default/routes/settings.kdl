@@ -38,6 +38,12 @@ route "settings" {
         }
     }
 
+    // The switch and its words are the app's: reporting is app-only (design 26 §4.9).
+    column style="panel" id="play-sessions" {
+        text "Play sessions" style="card-title"
+        setting-toggle setting="gameplay.report_sessions" placement="inline"
+    }
+
     column style="panel" id="downloads" when="{limit}" {
         text "Downloads" style="card-title"
         text "Rate limit: {limit?.value == 0 ? 'unlimited' : fmt.rate(limit?.value)}" style="hint"

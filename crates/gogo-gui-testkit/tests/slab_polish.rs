@@ -166,14 +166,17 @@ fn a_switch_says_on_or_off_beside_it() {
             .iter()
             .filter(|&id| tree.get(id).is_some_and(|n| n.a11y.role == Role::Switch))
             .collect();
-        assert_eq!(switches.len(), 2, "{mode:?}: the two switches");
+        // The two of Appearance and comfort, and the app's reporting switch.
+        assert_eq!(switches.len(), 3, "{mode:?}: the three switches");
         let mut seen = Vec::new();
         for id in switches {
             let node = tree.get(id).expect("a switch");
             let checked = node.a11y.checked.expect("a state");
+            // Beside it, or in it: the app's switch is the whole line, its word too.
             let word = tree
                 .children(tree.parent(id).expect("a field"))
                 .iter()
+                .chain(tree.children(id))
                 .find_map(|&kid| match &tree.get(kid)?.kind {
                     Kind::Text { text, .. }
                         if text.eq_ignore_ascii_case("on") || text.eq_ignore_ascii_case("off") =>
