@@ -419,3 +419,110 @@ fn the_palette_chooses_a_mode() {
     assert_eq!(app.page.mode(), Mode::Light);
     assert!(app.shown.popup.is_none());
 }
+
+/// The question on screen and its heading, if it is an offer.
+fn offered(app: &App) -> Option<(String, String)> {
+    match app.data.modal()? {
+        gogo_gui_model::Modal::Prompt {
+            spec: gogo_gui_model::PromptSpec::Offer { title, label, .. },
+            ..
+        } => Some(((*title).to_owned(), label.clone())),
+        _ => None,
+    }
+}
+
+/// The dialog's control `label`, pressed well after it came up; the next frame drawn.
+fn answer(app: &mut App, label: &str, ms: u64) {
+    let point = bounds(app, Role::Button, label);
+    click_at(app, point, ms);
+    app.draw(SIZE);
+    app.show(at(ms + 3));
+}
+
+/// Reporting play sessions is app-only (design 26 §4.9): the press on its switch goes
+/// to the app's own call, never through the skin's action table, and turning it on is
+/// asked first in the app's own dialog.
+#[test]
+fn the_reporting_switch_asks_before_it_turns_it_on() {
+    let mut app = app();
+    frame(&mut app);
+    go_to_settings(&mut app, 10);
+    press(&mut app, Role::Switch, "Report play sessions to GOG", 100);
+    let (title, body) = offered(&app).expect("the app's question");
+    assert_eq!(title, "Report play sessions to GOG?");
+    assert!(
+        body.contains("Sessions played while this was off are never sent"),
+        "{body}"
+    );
+    assert!(
+        app.data.backend().app_settings.is_empty(),
+        "nothing written yet"
+    );
+    // Cancel is the default, and writes nothing.
+    answer(&mut app, "Cancel", 1000);
+    assert_eq!(offered(&app), None);
+    assert!(app.data.backend().app_settings.is_empty());
+    // Asked again, and turned on.
+    press(&mut app, Role::Switch, "Report play sessions to GOG", 2000);
+    answer(&mut app, "Turn on", 3000);
+    assert_eq!(error(&app), None);
+    assert_eq!(
+        app.data.backend().app_settings,
+        [("gameplay.report_sessions".to_owned(), true)]
+    );
+    assert!(app.data.backend().runs.is_empty(), "no action ran");
+}
+
+#[test]
+fn the_reporting_switch_turns_it_off_when_it_is_on() {
+    let mut app = app();
+    let fixture = app
+        .data
+        .backend_mut()
+        .fixture
+        .as_mut()
+        .expect("the fixture");
+    let Some(Value::List(mut rows)) = fixture.var("settings").cloned() else {
+        panic!("no settings")
+    };
+    for row in &mut rows {
+        if let Value::Map(m) = row
+            && m.get("key") == Some(&Value::str("gameplay.report_sessions"))
+        {
+            m.insert("value".into(), Value::Bool(true));
+        }
+    }
+    fixture.set_var("settings", Value::List(rows));
+    frame(&mut app);
+    go_to_settings(&mut app, 10);
+    press(&mut app, Role::Switch, "Report play sessions to GOG", 100);
+    assert_eq!(error(&app), None);
+    assert_eq!(
+        app.data.backend().app_settings,
+        [("gameplay.report_sessions".to_owned(), false)]
+    );
+}
+
+/// A consent switch nobody can see is not armed: here it is below the window's edge.
+#[test]
+fn the_reporting_switch_out_of_sight_does_nothing() {
+    let mut app = app();
+    go_to_settings(&mut app, 10);
+    app.draw((1280.0, 240.0));
+    app.show(Duration::ZERO);
+    let tree = app.accessibility_tree();
+    let (id, _) = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Switch && n.label() == Some("Report play sessions to GOG"))
+        .expect("the switch, out of sight");
+    let request = gogo_ui_shell::accesskit::ActionRequest {
+        action: gogo_ui_shell::accesskit::Action::Click,
+        target_tree: gogo_ui_shell::accesskit::TreeId::ROOT,
+        target_node: *id,
+        data: None,
+    };
+    app.accessibility_action(request, at(100));
+    assert_eq!(offered(&app), None, "nothing asked");
+    assert!(app.data.backend().app_settings.is_empty());
+}

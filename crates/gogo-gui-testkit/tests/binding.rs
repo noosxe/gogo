@@ -1227,24 +1227,6 @@ fn an_empty_env_table_says_so_and_takes_the_skins_part_styles() {
 
 // ---- the setting toggle ----
 
-const SETTINGS: &str = "routes/settings.kdl";
-
-/// The default skin's files with a `setting-toggle` on its settings route.
-fn toggle_files() -> Files {
-    let mut f = gogo_skins::default().to_files();
-    rep(
-        &mut f,
-        SETTINGS,
-        "    column style=\"panel\" id=\"appearance\" {",
-        "    setting-toggle setting=\"gameplay.report_sessions\" placement=\"inline\"\n    column style=\"panel\" id=\"appearance\" {",
-    );
-    f
-}
-
-fn toggle_skin() -> SkinPackage {
-    skin("default", toggle_files())
-}
-
 /// The texts under the `setting-toggle` slot.
 fn toggle_texts(b: &Bound) -> Vec<String> {
     let w = b
@@ -1285,7 +1267,7 @@ fn reporting(on: bool) -> FixtureScope {
 
 #[test]
 fn the_setting_toggle_says_the_apps_words_and_the_settings_state() {
-    let pkg = toggle_skin();
+    let pkg = default_skin();
     for on in [false, true] {
         let b = bind(&pkg, "settings", &reporting(on));
         assert_eq!(
@@ -1318,7 +1300,7 @@ fn the_setting_toggle_says_the_apps_words_and_the_settings_state() {
 fn a_setting_toggle_without_its_row_has_no_switch() {
     let mut scope = FixtureScope::new();
     scope.set_var("settings", Value::List(Vec::new()));
-    let b = bind(&toggle_skin(), "settings", &scope);
+    let b = bind(&default_skin(), "settings", &scope);
     assert!(b.toggles.is_empty());
     assert!(toggle_texts(&b).contains(&"Not available".to_owned()));
 }
@@ -1338,7 +1320,7 @@ fn track(b: &Bound) -> &gogo_skin::ir::Node {
 
 #[test]
 fn a_skin_style_cannot_move_or_size_the_switch() {
-    let mut f = toggle_files();
+    let mut f = gogo_skins::default().to_files();
     append(
         &mut f,
         "styles.kdl",
@@ -1348,6 +1330,123 @@ fn a_skin_style_cannot_move_or_size_the_switch() {
     let track = track(&b);
     assert_eq!(track.layout.width, gogo_skin::ir::Dim::Px(34.0));
     assert_eq!(track.layout.height, gogo_skin::ir::Dim::Px(18.0));
+}
+
+#[test]
+fn the_switch_is_the_line_its_label_names_and_at_least_24_px_tall() {
+    let b = bind(&default_skin(), "settings", &reporting(false));
+    let line = b.toggles[0].switch;
+    let node = b.tree.get(line).expect("the switch");
+    assert_eq!(node.layout.min_height, gogo_skin::ir::Dim::Px(24.0));
+    assert_eq!(
+        node.a11y.name.as_deref(),
+        Some("Report play sessions to GOG")
+    );
+    // A press on the label is a press on the switch.
+    let label = b
+        .tree
+        .children(line)
+        .iter()
+        .find(|&&c| {
+            matches!(&b.tree.get(c).map(|n| &n.kind),
+                Some(Kind::Text { text, .. }) if text == "Report play sessions to GOG")
+        })
+        .copied();
+    assert!(label.is_some(), "the label is in the switch");
+    assert!(b.disguised.is_empty());
+}
+
+/// The default skin with `style` added, bound on the settings page.
+fn styled_toggle(style: &str) -> (SkinPackage, Bound) {
+    let mut f = gogo_skins::default().to_files();
+    append(&mut f, "styles.kdl", &format!("\n{style}\n"));
+    let pkg = skin("default", f);
+    let b = bind(&pkg, "settings", &reporting(true));
+    (pkg, b)
+}
+
+#[test]
+fn a_skin_look_that_would_disguise_the_switch_falls_back_to_the_apps_own() {
+    let plain = bind(&default_skin(), "settings", &reporting(true));
+    let text_colour = |b: &Bound, said: &str| {
+        b.tree.iter().find_map(|id| match &b.tree.get(id)?.kind {
+            Kind::Text { text, style } if text == said => Some(style.color),
+            _ => None,
+        })
+    };
+    let own = text_colour(&plain, "Report play sessions to GOG");
+    for style in [
+        // A label nobody can see.
+        "style \"setting-toggle.label\" { color \"#ffffff00\" }",
+        // A hint too faint to read.
+        "style \"setting-toggle.hint\" { opacity 0.3 }",
+        // Text in the colour of what it is on.
+        "style \"setting-toggle.label\" { color \"#ffffff\"; fill \"#fefefe\" }",
+        // Too small.
+        "style \"setting-toggle.hint\" { font-size 6 }",
+        // Moved off its place, or pulled over another part.
+        "style \"setting-toggle.frame\" { offset 0 400 }",
+        "style \"setting-toggle.label\" { margin -40 0 0 0 }",
+        // A knob in the colour of the track.
+        "style \"setting-toggle.switch\" { fill \"#202020\"; color \"#202020\" }",
+    ] {
+        let (pkg, b) = styled_toggle(style);
+        assert_eq!(b.disguised, ["gameplay.report_sessions"], "{style}");
+        assert_eq!(b.toggles.len(), 1, "{style}: the switch is still there");
+        assert_eq!(
+            text_colour(&b, "Report play sessions to GOG"),
+            own,
+            "{style}: the label is in the app's own look"
+        );
+        assert!(
+            !pkg.toggle_problems().is_empty(),
+            "{style}: --check-skin warns"
+        );
+    }
+}
+
+#[test]
+fn every_built_in_skins_switch_keeps_its_own_look() {
+    for builtin in gogo_skins::builtin() {
+        let pkg = SkinPackage::from_files(builtin.name, builtin.to_files())
+            .expect("a built-in skin loads");
+        assert_eq!(
+            pkg.toggle_problems(),
+            Vec::<String>::new(),
+            "{}",
+            pkg.manifest.name
+        );
+    }
+}
+
+#[test]
+fn a_skin_variable_never_stands_in_for_the_settings_source() {
+    // A `let` the loader would refuse, renamed after the load: the switch still reads
+    // the app's data, not the skin's list with no row in it.
+    let mut f = gogo_skins::default().to_files();
+    rep(
+        &mut f,
+        "routes/settings.kdl",
+        "        setting-toggle ",
+        "        let sett=\"{settings | take 0}\"\n        setting-toggle ",
+    );
+    let mut pkg = skin("default", f);
+    fn rename(nodes: &mut [gogo_skin::Node]) -> bool {
+        nodes.iter_mut().any(|n| {
+            if n.name == "let"
+                && let Some(p) = n.props.iter_mut().find(|p| p.name == "sett")
+            {
+                p.name = "settings".to_owned();
+                return true;
+            }
+            rename(&mut n.children)
+        })
+    }
+    let route = pkg.routes.get_mut("settings").expect("the settings route");
+    assert!(rename(&mut route.children));
+    let b = bind(&pkg, "settings", &reporting(true));
+    assert_eq!(b.toggles.len(), 1);
+    assert!(b.toggles[0].on);
 }
 
 // ---- the inline plan card ----

@@ -91,9 +91,11 @@ fn a_highlighted_row_and_a_header_line_up_with_the_other_rows() {
 /// The word `On` or `Off` among the node's siblings, if any.
 fn word_beside(f: &LibraryFrame, id: NodeId) -> Option<String> {
     let field = f.tree.parent(id)?;
+    // Beside it, or in it: the app's switch is the whole line, its word too.
     f.tree
         .children(field)
         .iter()
+        .chain(f.tree.children(id))
         .find_map(|&kid| match &f.tree.get(kid)?.kind {
             Kind::Text { text, .. }
                 if text.eq_ignore_ascii_case("on") || text.eq_ignore_ascii_case("off") =>
@@ -113,7 +115,8 @@ fn a_switch_says_on_or_off_beside_it() {
             .iter()
             .filter(|&id| f.tree.get(id).is_some_and(|n| n.a11y.role == Role::Switch))
             .collect();
-        assert_eq!(switches.len(), 2, "{mode:?}: the two switches");
+        // The two of Appearance and comfort, and the app's reporting switch.
+        assert_eq!(switches.len(), 3, "{mode:?}: the three switches");
         for id in switches {
             let on = f
                 .tree
