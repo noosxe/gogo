@@ -110,6 +110,7 @@ async fn when_gog_fails_the_old_figure_stays_and_no_error_shows() {
     let old = Known {
         minutes: 30,
         fetched: 1_000,
+        asked_ms: 1_000_000,
     };
     file(&rig).keep(1, 10, old).unwrap();
     shows(&mut rig, &Value::Num(1800.0)).await;

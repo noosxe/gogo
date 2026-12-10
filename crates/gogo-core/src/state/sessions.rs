@@ -179,8 +179,17 @@ pub struct Attempt {
     pub minutes: u64,
     /// The product's carry before this report took it.
     pub carry_in: u64,
-    /// When it was claimed, Unix seconds.
+    /// When it was claimed, Unix seconds; once it went out (or may have), when it
+    /// ended. What the 30-day limit and the 24-hour count go by.
     pub at: i64,
+    /// When it was claimed, Unix milliseconds: a figure asked for from then on may
+    /// hold it or not. 0 in a store of a gogo before it was kept.
+    #[serde(default)]
+    pub claimed_ms: i64,
+    /// When it ended, Unix milliseconds, taken once GOG's answer was in (or the claim
+    /// was given up): a figure asked for from then on holds what GOG took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
     /// Who claimed it, while it is `sending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<Holder>,
@@ -262,8 +271,33 @@ struct Stored {
     /// Each product's seconds no report has taken yet, by `<account>/<gogid>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     carry: BTreeMap<String, u64>,
+    /// Each product's [`Base`], by `<account>/<gogid>`, while a send after it is not
+    /// confirmed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    base: BTreeMap<String, Base>,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// GOG's figure for a product that the sends after it are confirmed against
+/// (`docs/24-gog-playtime.md` §8.2): the figure read last before the first send not yet
+/// confirmed. The app keeps it; core only stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Base {
+    /// GOG's `time_sum`, minutes.
+    pub minutes: u64,
+    /// When the request that read it was made, Unix milliseconds: the sends claimed
+    /// after it count on top of it.
+    pub asked_ms: i64,
+}
+
+/// What the store holds, as this gogo can read it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Every session, by `<gogid>/<run>`.
+    pub sessions: BTreeMap<String, Session>,
+    /// Each product's [`Base`], by `<account>/<gogid>`.
+    pub bases: BTreeMap<String, Base>,
 }
 
 /// A start record, at byte `at` of what was read.
@@ -712,21 +746,43 @@ impl Sessions {
     /// Every session ingested that this gogo can read, by `<gogid>/<run>`. Read only: a
     /// store that can't be read is said in the log and is empty here.
     pub fn all(&self) -> BTreeMap<String, Session> {
+        self.snapshot().sessions
+    }
+
+    /// The sessions and the bases. Read only: a store that can't be read is said in
+    /// the log and is empty here.
+    pub fn snapshot(&self) -> Snapshot {
         let stored = match self.store_dir(false) {
             Ok(Some(dir)) => match self.read_store(&dir) {
                 Ok(stored) => stored,
                 Err(StoreError::Io(why) | StoreError::Bad(why)) => {
                     tracing::warn!("the sessions file is not used: {why}");
-                    return BTreeMap::new();
+                    return Snapshot::default();
                 }
             },
-            _ => return BTreeMap::new(),
+            _ => return Snapshot::default(),
         };
-        stored
-            .sessions
-            .into_iter()
-            .filter_map(|(k, v)| Some((k, serde_json::from_value(v).ok()?)))
-            .collect()
+        Snapshot {
+            sessions: stored
+                .sessions
+                .into_iter()
+                .filter_map(|(k, v)| Some((k, serde_json::from_value(v).ok()?)))
+                .collect(),
+            bases: stored.base,
+        }
+    }
+
+    /// Keep `base` as `account`'s base for `gogid`, or drop it (`None`). Nothing is
+    /// written when it is already so.
+    pub fn set_base(&self, account: u64, gogid: u64, base: Option<Base>) -> anyhow::Result<()> {
+        let key = format!("{account}/{gogid}");
+        self.change_with(How::default(), |stored| {
+            let changed = match base {
+                Some(base) => stored.base.insert(key, base) != Some(base),
+                None => stored.base.remove(&key).is_some(),
+            };
+            Ok(((), changed))
+        })
     }
 
     /// The gogids with a dir in the logs root; none when there is no root. An error
@@ -980,6 +1036,13 @@ fn unmark(stored: &mut Stored) -> bool {
 }
 
 /// The wall clock, Unix seconds.
+/// The wall clock, Unix milliseconds.
+pub fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

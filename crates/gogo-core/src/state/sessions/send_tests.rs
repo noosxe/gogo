@@ -308,7 +308,7 @@ async fn a_refused_token_is_tried_once_more_only_with_another() {
         .mount(&server)
         .await;
     let got = f
-        .send_as(&server, &Tokens::new(&["old", "new"]), only_me)
+        .send_as(&server, &Tokens::new(&["old", "old", "new"]), only_me)
         .await;
     assert_eq!(got.sent, vec![7]);
 
@@ -473,6 +473,8 @@ fn claimed_by(holder: Holder, gogid: u64, started: i64) -> Session {
         minutes: 10,
         carry_in: 0,
         at: NOW - 60,
+        claimed_ms: (NOW - 60) * 1000,
+        ended_ms: None,
         holder: Some(holder),
         status: None,
     });
@@ -539,11 +541,13 @@ fn an_outcome_for_a_claim_no_longer_ours_changes_nothing() {
     let mut settled = f.get("7/r1");
     settled.state = State::MaybeSent;
     f.seed(&[("7/r1", settled)], &[("42/7", 7)]);
-    f.sessions.settle("7/r1", &me(), Posted::Pending).unwrap();
+    f.sessions
+        .settle("7/r1", &me(), Posted::Pending, NOW)
+        .unwrap();
     assert_eq!(f.get("7/r1").state, State::MaybeSent);
     assert_eq!(f.carry("42/7"), 7);
     // GOG took it after all: that is known better than "maybe".
-    f.sessions.settle("7/r1", &me(), Posted::Sent).unwrap();
+    f.sessions.settle("7/r1", &me(), Posted::Sent, NOW).unwrap();
     assert_eq!(f.get("7/r1").state, State::Sent);
 }
 
@@ -551,7 +555,7 @@ fn an_outcome_for_a_claim_no_longer_ours_changes_nothing() {
 fn another_holders_claim_isnt_settled_by_us() {
     let f = fixture();
     f.seed(&[("7/r1", claimed_by(other(), 7, NOW - 3600))], &[]);
-    f.sessions.settle("7/r1", &me(), Posted::Sent).unwrap();
+    f.sessions.settle("7/r1", &me(), Posted::Sent, NOW).unwrap();
     assert_eq!(f.get("7/r1").state, State::Sending);
 }
 
@@ -769,7 +773,8 @@ async fn what_was_sent_before_a_store_failure_is_still_told() {
     assert_eq!(f.get("8/r1").state, State::Pending);
 }
 
-/// [`Tokens`], running `on_second` at the second ask for a token.
+/// [`Tokens`], running `on_second` at the second session's ask for a token: the third
+/// ask, after the first session's two (before its claim and before its report).
 struct TokensThen {
     inner: Tokens,
     calls: std::sync::atomic::AtomicUsize,
@@ -779,7 +784,7 @@ struct TokensThen {
 #[async_trait::async_trait]
 impl TokenProvider for TokensThen {
     async fn bearer(&self) -> Result<String, AuthError> {
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 2 {
             (self.on_second)();
         }
         self.inner.bearer().await
@@ -975,4 +980,52 @@ async fn a_report_taken_is_told_even_when_its_outcome_cant_be_written() {
     assert!(got.failed.is_some());
     // Still claimed: it becomes `maybe_sent` once this holder is gone, never resent.
     assert_eq!(f.get("7/r1").state, State::Sending);
+}
+
+#[test]
+fn a_report_that_went_out_is_dated_when_it_ended() {
+    let f = fixture();
+    f.seed(
+        &[("7/r1", session(7, NOW - 3600, 120, State::Pending))],
+        &[],
+    );
+    f.sessions
+        .claim(ME, &me(), NOW, only_me, &BTreeSet::new())
+        .unwrap()
+        .expect("a claim");
+    let before = unix_now_ms();
+    let claimed = f.get("7/r1").send.unwrap();
+    assert_eq!((claimed.at, claimed.ended_ms), (NOW, None));
+    // Stamped by the wall clock in milliseconds, not the pass's whole seconds.
+    assert!(claimed.claimed_ms > 0 && claimed.claimed_ms <= before);
+    f.sessions
+        .settle("7/r1", &me(), Posted::Sent, NOW + 5)
+        .unwrap();
+    let send = f.get("7/r1").send.unwrap();
+    assert_eq!((send.at, send.claimed_ms), (NOW + 5, claimed.claimed_ms));
+    // The end is taken as it is settled, after GOG answered.
+    assert!(send.ended_ms.is_some_and(|ended| ended >= before));
+}
+
+#[test]
+fn the_claims_a_cut_off_pass_left_become_maybe_sent() {
+    let f = fixture();
+    f.seed(
+        &[
+            ("7/r1", claimed_by(me(), 7, NOW - 3600)),
+            ("8/r1", claimed_by(other(), 8, NOW - 3600)),
+            ("9/r1", session(9, NOW - 3600, 120, State::Pending)),
+        ],
+        &[],
+    );
+    let before = unix_now_ms();
+    assert_eq!(f.sessions.give_up_claims_of(&me(), NOW + 9).unwrap(), 1);
+    let ours = f.get("7/r1");
+    assert_eq!(ours.state, State::MaybeSent);
+    let send = ours.send.unwrap();
+    assert_eq!((send.holder, send.at), (None, NOW + 9));
+    assert!(send.ended_ms.is_some_and(|ended| ended >= before));
+    // Another's claim and a waiting session are not this pass's.
+    assert_eq!(f.get("8/r1").state, State::Sending);
+    assert_eq!(f.get("9/r1").state, State::Pending);
 }

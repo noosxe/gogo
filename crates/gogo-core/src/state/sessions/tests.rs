@@ -1029,5 +1029,37 @@ fn logs_that_cant_be_listed_leave_the_marks_for_the_next_read() {
     assert!(f.stored()["marks"]["7"].is_object());
 }
 
+#[test]
+fn a_base_is_kept_per_account_and_product_and_dropped() {
+    let f = fixture();
+    let base = Base {
+        minutes: 120,
+        asked_ms: NOW * 1000,
+    };
+    f.sessions.set_base(42, 7, Some(base)).unwrap();
+    f.sessions
+        .set_base(
+            43,
+            7,
+            Some(Base {
+                minutes: 1,
+                asked_ms: 1,
+            }),
+        )
+        .unwrap();
+    let snap = f.sessions.snapshot();
+    assert_eq!(snap.bases.get("42/7"), Some(&base));
+    assert_eq!(snap.bases.len(), 2);
+    f.sessions.set_base(42, 7, None).unwrap();
+    let snap = f.sessions.snapshot();
+    assert!(!snap.bases.contains_key("42/7"));
+    assert!(snap.bases.contains_key("43/7"));
+    // A read with reporting off leaves the bases: what was sent may still be unconfirmed.
+    f.sessions
+        .ingest_with(Signed::In(42), false, NOW, &dead)
+        .unwrap();
+    assert!(f.sessions.snapshot().bases.contains_key("43/7"));
+}
+
 #[path = "send_tests.rs"]
 mod send;
