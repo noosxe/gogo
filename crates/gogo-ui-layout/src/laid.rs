@@ -172,6 +172,8 @@ pub struct Laid {
     pub(crate) placed: Vec<Placed>,
     /// Document (paint) order.
     pub(crate) order: Vec<NodeId>,
+    /// [`Laid::order`] with the lifted subtrees last: the order things are drawn in.
+    pub(crate) hits: Vec<NodeId>,
     pub(crate) width: f32,
     pub(crate) height: f32,
 }
@@ -242,20 +244,22 @@ impl Laid {
         self.get(id).and_then(|p| p.text.as_ref())
     }
 
-    /// Every node in document order, which is also paint order: a parent, then its
-    /// children in order.
+    /// Every node in document order: a parent, then its children in order. This is also
+    /// the paint order, except that lifted subtrees (`AppPart::lifted`) are drawn after
+    /// all the rest (design 28 §1), which [`Laid::hit`] follows.
     pub fn order(&self) -> &[NodeId] {
         &self.order
     }
 
-    /// The topmost node at a point in logical px: the last in paint order whose visible
-    /// area holds it. `None` when nothing does. A scroll container hides what its
-    /// descendants scroll out of its box, so a point outside the box never hits them.
+    /// The topmost node at a point in logical px: the last in paint order (lifted
+    /// subtrees after the page, design 28 §1) whose visible area holds it. `None` when
+    /// nothing does. A scroll container hides what its descendants scroll out of its box,
+    /// so a point outside the box never hits them.
     ///
     /// This is a linear scan over every node, last to first: call it once per pointer
     /// event, never once per node.
     pub fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
-        self.order
+        self.hits
             .iter()
             .rev()
             .copied()

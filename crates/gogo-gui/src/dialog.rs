@@ -519,6 +519,7 @@ impl Builder {
         node.drawn_by = DrawnBy::App(AppPart {
             widget: WIDGET,
             part: None,
+            lifted: false,
         });
     }
 

@@ -434,6 +434,7 @@ impl<'a> Binder<'a> {
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: Some(part.id),
+            lifted: false,
         });
         node.a11y.role = Role::Label;
         node.a11y.name = Some("value shown on screen".to_owned());
@@ -459,6 +460,7 @@ impl<'a> Binder<'a> {
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: None,
+            lifted: false,
         });
         self.add(parent, key, node, table.at)
     }
@@ -472,6 +474,7 @@ impl<'a> Binder<'a> {
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: None,
+            lifted: false,
         });
         self.add(parent, key, node, table.at)
     }
@@ -719,6 +722,7 @@ impl<'a> Binder<'a> {
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: Some(part.id),
+            lifted: false,
         });
         let id = self.add(parent, key, node, table.at)?;
         Ok((id, part.look))
@@ -751,6 +755,7 @@ impl<'a> Binder<'a> {
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: Some(part.id),
+            lifted: false,
         });
         self.add(parent, key, node, table.at)
     }

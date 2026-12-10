@@ -20,6 +20,9 @@
 //!   focus ring. A node with `opacity` below 1 wraps all of it, children included, in one
 //!   [`Op::PushOpacity`] layer. `Paint::offset` moves a node and its descendants visually;
 //!   layout never sees it.
+//! - **Lifted subtrees last** (design 28 §1): a node whose `AppPart::lifted` is set is
+//!   skipped where the walk meets it, and drawn with all under it after the whole tree,
+//!   inside the clips and at the opacity of the nodes above it.
 //! - **Effect lowering** (design 28 §2):
 //!   - shadow and glow are [`Op::BlurRect`] (a zero-blur shadow is a hard, offset
 //!     [`Op::Fill`]); an inner shadow is a [`Op::BlurRect`] with `inset`, inside a
@@ -58,7 +61,7 @@ mod list;
 mod noise;
 mod render;
 
-pub use build::{SceneState, build};
+pub use build::{SceneState, build, reach};
 pub use cache::{DEFAULT_IMAGE_BUDGET, ImageCache};
 pub use geometry::{blur_radius, filter_sigma, image_placement};
 // What the ops are made of, so a renderer needs this crate only (design 24 §2.1 rule 3).

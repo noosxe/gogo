@@ -77,6 +77,7 @@ fn app(role: IrRole, name: &str, part: u32) -> Node {
     control(role, name).drawn_by(DrawnBy::App(AppPart {
         widget: WidgetId::new(0),
         part: Some(PartId::new(part)),
+        lifted: false,
     }))
 }
 

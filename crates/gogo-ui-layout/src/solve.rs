@@ -326,12 +326,36 @@ pub fn layout(
         .into_iter()
         .collect::<Option<_>>()
         .ok_or_else(|| LayoutError::Solver("a node was not placed".into()))?;
+    let order: Vec<NodeId> = tree.iter().collect();
+    let hits = hit_order(tree, &order);
     Ok(Laid {
         placed,
-        order: tree.iter().collect(),
+        order,
+        hits,
         width: viewport.width,
         height: viewport.height,
     })
+}
+
+/// `order` with the lifted subtrees (`AppPart::lifted`) last, as the scene draws them
+/// (design 28 §1): a press goes to what is drawn on top.
+fn hit_order(tree: &Tree, order: &[NodeId]) -> Vec<NodeId> {
+    let mut lifted = vec![false; order.iter().map(|id| id.index() + 1).max().unwrap_or(0)];
+    let (mut page, mut over) = (Vec::with_capacity(order.len()), Vec::new());
+    for &id in order {
+        let own = tree
+            .get(id)
+            .is_some_and(|n| matches!(n.drawn_by, gogo_ui_ir::DrawnBy::App(p) if p.lifted));
+        let above = tree.parent(id).is_some_and(|p| lifted[p.index()]);
+        lifted[id.index()] = own || above;
+        if lifted[id.index()] {
+            over.push(id);
+        } else {
+            page.push(id);
+        }
+    }
+    page.extend(over);
+    page
 }
 
 /// The tree's nodes in insertion order (parents before children).

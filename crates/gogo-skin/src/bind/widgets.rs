@@ -86,6 +86,7 @@ impl<'a> Binder<'a> {
         node.drawn_by = DrawnBy::App(AppPart {
             widget: wid,
             part: None,
+            lifted: false,
         });
         let id = self.add(parent, key, node, at)?;
 

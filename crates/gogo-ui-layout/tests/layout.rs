@@ -830,3 +830,27 @@ fn a_safe_area_insets_the_flow_while_the_root_fills_the_window() {
     // Placed where it says.
     assert_eq!(rect(&laid, placed), (0.0, 0.0, 5.0, 5.0));
 }
+
+#[test]
+fn a_lifted_subtree_is_hit_before_the_page_drawn_after_it() {
+    use gogo_ui_ir::{AppPart, DrawnBy, WidgetId};
+    let mut t = Tree::new("root", boxed(LayoutStyle::default()));
+    let control = add_root(
+        &mut t,
+        "control",
+        boxed(px(50.0, 50.0)).drawn_by(DrawnBy::App(AppPart {
+            widget: WidgetId::new(0),
+            part: None,
+            lifted: true,
+        })),
+    );
+    let label = add(&mut t, control, "label", boxed(px(10.0, 10.0)));
+    // Pulled up over the control, as a negative margin would.
+    let mut over = px(50.0, 50.0);
+    over.margin.top = -50.0;
+    let over = add_root(&mut t, "over", boxed(over));
+    let l = lay(&t, 100.0, 100.0);
+    assert_eq!(l.order(), &[t.root(), control, label, over]);
+    assert_eq!(l.hit(5.0, 5.0), Some(label));
+    assert_eq!(l.hit(30.0, 30.0), Some(control));
+}

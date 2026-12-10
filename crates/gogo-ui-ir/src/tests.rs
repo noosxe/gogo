@@ -137,6 +137,7 @@ fn app_parts_are_opaque_ids() {
     let part = AppPart {
         widget: WidgetId::new(3),
         part: Some(PartId::new(1)),
+        lifted: false,
     };
     let n = Node::container().drawn_by(DrawnBy::App(part));
     assert_eq!(n.drawn_by, DrawnBy::App(part));

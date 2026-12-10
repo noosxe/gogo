@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use gogo_ui_ir::{
-    Bloom, Color, Dim, Effect, Fill, Fit, GlowLayer, GradientStop, ImageSource, Kind, LayoutStyle,
-    Node, NodeId, Paint, ScrollSpec, Shape as IrShape, Stroke, TextMarks, TextStyle, Tree,
+    AppPart, Bloom, Color, Dim, DrawnBy, Effect, Fill, Fit, GlowLayer, GradientStop, ImageSource,
+    Kind, LayoutStyle, Node, NodeId, Paint, ScrollSpec, Shape as IrShape, Stroke, TextMarks,
+    TextStyle, Tree, WidgetId,
 };
 use gogo_ui_layout::{Scroll, Viewport, layout};
 use gogo_ui_scene::{
@@ -1244,4 +1245,222 @@ fn an_edited_run_is_clipped_and_draws_its_selection_preedit_and_caret() {
     let caret = filled(&ops, CARET)[0];
     assert!(caret.1 <= 80.01 && caret.0 > 70.0, "{caret:?}");
     assert!(filled(&list("abc", marks(None, 0..0, None)), CARET).is_empty());
+}
+
+/// `node` as the root of a lifted app-owned control.
+fn lifted(node: Node) -> Node {
+    node.drawn_by(DrawnBy::App(AppPart {
+        widget: WidgetId::new(0),
+        part: None,
+        lifted: true,
+    }))
+}
+
+#[test]
+fn a_lifted_subtree_is_drawn_after_all_of_the_page_whatever_reaches_over_it() {
+    let mut t = Tree::new("root", Node::container());
+    let control = add_root(
+        &mut t,
+        "control",
+        lifted(boxed(50.0, 50.0, Paint::solid(red()))),
+    );
+    add(
+        &mut t,
+        control,
+        "label",
+        boxed(10.0, 10.0, Paint::solid(Color::WHITE)),
+    );
+    // A later sibling whose hard shadow and ring lie over the control.
+    let mut over = boxed(
+        50.0,
+        50.0,
+        paint(|p| {
+            p.fill = Some(Fill::Solid(Color::BLACK));
+            p.effects = vec![Effect::Shadow {
+                dx: 0.0,
+                dy: -50.0,
+                blur: 0.0,
+                spread: 0.0,
+                color: Color::BLACK,
+            }];
+            p.ring = Some(Stroke {
+                width: 1000.0,
+                color: Color::BLACK,
+            });
+        }),
+    );
+    over.a11y.focusable = true;
+    let over = add_root(&mut t, "over", over);
+    let l = scene_with(&t, &Scroll::none(), &SceneState::new().with_focus(over));
+    let fills: Vec<_> = l
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Fill {
+                brush: Brush::Solid(c),
+                ..
+            } => Some(c.to_rgba8().to_u8_array()),
+            _ => None,
+        })
+        .collect();
+    let (r, w, b) = ([200, 30, 30, 255], [255; 4], [0, 0, 0, 255]);
+    // The shadow, the fill and the ring of the sibling, then the control and its label.
+    assert_eq!(fills, [b, b, b, r, w]);
+    assert!(balanced(&l));
+}
+
+#[test]
+fn a_lifted_subtree_keeps_the_clip_and_the_opacity_of_the_nodes_above_it() {
+    let mut t = Tree::new("root", Node::container());
+    let faded = add_root(
+        &mut t,
+        "faded",
+        boxed(
+            100.0,
+            50.0,
+            paint(|p| {
+                p.opacity = 0.5;
+            }),
+        ),
+    );
+    let mut list = boxed(100.0, 50.0, Paint::default());
+    list.scroll = Some(ScrollSpec::default());
+    let list = add(&mut t, faded, "list", list);
+    let mut control = lifted(boxed(80.0, 30.0, Paint::solid(red())));
+    control.layout.shrink = 0.0;
+    add(&mut t, list, "control", control);
+    add_root(
+        &mut t,
+        "after",
+        boxed(10.0, 10.0, Paint::solid(Color::WHITE)),
+    );
+    let l = scene(&t);
+    assert_eq!(
+        kinds(&l),
+        [
+            "PushOpacity",
+            "PushClip",
+            "Pop",
+            "Pop",
+            "Fill",
+            "PushClip",
+            "PushOpacity",
+            "Fill",
+            "Pop",
+            "Pop"
+        ]
+    );
+    assert!(matches!(l.ops[6], Op::PushOpacity { alpha } if alpha == 0.5));
+    let Op::PushClip {
+        shape: Shape::Rect(clip),
+    } = &l.ops[5]
+    else {
+        panic!()
+    };
+    // Left of the gutter the list keeps for its scrollbar.
+    assert_eq!((clip.x0, clip.y0, clip.x1, clip.y1), (0.0, 0.0, 92.0, 50.0));
+}
+
+/// The rect of the first square fill in `color` in the list.
+fn fill_rect(l: &DisplayList, color: [u8; 4]) -> Option<kurbo::Rect> {
+    l.ops.iter().find_map(|op| match op {
+        Op::Fill {
+            shape: Shape::Rect(r),
+            brush: Brush::Solid(c),
+        } if c.to_rgba8().to_u8_array() == color => Some(*r),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_lifted_subtree_is_drawn_where_layout_put_it_whatever_offset_is_above_it() {
+    let rgba = [200, 30, 30, 255];
+    for focused in [false, true] {
+        let mut t = Tree::new("root", Node::container());
+        let mut wrap = boxed(100.0, 100.0, Paint::default());
+        if focused {
+            // Moved only while it has the focus.
+            wrap.focus_paint = Some(paint(|p| p.offset = (0.0, -300.0)));
+            wrap.a11y.focusable = true;
+        } else {
+            wrap.paint.offset = (0.0, -300.0);
+        }
+        add_root(&mut t, "before", boxed(10.0, 40.0, Paint::default()));
+        let wrap = add_root(&mut t, "wrap", wrap);
+        add(
+            &mut t,
+            wrap,
+            "control",
+            lifted(boxed(50.0, 50.0, Paint::solid(red()))),
+        );
+        let state = if focused {
+            SceneState::new().with_focus(wrap)
+        } else {
+            SceneState::new()
+        };
+        let l = scene_with(&t, &Scroll::none(), &state);
+        let r = fill_rect(&l, rgba).expect("the control's fill");
+        assert_eq!(
+            (r.x0, r.y0, r.x1, r.y1),
+            (0.0, 40.0, 50.0, 90.0),
+            "{focused}"
+        );
+    }
+}
+
+#[test]
+fn a_lifted_subtree_in_nested_scroll_areas_is_clipped_to_both_and_faded_by_all_above() {
+    let mut t = Tree::new("root", Node::container());
+    let outer = add_root(
+        &mut t,
+        "outer",
+        boxed(100.0, 60.0, paint(|p| p.opacity = 0.5)),
+    );
+    let mut a = boxed(100.0, 60.0, Paint::default());
+    a.scroll = Some(ScrollSpec::default());
+    let a = add(&mut t, outer, "a", a);
+    let mut b = boxed(60.0, 100.0, paint(|p| p.opacity = 0.5));
+    b.scroll = Some(ScrollSpec::default());
+    b.layout.shrink = 0.0;
+    let b = add(&mut t, a, "b", b);
+    let mut control = lifted(boxed(40.0, 200.0, Paint::solid(red())));
+    control.layout.shrink = 0.0;
+    add(&mut t, b, "control", control);
+    let l = scene(&t);
+    assert!(balanced(&l));
+    let at = l
+        .ops
+        .iter()
+        .rposition(|op| matches!(op, Op::PushOpacity { .. }))
+        .expect("the replay's opacity");
+    assert!(matches!(l.ops[at], Op::PushOpacity { alpha } if alpha == 0.25));
+    let Op::PushClip {
+        shape: Shape::Rect(clip),
+    } = &l.ops[at - 1]
+    else {
+        panic!("{:?}", kinds(&l))
+    };
+    // Inside b (left of its gutter) and inside a.
+    assert!(clip.x1 <= 60.0 && clip.y1 <= 60.0, "{clip:?}");
+}
+
+#[test]
+fn a_lifted_root_scrolled_out_of_sight_draws_nothing_of_its_own() {
+    let mut t = Tree::new("root", Node::container());
+    let mut list = boxed(100.0, 50.0, Paint::default());
+    list.scroll = Some(ScrollSpec::default());
+    let list = add_root(&mut t, "list", list);
+    let mut filler = boxed(80.0, 400.0, Paint::default());
+    filler.layout.shrink = 0.0;
+    add(&mut t, list, "filler", filler);
+    let mut control = lifted(boxed(50.0, 50.0, Paint::solid(red())));
+    control.layout.shrink = 0.0;
+    add(&mut t, list, "control", control);
+    let l = scene(&t);
+    assert!(balanced(&l));
+    assert!(
+        fill_rect(&l, [200, 30, 30, 255]).is_none(),
+        "{:?}",
+        kinds(&l)
+    );
 }
