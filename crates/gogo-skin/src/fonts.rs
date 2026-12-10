@@ -9,6 +9,8 @@
 //! later PR gives the loader the family names of the skin's own fonts, a family that isn't
 //! bundled is a load error.
 // follow-up: read the family names of skin-shipped fonts and accept them here.
+// When they are, pin the guarded parts of app widgets (`bind::paint_rules::hold`) to
+// bundled families: a skin's own font could draw other words than the app's.
 
 /// A bundled font family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

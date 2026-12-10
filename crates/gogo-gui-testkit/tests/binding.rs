@@ -1367,14 +1367,14 @@ fn styled_toggle(style: &str) -> (SkinPackage, Bound) {
 
 #[test]
 fn a_skin_look_that_would_disguise_the_switch_falls_back_to_the_apps_own() {
-    let plain = bind(&default_skin(), "settings", &reporting(true));
     let text_colour = |b: &Bound, said: &str| {
         b.tree.iter().find_map(|id| match &b.tree.get(id)?.kind {
             Kind::Text { text, style } if text == said => Some(style.color),
             _ => None,
         })
     };
-    let own = text_colour(&plain, "Report play sessions to GOG");
+    // The app's own look: black on white.
+    let own = Some(gogo_skin::ir::Color::BLACK);
     for style in [
         // A label nobody can see.
         "style \"setting-toggle.label\" { color \"#ffffff00\" }",
@@ -1382,13 +1382,14 @@ fn a_skin_look_that_would_disguise_the_switch_falls_back_to_the_apps_own() {
         "style \"setting-toggle.hint\" { opacity 0.3 }",
         // Text in the colour of what it is on.
         "style \"setting-toggle.label\" { color \"#ffffff\"; fill \"#fefefe\" }",
-        // Too small.
-        "style \"setting-toggle.hint\" { font-size 6 }",
         // Moved off its place, or pulled over another part.
         "style \"setting-toggle.frame\" { offset 0 400 }",
         "style \"setting-toggle.label\" { margin -40 0 0 0 }",
         // A knob in the colour of the track.
         "style \"setting-toggle.switch\" { fill \"#202020\"; color \"#202020\" }",
+        // Effects drawn between the fill and the text, in the text's colour.
+        "style \"setting-toggle.frame\" { inner-shadow 0 0 60 \"#ececee\" }",
+        "style \"setting-toggle.label\" { reflection 90 1 }",
     ] {
         let (pkg, b) = styled_toggle(style);
         assert_eq!(b.disguised, ["gameplay.report_sessions"], "{style}");
@@ -1402,6 +1403,52 @@ fn a_skin_look_that_would_disguise_the_switch_falls_back_to_the_apps_own() {
             !pkg.toggle_problems().is_empty(),
             "{style}: --check-skin warns"
         );
+    }
+}
+
+#[test]
+fn text_too_small_for_the_switch_is_made_big_enough() {
+    let (_, b) = styled_toggle("style \"setting-toggle.hint\" { font-size 6 }");
+    assert!(b.disguised.is_empty());
+    let sizes: Vec<f32> = b
+        .tree
+        .iter()
+        .filter_map(|id| match &b.tree.get(id)?.kind {
+            Kind::Text { text, style } if text.starts_with("Off") || text.starts_with("On") => {
+                Some(style.size)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !sizes.is_empty() && sizes.iter().all(|s| *s >= 11.0),
+        "{sizes:?}"
+    );
+}
+
+#[test]
+fn only_the_toggles_frame_casts_a_shadow_and_never_onto_its_own_parts() {
+    let (_, b) = styled_toggle(
+        "style \"setting-toggle.hint\" { shadow 0 -16 0 \"#000000\" }\n\
+         style \"setting-toggle.label\" { shadow 0 16 0 \"#000000\" }\n\
+         style \"setting-toggle.frame\" { shadow 0 4 8 \"#000000\" }",
+    );
+    let line = b.toggles[0].switch;
+    let frame = b.tree.parent(line).expect("the frame");
+    let shadows = |id: NodeId| {
+        b.tree.get(id).map_or(0, |n| {
+            n.paint
+                .effects
+                .iter()
+                .filter(|e| matches!(e, gogo_skin::ir::Effect::Shadow { .. }))
+                .count()
+        })
+    };
+    assert_eq!(shadows(frame), 1, "the root keeps its own");
+    let mut todo = b.tree.children(frame).to_vec();
+    while let Some(id) = todo.pop() {
+        assert_eq!(shadows(id), 0, "{:?}", b.tree.key(id));
+        todo.extend_from_slice(b.tree.children(id));
     }
 }
 
@@ -3013,4 +3060,142 @@ fn lines_on_a_column_is_only_1_and_only_with_a_template() {
         let said = pkg.report().to_string();
         assert!(said.contains(why), "{bad}: {said}");
     }
+}
+
+// ---- guarded widgets: lifted, and their own look held (S7) ----
+
+/// Whether `id` is the root of a lifted subtree.
+fn lifted(b: &Bound, id: NodeId) -> bool {
+    matches!(b.tree.get(id).map(|n| n.drawn_by), Some(DrawnBy::App(p)) if p.lifted)
+}
+
+#[test]
+fn the_card_the_switch_and_each_reveal_are_drawn_lifted() {
+    let b = styled_card("");
+    let frame = b
+        .tree
+        .by_key(&format!("{}/frame", b.plans[0].key))
+        .expect("frame");
+    assert!(lifted(&b, frame));
+    let toggle = bind(&default_skin(), "settings", &reporting(true));
+    let line = toggle.toggles[0].switch;
+    let frame = toggle.tree.parent(line).expect("the toggle's frame");
+    assert!(lifted(&toggle, frame));
+    let game = bind(&default_skin(), "game", &FixtureScope::new());
+    assert!(!game.reveals.is_empty());
+    for r in &game.reveals {
+        assert!(lifted(&game, r.button));
+        assert!(
+            !lifted(&game, r.cell),
+            "the value is drawn by the app over it"
+        );
+    }
+}
+
+#[test]
+fn effects_and_shapes_that_would_hide_the_card_s_text_make_it_black_on_white() {
+    for style in [
+        // Drawn over the fill and under the text, in about the text's colour.
+        "style \"plan-card.frame\" { inner-shadow 0 0 200 \"#f0f0f0\" }",
+        "style \"plan-card.confirm\" { reflection 90 1 }",
+        "style \"plan-card.step\" { noise 1 }",
+    ] {
+        let b = styled_card(style);
+        assert!(
+            card_texts(&b).iter().all(|(_, s)| s.color == BLACK),
+            "{style}"
+        );
+    }
+    // A shape or a radius that would leave the text off its fill is a plain box.
+    let b = styled_card(
+        "style \"plan-card.confirm\" { shape \"circle\"; radius 400 }\n\
+         style \"plan-card.title\" { bloom-text 40 \"#ff0000\"; weight 100; tracking 2; font-size 60 }",
+    );
+    let confirm = b
+        .tree
+        .get(b.plans[0].confirm.expect("confirm"))
+        .expect("node");
+    assert_eq!(confirm.paint.shape, gogo_skin::ir::Shape::Rect);
+    assert!(confirm.paint.radius.iter().all(|r| *r <= 16.0));
+    for (text, style) in card_texts(&b) {
+        assert!(style.bloom.is_none(), "{text}");
+        assert!(style.weight >= 300.0 && style.tracking <= 0.3, "{text}");
+        assert!((11.0..=24.0).contains(&style.size), "{text}");
+    }
+}
+
+#[test]
+fn a_clear_frame_is_filled_with_what_is_under_it() {
+    let mut f = base();
+    rep(
+        &mut f,
+        "styles.kdl",
+        "style \"plan-frame\" { fill @surface;",
+        "style \"plan-frame\" {",
+    );
+    let b = with_plan(&skin("default", f), Some(a_plan(2)));
+    let Some(Fill::Solid(c)) = frame_fill(&b) else {
+        panic!("the frame is filled");
+    };
+    assert_eq!(c.0[3], 255);
+    assert_ne!(
+        c,
+        gogo_skin::ir::Color::WHITE,
+        "the page's colour, not the app's look"
+    );
+    assert!(card_texts(&b).iter().any(|(_, s)| s.color != BLACK));
+}
+
+/// The Default skin's game page with the Reveal control styled by `style`.
+fn styled_reveal(style: &str) -> Bound {
+    let mut f = base();
+    append(
+        &mut f,
+        "styles.kdl",
+        &format!("\nstyle \"t-reveal\" {{ {style} }}\n"),
+    );
+    rep(
+        &mut f,
+        "routes/game.kdl",
+        r#"part "header" style="env-head""#,
+        r#"part "header" style="env-head"
+                        part "reveal" style="t-reveal""#,
+    );
+    bind(&skin("default", f), "game", &FixtureScope::new())
+}
+
+/// The colour of the Reveal control's word, and its box's fill.
+fn reveal_look(b: &Bound) -> (gogo_skin::ir::Color, Option<Fill>) {
+    let button = b.reveals[0].button;
+    let word = b
+        .tree
+        .children(button)
+        .iter()
+        .find_map(|id| match &b.tree.get(*id)?.kind {
+            Kind::Text { style, .. } => Some(style.color),
+            _ => None,
+        });
+    let fill = b.tree.get(button).and_then(|n| n.paint.fill.clone());
+    (word.expect("the control's word"), fill)
+}
+
+#[test]
+fn a_reveal_nobody_could_see_is_drawn_in_the_apps_own_look() {
+    let app = (BLACK, Some(Fill::Solid(gogo_skin::ir::Color::WHITE)));
+    for style in [
+        // Text nobody can see, on nothing.
+        "color \"#ffffff00\"; border 0 \"#00000000\"",
+        // Text in the colour of its fill.
+        "color \"#202020\"; fill \"#202020\"",
+        // An inset shadow in the text's colour over the fill.
+        "color \"#f0f0f0\"; fill \"#101010\"; inner-shadow 0 0 200 \"#f0f0f0\"",
+    ] {
+        assert_eq!(reveal_look(&styled_reveal(style)), app, "{style}");
+    }
+    // A readable one keeps the skin's look, filled with what is under it when clear.
+    let (word, fill) = reveal_look(&bind(&default_skin(), "game", &FixtureScope::new()));
+    assert_ne!(word, BLACK);
+    assert!(
+        matches!(fill, Some(Fill::Solid(c)) if c.0[3] == 255 && c != gogo_skin::ir::Color::WHITE)
+    );
 }

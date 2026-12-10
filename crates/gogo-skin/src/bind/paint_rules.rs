@@ -1,7 +1,22 @@
 //! What the bound widgets share to hold a skin's paint to S7: contrast, blending and the
 //! paint a skin may give an app-owned part.
+//!
+//! **Guarded widgets.** The inline `plan-card`, the `setting-toggle` and the env table's
+//! Reveal are app-owned controls in the page. Each is drawn lifted: its root
+//! ([`lifted_root`]) and all under it are drawn and hit after the whole page (design 28
+//! §1), so nothing the skin draws lies over it. What is left to a skin is the look of the
+//! guarded parts themselves, held here by one rule for all three:
+//! - [`hold`]: a plain box (no shape, a radius of at most 16 px), no glow, backdrop blur or
+//!   text bloom, a small drop shadow on the root only, lines of at most 4 px, text of 11 to
+//!   24 px and weight 300 or more, tracking of -0.05 to 0.3 and a line height of at least 1;
+//! - [`ground`]: text is judged against every colour that can be under it: the fill, and
+//!   the fill with each effect drawn between it and the text at full strength;
+//! - [`backing`]: the root is opaque, filled with the one colour under it when the skin
+//!   left it clear, so no skin paint shows through any part of it.
 
-use gogo_ui_ir::{Color, Effect, Paint, Stroke};
+use gogo_ui_ir::{Color, Effect, Fill, Paint, Shape, Stroke};
+
+use super::style::Computed;
 
 /// The least contrast of text against the fill under it.
 pub(super) const LEAST_CONTRAST: f64 = 4.5;
@@ -59,4 +74,215 @@ pub(super) fn plain_paint(mut own: Paint, skin: &Paint) -> Paint {
         .cloned()
         .collect();
     own
+}
+
+/// The most radius of a guarded part, in px.
+const MOST_RADIUS: f32 = 16.0;
+/// The most offset and blur of a guarded part's drop shadow, in px.
+const MOST_SHADOW: f32 = 16.0;
+/// The most spread of a guarded part's drop shadow, in px.
+const MOST_SPREAD: f32 = 4.0;
+/// The least size of a guarded part's text, in px.
+const LEAST_TEXT: f32 = 11.0;
+/// The most size of a guarded part's text, in px.
+const MOST_TEXT: f32 = 24.0;
+/// The least weight of a guarded part's text.
+const LEAST_WEIGHT: f32 = 300.0;
+
+/// Whether `part` of `widget` is guarded (see the module).
+pub(super) fn guarded(widget: &str, part: &str) -> bool {
+    match widget {
+        "plan-card" | "setting-toggle" => true,
+        "env-table" => part == "reveal",
+        _ => false,
+    }
+}
+
+/// Whether `part` of `widget` is the root of a guarded subtree, drawn lifted.
+pub(super) fn lifted_root(widget: &str, part: &str) -> bool {
+    matches!(
+        (widget, part),
+        ("plan-card" | "setting-toggle", "frame") | ("env-table", "reveal")
+    )
+}
+
+/// `look` of a guarded part held to what can't hide or blur it (see the module). `root`:
+/// the part is the widget's lifted root, the one part that may cast a drop shadow (onto
+/// the page, never onto another part).
+pub(super) fn hold(look: &mut Computed, root: bool) {
+    hold_paint(&mut look.paint, root);
+    let text = &mut look.text;
+    text.bloom = None;
+    // `family` is a bundled one: the loader refuses any other (`fonts.rs`). If skin-shipped
+    // fonts are ever accepted, guarded parts stay on the bundled families.
+    text.size = text.size.clamp(LEAST_TEXT, MOST_TEXT);
+    text.weight = text.weight.max(LEAST_WEIGHT);
+    text.tracking = text.tracking.clamp(-0.05, 0.3);
+    text.line_height = text.line_height.map(|l| l.max(1.0));
+}
+
+/// The paint of a guarded part, or its focus paint, held as [`hold`] says.
+pub(super) fn hold_paint(paint: &mut Paint, root: bool) {
+    let line = |s: Stroke| Stroke {
+        width: s.width.min(MOST_LINE),
+        ..s
+    };
+    paint.shape = Shape::Rect;
+    for r in &mut paint.radius {
+        *r = r.clamp(0.0, MOST_RADIUS);
+    }
+    for side in &mut paint.border {
+        *side = side.map(line);
+    }
+    paint.ring = paint.ring.map(line);
+    paint.effects.retain(|e| match e {
+        Effect::Glow { .. } | Effect::BackdropBlur { .. } => false,
+        Effect::Shadow { .. } => root,
+        _ => true,
+    });
+    for e in &mut paint.effects {
+        if let Effect::Shadow {
+            dx,
+            dy,
+            blur,
+            spread,
+            ..
+        } = e
+        {
+            *dx = dx.clamp(-MOST_SHADOW, MOST_SHADOW);
+            *dy = dy.clamp(-MOST_SHADOW, MOST_SHADOW);
+            *blur = blur.clamp(0.0, MOST_SHADOW);
+            *spread = spread.clamp(-MOST_SPREAD, MOST_SPREAD);
+        }
+    }
+}
+
+/// The colours of a fill: a gradient's stops. None for a fill this crate can't judge.
+pub(super) fn colours(fill: &Fill) -> Vec<Color> {
+    match fill {
+        Fill::Solid(c) => vec![*c],
+        Fill::Linear { stops, .. } | Fill::Radial { stops } => {
+            stops.iter().map(|s| s.color).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Each of `top` over each of `under`.
+pub(super) fn on(top: &[Color], under: &[Color]) -> Vec<Color> {
+    let mut out: Vec<Color> = Vec::new();
+    for c in top.iter().flat_map(|t| under.iter().map(|u| blend(*t, *u))) {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The colours `fill` makes over `under`. `None`: nothing opaque to judge on.
+pub(super) fn over(fill: Option<&Fill>, under: Option<Vec<Color>>) -> Option<Vec<Color>> {
+    let Some(fill) = fill else { return under };
+    let top = colours(fill);
+    if top.iter().all(|c| c.0[3] == 255) {
+        return Some(top);
+    }
+    under.map(|under| on(&top, &under))
+}
+
+/// The colours under the text of a part with `paint`, drawn over `under`: its fill, and
+/// that with each effect drawn between the fill and the text (design 28 §1: noise,
+/// scanlines, reflection, inner shadow) at its full strength, alone and together.
+pub(super) fn ground(paint: &Paint, under: Option<Vec<Color>>) -> Option<Vec<Color>> {
+    let mut out = over(paint.fill.as_ref(), under)?;
+    let alpha = |c: Color, a: f32| {
+        Color([
+            c.0[0],
+            c.0[1],
+            c.0[2],
+            (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ])
+    };
+    for e in &paint.effects {
+        let tops = match e {
+            Effect::InnerShadow { color, .. } => vec![*color],
+            Effect::Scanlines { alpha: a, .. } => vec![alpha(Color::BLACK, *a)],
+            Effect::Reflection { alpha: a, .. } => vec![alpha(Color::WHITE, *a)],
+            Effect::Noise { amount, .. } => {
+                vec![alpha(Color::BLACK, *amount), alpha(Color::WHITE, *amount)]
+            }
+            _ => continue,
+        };
+        for c in on(&tops, &out) {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether `c` stands out from every one of `ground` by `least`; never on an unknown one.
+///
+/// The colours are the ends of what is drawn (a gradient's stops, an effect's colour at
+/// full strength), and what lies between them is drawn too. So every one of them must also
+/// be on the same side of `c`, all lighter or all darker: a black to white gradient under
+/// grey text passes at both ends and not in the middle.
+pub(super) fn against(c: Color, ground: Option<&[Color]>, least: f64) -> bool {
+    let at = luminance(c);
+    ground.is_some_and(|g| {
+        !g.is_empty()
+            && g.iter().all(|g| contrast(c, *g) >= least)
+            && (g.iter().all(|g| luminance(*g) > at) || g.iter().all(|g| luminance(*g) < at))
+    })
+}
+
+/// The fill a lifted root is drawn with: its own when that is opaque, else the colour
+/// under it (the mean of a gradient's), so nothing of the page shows through. `None`:
+/// nothing known is under it, and the skin's look can't be used.
+pub(super) fn backing(fill: Option<&Fill>, under: Option<&[Color]>) -> Option<Fill> {
+    if let Some(fill) = fill {
+        let own = colours(fill);
+        if !own.is_empty() && own.iter().all(|c| c.0[3] == 255) {
+            return Some(fill.clone());
+        }
+    }
+    let under = under.filter(|u| !u.is_empty())?;
+    let n = under.len() as f32;
+    let mean = |i: usize| (under.iter().map(|c| f32::from(c.0[i])).sum::<f32>() / n).round() as u8;
+    Some(Fill::Solid(Color([mean(0), mean(1), mean(2), 255])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_on_a_gradient_must_stand_out_from_all_of_it_not_only_its_ends() {
+        let grey = Color([0x76, 0x76, 0x76, 255]);
+        let (black, white) = (Color::BLACK, Color::WHITE);
+        // 4.5:1 or more against each end, about 1:1 in the middle.
+        assert!(contrast(grey, black) >= LEAST_CONTRAST);
+        assert!(contrast(grey, white) >= LEAST_CONTRAST);
+        assert!(!against(grey, Some(&[black, white]), LEAST_CONTRAST));
+        assert!(against(grey, Some(&[black]), LEAST_CONTRAST));
+        assert!(against(
+            white,
+            Some(&[black, Color([40, 40, 40, 255])]),
+            LEAST_CONTRAST
+        ));
+        // The same for a fill and an effect drawn over it at full strength.
+        let paint = Paint {
+            fill: Some(Fill::Solid(black)),
+            effects: vec![Effect::Reflection {
+                angle: 0.0,
+                alpha: 1.0,
+            }],
+            ..Paint::default()
+        };
+        assert!(!against(
+            grey,
+            ground(&paint, None).as_deref(),
+            LEAST_CONTRAST
+        ));
+    }
 }
