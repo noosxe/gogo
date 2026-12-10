@@ -385,6 +385,10 @@ pub enum Command {
     /// seconds, to time a play session with.
     #[command(hide = true, name = "__clock")]
     Clock,
+    /// For the game launchers: `on` when play sessions are reported to GOG, else
+    /// `off`, from the settings alone, stamped on a session's start record.
+    #[command(hide = true, name = "__reporting")]
+    Reporting,
     /// Debug: PE import scan of a game tree — bitness, graphics API, helper
     /// DLLs. Input for renderer selection; changes nothing.
     #[command(hide = true, name = "__pe-scan")]
