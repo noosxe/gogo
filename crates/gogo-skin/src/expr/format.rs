@@ -24,9 +24,17 @@ pub(super) fn rate(n: f64) -> String {
     format!("{}/s", bytes(n))
 }
 
-/// Seconds as whole hours: `41 h`.
+/// Seconds played: whole hours from an hour on (`41 h`), whole minutes below it
+/// (`25 min`). Under a minute is `1 min`, never `0 min`, unless it is none at all.
 pub(super) fn hours(secs: f64) -> String {
-    format!("{} h", fmt_num((secs / 3600.0).round()))
+    let minutes = (secs / 60.0).round();
+    if minutes >= 60.0 {
+        format!("{} h", fmt_num((secs / 3600.0).round()))
+    } else if secs > 0.0 {
+        format!("{} min", fmt_num(minutes.max(1.0)))
+    } else {
+        "0 min".to_string()
+    }
 }
 
 /// Seconds left as minutes: `12 min left`.

@@ -34,7 +34,7 @@ route "game" {
                 }
                 column gap=8 grow=1 min-w=0 {
                     text "{g.title}" style="h1" font-size=30 id="title-compact"
-                    text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{fmt.hours(g.playtime)}{g.playtime != null ? ' played' : ''}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}{g.size_on_disk != null ? ' on disk' : ''}{seen or g.size_on_disk != null ? ' · ' : ''}snapshots: {snaps.items | len}" style="meta" id="facts-line"
+                    text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{g.playtime != null ? 'Played ' : ''}{fmt.hours(g.playtime)}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}{g.size_on_disk != null ? ' on disk' : ''}{seen or g.size_on_disk != null ? ' · ' : ''}snapshots: {snaps.items | len}" style="meta" id="facts-line"
                     row gap=@space.3 wrap=#true padding="0 4 4 0" id="actions" {
                         use "game-install"
                         use "game-play"

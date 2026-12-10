@@ -93,8 +93,8 @@ fn tidy(what: &str, words: &[String]) {
             || t.contains("· ·")
             // "<title> missing ·" leads into its link.
             || (t.ends_with('·') && !t.ends_with("missing ·"))
-            || t == "played"
-            || t.ends_with("· played")
+            || t == "Played"
+            || t.ends_with("· Played")
             || ["checked", "Checked", "last played", "Last sync", "Last launched"]
                 .iter()
                 .any(|end| t.ends_with(end));
@@ -459,7 +459,7 @@ fn the_meta_line_has_only_the_parts_that_are_known() {
             is(2),
             Value::Num(7200.0),
             Value::Null,
-            "2 h played",
+            "Played 2 h",
         );
         set(
             "last_played",

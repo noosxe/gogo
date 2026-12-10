@@ -162,3 +162,35 @@ fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
         }
     }
 }
+
+/// The widest playtime under an hour, "59 min", fits the "Played" stat (Instrument's
+/// fixed-width label row, Slab's tile) and the compact facts line, at every width.
+#[test]
+fn the_widest_short_playtime_fits_its_stat() {
+    let mut scope = scope(false, true);
+    scope.set_in_call("game", GAME_ID, "playtime", Value::Num(59.0 * 60.0));
+    for (skin, stats) in [
+        (gogo_skins::INSTRUMENT, "facts"),
+        (gogo_skins::SLAB, "stats"),
+    ] {
+        for mode in [Mode::Dark, Mode::Light] {
+            let bound = page_in(skin, mode, &scope, &[]);
+            assert!(
+                common::has_text(&bound, "59 min"),
+                "{}: no \"59 min\" on the page",
+                skin.name
+            );
+            let block = bound.tree.by_name(stats).expect("the stats");
+            for (size, v, narrow) in viewports() {
+                let laid = lay_in(&bound, v);
+                let mut bad = sticking_out(&bound, &laid);
+                bad.extend(too_wide(&bound, &laid));
+                // The wide layout shows the stats; a one-column one has the facts line.
+                if narrow == Some(false) {
+                    bad.extend(unreadable(&bound, &laid, block));
+                }
+                assert!(bad.is_empty(), "{} {mode:?} {size}: {bad:?}", skin.name);
+            }
+        }
+    }
+}
