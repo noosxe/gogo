@@ -203,6 +203,12 @@ const SETTINGS: &[Setting] = &[
         "Show GOG's playtime of each game",
         |c| Value::Bool(c.gameplay.read_playtime),
     ),
+    setting(
+        "gameplay.report_sessions",
+        "bool",
+        "Report play sessions to GOG",
+        |c| Value::Bool(c.gameplay.report_sessions),
+    ),
 ];
 
 const LINUX: &[Setting] = &[
@@ -547,6 +553,7 @@ mod tests {
             "download.parallel_files",
             "download.workers",
             "gameplay.read_playtime",
+            "gameplay.report_sessions",
             "gog.language",
             "gog.locale",
             "gog.platform",

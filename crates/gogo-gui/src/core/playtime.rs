@@ -124,7 +124,9 @@ impl Engine {
     }
 
     /// Read the play sessions the launchers recorded into gogo's state, for the
-    /// signed-in account. Reporting them is not built yet: each is kept as not sent.
+    /// signed-in account, with reporting on or off as the settings say (a session
+    /// recorded while it is off is never sent). The GUI doesn't send them yet: a
+    /// command of the CLI does.
     pub(crate) async fn ingest_sessions(&self) {
         let Some(sessions) = self.parts.sessions.clone() else {
             return;
@@ -137,7 +139,8 @@ impl Engine {
             Ok(None) => Signed::Out,
             Err(_) => Signed::Unknown,
         };
-        match tokio::task::spawn_blocking(move || sessions.ingest(signed, false)).await {
+        let report = self.config().gameplay.report_sessions;
+        match tokio::task::spawn_blocking(move || sessions.ingest(signed, report)).await {
             Ok(Ok(found)) => tracing::debug!(
                 new = found.new,
                 live = found.live,
