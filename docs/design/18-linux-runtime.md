@@ -32,12 +32,13 @@ $XDG_DATA_HOME/gogo/                                   the "data root" (§6), ~/
   games/<gogid>/launch.conf                            effective config, written by setup
   games/<gogid>/launch.sh                              generated launcher (§7)
   games/<gogid>/state.toml                             what setup applied + stamp + protonfix hash
+  games/<gogid>/.install-id                            random id of this game dir (§7.3)
   games/<gogid>/prefix/                                WINEPREFIX (umu adds pfx -> .)
   games/<gogid>/game/                                  game files (reflink or copy of the depot tree)
   compat/<gogid>.toml                                  L4 user override
 
 $XDG_DATA_HOME/umu/                                    Steam Linux Runtime, owned by umu (§2.3)
-$XDG_STATE_HOME/gogo/logs/<gogid>/                     launch.log + run logs (§7.3)
+$XDG_STATE_HOME/gogo/logs/<gogid>/                     launch.log + run logs + sessions (§7.3)
 ```
 
 The launch, in one line: `launch.sh` sources `launch.conf`, checks the stamp, and runs
@@ -1542,6 +1543,37 @@ launch (newest 10 kept), `latest.log`. Header differences: `# runtime: ge-proton
 `# renderer:`, `# protonfix: <sha or none>`, `# os: <PRETTY_NAME> <arch>` instead of
 `# macos:`. umu's and Proton's own output goes into the run log. `PROTON_LOG` isn't set by
 default; L4 `env` can set it.
+
+**Play sessions** (launcher 20, `docs/24-gog-playtime.md` §8.5–§8.7). Beside the run logs,
+`sessions` gets one `\n`-ended line per record, each written by one `printf` and never
+rewritten or pruned. Each record also starts with a `\n`, so one written after a torn
+line is read whole; gogo skips the empty lines:
+
+```text
+S <run> <wall start> <launcher pid> <its start time|-> <account|-> <clock>:<secs>
+E <run> <clock>:<secs>
+X <run>
+```
+
+- `<run>` is `<install id|->-<wall start>-<launcher pid>`; the install id is
+  `games/<gogid>/.install-id`, a random hex id setup writes once, so a copied game dir's
+  sessions are told apart. `<account>` is the GOG user id in `<state_dir>/account-id`, which
+  a sign-in writes and a sign-out removes (no token).
+- `S` is written after the refusals and Comet's start, right before the game; never for a
+  one-off. `E` once the prefix is idle, on a signal after the game was asked to close, or by
+  the watchdog of a killed launcher; the first `E` of a run counts. `X` when a wrapper never
+  ran the game.
+- `<clock>` is `mono`, gogo's `CLOCK_MONOTONIC` from the hidden `gogo __clock` (it stops while
+  the machine sleeps), else `boot`, `/proc/uptime`'s whole seconds (it doesn't). The end is
+  read from the start's kind; when that fails the end has no reading and gogo doesn't count
+  the session.
+- `GOGO_LOG_DIR` moves the file with the logs, out of gogo's sight: for tests.
+- The launcher makes the logs dirs and `sessions` under `umask 077`; gogo doesn't read a
+  session file others can write. The install id and the account note are read only from
+  regular files of at most 64 bytes, so a FIFO there can't hold the launch up.
+- A game set up before launcher 20 keeps its launcher 19, which records nothing, until
+  its next setup rewrites `launch.sh` (any `linux-app setup`, or a launch that finds the
+  config stale).
 
 ### 7.4 Early-exit dialog
 

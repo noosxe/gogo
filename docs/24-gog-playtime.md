@@ -332,6 +332,14 @@ don't always tell the timeout kinds apart reliably, so the design keeps **every*
   that hands off to another process the launcher doesn't wait for) under-measures, like the
   run log's duration today.
 
+**As built (launcher 20).** The session file is `logs/<gogid>/sessions` and its records
+are in design 18 §7.3; gogo's state of each session is `sessions.json` (design 06 §3). The
+GUI reads the files when it starts and after a game ends. Reporting isn't built yet, so
+every session is kept as `skipped` (reporting off) and "Played" is GOG's figure alone.
+The checks on a session (design 06 §3) are plausibility checks against clock trouble
+and crashes: a session shorter than a minute isn't kept, and one over 24 h, with clocks
+that can't be compared, or overlapping one of the same game counts nothing.
+
 ### 8.6 Clocks
 
 - `session_date` is the **wall clock** (Unix seconds, UTC) at the start record: it is what GOG
