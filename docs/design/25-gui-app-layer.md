@@ -449,13 +449,16 @@ cancels none of them: only the user does. Fixed colours (#640).
   card is on a page, and hands the binder the plan worded as the modal card words it. A
   slot with no plan ready stays empty; a preview that is empty, refused or still being
   planned shows nothing.
+- **Drawn lifted (S7).** The card keeps its place in the page's layout, but its frame and
+  all under it are drawn and hit after the whole page ("Guarded widgets" below). Nothing
+  the skin draws, inside a box or outside it, lies over it.
 - **Limits (S7), applied at bind time** because the loader's static checks are not built:
   text of at least 11 px; Confirm and Cancel at least 24 × 24 px; a card at least 280 px
-  wide; parts opaque and not offset or taken out of the flow; no negative margin, shadow,
-  glow or backdrop blur; card text that wraps in full (no line limit, no negative tracking,
-  a line height of at least 1, no fixed height). Text must be opaque and at 4.5:1 against
-  the solid fill under it (a translucent fill is judged as seen over what is under it). A
-  card with text that is not, or over a gradient or no fill, is drawn black on white as a
+  wide; parts opaque and not offset or taken out of the flow; no negative margin or drop
+  shadow; card text that wraps in full (no line limit, no negative tracking, a line height
+  of at least 1, no fixed height); and the limits every guarded part has (below). Text
+  must be opaque and at 4.5:1 against every colour that can be under it. A card with text
+  that is not, or with nothing known under a clear frame, is drawn black on white as a
   whole. The focus look of Confirm and Cancel is the control's own look with a ring of at
   least 2 px, so a focused control is as visible as it was. A badge the plan calls for
   ("Destructive") is shown whether or not the skin hid it. A plan of more than 8 steps shows
@@ -464,9 +467,9 @@ cancels none of them: only the user does. Fixed colours (#640).
 - **Presented, dwell and press** are the model's, as for the modal card. The card is
   reported as presented only for a frame in which every node under its slot is plainly
   shown (inside its clips and the window, opaque, not offset), no text is cut off or spills
-  out of its box, and the topmost thing at the centre and four corners of each of its
-  nodes is that node or one under it (a skin element over it, or the note of a queued job,
-  leaves it unarmed). A card
+  out of its box, the topmost thing at the centre and four corners of each of its nodes is
+  that node or one under it (the note of a queued job leaves it unarmed), and no lifted
+  widget drawn after it reaches over it with what it draws outside its boxes. A card
   that moved, was resized, was covered or went is not presented any more, and takes the full dwell when it
   is again. Confirm is answered by a press that began after the dwell and is not a repeat;
   it plans again and compares, then asks for the strong confirmation if the tier needs it,
@@ -480,6 +483,38 @@ cancels none of them: only the user does. Fixed colours (#640).
   subject. A press is for the plan of the frame it was made on.
 - **Keyboard:** only the focused Confirm and Cancel buttons; no page-wide Enter or Esc for
   an inline card.
+
+### Guarded widgets (#1074)
+
+The inline plan card, the `setting-toggle` and each Reveal of the env table are app-owned
+controls placed in the page. One mechanism guards all three, against the class of tricks a
+skin has, not one trick at a time:
+
+- **Lifted.** The binder marks the widget's root (the card's and the toggle's `frame`, the
+  Reveal button) as lifted (`AppPart::lifted`, which a skin can't set). The scene skips a
+  lifted subtree where it meets it and draws it after the whole page, inside the clips and
+  at the opacity of the nodes above it; layout's hit test takes lifted subtrees last too,
+  so a press goes to what is drawn on top. Paint a skin draws outside a box (a later
+  sibling's shadow, glow, ring or text bloom, an ancestor's ring, a backdrop) is all under
+  it. The press-time check still refuses a control that another lifted widget drawn after
+  it reaches over (`inline::Overdraw`, from the scene's `reach`).
+- **Its own look held** (`paint_rules`): a guarded part is a plain box (its shape a
+  rectangle, a radius of at most 16 px), with no glow, backdrop blur or text bloom, borders
+  and rings of at most 4 px, and text of 11 to 24 px and weight 300 or more, with tracking
+  from -0.05 to 0.3 and a line height of at least 1; these are clamped, not refused. Only
+  the root casts a drop shadow (onto the page, never onto another part), of at most 16 px
+  offset and blur and 4 px spread. Its focus look takes its own fill and effects.
+- **Judged against every ground.** Text is judged against every colour that can be under
+  it: each fill over what is under it, and that with each effect drawn between the fill and
+  the text (noise, scanlines, reflection, inner shadow) at its full strength. Every one of
+  those colours must be at 4.5:1 and on the same side of the text, all lighter or all
+  darker, since what lies between them (the middle of a gradient, a blur's fade) is drawn
+  too. Effects are judged, not removed, so a skin keeps them where its text still reads.
+- **Opaque.** The root is filled: with its own fill when that is opaque, else with the
+  colour of the page under it (the mean of a gradient's), so no skin paint shows through
+  any part of it. Nothing known under a clear root is a look that fails.
+- **Failing looks** are the app's own: black on white, for the whole card, the whole
+  toggle, or the one Reveal.
 
 ### As built: the env table (#745)
 
@@ -496,7 +531,9 @@ cancels none of them: only the user does. Fixed colours (#640).
   name; not shown off Linux or for a Mac build). With `row-actions="menu"` a row's two are
   behind one button that opens the app's menu. The binder enters each call in the action
   table beside the skin's own, so a press is checked and identified the same way.
-- **Reveal** (`env.reveal`) is on each masked row. It is the app's own call, never a
+- **Reveal** (`env.reveal`) is on each masked row, drawn lifted and held as a guarded
+  widget ("Guarded widgets" above); a press on one that something covers reveals nothing.
+  It is the app's own call, never a
   skin invocation: `Model::reveal` takes the press, `Backend::reveal` reads one variable
   with core's `env_value` off the UI thread, and the answer comes back through a one-shot
   reply as a `Secret`. It is in no source, effect, job, log or error. A failure to read
@@ -562,10 +599,11 @@ cancels none of them: only the user does. Fixed colours (#640).
   on the label turns it.
 - **No disguise (S7).** The binder checks the skin's look of the toggle before using it:
   every part at least 0.9 opaque, not offset, no negative margin; the label and hint
-  opaque, at least 11 px and at 4.5:1 against the fills under them (a gradient's every
-  stop); the knob at 3:1 against the track, and the track set apart by its edge or its
-  fill at 3:1. A look that fails is dropped for the app's own, and `--check-skin` warns.
-  The app arms the switch only while all of the widget is plainly in sight and nothing
+  opaque and at 4.5:1 against the fills under them (a gradient's every stop, all on one
+  side of the text), their text raised to at least 11 px; the knob at 3:1 against the track, and the track set apart by its edge or its
+  fill at 3:1; and the limits of every guarded part ("Guarded widgets" above). A look that
+  fails is dropped for the app's own, and `--check-skin` warns. The toggle is drawn lifted,
+  and the app arms the switch only while all of the widget is plainly in sight and nothing
   covers it, as it does the inline plan card.
 - **The switch** is an app control, as Reveal is: it has no action in the skin's action
   table. A press on it goes to `Model::set_app_setting`, which checks the key against the
