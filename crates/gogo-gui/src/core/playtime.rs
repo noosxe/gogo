@@ -137,7 +137,7 @@ impl Engine {
             Ok(None) => Signed::Out,
             Err(_) => Signed::Unknown,
         };
-        match tokio::task::spawn_blocking(move || sessions.ingest(signed)).await {
+        match tokio::task::spawn_blocking(move || sessions.ingest(signed, false)).await {
             Ok(Ok(found)) => tracing::debug!(
                 new = found.new,
                 live = found.live,

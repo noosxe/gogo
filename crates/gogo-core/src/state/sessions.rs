@@ -4,8 +4,9 @@
 //! The launcher appends to `<logs>/<gogid>/sessions`, one `\n`-ended line per record,
 //! each with one write, and nobody prunes or rewrites the file:
 //!
-//! - `S <run> <wall start> <pid> <pid start> <account|-> <clock>:<secs>`: the game is
-//!   about to run. `<run>` is `<install id|->-<wall start>-<pid>`.
+//! - `S <run> <wall start> <pid> <pid start> <account|-> <clock>:<secs> <on|off|->`: the
+//!   game is about to run. `<run>` is `<install id|->-<wall start>-<pid>`. The last
+//!   field (launcher 21) says whether reporting was on at the start.
 //! - `E <run> <clock>:<secs>`: it ended. The duration is the two clock readings apart.
 //! - `X <run>`: it never ran (a wrapper that didn't start it).
 //!
@@ -13,8 +14,10 @@
 //! `boot` (`/proc/uptime`, which doesn't), whichever the launcher could read.
 //!
 //! [`Sessions::ingest`] reads every set-up game's file into `<state_dir>/sessions.json`,
-//! keyed by `<gogid>/<run>`. Reporting to GOG is not built yet, so every session is
-//! ingested as [`Skip::ReportingOff`] (D2: never sent later), or skipped by a check.
+//! keyed by `<gogid>/<run>`. While reporting is off every session is ingested as
+//! [`Skip::ReportingOff`] (D2: never sent later), or skipped by a check. While it is on,
+//! a session recorded after the game's watermark (§8.4) is [`State::Pending`], and
+//! [`Sessions::send_pending`] reports it to GOG (§8.3, the `send` module).
 //!
 //! Each game's file is read on from its settled offset (design 06 §3, `sessions.json`).
 //! The checks on a session are plausibility checks, against clock trouble and crashes:
@@ -43,6 +46,9 @@ const STORE: &str = "sessions.json";
 
 /// The most read of the store.
 const MAX_STORE: usize = 32 * 1024 * 1024;
+
+/// Room an ingest leaves in the store, so that a send's state changes always fit.
+const SEND_ROOM: usize = 256 * 1024;
 
 /// What one ingest reads of one game's file, from its settled offset; the rest is read
 /// by the next.
@@ -93,20 +99,94 @@ pub enum Skip {
     Overlaps,
     /// Its launcher is gone and it has no end: not counted (§8.5).
     Orphan,
+    /// Its start record names no account: never sent. It counts as played.
+    NoAccount,
+    /// Timed by a clock that counts suspend: never sent. It counts as played.
+    BootClock,
+    /// Too old to send when its turn came (§8.6): it counts as played.
+    TooLate,
+    /// GOG rejected it (a 4xx): never sent again. It counts as played.
+    Rejected,
 }
 
-/// A session's state in gogo. Reporting adds the sending states.
+/// A session's state in gogo (`docs/24-gog-playtime.md` §8.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state", content = "why")]
 pub enum State {
+    /// To be sent.
+    Pending,
+    /// Claimed by a sender ([`Attempt::holder`]); its report may be under way.
+    Sending,
+    /// GOG took it (201).
+    Sent,
+    /// GOG may have taken it: never sent again (D5).
+    MaybeSent,
     Skipped(Skip),
 }
 
 impl State {
-    /// Does it count as played?
+    /// Was it played on this machine? Every session but those a check doesn't trust:
+    /// these are what a later one may not overlap.
     pub fn counts(&self) -> bool {
-        matches!(self, State::Skipped(Skip::ReportingOff))
+        !matches!(
+            self,
+            State::Skipped(Skip::TooLong | Skip::BadClock | Skip::Overlaps | Skip::Orphan)
+        )
     }
+}
+
+/// Which clock timed a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockKind {
+    /// CLOCK_MONOTONIC: stops in suspend.
+    Mono,
+    /// CLOCK_BOOTTIME: counts suspend.
+    Boot,
+}
+
+/// A process holding a claim: its pid and start time (field 22 of
+/// `/proc/<pid>/stat`), so a reused pid isn't taken for it, and the machine's boot,
+/// since both start again with each boot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub pid: u32,
+    pub start: String,
+    /// `/proc/sys/kernel/random/boot_id`.
+    #[serde(default)]
+    pub boot: String,
+}
+
+impl Holder {
+    /// This process, where its start time and the boot can be read (Linux).
+    pub fn this_process() -> Option<Holder> {
+        let pid = std::process::id();
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let boot = boot.trim();
+        (!boot.is_empty()).then_some(())?;
+        Some(Holder {
+            pid,
+            start: crate::linuxapp::game::proc_start(pid)?,
+            boot: boot.to_string(),
+        })
+    }
+}
+
+/// A report of a session: what was or is being sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    /// The minutes reported: its seconds and the carry, in whole minutes.
+    pub minutes: u64,
+    /// The product's carry before this report took it.
+    pub carry_in: u64,
+    /// When it was claimed, Unix seconds.
+    pub at: i64,
+    /// Who claimed it, while it is `sending`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<Holder>,
+    /// GOG's answer, when it rejected it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
 }
 
 /// One ingested session.
@@ -125,6 +205,12 @@ pub struct Session {
     #[serde(default)]
     pub account_inferred: bool,
     pub state: State,
+    /// The clock that timed it; `None` in a store of a gogo before reporting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockKind>,
+    /// Its report, once one was claimed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<Attempt>,
 }
 
 /// Who is signed in, for a session whose start record names no account.
@@ -149,6 +235,18 @@ struct Game {
     other: serde_json::Map<String, serde_json::Value>,
 }
 
+/// Where reporting began in a game's file (§8.4): a start record before it is never
+/// sent.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Mark {
+    /// The file it is of (device, inode); `None` while the game had no file: all of
+    /// the first one is after it.
+    #[serde(default)]
+    file: Option<(u64, u64)>,
+    #[serde(default)]
+    offset: u64,
+}
+
 /// `<state_dir>/sessions.json`. What this gogo can't read (a newer one's states and
 /// fields) is written back as it was.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -157,6 +255,13 @@ struct Stored {
     sessions: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     games: BTreeMap<u64, Game>,
+    /// Each game's watermark while reporting is on; `None` while it is off, and in a
+    /// new store: the next ingest with reporting on marks where every file ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    marks: Option<BTreeMap<u64, Mark>>,
+    /// Each product's seconds no report has taken yet, by `<account>/<gogid>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    carry: BTreeMap<String, u64>,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
 }
@@ -171,6 +276,9 @@ struct Start {
     pid_start: String,
     account: Option<u64>,
     clock: Clock,
+    /// Whether reporting was on when the game started: `None` when the launcher
+    /// couldn't say, or is from before it said.
+    reporting: Option<bool>,
 }
 
 /// A clock reading: its kind and seconds.
@@ -181,6 +289,14 @@ struct Clock {
 }
 
 impl Clock {
+    fn kind(&self) -> ClockKind {
+        if self.kind == "mono" {
+            ClockKind::Mono
+        } else {
+            ClockKind::Boot
+        }
+    }
+
     fn parse(s: &str) -> Option<Clock> {
         let (kind, secs) = s.split_once(':')?;
         matches!(kind, "mono" | "boot").then_some(())?;
@@ -248,7 +364,9 @@ fn parse(raw: &[u8]) -> Parsed {
         let line = String::from_utf8_lossy(&raw[at..at + len]);
         let f: Vec<&str> = line.splitn(8, ' ').collect();
         match f.as_slice() {
-            ["S", run, wall, pid, pid_start, account, clock] if run_ok(run) => {
+            ["S", run, wall, pid, pid_start, account, clock, stamp @ ..]
+                if run_ok(run) && stamp.len() <= 1 =>
+            {
                 if let (Ok(wall), Ok(pid), Some(clock)) =
                     (wall.parse(), pid.parse(), Clock::parse(clock))
                 {
@@ -260,6 +378,11 @@ fn parse(raw: &[u8]) -> Parsed {
                         pid_start: pid_start.chars().take(32).collect(),
                         account: account.parse().ok(),
                         clock,
+                        reporting: match stamp {
+                            ["on"] => Some(true),
+                            ["off"] => Some(false),
+                            _ => None,
+                        },
                     });
                 }
             }
@@ -336,7 +459,15 @@ struct Context<'a> {
     alive: &'a dyn Fn(u32, &str) -> bool,
 }
 
-fn outcome(cx: &Context, start: &Start, end: Option<&End>, counted: &[Counted]) -> Outcome {
+/// What became of `start`. `sendable`: it was recorded after its game's watermark,
+/// while reporting is on.
+fn outcome(
+    cx: &Context,
+    start: &Start,
+    end: Option<&End>,
+    counted: &[Counted],
+    sendable: bool,
+) -> Outcome {
     if start.wall > cx.now + FUTURE_SLACK {
         return Outcome::Passed;
     }
@@ -346,28 +477,30 @@ fn outcome(cx: &Context, start: &Start, end: Option<&End>, counted: &[Counted]) 
         (None, Signed::Out) => (None, false),
         (None, Signed::Unknown) => return Outcome::Open { live: false },
     };
-    let session = |secs, skip| {
+    let session = |secs, state: State| {
         Outcome::Kept(Session {
             gogid: cx.gogid,
             started: start.wall,
             secs,
             account,
             account_inferred: inferred,
-            state: State::Skipped(skip),
+            state,
+            clock: Some(start.clock.kind()),
+            send: None,
         })
     };
     let end = match end {
         Some(End::Ran(end)) => end.as_ref(),
         Some(End::NotRun) => return Outcome::Passed,
         None if (cx.alive)(start.pid, &start.pid_start) => return Outcome::Open { live: true },
-        None if cx.settle_orphans => return session(0, Skip::Orphan),
+        None if cx.settle_orphans => return session(0, State::Skipped(Skip::Orphan)),
         None => return Outcome::Open { live: false },
     };
     let secs = end
         .filter(|end| end.kind == start.clock.kind)
         .and_then(|end| end.secs.checked_sub(start.clock.secs));
     let Some(secs) = secs else {
-        return session(0, Skip::BadClock);
+        return session(0, State::Skipped(Skip::BadClock));
     };
     let to = start.wall.saturating_add(secs as i64);
     let skip = if secs > MAX_SECS {
@@ -377,10 +510,19 @@ fn outcome(cx: &Context, start: &Start, end: Option<&End>, counted: &[Counted]) 
         return Outcome::Passed;
     } else if overlaps(counted, cx.gogid, start.wall, secs) {
         Skip::Overlaps
-    } else {
+    } else if !sendable {
         Skip::ReportingOff
+    } else if start.account.is_none() {
+        // Signed out at launch, or an older launcher: whose play it was isn't known
+        // well enough to tell GOG.
+        Skip::NoAccount
+    } else if start.clock.kind() == ClockKind::Boot {
+        // It counted any time suspended.
+        Skip::BootClock
+    } else {
+        return session(secs, State::Pending);
     };
-    session(secs, skip)
+    session(secs, State::Skipped(skip))
 }
 
 /// What an [`Sessions::ingest`] found.
@@ -504,15 +646,32 @@ impl Sessions {
     /// store that can't be read is moved aside and nothing more is done, now or later,
     /// until that is removed: rebuilt from the launchers' files, it would hold every
     /// session again.
+    #[cfg(test)]
     fn change<T>(
         &self,
+        change: impl FnOnce(&mut Stored) -> anyhow::Result<(T, bool)>,
+    ) -> anyhow::Result<T> {
+        self.change_with(How::default(), change)
+    }
+
+    /// [`change`](Self::change), as `how` says.
+    fn change_with<T>(
+        &self,
+        how: How,
         change: impl FnOnce(&mut Stored) -> anyhow::Result<(T, bool)>,
     ) -> anyhow::Result<T> {
         let Some(dir) = self.store_dir(true)? else {
             anyhow::bail!("{} could not be made", self.store.display());
         };
         let lock = dir.lock_file(&format!("{}.lock", self.store_name()))?;
-        lock.lock()?;
+        if how.wait {
+            lock.lock()?;
+        } else if let Err(e) = lock.try_lock() {
+            return Err(match e {
+                std::fs::TryLockError::WouldBlock => anyhow::Error::new(Busy),
+                std::fs::TryLockError::Error(e) => e.into(),
+            });
+        }
         let bad = self.quarantined();
         if bad.symlink_metadata().is_ok() {
             anyhow::bail!(
@@ -539,10 +698,13 @@ impl Sessions {
         if write {
             let bytes = serde_json::to_vec(&stored)?;
             // Never written so large that the next read would move it aside.
-            if bytes.len() > MAX_STORE {
+            if bytes.len() > how.limit.min(MAX_STORE) {
                 anyhow::bail!("the sessions file would be too large: not written");
             }
             dir.write_atomic(&self.store_name(), &bytes)?;
+            if how.durable {
+                dir.sync().map_err(Unsynced)?;
+            }
         }
         Ok(out)
     }
@@ -567,28 +729,32 @@ impl Sessions {
             .collect()
     }
 
-    /// The gogids with a dir in the logs root.
-    fn logged_games(&self) -> Vec<u64> {
-        let Ok(entries) = std::fs::read_dir(&self.logs) else {
-            return Vec::new();
+    /// The gogids with a dir in the logs root; none when there is no root. An error
+    /// when it can't be listed whole.
+    fn logged_games(&self) -> std::io::Result<Vec<u64>> {
+        let entries = match std::fs::read_dir(&self.logs) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
-        let mut ids: Vec<u64> = entries
-            .flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse().ok())
-            .collect();
+        let mut ids = Vec::new();
+        for entry in entries {
+            if let Some(id) = entry?.file_name().to_str().and_then(|n| n.parse().ok()) {
+                ids.push(id);
+            }
+        }
         ids.sort_unstable();
-        ids
+        Ok(ids)
     }
 
     /// Read every set-up game's session file into gogo's state, from where the last
     /// read settled it: each session not there yet is added, once. `signed_in` is for a
-    /// session whose start record names no account. Sessions in the state are never
-    /// changed here.
-    pub fn ingest(&self, signed_in: Signed) -> anyhow::Result<Ingested> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        self.ingest_with(signed_in, now, &|pid, start| {
+    /// session whose start record names no account. `report`: whether reporting is on
+    /// (§8.4). With it on, the first read marks where each file ends, and only what
+    /// comes after is sent; with it off, the marks go and so does every session still
+    /// waiting to be sent (D2). Sessions are otherwise never changed here.
+    pub fn ingest(&self, signed_in: Signed, report: bool) -> anyhow::Result<Ingested> {
+        self.ingest_with(signed_in, report, unix_now(), &|pid, start| {
             crate::linuxapp::game::alive_since(pid, start)
         })
     }
@@ -596,15 +762,31 @@ impl Sessions {
     fn ingest_with(
         &self,
         signed_in: Signed,
+        report: bool,
         now: i64,
         alive: &dyn Fn(u32, &str) -> bool,
     ) -> anyhow::Result<Ingested> {
-        let games = self.logged_games();
-        if games.is_empty() {
+        let listed = self.logged_games();
+        if let Err(e) = &listed {
+            tracing::warn!("the play session folders can't be listed: {e}");
+        }
+        let games = listed.as_deref().unwrap_or_default().to_vec();
+        if games.is_empty() && !report {
             return Ok(Ingested::default());
         }
-        self.change(|stored| {
+        // A send's state changes always find room.
+        let how = How {
+            limit: MAX_STORE - SEND_ROOM,
+            ..How::default()
+        };
+        self.change_with(how, |stored| {
             let mut found = Ingested::default();
+            let mut marked = match (report, &listed) {
+                // Marks of a partial listing would miss games: next time.
+                (true, Err(_)) => false,
+                (true, Ok(_)) => self.mark(stored, &games),
+                (false, _) => unmark(stored),
+            };
             let mut counted: Vec<Counted> =
                 stored.sessions.values().filter_map(Counted::of).collect();
             let mut moved = false;
@@ -616,7 +798,9 @@ impl Sessions {
                     settle_orphans: false,
                     alive,
                 };
-                if let Some(next) = self.ingest_game(stored, &mut counted, &mut found, cx) {
+                if let Some(next) =
+                    self.ingest_game(stored, &mut counted, &mut found, cx, &mut marked)
+                {
                     let g = stored.games.entry(gogid).or_default();
                     if (g.offset, g.file) != next {
                         (g.offset, g.file) = next;
@@ -627,9 +811,39 @@ impl Sessions {
             if found.capped {
                 tracing::warn!("the play sessions are read in parts: the rest goes next time");
             }
-            let write = found.new > 0 || moved;
+            let write = found.new > 0 || moved || marked;
             Ok((found, write))
         })
+    }
+
+    /// Reporting is on: mark where each game's file ends unless the marks are there.
+    /// `true` when they weren't. A new store has none, so a rebuilt one never sends
+    /// what was in the files before (D5).
+    fn mark(&self, stored: &mut Stored, games: &[u64]) -> bool {
+        if stored.marks.is_some() {
+            return false;
+        }
+        let marks = games
+            .iter()
+            .map(|&gogid| {
+                let file = self.logs.join(gogid.to_string()).join(SESSIONS);
+                let mark = match read_launcher_file(&file, ((0, 0), 0), 0) {
+                    Ok(Some(read)) => Mark {
+                        file: Some(read.file),
+                        offset: read.len,
+                    },
+                    Ok(None) => Mark::default(),
+                    // A file it won't read now is marked at its end when it does.
+                    Err(_) => Mark {
+                        file: Some((0, 0)),
+                        offset: 0,
+                    },
+                };
+                (gogid, mark)
+            })
+            .collect();
+        stored.marks = Some(marks);
+        true
     }
 
     /// One game's file, from its settled offset: its new offset and file id, or `None`
@@ -640,6 +854,7 @@ impl Sessions {
         counted: &mut Vec<Counted>,
         found: &mut Ingested,
         mut cx: Context,
+        marked: &mut bool,
     ) -> Option<(u64, (u64, u64))> {
         let gogid = cx.gogid;
         let root = self.game_root(gogid)?;
@@ -667,6 +882,31 @@ impl Sessions {
         found.capped |= !to_end;
         cx.settle_orphans = to_end && read.still_since < cx.now - ORPHAN_AFTER;
         let install = install_id(&root);
+        // Where sending begins in this file, while reporting is on.
+        let send_from = stored.marks.as_mut().map(|marks| {
+            let mark = marks.entry(gogid).or_insert_with(|| {
+                // No file when reporting began: all of it is after.
+                *marked = true;
+                Mark::default()
+            });
+            match mark.file {
+                Some(file) if file == read.file => {}
+                None => {
+                    mark.file = Some(read.file);
+                    *marked = true;
+                }
+                // Another file than the one marked (replaced, restored): only what
+                // comes after now is sent.
+                Some(_) => {
+                    *mark = Mark {
+                        file: Some(read.file),
+                        offset: read.len,
+                    };
+                    *marked = true;
+                }
+            }
+            mark.offset
+        });
         let mut first_open: Option<usize> = None;
         for start in &parsed.starts {
             let key = format!("{gogid}/{}", start.run);
@@ -682,7 +922,12 @@ impl Sessions {
                 found.passed += 1;
                 continue;
             }
-            match outcome(&cx, start, parsed.ends.get(&start.run), counted) {
+            // Past the mark, and reporting was on when it started (D2): a mark alone
+            // doesn't know of a time reporting was off with no read in between.
+            let at = read.from + start.at as u64;
+            let sendable =
+                start.reporting == Some(true) && send_from.is_some_and(|from| at >= from);
+            match outcome(&cx, start, parsed.ends.get(&start.run), counted, sendable) {
                 Outcome::Kept(session) => {
                     if session.state.counts() {
                         counted.push(Counted {
@@ -708,6 +953,70 @@ impl Sessions {
         Some((read.from + first_open.unwrap_or(used) as u64, read.file))
     }
 }
+
+/// Reporting is off: no marks, no carry, and nothing waits to be sent (D2). `true` when that
+/// changed anything.
+fn unmark(stored: &mut Stored) -> bool {
+    let mut changed = stored.marks.take().is_some();
+    // A carry is the rest of what was sent: none is sent while reporting is off, and a
+    // carry from before would go with sessions it doesn't belong to.
+    if !stored.carry.is_empty() {
+        stored.carry.clear();
+        changed = true;
+    }
+    for raw in stored.sessions.values_mut() {
+        let Ok(mut session) = serde_json::from_value::<Session>(raw.clone()) else {
+            continue;
+        };
+        if session.state == State::Pending {
+            session.state = State::Skipped(Skip::ReportingOff);
+            if let Ok(value) = serde_json::to_value(&session) {
+                *raw = value;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// The wall clock, Unix seconds.
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// How the store is changed.
+#[derive(Debug, Clone, Copy)]
+struct How {
+    /// The most it is written at.
+    limit: usize,
+    /// Wait for the lock; else [`Busy`] when another holds it.
+    wait: bool,
+    /// The folder synced too, or an error: the change must be on disk.
+    durable: bool,
+}
+
+impl Default for How {
+    fn default() -> Self {
+        Self {
+            limit: MAX_STORE,
+            wait: true,
+            durable: false,
+        }
+    }
+}
+
+/// A durable change was written, but its folder couldn't be synced: it may not be on
+/// disk yet.
+#[derive(Debug, thiserror::Error)]
+#[error("the play sessions' folder can't be synced: {0}")]
+pub(crate) struct Unsynced(#[source] std::io::Error);
+
+/// The store is being changed by another: try again later.
+#[derive(Debug, thiserror::Error)]
+#[error("the play sessions are busy")]
+pub struct Busy;
 
 /// Why the store can't be used.
 enum StoreError {
@@ -874,6 +1183,10 @@ fn valid_install_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+#[path = "sessions/send.rs"]
+mod send;
+pub use send::{LATE, Reported};
 
 #[cfg(test)]
 #[path = "sessions/tests.rs"]

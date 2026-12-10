@@ -667,7 +667,11 @@ mod tests {
             // Shown.
             cloud_saves: CloudSavesConfig { keep_backups: _ },
             // Shown.
-            gameplay: GameplayConfig { read_playtime: _ },
+            gameplay:
+                GameplayConfig {
+                    read_playtime: _,
+                    report_sessions: _,
+                },
         } = Config::default();
     }
 

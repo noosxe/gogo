@@ -119,6 +119,15 @@ pub fn registered(game_root: &Path, pid: u32) -> bool {
         .is_ok_and(|start| alive_since(pid, start.trim()))
 }
 
+/// Field 22 of `/proc/<pid>/stat` (the start time; a reused pid differs),
+/// for a process that isn't a zombie. As the launcher's `proc_start`.
+pub(crate) fn proc_start(pid: u32) -> Option<String> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &s[s.rfind(") ")? + 2..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    (f.first() != Some(&"Z")).then(|| f.get(19).map(|s| s.to_string()))?
+}
+
 /// Is process `pid` alive, not a zombie, and started at `start` (field 22 of
 /// `/proc/<pid>/stat`)? A reused pid isn't.
 pub(crate) fn alive_since(pid: u32, start: &str) -> bool {

@@ -221,6 +221,13 @@ impl PrivateDir {
         write_atomic_in(&self.fd, OsStr::new(name), bytes)
     }
 
+    /// Sync the folder itself, so that a file [`write_atomic`](Self::write_atomic)
+    /// replaced is replaced on disk too: for a write that must be on disk before
+    /// something else is done.
+    pub fn sync(&self) -> io::Result<()> {
+        rustix::fs::fsync(&self.fd).map_err(io::Error::from)
+    }
+
     /// Remove the entry `name` (a link is removed itself). No entry is no error.
     pub fn remove_file(&self, name: &str) -> io::Result<()> {
         match rustix::fs::unlinkat(&self.fd, name, AtFlags::empty()) {

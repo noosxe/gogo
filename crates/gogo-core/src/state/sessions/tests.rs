@@ -74,7 +74,39 @@ impl Fixture {
     }
 
     fn ingest_as(&self, signed: Signed, alive: fn(u32, &str) -> bool) -> Ingested {
-        self.sessions.ingest_with(signed, NOW, &alive).unwrap()
+        self.sessions
+            .ingest_with(signed, false, NOW, &alive)
+            .unwrap()
+    }
+
+    /// With reporting on, signed in as 42.
+    fn ingest_on(&self) -> Ingested {
+        self.sessions
+            .ingest_with(Signed::In(42), true, NOW, &dead)
+            .unwrap()
+    }
+
+    fn ingest_off(&self) -> Ingested {
+        self.sessions
+            .ingest_with(Signed::In(42), false, NOW, &dead)
+            .unwrap()
+    }
+
+    /// Game `gogid`'s file, with `text` added (as the launcher appends).
+    fn append(&self, gogid: u64, text: &str) {
+        use std::io::Write;
+        let path = self.logs.join(gogid.to_string()).join(SESSIONS);
+        std::fs::File::options()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        self.touch(gogid, NOW);
+    }
+
+    fn stored(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(self.store()).unwrap()).unwrap()
     }
 
     fn ingest(&self, signed_in: Option<u64>, alive: fn(u32, &str) -> bool) -> Ingested {
@@ -95,8 +127,14 @@ impl Fixture {
     }
 }
 
+/// A start record of a launcher 21 with reporting on.
 fn start(run: &str, wall: i64, account: &str, clock: &str) -> String {
-    format!("S {run} {wall} 4242 99 {account} {clock}\n")
+    stamped(run, wall, account, clock, " on")
+}
+
+/// A start record with `stamp` after its clock (`""`: a launcher 20).
+fn stamped(run: &str, wall: i64, account: &str, clock: &str, stamp: &str) -> String {
+    format!("S {run} {wall} 4242 99 {account} {clock}{stamp}\n")
 }
 
 /// A session: run `a-<n>-1` from `wall`, `secs` long, by account 42.
@@ -112,6 +150,7 @@ fn played_by(n: u32, wall: i64, secs: u64, account: &str) -> String {
 fn skip(s: &Session) -> Skip {
     match s.state {
         State::Skipped(s) => s,
+        other => panic!("not skipped: {other:?}"),
     }
 }
 
@@ -130,6 +169,8 @@ fn an_ended_session_is_ingested_as_reporting_off() {
             account: Some(42),
             account_inferred: false,
             state: State::Skipped(Skip::ReportingOff),
+            clock: Some(ClockKind::Mono),
+            send: None,
         })
     );
 }
@@ -471,7 +512,7 @@ fn a_long_session_that_is_not_the_nearest_still_overlaps() {
     let newer = |started: i64, secs: u64| {
         serde_json::json!({
             "gogid": 7, "started": started, "secs": secs, "account": 42,
-            "state": { "state": "sent", "at": 1 }
+            "state": { "state": "queued", "at": 1 }
         })
     };
     let raw = serde_json::json!({
@@ -618,7 +659,10 @@ fn an_unreadable_store_is_moved_aside_and_stops_every_ingest_until_removed() {
         let f = fixture();
         f.write(7, &played(1, NOW - 100, 60));
         std::fs::write(f.store(), &bad).unwrap();
-        let e = f.sessions.ingest_with(Signed::Out, NOW, &dead).unwrap_err();
+        let e = f
+            .sessions
+            .ingest_with(Signed::Out, false, NOW, &dead)
+            .unwrap_err();
         // It says how to start again.
         assert!(format!("{e:#}").contains("remove it"), "{what}: {e:#}");
         assert!(!f.store().exists(), "{what}");
@@ -626,7 +670,9 @@ fn an_unreadable_store_is_moved_aside_and_stops_every_ingest_until_removed() {
         assert_eq!(std::fs::read(&aside).unwrap(), bad, "{what}");
         // Nothing is rebuilt while it is there.
         assert!(
-            f.sessions.ingest_with(Signed::Out, NOW, &dead).is_err(),
+            f.sessions
+                .ingest_with(Signed::Out, false, NOW, &dead)
+                .is_err(),
             "{what}"
         );
         assert!(!f.store().exists(), "{what}");
@@ -643,7 +689,11 @@ fn a_store_that_fails_to_be_read_is_not_moved_aside() {
     // Reading a dir fails as reading the file would on an I/O error.
     std::fs::remove_file(f.store()).unwrap();
     std::fs::create_dir(f.store()).unwrap();
-    assert!(f.sessions.ingest_with(Signed::Out, NOW, &dead).is_err());
+    assert!(
+        f.sessions
+            .ingest_with(Signed::Out, false, NOW, &dead)
+            .is_err()
+    );
     assert!(f.store().is_dir());
     assert!(!f.sessions.quarantined().exists());
 }
@@ -697,7 +747,7 @@ fn two_ingests_at_once_add_each_session_once() {
     let run = |s: Sessions, b: std::sync::Arc<std::sync::Barrier>| {
         std::thread::spawn(move || {
             b.wait();
-            s.ingest_with(Signed::Out, NOW, &dead).unwrap().new
+            s.ingest_with(Signed::Out, false, NOW, &dead).unwrap().new
         })
     };
     let ta = run(f.sessions.clone(), barrier.clone());
@@ -712,7 +762,9 @@ fn no_logs_ingests_nothing_and_makes_nothing() {
     let state = dir.path().join("state");
     let sessions = Sessions::at(state.join(STORE), dir.path().join("logs"), dir.path());
     assert_eq!(
-        sessions.ingest_with(Signed::Out, NOW, &dead).unwrap(),
+        sessions
+            .ingest_with(Signed::Out, false, NOW, &dead)
+            .unwrap(),
         Ingested::default()
     );
     assert!(!state.exists());
@@ -778,3 +830,204 @@ fn the_monotonic_clock_moves_forward() {
     assert!(a > 0);
     assert!(monotonic_secs() >= a);
 }
+
+// — reporting on and off (§8.4) —
+
+#[test]
+fn turning_reporting_on_marks_where_each_file_ends() {
+    let f = fixture();
+    f.write(7, &played(1, NOW - 3 * 3600, 600));
+    f.ingest_on();
+    assert_eq!(skip(&f.seven()["a-1-1"]), Skip::ReportingOff);
+    f.append(7, &played(2, NOW - 3600, 600));
+    f.ingest_on();
+    let seven = f.seven();
+    assert_eq!(seven["a-2-1"].state, State::Pending);
+    assert_eq!(skip(&seven["a-1-1"]), Skip::ReportingOff);
+}
+
+#[test]
+fn a_new_store_never_sends_what_the_files_held_before() {
+    let f = fixture();
+    f.write(7, &played(1, NOW - 3 * 3600, 600));
+    f.ingest_on();
+    f.append(7, &played(2, NOW - 3600, 600));
+    f.ingest_on();
+    assert_eq!(f.seven()["a-2-1"].state, State::Pending);
+    // The store removed (after it was moved aside): a new one reads every file again.
+    std::fs::remove_file(f.store()).unwrap();
+    f.ingest_on();
+    let seven = f.seven();
+    assert_eq!(seven.len(), 2);
+    for s in seven.values() {
+        assert_eq!(skip(s), Skip::ReportingOff, "{s:?}");
+    }
+}
+
+#[test]
+fn turning_reporting_off_lets_nothing_wait_and_on_again_marks_anew() {
+    let f = fixture();
+    f.write(7, "");
+    f.ingest_on();
+    f.append(7, &played(1, NOW - 3 * 3600, 600));
+    f.ingest_on();
+    assert_eq!(f.seven()["a-1-1"].state, State::Pending);
+    f.append(7, &played(2, NOW - 2 * 3600, 600));
+    f.ingest_off();
+    assert!(f.stored().get("marks").is_none());
+    let seven = f.seven();
+    assert_eq!(skip(&seven["a-1-1"]), Skip::ReportingOff);
+    assert_eq!(skip(&seven["a-2-1"]), Skip::ReportingOff);
+    f.append(7, &played(3, NOW - 3600, 600));
+    f.ingest_on();
+    f.append(7, &played(4, NOW - 1800, 600));
+    f.ingest_on();
+    let seven = f.seven();
+    assert_eq!(skip(&seven["a-3-1"]), Skip::ReportingOff);
+    assert_eq!(seven["a-4-1"].state, State::Pending);
+}
+
+#[test]
+fn a_replaced_file_is_marked_where_it_ends() {
+    let f = fixture();
+    f.write(7, &played(1, NOW - 4 * 3600, 600));
+    f.ingest_on();
+    f.replace(
+        7,
+        &(played(1, NOW - 4 * 3600, 600) + &played(2, NOW - 3 * 3600, 600)),
+    );
+    f.ingest_on();
+    assert_eq!(skip(&f.seven()["a-2-1"]), Skip::ReportingOff);
+    f.append(7, &played(3, NOW - 3600, 600));
+    f.ingest_on();
+    assert_eq!(f.seven()["a-3-1"].state, State::Pending);
+}
+
+#[test]
+fn a_game_with_no_file_when_reporting_began_sends_all_of_its_first() {
+    let f = fixture();
+    // Game 8's logs dir is there, without a file; game 7 has none at all.
+    std::fs::create_dir_all(f.logs.join("8")).unwrap();
+    f.ingest_on();
+    f.write(7, &played(1, NOW - 3600, 600));
+    f.write(8, &played(1, NOW - 3600, 600));
+    f.ingest_on();
+    assert_eq!(f.seven()["a-1-1"].state, State::Pending);
+    assert_eq!(f.sessions.all()["8/a-1-1"].state, State::Pending);
+}
+
+#[test]
+fn only_a_session_of_a_known_account_timed_without_suspend_is_sent() {
+    let f = fixture();
+    f.write(7, "");
+    f.ingest_on();
+    let boot = "a-3-1";
+    f.append(
+        7,
+        &(played(1, NOW - 4 * 3600, 600)
+            + &played_by(2, NOW - 3 * 3600, 600, "-")
+            + &start(boot, NOW - 2 * 3600, "42", "boot:1000")
+            + &format!("E {boot} boot:1600\n")),
+    );
+    f.ingest_on();
+    let seven = f.seven();
+    assert_eq!(seven["a-1-1"].state, State::Pending);
+    assert_eq!(seven["a-1-1"].clock, Some(ClockKind::Mono));
+    // Signed in at ingest, but not named by the start record.
+    assert_eq!(skip(&seven["a-2-1"]), Skip::NoAccount);
+    assert!(seven["a-2-1"].account_inferred);
+    assert_eq!(skip(&seven[boot]), Skip::BootClock);
+    for s in seven.values() {
+        assert!(s.state.counts(), "{s:?}");
+    }
+}
+
+#[test]
+fn an_ingest_leaves_room_for_a_sends_state() {
+    let f = fixture();
+    f.write(7, "");
+    f.ingest_on();
+    // A store just under the ingest's limit.
+    let mut raw = f.stored();
+    let pad = MAX_STORE - SEND_ROOM - serde_json::to_vec(&raw).unwrap().len() - 64;
+    raw["pad"] = serde_json::Value::String("x".repeat(pad));
+    std::fs::write(f.store(), serde_json::to_vec(&raw).unwrap()).unwrap();
+    f.append(7, &played(1, NOW - 3600, 600));
+    let full = f.sessions.ingest_with(Signed::In(42), true, NOW, &dead);
+    assert!(full.is_err());
+    assert!(f.seven().is_empty());
+    // A send's change still fits.
+    f.sessions
+        .change(|s| {
+            s.carry.insert("42/7".into(), 59);
+            Ok(((), true))
+        })
+        .unwrap();
+    assert_eq!(f.stored()["carry"]["42/7"], 59);
+}
+
+#[test]
+fn only_a_start_stamped_with_reporting_on_is_sent() {
+    let f = fixture();
+    f.write(7, "");
+    f.ingest_on();
+    let ended = |n: u32| format!("E a-{n}-1 mono:1600\n");
+    f.append(
+        7,
+        &[(1, " on"), (2, " off"), (3, " -"), (4, ""), (5, " maybe")]
+            .iter()
+            .map(|&(n, stamp)| {
+                stamped(
+                    &format!("a-{n}-1"),
+                    NOW - 7200 + i64::from(n) * 700,
+                    "42",
+                    "mono:1000",
+                    stamp,
+                ) + &ended(n)
+            })
+            .collect::<String>(),
+    );
+    f.ingest_on();
+    let seven = f.seven();
+    assert_eq!(seven["a-1-1"].state, State::Pending);
+    for run in ["a-2-1", "a-3-1", "a-4-1", "a-5-1"] {
+        assert_eq!(skip(&seven[run]), Skip::ReportingOff, "{run}");
+    }
+}
+
+#[test]
+fn a_time_reporting_was_off_with_no_read_in_between_is_never_sent() {
+    let f = fixture();
+    f.write(7, "");
+    f.ingest_on();
+    // Turned off and on again with no read: the marks stay, the stamps tell.
+    let off = |n: u32, wall: i64| {
+        stamped(&format!("a-{n}-1"), wall, "42", "mono:1000", " off")
+            + &format!("E a-{n}-1 mono:1600\n")
+    };
+    f.append(7, &(off(1, NOW - 7200) + &off(2, NOW - 3600)));
+    f.ingest_on();
+    for s in f.seven().values() {
+        assert_eq!(skip(s), Skip::ReportingOff, "{s:?}");
+    }
+}
+
+#[test]
+fn logs_that_cant_be_listed_leave_the_marks_for_the_next_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    f.write(7, &played(1, NOW - 3 * 3600, 600));
+    let mode = std::fs::metadata(&f.logs).unwrap().permissions().mode();
+    std::fs::set_permissions(&f.logs, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let listed = f.sessions.ingest_with(Signed::In(42), true, NOW, &dead);
+    std::fs::set_permissions(&f.logs, std::fs::Permissions::from_mode(mode)).unwrap();
+    listed.unwrap();
+    assert!(f.stored().get("marks").is_none(), "{}", f.stored());
+    // Listed again: marked where the file ends, so its old session isn't sent.
+    f.ingest_on();
+    assert_eq!(skip(&f.seven()["a-1-1"]), Skip::ReportingOff);
+    assert!(f.stored()["marks"]["7"].is_object());
+}
+
+#[path = "send_tests.rs"]
+mod send;

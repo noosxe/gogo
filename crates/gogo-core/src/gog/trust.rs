@@ -87,6 +87,20 @@ pub(crate) fn get_with_bearer(
     Ok(http.get(url).bearer_auth(bearer))
 }
 
+/// A `POST` to `address` with the account's token, under the same rule as
+/// [`get_with_bearer`].
+pub(crate) fn post_with_bearer(
+    http: &reqwest::Client,
+    address: &str,
+    bearer: &str,
+) -> Result<RequestBuilder, ApiError> {
+    let url = match Url::parse(address) {
+        Ok(url) if mock_server(&url) => url,
+        _ => token_url(address)?,
+    };
+    Ok(http.post(url).bearer_auth(bearer))
+}
+
 /// Whether a redirect to `next` is followed, in a chain that began at `first`.
 fn follows(first: &Url, next: &Url) -> bool {
     let trusted = |url: &Url| allowed(url) || mock_server(url);
@@ -167,6 +181,30 @@ mod tests {
         ] {
             assert!(
                 matches!(token_url(address), Err(ApiError::UntrustedUrl(_))),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_post_takes_the_token_only_where_a_get_does() {
+        let http = crate::gog::http().unwrap();
+        let built = post_with_bearer(
+            &http,
+            "https://gameplay.gog.com/games/7/users/42/sessions",
+            "t",
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(built.method(), reqwest::Method::POST);
+        assert_eq!(built.headers()["authorization"], "Bearer t");
+        for address in ["https://example.com/sessions", "http://gameplay.gog.com/x"] {
+            assert!(
+                matches!(
+                    post_with_bearer(&http, address, "t"),
+                    Err(ApiError::UntrustedUrl(_))
+                ),
                 "{address}"
             );
         }
