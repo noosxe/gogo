@@ -59,8 +59,13 @@ pub fn build(tree: &Tree, laid: &Laid, state: &SceneState) -> DisplayList {
         images: Vec::new(),
         image_ids: HashMap::new(),
         areas: Vec::new(),
+        clips: Vec::new(),
+        alphas: Vec::new(),
+        lifted: Vec::new(),
+        replaying: false,
     };
-    b.walk(root);
+    b.walk(root, Vec2::ZERO);
+    b.replay_lifted();
     DisplayList {
         width: f64::from(width),
         height: f64::from(height),
@@ -103,17 +108,72 @@ struct Builder<'a> {
     image_ids: HashMap<ImageKey, ImageId>,
     /// What each open scroll clip shows, innermost last: nodes outside it are not drawn.
     areas: Vec<Rect>,
+    /// What each open clip shows, cut by the ones around it, innermost last, where layout
+    /// put it: no visual offset moves a lifted subtree (see [`Lifted`]).
+    clips: Vec<Rect>,
+    /// The opacity of each open opacity layer times those around it, innermost last.
+    alphas: Vec<f32>,
+    /// The lifted subtrees met on the walk, drawn after the whole page.
+    lifted: Vec<Lifted>,
+    /// Drawing the lifted subtrees: their roots are drawn where they are met.
+    replaying: bool,
+}
+
+/// A lifted subtree (`AppPart::lifted`), with what the nodes above it would have done to
+/// it: their clips and their opacity. Not their visual offset: a lifted subtree is drawn
+/// where layout put it, which is where it is hit, so an offset above it can neither move
+/// it off its hit area nor draw it over another control.
+struct Lifted {
+    id: NodeId,
+    clip: Option<Rect>,
+    alpha: f32,
+}
+
+fn is_lifted(node: &Node) -> bool {
+    matches!(node.drawn_by, ir::DrawnBy::App(p) if p.lifted)
 }
 
 impl Builder<'_> {
-    fn walk(&mut self, root: NodeId) {
-        let mut stack = vec![Work::Enter(root, Vec2::ZERO)];
+    fn walk(&mut self, root: NodeId, offset: Vec2) {
+        let mut stack = vec![Work::Enter(root, offset)];
         while let Some(w) = stack.pop() {
             match w {
                 Work::Enter(id, offset) => self.enter(id, offset, &mut stack),
                 Work::Exit(x) => self.exit(x),
             }
         }
+    }
+
+    /// Draws the lifted subtrees over all of the page, in document order, each inside the
+    /// clips and at the opacity of the nodes above it (design 28 §1). Nothing the skin
+    /// draws, inside a box or outside it, can then lie over an app-owned control.
+    fn replay_lifted(&mut self) {
+        self.replaying = true;
+        for l in std::mem::take(&mut self.lifted) {
+            if let Some(clip) = l.clip {
+                self.ops.push(Op::PushClip {
+                    shape: Shape::Rect(clip),
+                });
+            }
+            let faded = l.alpha < 1.0;
+            if faded {
+                self.ops.push(Op::PushOpacity {
+                    alpha: l.alpha.clamp(0.0, 1.0),
+                });
+            }
+            self.areas = l.clip.into_iter().collect();
+            self.clips = l.clip.into_iter().collect();
+            self.alphas = Vec::new();
+            self.walk(l.id, Vec2::ZERO);
+            if faded {
+                self.ops.push(Op::Pop);
+            }
+            if l.clip.is_some() {
+                self.ops.push(Op::Pop);
+            }
+        }
+        self.areas.clear();
+        self.clips.clear();
     }
 
     fn image(&mut self, key: ImageKey) -> ImageId {
@@ -131,6 +191,14 @@ impl Builder<'_> {
         let (Some(node), Some(placed)) = (self.tree.get(id), self.laid.get(id)) else {
             return;
         };
+        if !self.replaying && is_lifted(node) {
+            self.lifted.push(Lifted {
+                id,
+                clip: self.clips.last().copied(),
+                alpha: self.alphas.last().copied().unwrap_or(1.0),
+            });
+            return;
+        }
         let focused = self.state.focus == Some(id);
         let paint = match (&node.focus_paint, focused) {
             (Some(fp), true) => fp,
@@ -157,9 +225,10 @@ impl Builder<'_> {
             .last()
             .is_some_and(|area| !touches(rect, reach(paint), *area));
         if opacity {
-            self.ops.push(Op::PushOpacity {
-                alpha: paint.opacity.clamp(0.0, 1.0),
-            });
+            let alpha = paint.opacity.clamp(0.0, 1.0);
+            self.ops.push(Op::PushOpacity { alpha });
+            let outer = self.alphas.last().copied().unwrap_or(1.0);
+            self.alphas.push(outer * alpha);
         }
         if draws && !culled {
             self.outer_effects(paint, &geo);
@@ -176,6 +245,9 @@ impl Builder<'_> {
             self.ops.push(Op::PushClip {
                 shape: Shape::Rect(seen),
             });
+            let laid = to_rect(c.x0, c.y0, c.x1, c.y1);
+            let outer = self.clips.last().copied();
+            self.clips.push(outer.map_or(laid, |o| o.intersect(laid)));
             if placed.scroll.is_some() {
                 let outer = self.areas.last().copied();
                 self.areas.push(outer.map_or(seen, |o| o.intersect(seen)));
@@ -210,6 +282,7 @@ impl Builder<'_> {
     fn exit(&mut self, x: Exit) {
         if x.clip {
             self.ops.push(Op::Pop);
+            self.clips.pop();
         }
         if x.area {
             self.areas.pop();
@@ -235,6 +308,7 @@ impl Builder<'_> {
         }
         if x.opacity {
             self.ops.push(Op::Pop);
+            self.alphas.pop();
         }
     }
 
@@ -616,8 +690,8 @@ impl Builder<'_> {
     }
 }
 
-/// How far outside its box a node can paint: shadows, glow and the focus ring.
-fn reach(paint: &Paint) -> f64 {
+/// How far outside its box a node can paint, in px: shadows, glow and the focus ring.
+pub fn reach(paint: &Paint) -> f64 {
     let ring = paint.ring.map_or(0.0, |r| f64::from(r.width) + 2.0);
     paint.effects.iter().fold(ring, |most, e| {
         let out = match e {

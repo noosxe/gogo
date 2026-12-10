@@ -64,6 +64,7 @@ pub fn part_of(part: u32) -> AppPart {
     AppPart {
         widget: WidgetId::new(0),
         part: Some(PartId::new(part)),
+        lifted: false,
     }
 }
 

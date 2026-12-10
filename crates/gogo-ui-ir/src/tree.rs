@@ -82,6 +82,10 @@ pub struct AppPart {
     pub widget: WidgetId,
     /// The part of the widget this node is. `None`: the widget's root node.
     pub part: Option<PartId>,
+    /// The root of an app-owned control placed in the page (design 28 §1): it and
+    /// everything under it are drawn and hit after the whole page, so nothing the skin
+    /// draws lies over it. Only the app sets it.
+    pub lifted: bool,
 }
 
 /// Who drew a node: the skin, or an app widget the skin only styled (design 24 §2,
