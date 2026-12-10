@@ -27,6 +27,7 @@ mod machine_tests;
 mod meter;
 mod pages;
 pub(crate) mod play;
+mod playtime;
 mod reads;
 mod saves;
 pub(crate) mod settings;
@@ -122,6 +123,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
     Ok(Parts {
         pipelines,
         cloud: Arc::new(saves::Gog),
+        playtime: Some(gogo::state::playtime::PlaytimeStore::new()),
         account: Arc::new(account::StoredAccount::new(store)),
         local: Arc::new(local::ThisMachine {
             download_dir: download_dir.clone(),
@@ -262,6 +264,34 @@ impl Shared {
                 || (key.args().first() == Some(&id)
                     && (key.name() == "game" || pages::LOCAL_SOURCES.contains(&key.name())))
         });
+    }
+
+    /// Ask GOG for the playtime of the game `id` when it is due, then read its page
+    /// again if the figure changed (design 25 §7, "As built: GOG's playtime"). The
+    /// page never waits for it.
+    fn ask_playtime(self: &Arc<Self>, id: u64) {
+        let Some(ticket) = self.engine.playtime_due(id) else {
+            return;
+        };
+        let shared = Arc::clone(self);
+        self.runtime.spawn(async move {
+            if shared.engine.fetch_playtime(id, ticket).await {
+                let id = id.to_string();
+                shared.refresh_where(|key| key.name() == "game" && key.args().first() == Some(&id));
+            }
+        });
+    }
+
+    /// [`Shared::ask_playtime`] of every game whose page is being fed.
+    fn ask_playtime_of_pages(self: &Arc<Self>) {
+        let ids: Vec<u64> = lock(&self.fed)
+            .iter()
+            .filter(|f| f.key.name() == "game" && f.alive.strong_count() > 0)
+            .filter_map(|f| f.key.args().first()?.parse().ok())
+            .collect();
+        for id in ids {
+            self.ask_playtime(id);
+        }
     }
 
     /// Read again what is being fed and `wanted`.
@@ -688,6 +718,11 @@ impl Backend for CoreBackend {
     fn subscribe(&mut self, key: &SourceKey, slot: Slot) -> Subscription {
         let feed = Arc::new(Feed::default());
         self.shared.feed(key.clone(), slot.clone(), &feed);
+        if key.name() == "game"
+            && let Some(id) = key.args().first().and_then(|a| a.parse().ok())
+        {
+            self.shared.ask_playtime(id);
+        }
         let mut fed = lock(&self.shared.fed);
         fed.retain(|f| f.alive.strong_count() > 0);
         fed.push(Fed {
@@ -720,6 +755,7 @@ impl Backend for CoreBackend {
                 matches!(key.name(), "game" | "game.dlc")
                     || pages::LOCAL_SOURCES.contains(&key.name())
             });
+            self.shared.ask_playtime_of_pages();
         }
     }
 

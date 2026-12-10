@@ -197,6 +197,12 @@ const SETTINGS: &[Setting] = &[
         "Save backups kept per game",
         |c| num(c.cloud_saves.keep_backups as u64),
     ),
+    setting(
+        "gameplay.read_playtime",
+        "bool",
+        "Show GOG's playtime of each game",
+        |c| Value::Bool(c.gameplay.read_playtime),
+    ),
 ];
 
 const LINUX: &[Setting] = &[
@@ -540,6 +546,7 @@ mod tests {
             "download.limit",
             "download.parallel_files",
             "download.workers",
+            "gameplay.read_playtime",
             "gog.language",
             "gog.locale",
             "gog.platform",
@@ -600,8 +607,8 @@ mod tests {
     #[test]
     fn every_field_of_the_configuration_is_classified() {
         use gogo::config::{
-            AuthConfig, CloudSavesConfig, DownloadConfig, GogConfig, LibraryConfig, LinuxConfig,
-            MacAppConfig, NetworkConfig, SnapshotsConfig, StateConfig,
+            AuthConfig, CloudSavesConfig, DownloadConfig, GameplayConfig, GogConfig, LibraryConfig,
+            LinuxConfig, MacAppConfig, NetworkConfig, SnapshotsConfig, StateConfig,
         };
         let Config {
             // Hidden: all of `auth`.
@@ -659,6 +666,8 @@ mod tests {
                 },
             // Shown.
             cloud_saves: CloudSavesConfig { keep_backups: _ },
+            // Shown.
+            gameplay: GameplayConfig { read_playtime: _ },
         } = Config::default();
     }
 
