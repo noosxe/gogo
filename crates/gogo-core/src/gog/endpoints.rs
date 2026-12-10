@@ -41,6 +41,11 @@ impl Endpoints {
         }
     }
 
+    /// The gameplay API's base address: where play sessions are reported.
+    pub fn gameplay_base(&self) -> &str {
+        &self.gameplay
+    }
+
     /// [`library::list_games`].
     pub async fn list_games(
         &self,

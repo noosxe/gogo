@@ -571,10 +571,31 @@ pub fn write_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Write `[download] limit`, in bytes per second, into the file at `path`: `rate`
-/// is read by [`parse_rate`], comments are kept, a symlink is followed and the
-/// file is replaced in one step. Nothing is written if the result wouldn't load.
+/// is read by [`parse_rate`], as [`store_key`] writes.
 pub fn store_download_limit(path: &Path, rate: &str) -> Result<u64, ConfigError> {
     let bytes = parse_rate(rate)?;
+    let whole = i64::try_from(bytes).map_err(|_| ConfigError::Invalid {
+        key: "download.limit".into(),
+        reason: "too large".into(),
+    })?;
+    store_key(path, "download", "limit", toml_edit::value(whole))?;
+    Ok(bytes)
+}
+
+/// Write `[gameplay] report_sessions` into the file at `path`, as [`store_key`] writes.
+pub fn store_report_sessions(path: &Path, on: bool) -> Result<(), ConfigError> {
+    store_key(path, "gameplay", "report_sessions", toml_edit::value(on))
+}
+
+/// Write `[section] field = value` into the file at `path`: comments are kept, a
+/// symlink is followed and the file is replaced in one step. Nothing is written if the
+/// result wouldn't load.
+fn store_key(
+    path: &Path,
+    section: &str,
+    field: &str,
+    value: toml_edit::Item,
+) -> Result<(), ConfigError> {
     let _writing = write_lock();
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -583,18 +604,13 @@ pub fn store_download_limit(path: &Path, rate: &str) -> Result<u64, ConfigError>
     };
     let parse = |e: toml_edit::TomlError| ConfigError::Parse(e.to_string());
     let mut doc: toml_edit::DocumentMut = raw.parse().map_err(parse)?;
-    if !doc.contains_key("download") {
-        doc["download"] = toml_edit::table();
+    if !doc.contains_key(section) {
+        doc[section] = toml_edit::table();
     }
-    let too_big = || ConfigError::Invalid {
-        key: "download.limit".into(),
-        reason: "too large".into(),
+    let Some(table) = doc[section].as_table_like_mut() else {
+        return Err(ConfigError::Parse(format!("`{section}` is not a table")));
     };
-    let whole = i64::try_from(bytes).map_err(|_| too_big())?;
-    let Some(download) = doc["download"].as_table_like_mut() else {
-        return Err(ConfigError::Parse("`download` is not a table".into()));
-    };
-    download.insert("limit", toml_edit::value(whole));
+    table.insert(field, value);
     let edited = doc.to_string();
     let table: toml::Table = edited
         .parse()
@@ -602,7 +618,7 @@ pub fn store_download_limit(path: &Path, rate: &str) -> Result<u64, ConfigError>
     let mut loaded = Config::deserialize(table).map_err(|e| ConfigError::Parse(e.to_string()))?;
     validate(&mut loaded)?;
     replace_file(path, &edited)?;
-    Ok(bytes)
+    Ok(())
 }
 
 /// Replace what `path` leads to with `contents`, keeping its permissions. The new
@@ -1210,6 +1226,45 @@ mod tests {
             std::fs::read_to_string(&real).unwrap(),
             "[download]\nworkers = 99\n"
         );
+    }
+
+    #[test]
+    fn reporting_is_written_keeping_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# mine\n[download]\nworkers = 4\n").unwrap();
+        store_report_sessions(&path, true).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("# mine\n[download]\nworkers = 4\n"),
+            "{text}"
+        );
+        let loaded = Config::load_from(&path, |_| None).unwrap().config;
+        assert!(loaded.gameplay.report_sessions);
+        store_report_sessions(&path, false).unwrap();
+        let loaded = Config::load_from(&path, |_| None).unwrap().config;
+        assert!(!loaded.gameplay.report_sessions);
+        assert_eq!(loaded.download.workers, 4);
+    }
+
+    #[test]
+    fn reporting_is_written_into_a_gameplay_table_there_keeping_what_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let before = "[gameplay]\n# read GOG's figure\nread_playtime = false\n\
+                      report_sessions = false # off for now\n";
+        std::fs::write(&path, before).unwrap();
+        store_report_sessions(&path, true).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# read GOG's figure\nread_playtime = false\n"),
+            "{text}"
+        );
+        assert!(text.contains("report_sessions = true"), "{text}");
+        assert_eq!(text.matches("[gameplay]").count(), 1, "{text}");
+        let loaded = Config::load_from(&path, |_| None).unwrap().config;
+        assert!(loaded.gameplay.report_sessions);
+        assert!(!loaded.gameplay.read_playtime);
     }
 
     #[test]

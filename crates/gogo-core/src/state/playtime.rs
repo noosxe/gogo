@@ -26,14 +26,27 @@ pub struct Known {
     pub minutes: u64,
     /// When it was read, Unix seconds.
     pub fetched: u64,
+    /// When the request that read it was made, Unix milliseconds: what GOG had taken
+    /// before then is in it. 0 when not known (kept before this was), which holds
+    /// nothing.
+    #[serde(default)]
+    pub asked_ms: u64,
 }
 
 impl Known {
     /// `minutes`, read now.
     pub fn now(minutes: u64) -> Self {
+        Self::asked_at(minutes, SystemTime::now())
+    }
+
+    /// `minutes`, read now by a request made at `asked`.
+    pub fn asked_at(minutes: u64, asked: SystemTime) -> Self {
         Known {
             minutes,
             fetched: unix(SystemTime::now()),
+            asked_ms: asked
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
         }
     }
 
@@ -186,6 +199,7 @@ mod tests {
         Known {
             minutes,
             fetched: 1_700_000_000,
+            asked_ms: 1_700_000_000_000,
         }
     }
 

@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::auth::TokenProvider;
+use crate::gog::endpoints::Endpoints;
 use crate::gog::gameplay::{self, Posted};
 
 /// A session older than this when its turn comes isn't sent (§8.6).
@@ -111,11 +112,24 @@ impl Sessions {
         provider: &dyn TokenProvider,
         budget: Option<Duration>,
     ) -> Reported {
+        self.send_pending_via(http, provider, &Endpoints::default(), budget)
+            .await
+    }
+
+    /// [`send_pending`](Self::send_pending), to the gameplay API `endpoints` name: GOG's,
+    /// or a test's mock server.
+    pub async fn send_pending_via(
+        &self,
+        http: &reqwest::Client,
+        provider: &dyn TokenProvider,
+        endpoints: &Endpoints,
+        budget: Option<Duration>,
+    ) -> Reported {
         let Some(holder) = Holder::this_process() else {
             return Reported::default();
         };
         let target = Target {
-            base: gameplay::GAMEPLAY_BASE,
+            base: endpoints.gameplay_base(),
             timeout: gameplay::REPORT_TIMEOUT,
             until: budget.map(|b| Instant::now() + b),
         };
@@ -203,6 +217,10 @@ impl Sessions {
         let Some(user) = provider.user_id() else {
             return out;
         };
+        // `now` moves on with the pass: each claim and each outcome has its own time, so
+        // that a figure read after a report can be told from one read while it went.
+        let began = Instant::now();
+        let clock = || now.saturating_add(i64::try_from(began.elapsed().as_secs()).unwrap_or(0));
         // Each session is reported at most once a pass, whatever the store says.
         let mut claimed = BTreeSet::new();
         // Products GOG said to leave for now (403, 408).
@@ -211,16 +229,17 @@ impl Sessions {
             // Before the claim: without a token nothing is claimed. Getting it (maybe
             // refreshing it) takes from the time a report needs, so the time is
             // looked at after.
-            let Some(bearer) = target.bearer(provider).await else {
+            if target.bearer(provider).await.is_none() {
                 out.stopped = true;
                 break;
-            };
+            }
             if !target.fits() {
                 out.stopped = true;
                 break;
             }
             let claim = {
                 let (me, holder, skip) = (self.clone(), holder.clone(), held_back.clone());
+                let now = clock();
                 tokio::task::spawn_blocking(move || me.claim(user, &holder, now, alive, &skip))
                     .await
             };
@@ -261,7 +280,22 @@ impl Sessions {
                 }
             };
             // The claim took time too: a report starts only when all of its time fits,
-            // else the session waits (nothing went out).
+            // else the session waits (nothing went out). The token is asked for once
+            // more just before: a provider that stopped giving one (signed out, the
+            // account changed) sends nothing more.
+            let bearer = match target.bearer(provider).await {
+                Some(again) => again,
+                None => {
+                    if let Err(e) = self
+                        .settle_soon(&claim.key, holder, Posted::Pending, clock())
+                        .await
+                    {
+                        out.failed = Some(format!("{e:#}"));
+                    }
+                    out.stopped = true;
+                    break;
+                }
+            };
             let mut posted = if target.fits() {
                 report(bearer.clone()).await
             } else {
@@ -284,7 +318,7 @@ impl Sessions {
                 Posted::MaybeSent => out.maybe_sent += 1,
                 Posted::Held | Posted::Pending | Posted::Unauthorized => {}
             }
-            if let Err(e) = self.settle_soon(&claim.key, holder, posted).await {
+            if let Err(e) = self.settle_soon(&claim.key, holder, posted, clock()).await {
                 out.stopped = true;
                 out.failed = Some(format!("{e:#}"));
                 break;
@@ -307,10 +341,16 @@ impl Sessions {
 
     /// [`settle`](Self::settle) off the async threads, trying again for a while when
     /// the store is busy.
-    async fn settle_soon(&self, key: &str, holder: &Holder, posted: Posted) -> anyhow::Result<()> {
+    async fn settle_soon(
+        &self,
+        key: &str,
+        holder: &Holder,
+        posted: Posted,
+        ended: i64,
+    ) -> anyhow::Result<()> {
         for _ in 0..SETTLE_TRIES {
             let (me, key, holder) = (self.clone(), key.to_string(), holder.clone());
-            let done = tokio::task::spawn_blocking(move || me.settle(&key, &holder, posted))
+            let done = tokio::task::spawn_blocking(move || me.settle(&key, &holder, posted, ended))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             match done {
@@ -399,6 +439,8 @@ impl Sessions {
                     minutes,
                     carry_in,
                     at: now,
+                    claimed_ms: unix_now_ms(),
+                    ended_ms: None,
                     holder: Some(holder.clone()),
                     status: None,
                 });
@@ -424,16 +466,22 @@ impl Sessions {
             // The claim is in the file but maybe not on disk: nothing is sent on it.
             // It is taken back if it can be, else it becomes `maybe_sent` once this
             // process is gone (never sent twice).
-            let _ = self.settle_blocking(&claim.key, holder, Posted::Pending);
+            let _ = self.settle_blocking(&claim.key, holder, Posted::Pending, now);
         }
         done
     }
 
     /// [`settle`](Self::settle), trying again for a while when the store is busy, on
     /// this thread.
-    fn settle_blocking(&self, key: &str, holder: &Holder, posted: Posted) -> anyhow::Result<()> {
+    fn settle_blocking(
+        &self,
+        key: &str,
+        holder: &Holder,
+        posted: Posted,
+        ended: i64,
+    ) -> anyhow::Result<()> {
         for _ in 0..SETTLE_TRIES {
-            match self.settle(key, holder, posted) {
+            match self.settle(key, holder, posted, ended) {
                 Err(e) if e.is::<Busy>() => std::thread::sleep(SETTLE_PAUSE),
                 other => return other,
             }
@@ -444,7 +492,17 @@ impl Sessions {
     /// Settle the claim of `key` with what the report gave, if it is still `holder`'s.
     /// A claim settled meanwhile as `maybe_sent` (its holder was taken for gone) only
     /// becomes `sent`, when GOG took it. [`Busy`] when another is changing the store.
-    pub(super) fn settle(&self, key: &str, holder: &Holder, posted: Posted) -> anyhow::Result<()> {
+    ///
+    /// `ended`: when the report ended. A report that went out (or may have) is dated
+    /// then, not at its claim, and its end is stamped in milliseconds as this runs,
+    /// after GOG's answer: a figure GOG gave for a request made from then on holds it.
+    pub(super) fn settle(
+        &self,
+        key: &str,
+        holder: &Holder,
+        posted: Posted,
+        ended: i64,
+    ) -> anyhow::Result<()> {
         let how = How {
             wait: false,
             ..How::default()
@@ -462,6 +520,10 @@ impl Sessions {
             if !ours {
                 if session.state == State::MaybeSent && posted == Posted::Sent {
                     session.state = State::Sent;
+                    if let Some(send) = &mut session.send {
+                        send.at = send.at.max(ended);
+                        send.ended_ms = Some(send.ended_ms.unwrap_or(0).max(unix_now_ms()));
+                    }
                     return Ok(((), put(stored, key, &session)));
                 }
                 return Ok(((), false));
@@ -470,6 +532,10 @@ impl Sessions {
                 return Ok(((), false));
             };
             send.holder = None;
+            if matches!(posted, Posted::Sent | Posted::MaybeSent) {
+                send.at = send.at.max(ended);
+                send.ended_ms = Some(unix_now_ms());
+            }
             // GOG didn't take it: the carry it took goes back. No other claim of the
             // product was made meanwhile (it was busy).
             let give_back = match posted {
@@ -502,6 +568,51 @@ impl Sessions {
                 set_carry(stored, &format!("{account}/{}", session.gogid), carry_in);
             }
             Ok(((), true))
+        })
+    }
+}
+
+impl Sessions {
+    /// Settle every claim this process still holds as `maybe_sent`, dated `now`: what
+    /// a pass that was cut off leaves (D5: its report may have gone out). The number
+    /// settled; [`Busy`] when another is changing the store.
+    pub fn give_up_claims(&self, now: i64) -> anyhow::Result<usize> {
+        let Some(holder) = Holder::this_process() else {
+            return Ok(0);
+        };
+        self.give_up_claims_of(&holder, now)
+    }
+
+    pub(super) fn give_up_claims_of(&self, holder: &Holder, now: i64) -> anyhow::Result<usize> {
+        let how = How {
+            wait: false,
+            ..How::default()
+        };
+        self.change_with(how, |stored| {
+            let mut ours = Vec::new();
+            for (key, raw) in &stored.sessions {
+                let Ok(session) = serde_json::from_value::<Session>(raw.clone()) else {
+                    continue;
+                };
+                let held = session.state == State::Sending
+                    && session.send.as_ref().and_then(|s| s.holder.as_ref()) == Some(holder);
+                if held {
+                    ours.push((key.clone(), session));
+                }
+            }
+            let mut settled = 0;
+            for (key, mut session) in ours {
+                session.state = State::MaybeSent;
+                if let Some(send) = &mut session.send {
+                    send.holder = None;
+                    send.at = send.at.max(now);
+                    send.ended_ms = Some(unix_now_ms());
+                }
+                if put(stored, &key, &session) {
+                    settled += 1;
+                }
+            }
+            Ok((settled, settled > 0))
         })
     }
 }
