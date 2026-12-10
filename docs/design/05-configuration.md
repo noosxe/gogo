@@ -87,6 +87,10 @@ keep_auto = 5                 # automatic snapshots kept per game, newest first 
 [cloud_saves]
 keep_backups = 20             # backup dirs kept per game under cloud-saves/backups/<gogid>/,
 #                             # newest first (22 §7.1, D7); 0 counts as 1
+
+[gameplay]
+read_playtime = true          # show GOG's playtime of a game: its page asks GOG for it
+#                             # (docs/24-gog-playtime.md §8.1); false: never asked, not shown
 ```
 
 ### Rate value grammar (`--limit`, `download.limit`)
