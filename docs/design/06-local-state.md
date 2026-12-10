@@ -7,7 +7,7 @@ gogo keeps four classes of local data. Paths resolve via `dirs` (platform table 
 | Class | Linux (XDG base dirs) | macOS (`~/Library`) | Contents |
 |---|---|---|---|
 | config | `$XDG_CONFIG_HOME/gogo`, else `~/.config/gogo` | `~/Library/Application Support/gogo` | `config.toml` (the only user-edited file) |
-| state | `$XDG_STATE_HOME/gogo`, else `~/.local/state/gogo` | `~/Library/Application Support/gogo` | `state.json` (install records), `tokens.json` (file store), `playtime.json` (GOG's playtime per game, §3), `verify-cache/` |
+| state | `$XDG_STATE_HOME/gogo`, else `~/.local/state/gogo` | `~/Library/Application Support/gogo` | `state.json` (install records), `tokens.json` (file store), `playtime.json` (GOG's playtime per game, §3), `sessions.json` (play sessions, §3), `account-id` (the signed-in GOG user id, for the game launchers), `verify-cache/` |
 | cache | `$XDG_CACHE_HOME/gogo`, else `~/.cache/gogo` | `~/Library/Caches/gogo` | `catalog-{locale}.json` |
 | data | user-chosen `download.dir` (default under the XDG download dir, 05 §3) | same | `{Title}/setup_….exe`, `.part` + sidecars while running |
 | data root (design 18 §6) | `$XDG_DATA_HOME/gogo`, else `~/.local/share/gogo` | `~/Library/Application Support/gogo` (the state dir) | `runtimes/`, `renderers/`, `games/<gogid>/` (prefixes, saves), `compat/` (L4), `snapshots/<gogid>/` (design 20 §4), `saves-aside/<gogid>/` |
@@ -247,6 +247,64 @@ is bounded, so a huge file can't fill memory or hold the lock).
   keychain could prompt and hang the command).
 - Written whole and atomically, `0600`, under a sibling `playtime.json.lock`; unreadable →
   treated as empty and rewritten.
+
+### `sessions.json`
+
+```json
+{ "sessions": { "<gogid>/<run id>": { "gogid": 1207658930, "started": 1765000000,
+  "secs": 3600, "account": 42, "account_inferred": false,
+  "state": { "state": "skipped", "why": "reporting_off" } } },
+  "games": { "1207658930": { "offset": 4096, "file": [2049, 1835011] } } }
+```
+
+- gogo's state of each play session a Linux game launcher recorded (design 18 §7.3), keyed
+  by `<gogid>/<run id>`. A frontend reads the `logs/<gogid>/sessions` file of every
+  set-up Linux game into it when it starts and after a game ends; a session is added once
+  and never changed by a later read.
+- `games`: per game, where the last read left its file. `offset` is the byte before
+  which every record is settled, and `file` the file it is of (device, inode); a read
+  starts there, or at 0 when the file is another one or now shorter (a session already
+  kept is never taken twice: keys). A line that fills a whole read with no end is
+  passed over.
+- `account` is the start record's, else the one signed in at the read
+  (`account_inferred: true`); `null` when no one is signed in. When the token store
+  doesn't answer, such a session waits for a later read.
+- A start the game is still playing, or whose account isn't known yet, waits. A start
+  whose launcher is gone, with no end, waits until its file has been still for 10 min,
+  then is kept as `orphan`, counting nothing.
+- The checks are plausibility checks, against clock trouble and crashes, not against a
+  game writing its own records. A run of another game dir's install id (a copied dir)
+  is passed over (so a changed install id leaves the older runs not yet read uncounted), and so is a session shorter than a minute (an early exit) or one
+  ending more than 5 min ahead of the clock. Each read takes at most 4 MB and 50 000
+  records of each game's file (the rest the next time). A line over 256 bytes is no
+  record, and so is one whose run isn't `<hex install id|->-<digits>-<digits>`. A
+  session file is opened without following a link, and only when it is a regular file
+  of the user's that no one else can write (the launcher makes it `0600`; the logs dirs
+  may be group-writable).
+- `why`: `reporting_off` (counts as played, never sent), and, counting nothing:
+  `too_long` (over 24 h), `bad_clock` (no comparable end reading), `overlaps` (shares
+  more than 2 s with a session of the same game that counts: two launchers of one game
+  at once), `orphan`. A session this gogo can't read (a newer state) counts for the
+  overlap. Reporting to GOG adds its own states (`docs/24-gog-playtime.md` §8.3).
+- Written whole and atomically, `0600`, under a sibling `sessions.json.lock`, which a
+  read holds throughout, and never over 32 MB. What this gogo can't read (a newer one's
+  sessions, fields and game entries) is written back as it was. A file that is too
+  large (over 32 MB) or can't be parsed is moved to `sessions.json.bad`, and from then
+  on nothing is read until that file is removed (`gogo linux-app doctor` says so). A
+  read that fails (an I/O error) moves nothing: the next read tries again.
+- To start again: look at the file, then remove it. A new store reads the launchers'
+  files from their start and takes every session in them again.
+- Clocks. The duration comes from the start's clock kind: `mono` stops in suspend,
+  `boot` doesn't, so a `boot` session left open across a suspend counts the time
+  suspended. A wall clock that was ahead at a start, then set right, makes that session
+  end ahead of the clock: it is not kept at that read, never counted twice.
+
+### `account-id`
+
+The signed-in GOG user id and a newline, `0600`, no token: the launchers put it in a play
+session's start record. Written whenever a sign-in is loaded (a sign-in, the GUI's start,
+a CLI command that uses the account), so a sign-in from before the note gets one too; a
+sign-out removes it.
 
 ### `catalog-{locale}.json`
 
