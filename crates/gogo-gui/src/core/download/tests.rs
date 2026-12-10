@@ -186,6 +186,7 @@ impl Scratch {
             config_path: self.downloads().join("config.toml"),
             pipelines: Arc::new(super::super::install::NoPipelines),
             cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
+            playtime: None,
             free_space: Arc::new(Space(free)),
         }
     }

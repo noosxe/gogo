@@ -312,6 +312,20 @@ pub(crate) fn rig_at(
     cloud: Arc<dyn super::saves::Cloud>,
     config: &str,
 ) -> Rig {
+    let settings = gogo::config::Config::default();
+    rig_configured(server, account, local, pipelines, cloud, config, settings)
+}
+
+/// [`rig_at`] made with `settings` as its configuration.
+pub(crate) fn rig_configured(
+    server: &MockServer,
+    account: Arc<dyn Account>,
+    local: Arc<dyn Local>,
+    pipelines: Arc<dyn super::install::Pipelines>,
+    cloud: Arc<dyn super::saves::Cloud>,
+    config: &str,
+    settings: gogo::config::Config,
+) -> Rig {
     let dir = scratch();
     let engine = Arc::new(Engine::new(Parts {
         account,
@@ -322,11 +336,14 @@ pub(crate) fn rig_at(
         download_dir: PathBuf::from(dir.path()),
         browser: Arc::new(NoBrowser),
         launcher: Arc::new(NoLauncher),
-        config: gogo::config::Config::default(),
+        config: settings,
         settings: gogo_contract::Value::List(Vec::new()),
         config_path: dir.path().join(config),
         pipelines,
         cloud,
+        playtime: Some(gogo::state::playtime::PlaytimeStore::at(
+            dir.path().join("playtime.json"),
+        )),
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(Arc::clone(&engine), tokio::runtime::Handle::current(), None);

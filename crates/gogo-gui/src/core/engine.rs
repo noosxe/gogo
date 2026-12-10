@@ -19,6 +19,7 @@ use gogo::gog::endpoints::Endpoints;
 use gogo::gog::error::{ApiError, AuthError};
 use gogo::gog::library::LibraryProduct;
 use gogo::gog::overview::Overview;
+use gogo::state::playtime::PlaytimeStore;
 use gogo_contract::Value;
 use gogo_gui_model::{ErrorView, Failures, Retry, SourceKey};
 use tokio::sync::{OnceCell, watch};
@@ -33,6 +34,7 @@ use super::folders;
 use super::install::Pipelines;
 use super::local::{Checks, Found, Installed, Local, Machine, Shelved, UnreadRecords, Unreadable};
 use super::play::Launcher;
+use super::playtime::{FileTurn, Playtimes};
 use super::saves::{self, Cloud};
 use super::text;
 use super::values;
@@ -60,6 +62,9 @@ pub(crate) struct Parts {
     pub pipelines: Arc<dyn Pipelines>,
     /// GOG's cloud saves.
     pub cloud: Arc<dyn Cloud>,
+    /// Where GOG's playtime of each game is kept between runs; `None` keeps it in
+    /// memory only.
+    pub playtime: Option<PlaytimeStore>,
 }
 
 /// The owned games and what is set up of them.
@@ -174,6 +179,10 @@ pub(crate) struct Engine {
     dlc_catalog: Mutex<HashMap<u64, DlcCatalog>>,
     /// What the cloud-save checks of this session found.
     pub(super) saves: Mutex<saves::Checks>,
+    /// GOG's playtime of the games.
+    pub(super) playtimes: Mutex<Playtimes>,
+    /// The playtime file's turn: see [`FileTurn`].
+    pub(super) playtime_turn: FileTurn,
     /// One token refresh at a time: gog-warp has no lock of its own.
     refresh: tokio::sync::Mutex<()>,
     /// What the last read of the account found.
@@ -239,6 +248,8 @@ impl Engine {
             overviews: Mutex::default(),
             dlc_catalog: Mutex::default(),
             saves: Mutex::default(),
+            playtimes: Mutex::default(),
+            playtime_turn: FileTurn::default(),
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
             cannot_sign_in: Mutex::new(None),
@@ -480,6 +491,8 @@ impl Engine {
         self.sign_ins.fetch_add(1, Ordering::AcqRel);
         self.forget_all_saves();
         lock(&self.dlc_catalog).clear();
+        // It may be another account.
+        self.forget_playtime().await;
         self.forget();
         Ok(())
     }
@@ -570,6 +583,7 @@ impl Engine {
         lock(&self.found).clear();
         // What the account owns is in it.
         lock(&self.dlc_catalog).clear();
+        self.forget_playtime().await;
         self.forget();
         Ok(left)
     }
@@ -991,7 +1005,8 @@ impl Engine {
             .map(|p| p.title.clone())
             .or_else(|| page.and_then(|o| o.title.clone()))
             .unwrap_or_else(|| id.to_string());
-        (game(id, &title, owned, page, &machine), failures)
+        let played = self.playtime(id);
+        (game(id, &title, owned, page, &machine, played), failures)
     }
 
     async fn builds(&self, id: u64, os: Option<&str>) -> Result<Value, ErrorView> {
@@ -1340,6 +1355,7 @@ fn game(
     owned: Option<&LibraryProduct>,
     page: Option<&Overview>,
     machine: &Machine,
+    playtime: Option<u64>,
 ) -> Value {
     let built = machine.built.get(&id);
     let first = |v: &[String]| {
@@ -1364,7 +1380,13 @@ fn game(
         .and_then(|p| p.slug.clone())
         .or_else(|| page.and_then(|o| o.slug.clone()))
         .unwrap_or_default();
-    let mut fields: Vec<(&str, Value)> = summary(id, title, machine).into();
+    let mut summary = summary(id, title, machine);
+    for (name, value) in &mut summary {
+        if *name == "playtime" {
+            *value = opt(playtime.map(num));
+        }
+    }
+    let mut fields: Vec<(&str, Value)> = summary.into();
     fields.extend([
         ("slug", line(&slug)),
         (
