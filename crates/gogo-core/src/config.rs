@@ -24,6 +24,7 @@ pub struct Config {
     pub linux: LinuxConfig,
     pub snapshots: SnapshotsConfig,
     pub cloud_saves: CloudSavesConfig,
+    pub gameplay: GameplayConfig,
 }
 
 /// No silent fallback (review A6): keyring configured but unavailable fails loudly in
@@ -196,6 +197,23 @@ pub struct CloudSavesConfig {
 impl Default for CloudSavesConfig {
     fn default() -> Self {
         Self { keep_backups: 20 }
+    }
+}
+
+/// `[gameplay]`: GOG's playtime of each game (`docs/24-gog-playtime.md` §8.8).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct GameplayConfig {
+    /// Read GOG's playtime of a game to show it (D1: on by default). It tells GOG
+    /// nothing it doesn't know.
+    pub read_playtime: bool,
+}
+
+impl Default for GameplayConfig {
+    fn default() -> Self {
+        Self {
+            read_playtime: true,
+        }
     }
 }
 
@@ -854,6 +872,7 @@ fn unknown_keys(table: &toml::Table) -> Vec<String> {
             ],
         ),
         ("snapshots", &["auto", "keep_auto"]),
+        ("gameplay", &["read_playtime"]),
     ];
     let mut out = Vec::new();
     for (section, value) in table {
@@ -1096,6 +1115,20 @@ mod tests {
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert!(!loaded.config.snapshots.auto);
         assert_eq!(loaded.config.snapshots.keep_auto, 2);
+    }
+
+    #[test]
+    fn playtime_is_read_unless_turned_off() {
+        let no_env = |_: &str| None;
+        let loaded = Config::load_from(Path::new("/nonexistent/gogo.toml"), no_env).unwrap();
+        assert!(loaded.config.gameplay.read_playtime);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[gameplay]\nread_playtime = false\n").unwrap();
+        let loaded = Config::load_from(&path, no_env).unwrap();
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(!loaded.config.gameplay.read_playtime);
     }
 
     #[test]
