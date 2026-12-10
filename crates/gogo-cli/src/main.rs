@@ -656,6 +656,10 @@ async fn login(code: Option<String>, print_url: bool, force: bool) -> Result<i32
     };
 
     gogo::auth::Session::login(&code, store.as_ref()).await?;
+    // It may be another account: what was kept of the last one's playtime goes.
+    if let Err(e) = gogo::state::playtime::PlaytimeStore::new().forget() {
+        eprintln!("gogo: warning: the kept playtime could not be deleted: {e:#}");
+    }
     println!("logged in");
     Ok(cli::exit::OK)
 }
@@ -690,6 +694,10 @@ fn logout(all_stores: bool, purge_state: bool) -> Result<i32, AppError> {
         vec![cfg.auth.token_store]
     };
     gogo::auth::sign_out::clear_tokens(&stores)?;
+    // GOG's playtime of the account's games goes with the sign-in.
+    if let Err(e) = gogo::state::playtime::PlaytimeStore::new().forget() {
+        eprintln!("gogo: warning: the kept playtime could not be deleted: {e:#}");
+    }
     let failed = if purge_state {
         gogo::auth::sign_out::purge()
     } else {
@@ -6698,6 +6706,17 @@ async fn store_cmd(shelf: Shelf, cmd: crate::cli::StoreCmd) -> Result<i32, AppEr
 
 // — apps: the games set up for .app bundles —
 
+/// Fill `apps`' playtime from what is kept, when `gameplay.read_playtime` is on (a
+/// config that can't be read keeps the default, on). Neither GOG nor the token store
+/// is asked: a keychain could prompt, and `apps` must not wait on it.
+fn add_kept_playtime(apps: &mut [gogo::macapp::apps::App]) {
+    let on = load_config_quietly().map_or(true, |loaded| loaded.config.gameplay.read_playtime);
+    if on {
+        let kept = gogo::state::playtime::PlaytimeStore::new();
+        gogo::macapp::apps::add_playtime(apps, &kept);
+    }
+}
+
 fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
     use gogo::macapp::apps;
 
@@ -6716,6 +6735,7 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
             let mut all = phase_sync(json, "sizing the games", || apps::list(&logs))?;
             apps_sort::sort(&mut all, &keys);
             if json {
+                add_kept_playtime(&mut all);
                 println!("{}", serde_json::json!({ "apps": all }));
                 return Ok(cli::exit::OK);
             }
@@ -6787,6 +6807,9 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
                 return Ok(cli::exit::USAGE);
             };
             if json {
+                let mut a = [a];
+                add_kept_playtime(&mut a);
+                let [a] = a;
                 println!("{}", serde_json::json!(a));
                 return Ok(cli::exit::OK);
             }
