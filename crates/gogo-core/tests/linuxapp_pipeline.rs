@@ -3761,8 +3761,13 @@ exit "${FAKE_GAME_EXIT:-0}"
 /// The fake gogo. `setup` restamps `launch.conf` (and clears a vanished
 /// `UMU_PYTHON`, and puts `FAKE_VERSION` back into `FAKE_VERSION_FILE`, as
 /// a reinstall would); `FAKE_SETUP_FAIL` fails it. `next-renderer` answers
-/// wined3d until L4 names it.
+/// wined3d until L4 names it. `__clock` answers from `FAKE_CLOCK_FILE` and adds
+/// `FAKE_CLOCK_STEP` (100) to it; without one it fails, as a gogo from before the command does.
 const FAKE_GOGO: &str = r#"#!/bin/sh
+if [ "$1" = __clock ]; then
+  [ -n "${FAKE_CLOCK_FILE:-}" ] || { echo "gogo: unknown command" >&2; exit 2; }
+  n="$(cat "$FAKE_CLOCK_FILE")"; echo "$n"; echo $((n + ${FAKE_CLOCK_STEP:-100})) > "$FAKE_CLOCK_FILE"; exit 0
+fi
 echo "GOGO_HOME=${GOGO_HOME:-} $*" >> "$FAKE_CALLS"
 g="$GOGO_HOME/games/$3"
 if [ -f "$GOGO_HOME/game-locations/$3" ]; then g="$(cat "$GOGO_HOME/game-locations/$3")"; fi
@@ -5990,6 +5995,234 @@ fn the_launcher_says_the_game_ran_only_when_it_did() {
     );
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     assert!(!mark.exists(), "the wrapper never ran the game");
+}
+
+/// Play sessions (design 18 §7.3, `docs/24-gog-playtime.md` §8.5): a start
+/// record with the install id and the noted account, an end timed by the same
+/// clock, and what gogo makes of them.
+/// The records of a session file: each starts on a new line, so the blank lines
+/// between them are left out.
+fn session_records(file: &Path) -> String {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+#[test]
+fn the_launcher_records_each_play_session() {
+    let Some(w) = World::launcher("sessions", false) else {
+        return;
+    };
+    let id = std::fs::read_to_string(w.game().join(".install-id")).unwrap();
+    let id = id.trim();
+    assert_eq!(id.len(), 32, "{id}");
+    let file = w.logs().join("sessions");
+    let read = || session_records(&file);
+    let clock = w.root.join("clock");
+    std::fs::write(&clock, "1000\n").unwrap();
+    std::fs::write(w.home.join("account-id"), "42\n").unwrap();
+    // A minute of play.
+    let out = w.launch(
+        &[
+            ("FAKE_CLOCK_FILE", clock.to_str().unwrap()),
+            ("FAKE_CLOCK_STEP", "60"),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = read();
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split(' ').collect()).collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    let (s, e) = (&lines[0], &lines[1]);
+    assert_eq!((s[0], s.len()), ("S", 7), "{text}");
+    let run = s[1];
+    assert_eq!(run, format!("{id}-{}-{}", s[2], s[3]), "{text}");
+    assert!(
+        s[4].bytes().all(|b| b.is_ascii_digit()) && !s[4].is_empty(),
+        "{text}"
+    );
+    assert_eq!((s[5], s[6]), ("42", "mono:1000"), "{text}");
+    assert_eq!(e, &vec!["E", run, "mono:1060"], "{text}");
+
+    // gogo reads it into its store.
+    use gogo::state::sessions::{Signed, Skip, State};
+    let sessions = gogo::state::sessions::Sessions::at(
+        w.home.join("sessions.json"),
+        w.home.join("logs"),
+        w.game().parent().unwrap(),
+    );
+    assert_eq!(sessions.ingest(Signed::In(7)).unwrap().new, 1);
+    let kept = &sessions.all()[&format!("{ID}/{run}")];
+    assert_eq!((kept.secs, kept.account), (60, Some(42)));
+    assert_eq!(kept.state, State::Skipped(Skip::ReportingOff));
+
+    // A gogo without the clock, and no account noted: /proc/uptime, and none. Over
+    // in a moment: too short to keep.
+    std::fs::remove_file(w.home.join("account-id")).unwrap();
+    assert_eq!(w.launch(&[], &[]).status.code(), Some(0));
+    let text = read();
+    let (s, e) = (text.lines().nth(2).unwrap(), text.lines().nth(3).unwrap());
+    let s: Vec<&str> = s.split(' ').collect();
+    assert_eq!(s[5], "-", "{text}");
+    assert!(s[6].starts_with("boot:"), "{text}");
+    assert!(e.starts_with(&format!("E {} boot:", s[1])), "{text}");
+    let found = sessions.ingest(Signed::Out).unwrap();
+    assert_eq!((found.new, found.passed), (0, 1));
+
+    // A wrapper that never ran the game.
+    w.wrapped("exit 3\n", &[]);
+    let log = w.wrap_log();
+    let out = w.launch(&[("FAKE_WRAP_LOG", log.to_str().unwrap())], &[]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let text = read();
+    let last: Vec<&str> = text.lines().skip(4).collect();
+    assert_eq!(last.len(), 2, "{text}");
+    assert!(last[0].starts_with("S "), "{text}");
+    let run = last[0].split(' ').nth(1).unwrap();
+    assert_eq!(last[1], format!("X {run}"), "{text}");
+    assert_eq!(sessions.ingest(Signed::Out).unwrap().new, 0);
+}
+
+/// Under umask 002 too, the launcher makes the logs dir and the session file the
+/// user's alone, and gogo reads them.
+#[test]
+fn the_launcher_makes_its_logs_private_whatever_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = World::launcher("sessions-umask", false) else {
+        return;
+    };
+    let _ = std::fs::remove_dir_all(w.logs());
+    // One process per test (nextest): this umask is this test's.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o002));
+    let clock = w.root.join("clock");
+    std::fs::write(&clock, "1000\n").unwrap();
+    let out = w.launch(&[("FAKE_CLOCK_FILE", clock.to_str().unwrap())], &[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    for p in [w.logs(), w.logs().join("sessions")] {
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{}: {mode:o}", p.display());
+    }
+    let sessions = gogo::state::sessions::Sessions::at(
+        w.home.join("sessions.json"),
+        w.home.join("logs"),
+        w.game().parent().unwrap(),
+    );
+    let found = sessions.ingest(gogo::state::sessions::Signed::Out).unwrap();
+    assert_eq!(found.new, 1, "{found:?}");
+}
+
+/// A FIFO for the install id, an account note too large, a session file that
+/// can't be written: the game still runs, and nothing false is recorded.
+#[test]
+fn odd_files_never_hold_the_launch_up_or_record_falsely() {
+    let Some(w) = World::launcher("sessions-odd-files", false) else {
+        return;
+    };
+    let install = w.game().join(".install-id");
+    std::fs::remove_file(&install).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &install,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    std::fs::write(w.home.join("account-id"), "4".repeat(100)).unwrap();
+    assert_eq!(w.launch(&[], &[]).status.code(), Some(0));
+    let text = session_records(&w.logs().join("sessions"));
+    let s: Vec<&str> = text.lines().next().unwrap().split(' ').collect();
+    assert!(s[1].starts_with("--"), "{text}");
+    assert_eq!(s[5], "-", "{text}");
+
+    // The session file can't be written: no session, and no stray end later.
+    std::fs::remove_file(w.logs().join("sessions")).unwrap();
+    std::fs::create_dir(w.logs().join("sessions")).unwrap();
+    assert_eq!(w.launch(&[], &[]).status.code(), Some(0));
+    let ll = w.launch_log();
+    assert!(ll.contains("could not write"), "{ll}");
+    assert!(
+        std::fs::read_dir(w.logs().join("sessions"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+/// A launcher stopped by a signal ends the session once the game has closed; a
+/// game dir whose path has spaces and quotes records as any other.
+#[test]
+fn a_signal_ends_the_session_and_odd_paths_record() {
+    let Some(w) = World::launcher("sessions it's \"odd\"", false) else {
+        return;
+    };
+    let clock = w.root.join("clock");
+    std::fs::write(&clock, "1000\n").unwrap();
+    std::fs::write(w.home.join("account-id"), "42\n").unwrap();
+    let (code, _) = term_hanging_launcher(
+        &w,
+        &[
+            ("FAKE_CLOSE_WORKS", "1"),
+            ("FAKE_CLOCK_FILE", clock.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(code, Some(143));
+    let text = session_records(&w.logs().join("sessions"));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    let s: Vec<&str> = lines[0].split(' ').collect();
+    assert_eq!((s[0], s[5], s[6]), ("S", "42", "mono:1000"), "{text}");
+    assert_eq!(lines[1], format!("E {} mono:1100", s[1]), "{text}");
+    let sessions = gogo::state::sessions::Sessions::at(
+        w.home.join("sessions.json"),
+        w.home.join("logs"),
+        w.game().parent().unwrap(),
+    );
+    assert_eq!(
+        sessions
+            .ingest(gogo::state::sessions::Signed::Out)
+            .unwrap()
+            .new,
+        1
+    );
+}
+
+/// A launcher killed outright: its watchdog ends the session.
+#[test]
+fn a_killed_launchers_session_is_ended_by_its_watchdog() {
+    let Some(w) = World::launcher("sessions-killed", false) else {
+        return;
+    };
+    let clock = w.root.join("clock");
+    std::fs::write(&clock, "1000\n").unwrap();
+    let mut child = w
+        .launch_cmd(
+            &[
+                ("FAKE_CLOCK_FILE", clock.to_str().unwrap()),
+                ("FAKE_GAME_HANG", "1"),
+            ],
+            &[],
+        )
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(hang_ready(&w));
+    assert!(wait_until(5, || w.launch_log().contains("guard armed")));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        wait_until(15, || w.launch_log().contains("watchdog done")),
+        "{}",
+        w.launch_log()
+    );
+    let text = session_records(&w.logs().join("sessions"));
+    let run = text.split(' ').nth(1).unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert_eq!(text.lines().nth(1).unwrap(), format!("E {run} mono:1100"));
 }
 
 #[test]
@@ -11859,6 +12092,9 @@ mod one_off {
         ] {
             assert!(ones[0].contains(&want), "{want:?} in:\n{}", ones[0]);
         }
+        // A one-off plays nothing: the game's run is the only session.
+        let sessions = session_records(&w.logs().join("sessions"));
+        assert_eq!(sessions.lines().count(), 2, "{sessions}");
         // No early-exit dialog or renderer switch for a one-off.
         let ll = w.launch_log();
         assert!(ll.contains("one-off run of "), "{ll}");
