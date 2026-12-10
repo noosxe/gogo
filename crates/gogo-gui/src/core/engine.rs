@@ -186,6 +186,11 @@ pub(crate) struct Engine {
     pub(super) playtimes: Mutex<Playtimes>,
     /// The playtime file's turn: see [`FileTurn`].
     pub(super) playtime_turn: FileTurn,
+    /// The play sessions as last read, and the send passes.
+    pub(super) passes: super::playtime::Passes,
+    /// `gameplay.report_sessions` as the settings file says now: the Settings switch
+    /// and an edit of the file change it without a restart.
+    reporting: AtomicBool,
     /// One token refresh at a time: gog-warp has no lock of its own.
     refresh: tokio::sync::Mutex<()>,
     /// What the last read of the account found.
@@ -233,6 +238,7 @@ impl Keep for Engine {
 
 impl Engine {
     pub(crate) fn new(parts: Parts) -> Self {
+        let reporting = AtomicBool::new(parts.config.gameplay.report_sessions);
         Engine {
             store: Arc::default(),
             settings: Mutex::new(parts.settings.clone()),
@@ -253,6 +259,8 @@ impl Engine {
             saves: Mutex::default(),
             playtimes: Mutex::default(),
             playtime_turn: FileTurn::default(),
+            passes: super::playtime::Passes::default(),
+            reporting,
             refresh: tokio::sync::Mutex::new(()),
             signed_in: AtomicBool::new(false),
             cannot_sign_in: Mutex::new(None),
@@ -272,6 +280,15 @@ impl Engine {
     /// The configuration of the download context.
     pub(super) fn config(&self) -> &Config {
         &self.parts.config
+    }
+
+    /// Whether the play sessions are reported to GOG, as the settings say now.
+    pub(super) fn reporting(&self) -> bool {
+        self.reporting.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_reporting(&self, on: bool) {
+        self.reporting.store(on, Ordering::Release);
     }
 
     pub(super) fn free_space(&self) -> Arc<dyn FreeSpace> {
@@ -679,7 +696,7 @@ impl Engine {
     }
 
     /// Which sign-in this is: it changes with every sign-out and sign-in.
-    fn account(&self) -> (u64, u64) {
+    pub(super) fn account(&self) -> (u64, u64) {
         (self.account_epoch(), self.sign_ins.load(Ordering::Acquire))
     }
 

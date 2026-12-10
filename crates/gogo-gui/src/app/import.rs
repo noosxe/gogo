@@ -78,6 +78,7 @@ impl App {
                 let installed = skins.folder.installed_version(candidate.name());
                 let replace = installed.is_some();
                 let spec = PromptSpec::Offer {
+                    title: "Check before you go on",
                     label: card(&candidate, installed.as_deref()),
                     yes: if replace { "Replace" } else { "Install" },
                 };

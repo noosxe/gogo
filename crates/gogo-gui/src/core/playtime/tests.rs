@@ -395,3 +395,6 @@ async fn a_recorded_session_is_kept_as_not_sent_for_the_signed_in_account() {
         gogo::state::sessions::State::Skipped(gogo::state::sessions::Skip::ReportingOff)
     );
 }
+
+#[path = "send_tests.rs"]
+mod send;

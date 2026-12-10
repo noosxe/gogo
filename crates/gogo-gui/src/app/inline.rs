@@ -129,7 +129,18 @@ fn whole_card_shown(
     size: (f32, f32),
     toast: Option<&toast::Drawn>,
 ) -> bool {
-    let mut nodes = vec![slot.node];
+    all_shown(screen, slot.node, size, toast)
+}
+
+/// Whether all under `root` can be read and used on the display, as for a card
+/// ([`whole_card_shown`]).
+pub(super) fn all_shown(
+    screen: &Screen,
+    root: NodeId,
+    size: (f32, f32),
+    toast: Option<&toast::Drawn>,
+) -> bool {
+    let mut nodes = vec![root];
     while let Some(node) = nodes.pop() {
         nodes.extend_from_slice(screen.tree.children(node));
         // Node by node: a part may reach outside the slot.

@@ -434,6 +434,8 @@ enum Asking {
     Job { job: JobId, reply: PromptReply },
     /// The app asks for itself: the answer comes back as [`Effect::Answered`].
     App,
+    /// The app asks before turning this app-only setting on: a yes turns it on, here.
+    Setting(&'static str),
 }
 
 #[derive(Debug)]
@@ -599,11 +601,14 @@ impl SafetyFlow {
                 action: match asking {
                     Asking::Action(call) => Some(call.name()),
                     Asking::Planning(request) => Some(request.call.name()),
+                    Asking::Setting(_) => Some("settings.set_app"),
                     Asking::Job { .. } | Asking::App => None,
                 },
                 job: match asking {
                     Asking::Job { job, .. } => Some(job),
-                    Asking::Action(_) | Asking::Planning(_) | Asking::App => None,
+                    Asking::Action(_) | Asking::Planning(_) | Asking::App | Asking::Setting(_) => {
+                        None
+                    }
                 },
             },
             Stage::Planning {
@@ -1241,6 +1246,16 @@ impl SafetyFlow {
                         self.effects.push(Effect::Answered { ticket, answer });
                         Outcome::Accepted
                     }
+                    Asking::Setting(key) => {
+                        if answer == PromptAnswer::Yes
+                            && let Err(error) = engine.backend.set_app_setting(key, true)
+                        {
+                            self.fail(error);
+                            return Outcome::Accepted;
+                        }
+                        self.advance();
+                        Outcome::Accepted
+                    }
                     Asking::Job { reply, .. } => {
                         reply.answer(answer);
                         self.advance();
@@ -1306,6 +1321,20 @@ impl SafetyFlow {
         self.show(Stage::Prompt {
             spec,
             asking: Asking::App,
+        });
+        self.signal.raise();
+        self.dialog.as_ref().map(|d| d.ticket)
+    }
+
+    /// Ask the app's own question before turning the app-only setting `key` on: only
+    /// its yes turns it on. `None` while another screen is up.
+    pub(crate) fn ask_setting(&mut self, key: &'static str, spec: PromptSpec) -> Option<Ticket> {
+        if self.modal().is_some() {
+            return None;
+        }
+        self.show(Stage::Prompt {
+            spec,
+            asking: Asking::Setting(key),
         });
         self.signal.raise();
         self.dialog.as_ref().map(|d| d.ticket)

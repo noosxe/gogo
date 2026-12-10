@@ -66,6 +66,8 @@ pub enum PromptSpec {
     },
     /// Something the app offers to do: cancel, or the one control called `yes`.
     Offer {
+        /// The dialog's heading.
+        title: &'static str,
         /// What would be done.
         label: String,
         /// What the control that does it says.

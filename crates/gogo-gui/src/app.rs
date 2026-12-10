@@ -885,6 +885,18 @@ impl App {
                     self.press_inline(target.node, &provenance);
                     return;
                 }
+                if let Some(t) = screen.toggles.iter().find(|t| t.switch == target.node) {
+                    // Armed only while all of it is in sight: a consent switch nobody can
+                    // read is not pressed.
+                    let toast = self.shown.toast.as_deref();
+                    if !inline::all_shown(&screen, t.node, self.shown.size, toast) {
+                        return;
+                    }
+                    let (key, on) = (t.key, t.on);
+                    self.data
+                        .set_app_setting(key, !on, act::number(provenance.event()));
+                    return;
+                }
                 if screen.reveals.iter().any(|r| r.button == target.node) {
                     self.press_reveal(&target, act::number(provenance.event()));
                     return;

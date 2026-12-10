@@ -217,6 +217,7 @@ pub(crate) enum Content {
     },
     /// Something the app offers to do, with the one control that does it.
     Offer {
+        title: &'static str,
         label: String,
         yes: &'static str,
     },
@@ -292,7 +293,7 @@ impl std::fmt::Debug for Content {
                 .debug_struct("YesNo")
                 .field("label_bytes", &label.len())
                 .finish(),
-            Content::Offer { label, yes } => f
+            Content::Offer { label, yes, .. } => f
                 .debug_struct("Offer")
                 .field("label_bytes", &label.len())
                 .field("yes", yes)
@@ -791,11 +792,7 @@ fn heading(content: &Content) -> (String, LayerKind, Option<&'static str>) {
         }
         Content::Choice { .. } => ("Choose one".to_owned(), LayerKind::Dialog, Some(CANCEL)),
         Content::YesNo { .. } => ("A question".to_owned(), LayerKind::Dialog, Some(CANCEL)),
-        Content::Offer { .. } => (
-            "Check before you go on".to_owned(),
-            LayerKind::Dialog,
-            Some(CANCEL),
-        ),
+        Content::Offer { title, .. } => ((*title).to_owned(), LayerKind::Dialog, Some(CANCEL)),
         Content::Conflicts { .. } => (
             "Choose for each save".to_owned(),
             LayerKind::Dialog,
