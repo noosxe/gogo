@@ -381,6 +381,10 @@ pub enum Command {
         #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
         args: Vec<String>,
     },
+    /// For the game launchers: the monotonic clock (no time in suspend), in whole
+    /// seconds, to time a play session with.
+    #[command(hide = true, name = "__clock")]
+    Clock,
     /// Debug: PE import scan of a game tree — bitness, graphics API, helper
     /// DLLs. Input for renderer selection; changes nothing.
     #[command(hide = true, name = "__pe-scan")]
