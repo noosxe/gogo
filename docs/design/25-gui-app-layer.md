@@ -954,6 +954,28 @@ As built (PR F1, `CoreBackend`, read-only):
 - F1 read only. Besides `library.refresh`, `account.sign_in`, `game.download` and
   `queue.set_rate_limit`, plans and runs are refused.
 
+As built: GOG's playtime (#964, `core/playtime.rs`):
+
+- A game's `playtime` is GOG's figure for the account (`gameplay.gog.com`, `time_sum` in
+  minutes, `docs/24-gog-playtime.md` §2), as seconds. GOG's 0 (never played) and a figure
+  not read yet are null, so nothing shows. It is filled on the `game` source only: the
+  library and the lists leave it null, as no skin shows it there.
+- **When GOG is asked.** When a game's page opens (its `game` source is fed, or the `game`
+  route is opened again), if the figure kept is older than an hour. Never for the whole
+  library, never at start, and never while the page waits: the page reads what is kept,
+  and is read again once GOG answered with a different figure. One ask per game at a time;
+  after a failure the game is not asked again for five minutes.
+- **What is kept.** Core's `playtime.json` in the state dir (06 §1), with the account's
+  user id and each figure's read time. It is read once per sign-in, so a figure from an
+  earlier run shows at once. Another account's figures are never shown. A sign-out and a
+  sign-in both delete the file and what the engine holds, and a fetch that began before
+  either keeps nothing of what it read (the file's writes and its deletion take turns).
+  So the file only ever holds the signed-in account's figures, and no file means no one
+  is signed in: the CLI's `apps --json` reads it as it is, without the token store.
+- A failure keeps what was there and is logged, redacted (07 §4); no error shows.
+- `gameplay.read_playtime = false` (05 §3): GOG is not asked and nothing shows.
+- Local play sessions that GOG doesn't hold yet are added later (§8.2 of docs/24).
+
 As built (PR F2, sign-in):
 
 - **Flow.** `prompt_for(account.sign_in)` opens GOG's page (`xdg-open` / `open`; the

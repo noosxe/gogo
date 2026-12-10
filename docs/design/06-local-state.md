@@ -7,7 +7,7 @@ gogo keeps four classes of local data. Paths resolve via `dirs` (platform table 
 | Class | Linux (XDG base dirs) | macOS (`~/Library`) | Contents |
 |---|---|---|---|
 | config | `$XDG_CONFIG_HOME/gogo`, else `~/.config/gogo` | `~/Library/Application Support/gogo` | `config.toml` (the only user-edited file) |
-| state | `$XDG_STATE_HOME/gogo`, else `~/.local/state/gogo` | `~/Library/Application Support/gogo` | `state.json` (install records), `tokens.json` (file store), `verify-cache/` |
+| state | `$XDG_STATE_HOME/gogo`, else `~/.local/state/gogo` | `~/Library/Application Support/gogo` | `state.json` (install records), `tokens.json` (file store), `playtime.json` (GOG's playtime per game, §3), `verify-cache/` |
 | cache | `$XDG_CACHE_HOME/gogo`, else `~/.cache/gogo` | `~/Library/Caches/gogo` | `catalog-{locale}.json` |
 | data | user-chosen `download.dir` (default under the XDG download dir, 05 §3) | same | `{Title}/setup_….exe`, `.part` + sidecars while running |
 | data root (design 18 §6) | `$XDG_DATA_HOME/gogo`, else `~/.local/share/gogo` | `~/Library/Application Support/gogo` (the state dir) | `runtimes/`, `renderers/`, `games/<gogid>/` (prefixes, saves), `compat/` (L4), `snapshots/<gogid>/` (design 20 §4), `saves-aside/<gogid>/` |
@@ -231,6 +231,22 @@ is bounded, so a huge file can't fill memory or hold the lock).
 - `verify-cache/{product_id}-{dlc_id|base}-{file_id}.xml` keeps the last checksum doc so
   `gogo verify` works offline; keyed like records — dlc id included (review A5);
   re-resolved from the API when missing.
+
+### `playtime.json`
+
+```json
+{ "user_id": 0, "games": { "1207658930": { "minutes": 185, "fetched": 1765000000 } } }
+```
+
+- GOG's playtime (`time_sum`, minutes) of each game whose page was opened, with when it was
+  read (Unix seconds); a frontend shows it and asks again once it is an hour old. No token.
+- The account's: `user_id` is the signed-in GOG user's, and a file of another account is
+  ignored and replaced. Every sign-out and every sign-in (CLI and GUI, `login --force`
+  too) deletes it, so it only ever holds the signed-in account's figures, and no file means
+  no one is signed in. `apps --json` reads it as it is, without the token store (a
+  keychain could prompt and hang the command).
+- Written whole and atomically, `0600`, under a sibling `playtime.json.lock`; unreadable →
+  treated as empty and rewritten.
 
 ### `catalog-{locale}.json`
 

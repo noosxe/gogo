@@ -44,7 +44,7 @@ flowchart LR
 | `Text` | display string, already localised | pipe stages `upper`, `lower`, `trim n` (design 27 §7), `fmt.label(x)` → "Runtime install" |
 | `Bytes` | u64 | `fmt.bytes(x)` → "18.6 GB", `fmt.rate(x)` → "48.2 MB/s" |
 | `Time` | instant | `fmt.date`, `fmt.ago` → "2 days ago" |
-| `Duration` | span | `fmt.hours` → "41 h", `fmt.eta` |
+| `Duration` | span (seconds) | `fmt.hours` → "41 h", "25 min" under an hour, "1 min" under a minute; `fmt.eta` |
 | `Fraction` | 0.0–1.0 | `fmt.pct` → "62%" |
 | `Number` | a count or another plain number | compared and negated; there is no arithmetic. `fmt.count(n, one, many)` → "1 file", "2 files" |
 | `Bool` | yes or no | `not`, `and`, `or` |
@@ -151,6 +151,10 @@ only on the game page, so a library card and an Updates row replace their "Updat
 with "Continue update" (`game.update`, which plans and asks again) or "Finish update"
 (opens the game page, where `game.update_finish` and `game.update_undo` have their own
 confirms). The summary has it for a game set up on this machine; every other has `none`.
+
+`playtime` is how long the account played the game, as GOG counts it on every machine
+and client; null when it is not known, was never played, or reading it is turned off.
+Skins write it as "Played 3 h" (`fmt.hours`) and show nothing while it is null.
 
 `platforms` are the systems a cached catalog entry has installers for, else the ones the
 library listing's `worksOn` names; empty when neither says.
