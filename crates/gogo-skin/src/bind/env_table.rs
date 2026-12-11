@@ -17,7 +17,7 @@ use gogo_ui_ir::{
 };
 
 use super::paint_rules::{
-    LEAST_CONTRAST, against, backing, ground, guarded, hold, hold_paint, lifted_root, plain_paint,
+    NOTHING_UNDER, backing, ground, guarded, hold, hold_paint, lifted_root, plain_paint, readable,
 };
 use super::style::Computed;
 use super::{
@@ -736,7 +736,7 @@ impl<'a> Binder<'a> {
         let mut part = self.part_look(table, name, cx)?;
         let lifted = lifted_root(table.widget.name, name);
         if lifted {
-            self.back(table.widget.name, name, parent, &mut part.look, cx);
+            self.back(table, name, parent, key, &mut part.look, cx);
         }
         let mut node = Self::node_of(&part.look);
         node.drawn_by = DrawnBy::App(AppPart {
@@ -761,18 +761,41 @@ impl<'a> Binder<'a> {
     /// under it when the skin left it clear ([`backing`]). A Reveal whose text can't then
     /// be read, or that has nothing to be backed with, is drawn in the app's own look; a
     /// card or a toggle was judged as a whole before it was built (`Table::safe`).
-    fn back(&self, widget: &str, name: &str, parent: NodeId, look: &mut Computed, cx: &Cx) {
+    fn back(
+        &mut self,
+        table: &Table<'a>,
+        name: &'static str,
+        parent: NodeId,
+        key: &str,
+        look: &mut Computed,
+        cx: &Cx,
+    ) {
+        let widget = table.widget.name;
         let under = self.ground_under(parent);
         let fill = backing(look.paint.fill.as_ref(), under.as_deref());
         let reads = |fill: &gogo_ui_ir::Fill| {
             let mut paint = look.paint.clone();
             paint.fill = Some(fill.clone());
-            let text = look.text.color;
-            text.0[3] == 255 && against(text, ground(&paint, None).as_deref(), LEAST_CONTRAST)
+            readable(look.text.color, ground(&paint, None).as_deref())
         };
-        match fill {
-            Some(fill) if name != "reveal" || reads(&fill) => look.paint.fill = Some(fill),
-            _ => {
+        let why = match &fill {
+            None => Err(NOTHING_UNDER.to_owned()),
+            Some(fill) if name == "reveal" => reads(fill),
+            Some(_) => Ok(()),
+        };
+        match (fill, why) {
+            (Some(fill), Ok(())) => look.paint.fill = Some(fill),
+            (_, why) => {
+                // A card or a toggle was judged as a whole, and its fallback noted, first.
+                if let (Err(why), "env-table") = (why, widget) {
+                    self.looks.push(super::LookFallback {
+                        widget,
+                        part: name,
+                        key: key.to_owned(),
+                        why,
+                        at: table.at,
+                    });
+                }
                 *look = app_look(widget, name, cx);
                 hold(look, true);
             }

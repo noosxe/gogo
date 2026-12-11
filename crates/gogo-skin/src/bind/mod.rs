@@ -45,6 +45,7 @@ mod elements;
 mod env_table;
 mod error;
 mod list;
+mod look_report;
 mod paint_rules;
 mod plan_card;
 mod popups;
@@ -135,15 +136,32 @@ pub struct Bound {
     pub reveals: Vec<RevealSlot>,
     /// The switches of the tree's setting toggles.
     pub toggles: Vec<ToggleSlot>,
-    /// The setting toggles whose skin look would disguise them (S7), drawn in the app's
-    /// own look instead: their settings' keys.
-    pub disguised: Vec<&'static str>,
+    /// The guarded widgets of the tree whose skin look can't be read or would hide them
+    /// (S7), drawn in the app's own look instead, and why.
+    pub look_fallbacks: Vec<LookFallback>,
     /// The inline plan cards of the tree.
     pub plans: Vec<PlanSlot>,
     /// The routes of this page the default skin drew instead (design 26 §8).
     pub fallbacks: Vec<Fallback>,
     /// Where the nodes came from, from [`SkinPackage::bind_traced`] only.
     pub provenance: Option<Provenance>,
+}
+
+/// A guarded widget (`paint_rules`) drawn in the app's own look because the skin's look
+/// of it fails S7: what the loader's report warns about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookFallback {
+    /// `plan-card`, `setting-toggle` or `env-table` (its Reveal).
+    pub widget: &'static str,
+    /// The part whose look failed, `confirm` for example.
+    pub part: &'static str,
+    /// What the widget is for: the setting's key of a toggle, the variable of a Reveal,
+    /// the tree key of a card.
+    pub key: String,
+    /// The check that failed.
+    pub why: String,
+    /// The widget's element in the route.
+    pub at: Span,
 }
 
 /// A route the default skin drew, and why.
@@ -310,7 +328,7 @@ fn run<'a>(
         popups: bn.popups,
         reveals: bn.reveals,
         toggles: bn.toggles,
-        disguised: bn.disguised,
+        look_fallbacks: bn.looks,
         plans: bn.plans,
         fallbacks: bn.notes,
         provenance: bn.trace.map(|t| t.out),
@@ -399,10 +417,10 @@ pub(crate) struct Binder<'a> {
     pub(crate) widgets: Vec<WidgetSlot>,
     pub(crate) popups: Vec<PopupSlot>,
     /// The popup look of the skin the last menu came from, and the skin.
-    popup_cache: Option<(*const SkinPackage, Result<PopupLook, String>)>,
+    popup_cache: Option<(*const SkinPackage, Result<PopupLook, popups::PopupWhy>)>,
     pub(crate) reveals: Vec<RevealSlot>,
     pub(crate) toggles: Vec<ToggleSlot>,
-    pub(crate) disguised: Vec<&'static str>,
+    pub(crate) looks: Vec<LookFallback>,
     pub(crate) plans: Vec<PlanSlot>,
     notes: Vec<Fallback>,
     nodes: usize,
@@ -523,7 +541,7 @@ impl<'a> Binder<'a> {
             popup_cache: None,
             reveals: Vec::new(),
             toggles: Vec::new(),
-            disguised: Vec::new(),
+            looks: Vec::new(),
             plans: Vec::new(),
             notes: Vec::new(),
             nodes: 1,

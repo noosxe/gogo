@@ -12,8 +12,8 @@
 //! switch's edge at 3:1, with what every guarded part is held to (`paint_rules`: drawn
 //! lifted, its frame opaque, its text judged against every colour that can be under it).
 //! A skin's look that is not is dropped for the app's own, and
-//! [`Bound::disguised`](super::Bound) says so, for `--check-skin` to warn about
-//! ([`SkinPackage::toggle_problems`]).
+//! [`Bound::look_fallbacks`](super::Bound) says which part failed and why, for the loader's
+//! report (`toggle_look_fallback`).
 //!
 //! The switch is the whole line: the label, the track and the state word. It is named by
 //! the label, a press on the label turns it, and its target is at least 24 px tall however
@@ -28,12 +28,11 @@ use gogo_ui_ir::{
 
 use super::env_table::Table;
 use super::paint_rules::{
-    LEAST_CONTRAST, LEAST_EDGE, against, backing, colours, contrast, ground, on,
+    LEAST_EDGE, NOTHING_UNDER, against, backing, colours, contrast, ground, judge, on, readable,
 };
 use super::style::Computed;
 use super::{BindErrorKind, Binder, Cx, R, WidgetSlot};
 use crate::ast::Node as AstNode;
-use crate::package::SkinPackage;
 
 /// What the app needs to turn the setting behind one switch on or off.
 #[derive(Debug, Clone)]
@@ -128,12 +127,19 @@ impl<'a> Binder<'a> {
             safe: false,
         };
         let on = self.setting_value(toggle.key);
+        let held = self.held(&table, slot.node, cx)?;
         let table = Table {
-            safe: !self.held(&table, slot.node, cx)?,
+            safe: held.is_err(),
             ..table
         };
-        if table.safe {
-            self.disguised.push(toggle.key);
+        if let Err((part, why)) = held {
+            self.looks.push(super::LookFallback {
+                widget: "setting-toggle",
+                part,
+                key: toggle.key.to_owned(),
+                why,
+                at: n.span,
+            });
         }
 
         let frame_key = format!("{key}/frame");
@@ -200,37 +206,44 @@ impl<'a> Binder<'a> {
 
     /// Whether the skin's look of the toggle under `slot` keeps to S7 (see the module):
     /// its frame backed by the page under it ([`backing`]), and its text and switch judged
-    /// against every colour under them ([`ground`]).
-    fn held(&self, table: &Table<'a>, slot: NodeId, cx: &Cx) -> R<bool> {
+    /// against every colour under them ([`ground`]). `Err`: the part that fails, and why.
+    fn held(&self, table: &Table<'a>, slot: NodeId, cx: &Cx) -> R<Held> {
         let outer = self.ground_under(slot);
         let mut frame = self.part_look(table, "frame", cx)?.look;
         let label = self.part_look(table, "label", cx)?.look;
         let switch = self.part_look(table, "switch", cx)?.look;
         let hint = self.part_look(table, "hint", cx)?.look;
-        if ![&frame, &label, &switch, &hint].iter().all(|l| in_place(l)) {
-            return Ok(false);
+        for (part, look) in [
+            ("frame", &frame),
+            ("label", &label),
+            ("switch", &switch),
+            ("hint", &hint),
+        ] {
+            if let Err(why) = in_place(look) {
+                return Ok(Err((part, why)));
+            }
         }
         let Some(fill) = backing(frame.paint.fill.as_ref(), outer.as_deref()) else {
-            return Ok(false);
+            return Ok(Err(("frame", NOTHING_UNDER.to_owned())));
         };
         frame.paint.fill = Some(fill);
         let inner = ground(&frame.paint, None);
-        let reads = |look: &Computed| {
-            let text = look.text.color;
-            text.0[3] == 255
-                && against(
-                    text,
-                    ground(&look.paint, inner.clone()).as_deref(),
-                    LEAST_CONTRAST,
-                )
-        };
-        if !reads(&label) || !reads(&hint) {
-            return Ok(false);
+        for (part, look) in [("label", &label), ("hint", &hint)] {
+            let under = ground(&look.paint, inner.clone());
+            if let Err(why) = readable(look.text.color, under.as_deref()) {
+                return Ok(Err((part, why)));
+            }
         }
         // The knob on the track, and the track against what it is on: by its edge or by
         // its fill.
         let track = ground(&switch.paint, inner.clone());
         let knob = switch.text.color;
+        if knob.0[3] != 255 {
+            return Ok(Err(("switch", "its knob colour is not opaque".to_owned())));
+        }
+        if let Err(why) = judge(knob, track.as_deref(), LEAST_EDGE) {
+            return Ok(Err(("switch", format!("its knob on the track: {why}"))));
+        }
         let edge = switch.paint.border.iter().flatten().any(|s| {
             s.width > 0.0 && s.color.0[3] == 255 && against(s.color, inner.as_deref(), LEAST_EDGE)
         });
@@ -240,7 +253,13 @@ impl<'a> Binder<'a> {
                 .all(|t| inner.iter().all(|i| contrast(*t, *i) >= LEAST_EDGE)),
             _ => false,
         };
-        Ok(knob.0[3] == 255 && against(knob, track.as_deref(), LEAST_EDGE) && (edge || set_apart))
+        if !(edge || set_apart) {
+            return Ok(Err((
+                "switch",
+                "neither its border nor its fill is 3:1 on the frame".to_owned(),
+            )));
+        }
+        Ok(Ok(()))
     }
 
     /// The colours under `node`, from the fills of it and its ancestors: every colour a
@@ -340,65 +359,20 @@ impl<'a> Binder<'a> {
 }
 
 /// A part opaque enough and where the layout put it.
-fn in_place(look: &Computed) -> bool {
+fn in_place(look: &Computed) -> Result<(), String> {
     let m = &look.layout.margin;
-    look.paint.opacity >= LEAST_OPACITY
-        && look.paint.offset == (0.0, 0.0)
-        && look.layout.position == Position::Relative
-        && [m.top, m.right, m.bottom, m.left].iter().all(|v| *v >= 0.0)
-}
-
-/// A scope where every source is an empty list: what the toggle's look needs is the
-/// skin's styles and the page around it, not the data.
-struct Empty;
-
-impl crate::expr::Scope for Empty {
-    fn var(&self, _: &str) -> Option<&Value> {
-        static NONE: Value = Value::List(Vec::new());
-        Some(&NONE)
-    }
-    fn param(&self, _: &str) -> Option<&Value> {
-        None
-    }
-    fn token(&self, _: &str) -> Option<&Value> {
-        None
-    }
-    fn call(&self, _: &str, _: &[&Value]) -> Option<Result<Value, crate::expr::CallError>> {
-        Some(Ok(Value::List(Vec::new())))
-    }
-    fn now(&self) -> f64 {
-        0.0
+    if look.paint.opacity < LEAST_OPACITY {
+        Err(format!("its opacity is under {LEAST_OPACITY}"))
+    } else if look.paint.offset != (0.0, 0.0) {
+        Err("it is moved by an offset".to_owned())
+    } else if look.layout.position != Position::Relative {
+        Err("it is taken out of its place by `position`".to_owned())
+    } else if [m.top, m.right, m.bottom, m.left].iter().any(|v| *v < 0.0) {
+        Err("it has a negative margin".to_owned())
+    } else {
+        Ok(())
     }
 }
 
-impl SkinPackage {
-    /// What `--check-skin` warns about the setting toggles of the `settings` route: one
-    /// line per mode whose look of a toggle would disguise it, which the app then draws in
-    /// its own look. A route that doesn't bind without data is not judged here.
-    #[must_use]
-    pub fn toggle_problems(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if !self.routes.contains_key("settings") {
-            return out;
-        }
-        let ui = crate::bind::UiState::defaults(&self.manifest);
-        for mode in &self.manifest.modes {
-            let binding = crate::bind::Binding {
-                scope: &Empty,
-                ui: &ui,
-                mode: *mode,
-                default: None,
-            };
-            if let Ok(bound) = self.bind("settings", &binding) {
-                for key in bound.disguised {
-                    out.push(format!(
-                        "the `{key}` setting-toggle, {} mode: its styles would hide or blur \
-                         the switch (S7); the app's own look is drawn",
-                        mode.name()
-                    ));
-                }
-            }
-        }
-        out
-    }
-}
+/// What [`Binder::held`] finds: `Err` names the part that fails, and why.
+type Held = Result<(), (&'static str, String)>;

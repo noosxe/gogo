@@ -939,7 +939,7 @@ fn finish(intake: Intake, name: &str) -> Result<SkinPackage, Report> {
     if col.report.has_skin_errors() {
         return Err(col.report);
     }
-    Ok(SkinPackage {
+    let mut package = SkinPackage {
         manifest,
         tokens: token_sets,
         styles: styles_map,
@@ -950,7 +950,19 @@ fn finish(intake: Intake, name: &str) -> Result<SkinPackage, Report> {
         report: col.report,
         tables: OnceLock::new(),
         fragments: FragmentCache::default(),
-    })
+    };
+    // Guarded looks the app draws its own way instead (design 26 S7).
+    let looks = package.look_warnings();
+    if !looks.is_empty() {
+        let sources = std::mem::take(&mut package.sources);
+        let report = std::mem::take(&mut package.report);
+        let mut col = Collector::resume(sources, report);
+        for w in looks {
+            col.warn(w.code, w.at, w.message).help(w.help);
+        }
+        (package.sources, package.report) = col.finish();
+    }
+    Ok(package)
 }
 
 /// `route "<name>" { … }`: the only node of `routes/<name>.kdl`.

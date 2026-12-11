@@ -6,8 +6,7 @@ use gogo_ui_ir::{ActionRef, Color, Effect, Fill, NodeId, Paint, TextStyle};
 
 use super::paint_rules::{LEAST_CONTRAST, LEAST_EDGE, plain_paint};
 use super::style::{Computed, TextCtx};
-use super::{Binder, Binding, R, UiState};
-use crate::package::SkinPackage;
+use super::{Binder, R};
 
 /// The smallest and largest text a popup takes from a skin, in px (S7: 11 at the least).
 const LEAST_TEXT: f32 = 11.0;
@@ -115,17 +114,17 @@ impl<'a> Binder<'a> {
     }
 
     /// The look the skin's styles `popup`, `popup.item`, `popup.item.chosen` and
-    /// `popup.hint` give every popup; `Err` says why a skin that styled its popups gets
-    /// the app's look instead, and `Ok(None)`-like silence is a skin with no `popup`
-    /// style (the `Err` then is empty).
+    /// `popup.hint` give every popup. `Err` is a skin whose popups get the app's look
+    /// instead: with the style that fails and why, or `None` for a skin with no `popup`
+    /// style.
     ///
     /// Held to S7 as a whole: text at 4.5:1 on the fill under it, a border and the ring at
     /// 3:1, the chosen row set apart by 3:1 of fill or border, opaque solid fills, bounded
     /// text and shadows. What a style leaves out is derived from the app's own text and
     /// from the rest: a chosen row with no fill is the item's colours swapped.
-    pub(crate) fn popup_look_of(&self) -> R<Result<PopupLook, String>> {
+    pub(crate) fn popup_look_of(&self) -> R<Result<PopupLook, PopupWhy>> {
         if !self.code.styles.contains_key("popup") {
-            return Ok(Err(String::new()));
+            return Ok(Err(None));
         }
         let part = |name: &str, base: &TextCtx| -> R<Computed> {
             let layers = self.layers(name, None, &[])?;
@@ -136,10 +135,10 @@ impl<'a> Binder<'a> {
         let item = part("popup.item", &frame.text)?;
         let chosen = part("popup.item.chosen", &item.text)?;
         let hint = part("popup.hint", &item.text)?;
-        let no = |why: &str| Ok(Err(why.to_owned()));
+        let no = |style: &'static str, why: &str| Ok(Err(Some((style, why.to_owned()))));
 
         let Some(ground) = solid(&frame.paint) else {
-            return no("the `popup` style's fill is not an opaque solid colour");
+            return no("popup", "its fill is not an opaque solid colour");
         };
         let (item_ctx, hint_ctx) = (bounded(&item.text), bounded(&hint.text));
         let (item_text, hint_text) = (item_ctx.run(), hint_ctx.run());
@@ -155,7 +154,10 @@ impl<'a> Binder<'a> {
             }
         }
         let Some(lit) = solid(&chosen_paint) else {
-            return no("the `popup.item.chosen` style's fill is not an opaque solid colour");
+            return no(
+                "popup.item.chosen",
+                "its fill is not an opaque solid colour",
+            );
         };
         chosen_paint.effects.clear();
         let mut frame_paint = plain_paint(Paint::default(), &frame.paint);
@@ -172,13 +174,13 @@ impl<'a> Binder<'a> {
         let reads = |text: Color, on: Color| text.0[3] == 255 && ratio(text, on) >= LEAST_CONTRAST;
         let sets_apart = |c: Color| c.0[3] == 255 && ratio(c, ground) >= LEAST_EDGE;
         if !reads(item_text.color, ground) {
-            return no("the text of `popup.item` is under 4.5:1 on the box's fill");
+            return no("popup.item", "its text is under 4.5:1 on the box's fill");
         }
         if !reads(hint_text.color, ground) {
-            return no("the text of `popup.hint` is under 4.5:1 on the box's fill");
+            return no("popup.hint", "its text is under 4.5:1 on the box's fill");
         }
         if !reads(chosen_text.color, lit) {
-            return no("the text of `popup.item.chosen` is under 4.5:1 on its fill");
+            return no("popup.item.chosen", "its text is under 4.5:1 on its fill");
         }
         if !frame_paint
             .border
@@ -186,10 +188,13 @@ impl<'a> Binder<'a> {
             .flatten()
             .all(|s| sets_apart(s.color))
         {
-            return no("the border of `popup` is under 3:1 on the box's fill");
+            return no("popup", "its border is under 3:1 on the box's fill");
         }
         if !sets_apart(ring) {
-            return no("the focus ring of the popup's rows is under 3:1 on the box's fill");
+            return no(
+                "popup.item.chosen",
+                "its focus ring for the rows is under 3:1 on the box's fill",
+            );
         }
         let marked = sets_apart(lit)
             || chosen_paint
@@ -199,7 +204,8 @@ impl<'a> Binder<'a> {
                 .any(|s| sets_apart(s.color));
         if !marked {
             return no(
-                "the `popup.item.chosen` row is not set apart from the box: its fill or its border must be 3:1 against the box's fill",
+                "popup.item.chosen",
+                "the row is not set apart from the box: its fill or its border must be 3:1 against the box's fill",
             );
         }
         // Fainter, for a row that can't be chosen and the buttons at an end, where it
@@ -230,6 +236,10 @@ impl<'a> Binder<'a> {
         }))
     }
 }
+
+/// Why a skin's popups get the app's look: the style that fails and why, or `None` for a
+/// skin with no `popup` style.
+pub(crate) type PopupWhy = Option<(&'static str, String)>;
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -290,57 +300,4 @@ pub(crate) fn select_options(raw: &Value, options: &[Value]) -> Vec<SelectOption
             }
         })
         .collect()
-}
-
-/// A scope with no data: what a popup's styles need is the skin's tokens.
-struct Nothing;
-
-impl crate::expr::Scope for Nothing {
-    fn var(&self, _: &str) -> Option<&Value> {
-        None
-    }
-    fn param(&self, _: &str) -> Option<&Value> {
-        None
-    }
-    fn token(&self, _: &str) -> Option<&Value> {
-        None
-    }
-    fn call(&self, _: &str, _: &[&Value]) -> Option<Result<Value, crate::expr::CallError>> {
-        None
-    }
-    fn now(&self) -> f64 {
-        0.0
-    }
-}
-
-impl SkinPackage {
-    /// Why the skin's popup styles are not used, one line for each mode it draws in; none
-    /// when it has no `popup` style or the look holds (design 26 §5, S7). The app draws
-    /// its own popup look instead of one that fails, so this is how an author finds out.
-    #[must_use]
-    pub fn popup_problems(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for mode in &self.manifest.modes {
-            let ui = UiState::defaults(&self.manifest);
-            let binding = Binding {
-                scope: &Nothing,
-                ui: &ui,
-                mode: *mode,
-                default: None,
-            };
-            let overrides = std::collections::BTreeSet::new();
-            let why = Binder::new(self, &binding, &overrides, false, "popup")
-                .map_err(|e| e.to_string())
-                .and_then(|b| b.popup_look_of().map_err(|e| e.to_string()));
-            match why {
-                Ok(Ok(_)) => {}
-                Ok(Err(why)) if why.is_empty() => {}
-                Ok(Err(why)) | Err(why) => out.push(format!(
-                    "popup styles, {} mode: {why}; the app's own popup look is drawn",
-                    mode.name()
-                )),
-            }
-        }
-        out
-    }
 }

@@ -195,6 +195,14 @@ codes! {
     DuplicateProperty = "duplicate_property",
     /// A `case` that can never match, because an earlier one has the same value.
     DuplicateCase = "duplicate_case",
+    /// The skin's popup look fails S7, so the app draws its own (design 26 §5).
+    PopupLookFallback = "popup_look_fallback",
+    /// The look of an inline `plan-card` fails S7, so the app draws its own.
+    PlanCardLookFallback = "plan_card_look_fallback",
+    /// The look of a `setting-toggle` fails S7, so the app draws its own.
+    ToggleLookFallback = "toggle_look_fallback",
+    /// The look of an env table's Reveal fails S7, so the app draws its own for it.
+    RevealLookFallback = "reveal_look_fallback",
 }
 
 impl fmt::Display for Code {
@@ -449,6 +457,21 @@ pub(crate) struct Collector {
 }
 
 impl Collector {
+    /// Goes on collecting into `report`, a load's report, with the sources its spans
+    /// point into.
+    pub fn resume(sources: Sources, report: Report) -> Self {
+        Collector {
+            sources,
+            report,
+            ..Collector::default()
+        }
+    }
+
+    /// The sources and the report back.
+    pub fn finish(self) -> (Sources, Report) {
+        (self.sources, self.report)
+    }
+
     fn level(&self) -> Level {
         match &self.scope {
             LoadScope::Skin => Level::Skin,

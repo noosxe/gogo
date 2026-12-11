@@ -222,18 +222,53 @@ pub(super) fn ground(paint: &Paint, under: Option<Vec<Color>>) -> Option<Vec<Col
 }
 
 /// Whether `c` stands out from every one of `ground` by `least`; never on an unknown one.
+/// [`judge`] says why not.
+pub(super) fn against(c: Color, ground: Option<&[Color]>, least: f64) -> bool {
+    judge(c, ground, least).is_ok()
+}
+
+/// Why `c` doesn't stand out from every one of `ground` by `least`, for the load report.
 ///
 /// The colours are the ends of what is drawn (a gradient's stops, an effect's colour at
 /// full strength), and what lies between them is drawn too. So every one of them must also
 /// be on the same side of `c`, all lighter or all darker: a black to white gradient under
 /// grey text passes at both ends and not in the middle.
-pub(super) fn against(c: Color, ground: Option<&[Color]>, least: f64) -> bool {
+pub(super) fn judge(c: Color, ground: Option<&[Color]>, least: f64) -> Result<(), String> {
+    let Some(g) = ground.filter(|g| !g.is_empty()) else {
+        return Err(NOTHING_UNDER.to_owned());
+    };
+    let worst = g
+        .iter()
+        .map(|g| (contrast(c, *g), *g))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((ratio, on)) = worst.filter(|(ratio, _)| *ratio < least) {
+        return Err(format!("{ratio:.1}:1 on {} (needs {least}:1)", hex(on)));
+    }
     let at = luminance(c);
-    ground.is_some_and(|g| {
-        !g.is_empty()
-            && g.iter().all(|g| contrast(c, *g) >= least)
-            && (g.iter().all(|g| luminance(*g) > at) || g.iter().all(|g| luminance(*g) < at))
-    })
+    if g.iter().all(|g| luminance(*g) > at) || g.iter().all(|g| luminance(*g) < at) {
+        Ok(())
+    } else {
+        Err(
+            "what is under it is both lighter and darker than it, so somewhere it matches"
+                .to_owned(),
+        )
+    }
+}
+
+/// Why a part can't be judged: no opaque fill under it, its own or the page's.
+pub(super) const NOTHING_UNDER: &str = "nothing opaque is under it to judge it on";
+
+/// `c` as `#rrggbb`.
+pub(super) fn hex(c: Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.0[0], c.0[1], c.0[2])
+}
+
+/// Why text of colour `c` on `ground` can't be read (see [`judge`]), opaque text first.
+pub(super) fn readable(c: Color, ground: Option<&[Color]>) -> Result<(), String> {
+    if c.0[3] != 255 {
+        return Err("its text colour is not opaque".to_owned());
+    }
+    judge(c, ground, LEAST_CONTRAST)
 }
 
 /// The fill a lifted root is drawn with: its own when that is opaque, else the colour

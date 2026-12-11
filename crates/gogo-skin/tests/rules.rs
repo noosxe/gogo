@@ -173,6 +173,15 @@ fn style(f: &mut Files, body: &str) {
     append(f, "styles.kdl", &format!("\nstyle \"x\" {{ {body} }}\n"));
 }
 
+/// A style named `name` appended to styles.kdl.
+fn style_named(f: &mut Files, name: &str, body: &str) {
+    append(
+        f,
+        "styles.kdl",
+        &format!("\nstyle \"{name}\" {{ {body} }}\n"),
+    );
+}
+
 /// A node added to the game route, ahead of its tabs.
 fn game_insert(f: &mut Files, node: &str) {
     rep(f, GAME, "    tabs ", &format!("    {node}\n    tabs "));
@@ -1542,6 +1551,60 @@ fn cases() -> Vec<Case> {
             StatusByColour,
             Warn,
             Some("\"{g.status}\""),
+        ),
+        // S7: a guarded look the app draws its own way instead.
+        case(
+            "S7",
+            "popup text in the colour of the popup",
+            |f| {
+                rep(
+                    f,
+                    "styles.kdl",
+                    "style \"popup.item\" { color @text-hi }",
+                    "style \"popup.item\" { color @surface }",
+                )
+            },
+            PopupLookFallback,
+            Warn,
+            Some("style \"popup.item\" { color @surface }"),
+        ),
+        case(
+            "S7",
+            "a plan card's Confirm hidden by an inner shadow in its text colour",
+            |f| {
+                rep(
+                    f,
+                    "styles.kdl",
+                    "style \"plan-confirm\" { fill @primary;",
+                    "style \"plan-confirm\" { inner-shadow 0 0 60 @on-primary; fill @primary;",
+                )
+            },
+            PlanCardLookFallback,
+            Warn,
+            None,
+        ),
+        case(
+            "S7",
+            "a setting toggle's label nobody can see",
+            |f| style_named(f, "setting-toggle.label", "color \"#ffffff00\""),
+            ToggleLookFallback,
+            Warn,
+            None,
+        ),
+        case(
+            "S7",
+            "a Reveal in the colour of what it is on",
+            |f| {
+                rep(
+                    f,
+                    "styles.kdl",
+                    "radius 7; padding 3 9; color @text-md;",
+                    "radius 7; padding 3 9; color @surface;",
+                )
+            },
+            RevealLookFallback,
+            Warn,
+            None,
         ),
         case(
             "§5.7 §9",
@@ -3267,6 +3330,183 @@ fn every_rule_reports_its_code_where_it_belongs() {
         bad.len(),
         bad.join("\n")
     );
+}
+
+/// The look fallbacks of the Default skin with `edit`.
+fn look_fallbacks(edit: fn(&mut Files)) -> Vec<gogo_skin::Finding> {
+    let mut files = base();
+    edit(&mut files);
+    findings(load(files))
+        .into_iter()
+        .filter(|f| {
+            matches!(
+                f.code,
+                Code::PopupLookFallback
+                    | Code::PlanCardLookFallback
+                    | Code::ToggleLookFallback
+                    | Code::RevealLookFallback
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_look_fallback_names_the_part_the_mode_and_the_check_once() {
+    let card = look_fallbacks(|f| {
+        rep(
+            f,
+            "styles.kdl",
+            "style \"plan-confirm\" { fill @primary;",
+            "style \"plan-confirm\" { inner-shadow 0 0 60 @on-primary; fill @primary;",
+        );
+    });
+    assert_eq!(card.len(), 1, "{card:?}");
+    let f = &card[0];
+    assert!(
+        f.message.starts_with("`plan-card.confirm`, dark mode: ") && f.message.contains(":1 on #"),
+        "{}",
+        f.message
+    );
+    assert!(f.location.starts_with("routes/game.kdl:"), "{}", f.location);
+    assert!(
+        f.text
+            .as_deref()
+            .is_some_and(|t| t.starts_with("plan-card "))
+    );
+    assert!(f.help.is_some());
+
+    let toggle = look_fallbacks(|f| style_named(f, "setting-toggle.label", "color \"#ffffff00\""));
+    assert_eq!(toggle.len(), 1, "{toggle:?}");
+    assert!(
+        toggle[0]
+            .message
+            .starts_with("`setting-toggle.label`, dark mode: its text colour is not opaque"),
+        "{}",
+        toggle[0].message
+    );
+
+    // One secret row, so one Reveal: said once, not once per row or per tab.
+    let reveal = look_fallbacks(|f| {
+        rep(
+            f,
+            "styles.kdl",
+            "radius 7; padding 3 9; color @text-md;",
+            "radius 7; padding 3 9; color @surface;",
+        );
+    });
+    assert_eq!(reveal.len(), 1, "{reveal:?}");
+    assert!(
+        reveal[0]
+            .message
+            .starts_with("`env-table.reveal`, dark mode: "),
+        "{}",
+        reveal[0].message
+    );
+}
+
+#[test]
+fn a_look_fallback_is_said_for_each_mode_it_fails_in() {
+    let mut files = base();
+    rep(
+        &mut files,
+        "styles.kdl",
+        "style \"popup.item\" { color @text-hi }",
+        "style \"popup.item\" { color @surface }",
+    );
+    // A light mode the same as the dark one.
+    rep(
+        &mut files,
+        "skin.kdl",
+        "modes \"dark\"",
+        "modes \"dark\" \"light\"",
+    );
+    let tokens = &mut files.iter_mut().find(|f| f.0 == "tokens.kdl").unwrap().1;
+    let text = String::from_utf8(tokens.clone()).unwrap();
+    let light = text.replacen("tokens \"dark\"", "tokens \"light\"", 1);
+    tokens.extend(format!("\n{light}").into_bytes());
+    let modes: Vec<String> = findings(load(files))
+        .into_iter()
+        .filter(|f| f.code == Code::PopupLookFallback)
+        .map(|f| f.message)
+        .collect();
+    assert_eq!(modes.len(), 2, "{modes:?}");
+    assert!(modes[0].contains(", dark mode: ") && modes[1].contains(", light mode: "));
+}
+
+#[test]
+fn a_look_only_the_apps_data_would_show_is_not_judged_at_load() {
+    // The card is only shown for a game with a title; the stand-in data has none.
+    let shown_later = look_fallbacks(|f| {
+        rep(
+            f,
+            GAME,
+            "id=\"plan\" {",
+            "id=\"plan\" when=\"{g.title != ''}\" {",
+        );
+        rep(
+            f,
+            "styles.kdl",
+            "style \"plan-confirm\" { fill @primary;",
+            "style \"plan-confirm\" { inner-shadow 0 0 60 @on-primary; fill @primary;",
+        );
+    });
+    assert!(shown_later.is_empty(), "{shown_later:?}");
+}
+
+#[test]
+fn a_card_a_component_places_is_judged_on_the_route_that_uses_it() {
+    let card = look_fallbacks(|f| {
+        let plan = GAME_PLAN_CARD.trim_end_matches("    tabs ");
+        rep(f, GAME, plan, "    use \"plan\"\n");
+        append(
+            f,
+            "components/stock.kdl",
+            &format!("\ncomponent \"plan\" {{\n{plan}}}\n"),
+        );
+        rep(
+            f,
+            "styles.kdl",
+            "style \"plan-confirm\" { fill @primary;",
+            "style \"plan-confirm\" { inner-shadow 0 0 60 @on-primary; fill @primary;",
+        );
+    });
+    assert_eq!(card.len(), 1, "{card:?}");
+    assert!(
+        card[0].location.starts_with("components/stock.kdl:"),
+        "{}",
+        card[0].location
+    );
+}
+
+#[test]
+fn thousands_of_section_variables_keep_the_look_pass_small() {
+    let mut files = base();
+    let vars: String = (0..4000)
+        .map(|i| format!("        var \"v{i}\" type=\"section\" default=\"overview\"\n"))
+        .collect();
+    rep(
+        &mut files,
+        "skin.kdl",
+        "        var \"tab\" type=\"section\" default=\"overview\"\n",
+        &format!("        var \"tab\" type=\"section\" default=\"overview\"\n{vars}"),
+    );
+    rep(
+        &mut files,
+        "styles.kdl",
+        "style \"plan-confirm\" { fill @primary;",
+        "style \"plan-confirm\" { inner-shadow 0 0 60 @on-primary; fill @primary;",
+    );
+    let started = std::time::Instant::now();
+    let all = findings(load(files));
+    let took = started.elapsed();
+    assert!(
+        all.iter().any(|f| f.code == Code::PlanCardLookFallback),
+        "still judged: {:?}",
+        all.iter().map(|f| f.code).collect::<Vec<_>>()
+    );
+    // Bound by the routes, their sections and the modes, not by the variables: about a
+    // second in a debug build, as long as the load itself.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }
 
 /// Components that copy, in every shape a copy can pass through one.
