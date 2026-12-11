@@ -514,7 +514,15 @@ skin has, not one trick at a time:
   colour of the page under it (the mean of a gradient's), so no skin paint shows through
   any part of it. Nothing known under a clear root is a look that fails.
 - **Failing looks** are the app's own: black on white, for the whole card, the whole
-  toggle, or the one Reveal.
+  toggle, or the one Reveal. The loader's report warns about each, with the part, the
+  mode and the check that failed (`plan_card_look_fallback`, `toggle_look_fallback`,
+  `reveal_look_fallback`; the popup's is `popup_look_fallback`). At load it binds each
+  route that places one of them (itself or through a component), in each mode, once per
+  section of the route with every `section` variable set to it, with stand-in data (every
+  source blank, one secret and one plain env variable, a stand-in plan for every card).
+  The work grows with the routes, sections and modes, never with the skin's variables.
+  What only the app's data would show is not judged there; the app still falls back on
+  its own data.
 
 ### As built: the env table (#745)
 
@@ -602,7 +610,8 @@ skin has, not one trick at a time:
   opaque and at 4.5:1 against the fills under them (a gradient's every stop, all on one
   side of the text), their text raised to at least 11 px; the knob at 3:1 against the track, and the track set apart by its edge or its
   fill at 3:1; and the limits of every guarded part ("Guarded widgets" above). A look that
-  fails is dropped for the app's own, and `--check-skin` warns. The toggle is drawn lifted,
+  fails is dropped for the app's own, and the loader's report warns
+  (`toggle_look_fallback`). The toggle is drawn lifted,
   and the app arms the switch only while all of the widget is plainly in sight and nothing
   covers it, as it does the inline plan card.
 - **The switch** is an app control, as Reveal is: it has no action in the skin's action
@@ -634,9 +643,8 @@ skin has, not one trick at a time:
   (design 26 §5), and the app draws the box, rows, text and focus ring from it. Only paint
   and font reach it: row height, padding, gaps and place are the app's. A skin without a
   `popup` style, or whose look fails S7 as a whole, gets the app's own colours of the mode
-  (the account menu, the palette and the inspector always do). `--check-skin` reports the
-  check that failed, for each mode, as a warning; the loader's own report does not carry it
-  yet.
+  (the account menu, the palette and the inspector always do). The loader's report warns
+  with the style and the check that failed, for each mode (`popup_look_fallback`).
 - It starts on the menu's first item or the select's current option. Choosing closes it
   and runs the control's call through the same `Model::invoke` as a button, so the same
   checks, plan card and confirmation apply. A press opens, another chooses (S4).
