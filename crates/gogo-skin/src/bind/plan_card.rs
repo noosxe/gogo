@@ -23,7 +23,7 @@ use gogo_ui_ir::{
 };
 
 use super::env_table::{Control, Table};
-use super::paint_rules::{LEAST_CONTRAST, against, backing, ground};
+use super::paint_rules::{NOTHING_UNDER, backing, ground, readable};
 use super::style::Computed;
 use super::{Binder, Cx, R, WidgetSlot};
 
@@ -285,10 +285,20 @@ impl<'a> Binder<'a> {
                 menu: false,
                 safe: false,
             };
+            let legible = self.legible(&table, slot.node, cx)?;
             let table = Table {
-                safe: !self.legible(&table, slot.node, cx)?,
+                safe: legible.is_err(),
                 ..table
             };
+            if let Err((part, why)) = legible {
+                self.looks.push(super::LookFallback {
+                    widget: "plan-card",
+                    part,
+                    key: key.to_owned(),
+                    why,
+                    at: n.span,
+                });
+            }
             let variant = |name: &str| {
                 slot.variants
                     .iter()
@@ -310,30 +320,32 @@ impl<'a> Binder<'a> {
     /// Whether the text of the skin's card under `slot` can be read as it styled it:
     /// opaque, and at 4.5:1 against every colour that can be under it, from the frame
     /// (backed by the page under it, `paint_rules::backing`) in to the part, with the
-    /// effects drawn over each fill (`paint_rules::ground`).
-    fn legible(&self, table: &Table<'a>, slot: NodeId, cx: &Cx) -> R<bool> {
+    /// effects drawn over each fill (`paint_rules::ground`). `Err`: the first part that
+    /// can't be read, and why.
+    fn legible(
+        &self,
+        table: &Table<'a>,
+        slot: NodeId,
+        cx: &Cx,
+    ) -> R<Result<(), (&'static str, String)>> {
         let mut frame = self.part_look(table, "frame", cx)?.look.paint;
         let Some(fill) = backing(frame.fill.as_ref(), self.ground_under(slot).as_deref()) else {
-            return Ok(false);
+            return Ok(Err(("frame", NOTHING_UNDER.to_owned())));
         };
         frame.fill = Some(fill);
         let base = ground(&frame, None);
         for part in TEXT_PARTS {
             let look = self.part_look(table, part, cx)?.look;
-            let text = look.text.color;
-            if text.0[3] != 255 {
-                return Ok(false);
-            }
             let mut under = base.clone();
             for name in grounds(part).iter().rev().filter(|n| **n != "frame") {
                 under = ground(&self.part_look(table, name, cx)?.look.paint, under);
             }
             let under = ground(&look.paint, under);
-            if !against(text, under.as_deref(), LEAST_CONTRAST) {
-                return Ok(false);
+            if let Err(why) = readable(look.text.color, under.as_deref()) {
+                return Ok(Err((part, why)));
             }
         }
-        Ok(true)
+        Ok(Ok(()))
     }
 
     fn plan_nodes(

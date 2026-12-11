@@ -3,7 +3,7 @@
 
 mod common;
 
-use gogo_skin::{Binding, Bound, Mode, PopupLook, SkinPackage, UiState};
+use gogo_skin::{Binding, Bound, Code, Mode, PopupLook, SkinPackage, UiState};
 use gogo_skins::BuiltinSkin;
 
 use common::{game_scope, page};
@@ -39,7 +39,13 @@ fn with_styles(skin: BuiltinSkin, edits: &[&str]) -> (Bound, Vec<String>) {
         default: None,
     };
     let bound = pkg.bind("shell", &b).unwrap_or_else(|e| panic!("{e:?}"));
-    (bound, pkg.popup_problems())
+    let problems = pkg
+        .report()
+        .warnings()
+        .filter(|f| f.code == Code::PopupLookFallback)
+        .map(|f| f.message.clone())
+        .collect();
+    (bound, problems)
 }
 
 fn with_popup(skin: BuiltinSkin, style: &str) -> Bound {
@@ -125,7 +131,7 @@ fn falls_back(edits: &[&str], says: &str) {
     assert!(look.is_none(), "{says}: the app's look is drawn");
     assert!(
         problems.iter().any(|p| p.contains(says)),
-        "{says}: --check-skin says so, found {problems:?}"
+        "{says}: the loader's report says so, found {problems:?}"
     );
 }
 
@@ -141,21 +147,27 @@ fn each_failed_check_leaves_the_app_look_and_is_reported() {
         &["style \"popup.item.chosen\" { fill @surface; color @text-hi }"],
         "not set apart",
     );
-    falls_back(&["style \"popup.hint\" { color @surface }"], "`popup.hint`");
+    falls_back(
+        &["style \"popup.hint\" { color @surface }"],
+        "`popup.hint`, dark mode: its text is under 4.5:1",
+    );
     falls_back(
         &[
             "style \"popup.item.chosen\" { fill @raised; border 1 @accent; ring 2 @surface; color @text-hi }",
         ],
-        "focus ring",
+        "`popup.item.chosen`, dark mode: its focus ring",
     );
-    falls_back(&["style \"popup.item\" { color @surface }"], "`popup.item`");
+    falls_back(
+        &["style \"popup.item\" { color @surface }"],
+        "`popup.item`, dark mode: its text is under 4.5:1",
+    );
     falls_back(
         &["style \"popup\" { fill @surface; border 1 @surface; color @text-hi }"],
-        "border of `popup`",
+        "`popup`, dark mode: its border is under 3:1",
     );
     falls_back(
         &["style \"popup.item.chosen\" { fill \"#ffffff80\"; color @text-hi }"],
-        "`popup.item.chosen`",
+        "`popup.item.chosen`, dark mode: its fill is not an opaque solid colour",
     );
 }
 
@@ -176,7 +188,7 @@ fn a_chosen_row_set_apart_but_unreadable_leaves_the_app_look() {
     // Its fill is 3:1 on the box, so it is set apart; the item's text is not 4.5:1 on it.
     falls_back(
         &["style \"popup.item.chosen\" { fill @accent; color @text-hi }"],
-        "the text of `popup.item.chosen` is under 4.5:1 on its fill",
+        "`popup.item.chosen`, dark mode: its text is under 4.5:1 on its fill",
     );
 }
 

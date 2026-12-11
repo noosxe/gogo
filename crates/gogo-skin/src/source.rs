@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 /// A byte range in one source file of the package.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
     /// Index into [`Sources`].
     pub file: usize,

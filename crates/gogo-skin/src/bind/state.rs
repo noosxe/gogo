@@ -56,6 +56,27 @@ impl UiState {
         }
     }
 
+    /// Every variable at its default, except each `section` one, which shows `section`.
+    /// One pass over the variables, however many a skin declares.
+    pub(crate) fn showing(manifest: &Manifest, section: &str) -> Self {
+        let values: BTreeMap<String, Value> = manifest
+            .ui
+            .iter()
+            .map(|v| {
+                let value = if v.ty == crate::manifest::UiType::Section {
+                    Value::str(section)
+                } else {
+                    default_value(&v.default)
+                };
+                (v.name.clone(), value)
+            })
+            .collect();
+        UiState {
+            source: Value::Map(values.clone()),
+            values,
+        }
+    }
+
     /// The state saved earlier. A variable that is missing, or whose saved value no longer
     /// fits its declaration, takes the declared default; a saved variable the manifest no
     /// longer declares is dropped (design 25 §9: unreadable state falls back to the

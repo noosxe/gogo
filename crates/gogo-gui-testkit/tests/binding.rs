@@ -1353,7 +1353,7 @@ fn the_switch_is_the_line_its_label_names_and_at_least_24_px_tall() {
         })
         .copied();
     assert!(label.is_some(), "the label is in the switch");
-    assert!(b.disguised.is_empty());
+    assert!(b.look_fallbacks.is_empty());
 }
 
 /// The default skin with `style` added, bound on the settings page.
@@ -1392,7 +1392,8 @@ fn a_skin_look_that_would_disguise_the_switch_falls_back_to_the_apps_own() {
         "style \"setting-toggle.label\" { reflection 90 1 }",
     ] {
         let (pkg, b) = styled_toggle(style);
-        assert_eq!(b.disguised, ["gameplay.report_sessions"], "{style}");
+        let keys: Vec<&str> = b.look_fallbacks.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["gameplay.report_sessions"], "{style}");
         assert_eq!(b.toggles.len(), 1, "{style}: the switch is still there");
         assert_eq!(
             text_colour(&b, "Report play sessions to GOG"),
@@ -1400,8 +1401,10 @@ fn a_skin_look_that_would_disguise_the_switch_falls_back_to_the_apps_own() {
             "{style}: the label is in the app's own look"
         );
         assert!(
-            !pkg.toggle_problems().is_empty(),
-            "{style}: --check-skin warns"
+            pkg.report()
+                .warnings()
+                .any(|f| f.code == gogo_skin::Code::ToggleLookFallback),
+            "{style}: the loader's report warns"
         );
     }
 }
@@ -1409,7 +1412,7 @@ fn a_skin_look_that_would_disguise_the_switch_falls_back_to_the_apps_own() {
 #[test]
 fn text_too_small_for_the_switch_is_made_big_enough() {
     let (_, b) = styled_toggle("style \"setting-toggle.hint\" { font-size 6 }");
-    assert!(b.disguised.is_empty());
+    assert!(b.look_fallbacks.is_empty());
     let sizes: Vec<f32> = b
         .tree
         .iter()
@@ -1453,16 +1456,26 @@ fn only_the_toggles_frame_casts_a_shadow_and_never_onto_its_own_parts() {
 }
 
 #[test]
-fn every_built_in_skins_switch_keeps_its_own_look() {
+fn every_built_in_skin_keeps_its_own_guarded_looks() {
+    use gogo_skin::Code;
     for builtin in gogo_skins::builtin() {
         let pkg = SkinPackage::from_files(builtin.name, builtin.to_files())
             .expect("a built-in skin loads");
-        assert_eq!(
-            pkg.toggle_problems(),
-            Vec::<String>::new(),
-            "{}",
-            pkg.manifest.name
-        );
+        let fallbacks: Vec<&str> = pkg
+            .report()
+            .warnings()
+            .filter(|f| {
+                matches!(
+                    f.code,
+                    Code::PopupLookFallback
+                        | Code::PlanCardLookFallback
+                        | Code::ToggleLookFallback
+                        | Code::RevealLookFallback
+                )
+            })
+            .map(|f| f.message.as_str())
+            .collect();
+        assert!(fallbacks.is_empty(), "{}: {fallbacks:?}", pkg.manifest.name);
     }
 }
 
