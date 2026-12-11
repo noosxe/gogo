@@ -49,6 +49,37 @@ pub enum FieldType {
 }
 
 impl FieldType {
+    /// A value of this type that says nothing, as the app gives for a source with no
+    /// data: false, zero, the first word, empty text and lists, and null where null may
+    /// stand. A record has every field, each blank.
+    pub fn blank(&self) -> crate::Value {
+        use crate::Value;
+        match self {
+            FieldType::Bool => Value::Bool(false),
+            FieldType::Number
+            | FieldType::Bytes
+            | FieldType::Time
+            | FieldType::Duration
+            | FieldType::Fraction => Value::Num(0.0),
+            FieldType::OneOf(words) => Value::str(words.first().copied().unwrap_or_default()),
+            FieldType::Status => Value::str("not_installed"),
+            FieldType::Os => Value::str("linux"),
+            FieldType::Color => Value::str("#000000"),
+            FieldType::List(_) => Value::List(Vec::new()),
+            FieldType::Record(shape) => Value::Map(
+                shape
+                    .all_fields()
+                    .into_iter()
+                    .map(|f| (f.name.to_owned(), f.ty.blank()))
+                    .collect(),
+            ),
+            FieldType::Option(_) | FieldType::ActionRef | FieldType::Opaque(_) | FieldType::Ui => {
+                Value::Null
+            }
+            _ => Value::str(""),
+        }
+    }
+
     /// The type without its `Option`: `?.` and `else` take care of the null.
     pub const fn inner(&self) -> &FieldType {
         match self {
