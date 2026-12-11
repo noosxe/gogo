@@ -357,8 +357,8 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
   sets, so `popup.item` need only change what differs; `popup` starts from the app's own
   text (14 px). A `popup.item.chosen` with no `fill` is the item's colours swapped, as when
   it is missing. Rows have a fixed 6 px radius, height and padding. The bounds, and the
-  checks a look must pass or the app's own is drawn (`--check-skin` names the one that
-  failed), are in design 26 §5. Without a `popup` style the popup is the app's own.
+  checks a look must pass or the app's own is drawn (the loader's report names the one
+  that failed, as `popup_look_fallback`), are in design 26 §5. Without a `popup` style the popup is the app's own.
 - **Inputs.** `value` belongs to `select` and `on` to `toggle` (and `dot`, `led`). Only
   `toggle` and `select` may use `value` and `on` in `args`; any other element that does is a
   load error.
