@@ -2084,6 +2084,60 @@ fn a_plan_that_changes_under_a_focused_confirm_takes_the_focus_off_it_and_says_s
     assert_eq!(runs(&mut app), 1);
 }
 
+#[test]
+fn a_new_plan_named_like_the_old_one_never_takes_the_old_confirm_s_focus_or_keys() {
+    let mut app = updates_app();
+    card_up(&mut app, 1000);
+    tab_to(&mut app, "confirm#", 1100);
+    let old = focused(&mut app).expect("the old Confirm");
+    let card = old
+        .split("/frame")
+        .next()
+        .expect("the card's key")
+        .to_owned();
+    // A new plan with the same verb and title, so the same accessible name.
+    script(
+        &mut app,
+        "updates.apply_all",
+        FakePlan {
+            inputs: 3,
+            ..FakePlan::default()
+        },
+    );
+    change_updates(&mut app);
+    card_up(&mut app, 1800);
+    assert!(heard(&mut app, INLINE_CONFIRM), "named as before");
+    assert!(heard(&mut app, "The plan changed. Check it again."));
+    // The focus leaves the card: it goes on in the page's order, as when any focused
+    // control goes away, and never onto a part of the new card.
+    let now = focused(&mut app);
+    assert!(
+        now.as_deref().is_none_or(|key| !key.starts_with(&card)),
+        "the focus left {old} for {now:?}"
+    );
+    // So Enter, even after the new card's dwell, confirms nothing on it.
+    tap(&mut app, Key::Enter, 2500);
+    assert!(
+        app.data.backend().runs.is_empty(),
+        "{:?}",
+        app.data.backend().runs
+    );
+    // Enter pressed what the focus went to, which may open a screen of its own.
+    if screen(&app) != "none" {
+        escape(&mut app, 2510);
+    }
+    // Only a press of its own runs it, a dwell after the page shows again.
+    click(&mut app, INLINE_CONFIRM, 3200);
+    let runs: Vec<&str> = app
+        .data
+        .backend()
+        .runs
+        .iter()
+        .map(|r| r.call.name())
+        .collect();
+    assert_eq!(runs, ["updates.apply_all"]);
+}
+
 /// The data the page was planned from changes.
 fn change_updates(app: &mut App) {
     let backend = app.data.backend();
