@@ -38,7 +38,7 @@ impl FixtureScope {
     /// number zero. The game still has its id, title and status; the route and the app's
     /// own facts are the fixture's.
     pub fn emptied() -> Self {
-        let mut scope = Self::new().reshaped(&|v, ty| *v = blank(ty));
+        let mut scope = Self::new().reshaped(&|v, ty| *v = ty.blank());
         for (source, field, value) in [
             ("account", "signed_in", Value::Bool(false)),
             ("app", "version", Value::str("0.0.0-test")),
@@ -147,34 +147,6 @@ impl FixtureScope {
     /// for example. Does nothing if the source or the field isn't there.
     pub fn set_field(&mut self, source: &str, field: &str, v: Value) {
         self.data.set_field(source, field, v);
-    }
-}
-
-/// A value of type `ty` that says nothing, as the app gives for a source with no data.
-fn blank(ty: &FieldType) -> Value {
-    match ty {
-        FieldType::Bool => Value::Bool(false),
-        FieldType::Number
-        | FieldType::Bytes
-        | FieldType::Time
-        | FieldType::Duration
-        | FieldType::Fraction => Value::Num(0.0),
-        FieldType::OneOf(words) => Value::str(words.first().copied().unwrap_or_default()),
-        FieldType::Status => Value::str("not_installed"),
-        FieldType::Os => Value::str("linux"),
-        FieldType::Color => Value::str("#000000"),
-        FieldType::List(_) => Value::List(Vec::new()),
-        FieldType::Record(shape) => Value::Map(
-            shape
-                .all_fields()
-                .into_iter()
-                .map(|f| (f.name.to_owned(), blank(&f.ty)))
-                .collect(),
-        ),
-        FieldType::Option(_) | FieldType::ActionRef | FieldType::Opaque(_) | FieldType::Ui => {
-            Value::Null
-        }
-        _ => Value::str(""),
     }
 }
 
