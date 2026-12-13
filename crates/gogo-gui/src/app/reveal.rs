@@ -743,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_control_not_plainly_shown_reveals_nothing() {
+    fn a_faded_or_moved_part_gives_the_apps_table_which_reveals() {
         for faded in [
             "style \"env-table.row\" { opacity 0.5 }",
             "style \"env-table.frame\" { opacity 0 }",
@@ -762,8 +762,7 @@ mod tests {
             let mut app = fixture_app(Some(&skin));
             assert!(app.problems.is_empty(), "{:?}", app.problems);
             press(&mut app, REVEAL, 1_000);
-            assert!(app.reveal.is_none(), "{faded}");
-            assert!(app.secret_from.is_none(), "{faded}");
+            assert!(shows(&app), "{faded}");
         }
     }
 

@@ -2,7 +2,7 @@
 //! sets that the app draws in its own look instead, found at load.
 //!
 //! The popup look needs only the skin's styles. The `setting-toggle`, the inline
-//! `plan-card` and the env table's Reveal are judged where the routes place them, on the
+//! `plan-card` and the inline `env-table` are judged where the routes place them, on the
 //! page around them: each route that places one (itself or through its components) is
 //! bound, in each mode the skin draws in and once per section of the route with every
 //! `section` variable set to it (its tabs), with a stand-in for the app's data
@@ -180,7 +180,7 @@ fn warning(f: &LookFallback, mode: Mode) -> LookWarning {
     let (code, what) = match f.widget {
         "plan-card" => (Code::PlanCardLookFallback, "plan-card"),
         "setting-toggle" => (Code::ToggleLookFallback, "setting-toggle"),
-        _ => (Code::RevealLookFallback, "env-table"),
+        _ => (Code::EnvTableLookFallback, "env-table"),
     };
     LookWarning {
         code,
@@ -219,7 +219,7 @@ fn stand_in_plan() -> PlanView {
 /// The app's data as a load-time check sees it: every source blank (an empty list, empty
 /// text, zero, the first word of a choice) on `route`, a game id for its `id`, the
 /// section shown for its `section`, and
-/// an env list of one secret and one plain variable, so env tables show a Reveal.
+/// an env list of one secret and one plain variable, so env tables show their rows.
 struct StandIn {
     vars: BTreeMap<&'static str, Value>,
     params: BTreeMap<&'static str, Value>,

@@ -151,12 +151,12 @@ pub struct Bound {
 /// of it fails S7: what the loader's report warns about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LookFallback {
-    /// `plan-card`, `setting-toggle` or `env-table` (its Reveal).
+    /// `plan-card`, `setting-toggle` or `env-table`.
     pub widget: &'static str,
     /// The part whose look failed, `confirm` for example.
     pub part: &'static str,
-    /// What the widget is for: the setting's key of a toggle, the variable of a Reveal,
-    /// the tree key of a card.
+    /// What the widget is for: the setting's key of a toggle, the tree key of a card or
+    /// an env table.
     pub key: String,
     /// The check that failed.
     pub why: String,

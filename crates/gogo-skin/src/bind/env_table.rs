@@ -4,6 +4,11 @@
 //! A part starts from the app's own layout and the page's text, then takes the style
 //! `env-table.<part>` and what the skin's `part` says. Values arrive masked
 //! ([`Value::Masked`]); no clear secret is ever in this tree (S2).
+//!
+//! The table is a guarded widget (`paint_rules`): a press on a Reveal must show the value
+//! of the variable named beside it, so the whole table is drawn lifted and its look is
+//! judged as one. A look that would hide a name or a value, or move a part, is dropped for
+//! the app's own, and the loader's report warns (`env_table_look_fallback`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,8 +22,10 @@ use gogo_ui_ir::{
 };
 
 use super::paint_rules::{
-    NOTHING_UNDER, backing, ground, guarded, hold, hold_paint, lifted_root, plain_paint, readable,
+    NOTHING_UNDER, backing, drop_shadow, ground, hold, hold_paint, in_place, lifted_root,
+    plain_paint, readable,
 };
+use super::setting_toggle::Held;
 use super::style::Computed;
 use super::{
     ActionCall, ArgValue, Binder, CallArg, Cx, MenuEntry, PopupContent, PopupSlot, R, WidgetSlot,
@@ -35,10 +42,30 @@ const MASK: &str = "••••••";
 /// The height of a line of a shown value, of its text size.
 const SHOWN_LINE: f32 = 1.4;
 
+/// Each part of the table with text, and the part whose fill is between it and the frame.
+const TEXT_ON: [(&str, &str); 10] = [
+    ("title", "header"),
+    ("add", "header"),
+    ("name", "row"),
+    ("source", "row"),
+    ("value", "row"),
+    ("masked", "row"),
+    ("reveal", "row"),
+    ("edit", "row"),
+    ("unset", "row"),
+    ("menu", "row"),
+];
+
 /// What the app needs to show the value behind one Reveal control. The value is never
 /// in the tree: the app draws it over [`cell`](Self::cell).
 #[derive(Debug, Clone)]
 pub struct RevealSlot {
+    /// The table's frame: the root of all it draws.
+    pub frame: NodeId,
+    /// The variable's row, a child of the frame.
+    pub row: NodeId,
+    /// The row's name.
+    pub label: NodeId,
     /// The Reveal (or Hide) control.
     pub button: NodeId,
     /// The value's cell: the mask, or the empty box the value is drawn over.
@@ -78,7 +105,8 @@ pub(super) struct Table<'a> {
     /// `row-actions="menu"`: the row's actions are behind one button.
     pub(super) menu: bool,
     /// A plan card whose text can't be read as the skin styled it: drawn black on white.
-    /// A setting toggle the skin's look would disguise: drawn in the app's own look.
+    /// A setting toggle or an env table the skin's look would disguise: drawn in the app's
+    /// own look.
     pub(super) safe: bool,
 }
 
@@ -239,7 +267,7 @@ fn app_look(widget: &str, name: &str, cx: &Cx) -> Computed {
     };
     own.text.color = Color::BLACK;
     defaults(widget, name, &mut own);
-    if lifted_root(widget, name) {
+    if lifted_root(name) {
         own.paint.fill = Some(gogo_ui_ir::Fill::Solid(Color::WHITE));
     }
     own
@@ -289,6 +317,20 @@ impl<'a> Binder<'a> {
                 .iter()
                 .any(|(v, chosen)| v.name == "row-actions" && *chosen == "menu"),
         };
+        let held = self.env_held(&table, slot.node, cx)?;
+        let table = Table {
+            safe: held.is_err(),
+            ..table
+        };
+        if let Err((part, why)) = held {
+            self.looks.push(super::LookFallback {
+                widget: "env-table",
+                part,
+                key: key.to_owned(),
+                why,
+                at: n.span,
+            });
+        }
         let rows = prop("game").and_then(|game| {
             let scope = self.scope();
             let answer = crate::expr::Scope::call(&scope, "game.env", &[game]);
@@ -355,6 +397,34 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
+    /// Whether the skin's look of the table under `slot` keeps every name and value in
+    /// sight and in its place: every part opaque and where the layout put it
+    /// ([`in_place`]), the frame backed by the page under it ([`backing`]), and every
+    /// text judged against every colour that can be under it ([`ground`]). `Err`: the
+    /// part that fails, and why.
+    fn env_held(&self, table: &Table<'a>, slot: NodeId, cx: &Cx) -> R<Held> {
+        for part in table.widget.parts {
+            if let Err(why) = in_place(&self.part_look(table, part.name, cx)?.look) {
+                return Ok(Err((part.name, why)));
+            }
+        }
+        let mut frame = self.part_look(table, "frame", cx)?.look.paint;
+        let Some(fill) = backing(frame.fill.as_ref(), self.ground_under(slot).as_deref()) else {
+            return Ok(Err(("frame", NOTHING_UNDER.to_owned())));
+        };
+        frame.fill = Some(fill);
+        let base = ground(&frame, None);
+        for (part, on) in TEXT_ON {
+            let under = ground(&self.part_look(table, on, cx)?.look.paint, base.clone());
+            let look = self.part_look(table, part, cx)?.look;
+            let under = ground(&look.paint, under);
+            if let Err(why) = readable(look.text.color, under.as_deref()) {
+                return Ok(Err((part, why)));
+            }
+        }
+        Ok(Ok(()))
+    }
+
     fn env_row(
         &mut self,
         table: &Table<'a>,
@@ -368,7 +438,7 @@ impl<'a> Binder<'a> {
             node.a11y.role = Role::Row;
         }
         let top = self.line(table, id, &format!("{key}/top"))?;
-        self.part_text(table, "name", top, &format!("{key}/name"), row.name, cx)?;
+        let label = self.part_text(table, "name", top, &format!("{key}/name"), row.name, cx)?;
         self.part_text(
             table,
             "source",
@@ -406,20 +476,23 @@ impl<'a> Binder<'a> {
         let controls = self.controls_box(table, bottom, &controls_key)?;
         if let Some((cell, size, color)) = secret {
             let name = row.name;
-            let (label, said) = match shown {
+            let (word, said) = match shown {
                 None => ("Reveal", format!("Reveal {name}")),
                 Some(None) => ("Cancel", format!("Stop revealing {name}")),
                 Some(Some(_)) => ("Hide", format!("Hide {name}")),
             };
             let reveal = Control {
                 part: "reveal",
-                label,
+                label: word,
                 name: said,
                 action: None,
             };
             let at = format!("{controls_key}/reveal");
             let button = self.control(table, reveal, controls, &at, cx)?;
             self.reveals.push(RevealSlot {
+                frame: parent,
+                row: id,
+                label,
                 button,
                 cell,
                 game: table.game.clone(),
@@ -656,27 +729,29 @@ impl<'a> Binder<'a> {
     ) -> R<gogo_ui_ir::Paint> {
         let styled = styled_part(table, name);
         let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
-        let focus = self
-            .focus_paint(&layers, styled, &[], cx, |c| {
+        // In the app's own look, the skin's focus look is not used either.
+        let skin = if table.safe {
+            None
+        } else {
+            self.focus_paint(&layers, styled, &[], cx, |c| {
                 defaults(table.widget.name, name, c)
             })?
-            .unwrap_or_else(|| {
-                let mut paint = look.paint.clone();
-                paint.ring = Some(Stroke {
-                    width: 2.0,
-                    color: look.text.color,
-                });
-                paint
+        };
+        let focus = skin.unwrap_or_else(|| {
+            let mut paint = look.paint.clone();
+            paint.ring = Some(Stroke {
+                width: 2.0,
+                color: look.text.color,
             });
+            paint
+        });
         let mut focus = if pinned(table.widget.name, name) {
             plain_paint(look.paint.clone(), &focus)
         } else {
             focus
         };
-        if guarded(table.widget.name, name) {
-            super::plan_card::clamp_focus(&mut focus, &look.paint, look.text.color);
-            hold_paint(&mut focus, lifted_root(table.widget.name, name));
-        }
+        super::plan_card::clamp_focus(&mut focus, &look.paint, look.text.color);
+        hold_paint(&mut focus, drop_shadow(table.widget.name, name));
         Ok(focus)
     }
 
@@ -698,8 +773,8 @@ impl<'a> Binder<'a> {
     /// A part's look: the app's layout, then the skin's styles for it.
     pub(super) fn part_look(&self, table: &Table<'a>, name: &'static str, cx: &Cx) -> R<Part> {
         let styled = styled_part(table, name);
-        let mut look = if table.safe && table.widget.name == "setting-toggle" {
-            // The skin's look would disguise the switch: the app's own.
+        let mut look = if table.safe && table.widget.name != "plan-card" {
+            // The skin's look would disguise the switch or a row: the app's own.
             app_look(table.widget.name, name, cx)
         } else {
             let layers = self.layers(&format!("{}.{name}", table.widget.name), styled, &[])?;
@@ -713,9 +788,7 @@ impl<'a> Binder<'a> {
         if table.widget.name == "plan-card" {
             super::plan_card::clamp(name, &mut look, table.safe);
         }
-        if guarded(table.widget.name, name) {
-            hold(&mut look, lifted_root(table.widget.name, name));
-        }
+        hold(&mut look, drop_shadow(table.widget.name, name));
         let index = table.widget.parts.iter().position(|p| p.name == name);
         let id = PartId::new(
             index
@@ -734,9 +807,9 @@ impl<'a> Binder<'a> {
         cx: &Cx,
     ) -> R<(NodeId, Computed)> {
         let mut part = self.part_look(table, name, cx)?;
-        let lifted = lifted_root(table.widget.name, name);
+        let lifted = lifted_root(name);
         if lifted {
-            self.back(table, name, parent, key, &mut part.look, cx);
+            self.back(parent, &mut part.look);
         }
         let mut node = Self::node_of(&part.look);
         node.drawn_by = DrawnBy::App(AppPart {
@@ -757,48 +830,13 @@ impl<'a> Binder<'a> {
         }
     }
 
-    /// The look of the root of a lifted widget under `parent`: filled with the colour
-    /// under it when the skin left it clear ([`backing`]). A Reveal whose text can't then
-    /// be read, or that has nothing to be backed with, is drawn in the app's own look; a
-    /// card or a toggle was judged as a whole before it was built (`Table::safe`).
-    fn back(
-        &mut self,
-        table: &Table<'a>,
-        name: &'static str,
-        parent: NodeId,
-        key: &str,
-        look: &mut Computed,
-        cx: &Cx,
-    ) {
-        let widget = table.widget.name;
+    /// Fills the frame of a lifted widget under `parent` with the colour under it when its
+    /// look left it clear ([`backing`]). Every widget is judged as a whole before it is
+    /// built, and one that has nothing to be backed with is in the app's own look, filled.
+    fn back(&self, parent: NodeId, look: &mut Computed) {
         let under = self.ground_under(parent);
-        let fill = backing(look.paint.fill.as_ref(), under.as_deref());
-        let reads = |fill: &gogo_ui_ir::Fill| {
-            let mut paint = look.paint.clone();
-            paint.fill = Some(fill.clone());
-            readable(look.text.color, ground(&paint, None).as_deref())
-        };
-        let why = match &fill {
-            None => Err(NOTHING_UNDER.to_owned()),
-            Some(fill) if name == "reveal" => reads(fill),
-            Some(_) => Ok(()),
-        };
-        match (fill, why) {
-            (Some(fill), Ok(())) => look.paint.fill = Some(fill),
-            (_, why) => {
-                // A card or a toggle was judged as a whole, and its fallback noted, first.
-                if let (Err(why), "env-table") = (why, widget) {
-                    self.looks.push(super::LookFallback {
-                        widget,
-                        part: name,
-                        key: key.to_owned(),
-                        why,
-                        at: table.at,
-                    });
-                }
-                *look = app_look(widget, name, cx);
-                hold(look, true);
-            }
+        if let Some(fill) = backing(look.paint.fill.as_ref(), under.as_deref()) {
+            look.paint.fill = Some(fill);
         }
     }
 

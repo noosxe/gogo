@@ -1602,7 +1602,7 @@ fn cases() -> Vec<Case> {
                     "radius 7; padding 3 9; color @surface;",
                 )
             },
-            RevealLookFallback,
+            EnvTableLookFallback,
             Warn,
             None,
         ),
@@ -3344,7 +3344,7 @@ fn look_fallbacks(edit: fn(&mut Files)) -> Vec<gogo_skin::Finding> {
                 Code::PopupLookFallback
                     | Code::PlanCardLookFallback
                     | Code::ToggleLookFallback
-                    | Code::RevealLookFallback
+                    | Code::EnvTableLookFallback
             )
         })
         .collect()
@@ -3385,7 +3385,7 @@ fn a_look_fallback_names_the_part_the_mode_and_the_check_once() {
         toggle[0].message
     );
 
-    // One secret row, so one Reveal: said once, not once per row or per tab.
+    // One table: said once, not once per row or per tab.
     let reveal = look_fallbacks(|f| {
         rep(
             f,

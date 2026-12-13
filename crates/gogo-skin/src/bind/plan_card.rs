@@ -23,7 +23,7 @@ use gogo_ui_ir::{
 };
 
 use super::env_table::{Control, Table};
-use super::paint_rules::{NOTHING_UNDER, backing, ground, readable};
+use super::paint_rules::{MOST_LINE, NOTHING_UNDER, backing, ground, readable};
 use super::style::Computed;
 use super::{Binder, Cx, R, WidgetSlot};
 
@@ -39,6 +39,9 @@ const LEAST_TARGET: f32 = 24.0;
 const LEAST_TEXT: f32 = 11.0;
 /// The least width of a focus ring, in px.
 const LEAST_RING: f32 = 2.0;
+/// The least gap between the card's controls, in px: a ring at its widest reaches its
+/// width and 2 px out of its control (`gogo_ui_scene::reach`).
+const LEAST_ACTION_GAP: f32 = MOST_LINE + 2.0;
 
 /// What the app shows in one inline card: a plan, worded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +212,12 @@ pub(super) fn clamp(part: &str, look: &mut Computed, safe: bool) {
             look.layout.max_height = Dim::Auto;
         }
         "frame" => look.layout.min_width = atleast(look.layout.min_width, LEAST_WIDTH),
+        // The focus ring of one control must not reach onto the other.
+        "actions" => {
+            let l = &mut look.layout;
+            l.column_gap = l.column_gap.max(LEAST_ACTION_GAP);
+            l.row_gap = l.row_gap.max(LEAST_ACTION_GAP);
+        }
         _ => {}
     }
 }
