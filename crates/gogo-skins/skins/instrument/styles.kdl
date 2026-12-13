@@ -119,6 +119,7 @@ style "big" { h 40; padding 0 18 }
 style "key-blue" {
     gradient linear 180 "#3d62f0" "#2448d8" "#1e3ec0"; color "#ffffff"; border 1 "#3c5ce0"; border-bottom 1 "#1a36a8"
     shadow 0 2 0 "#14297f"; shadow 0 6 14 "#2448d859"; inner-shadow 0 1 0 "#ffffff59"
+    :hover { gradient linear 180 "#3354e0" "#1e3ec0" "#1a36a8" }
     // Latched, it stays a blue key: `button`'s `:on` would put its pale key-down face under
     // this key's white text.
     :on { gradient linear 180 "#1e3ec0" "#2448d8"; shadow none; inner-shadow 0 2 4 "#0b1a5c99"; offset 0 2 }
@@ -127,11 +128,13 @@ style "primary" {
     h 56; radius 6; padding 0 26; font-size 18; tracking 0.3; color "#ffffff"
     gradient linear 180 "#3d62f0" "#2448d8" "#1e3ec0"; border 1 "#3c5ce0"; border-bottom 1 "#1a36a8"
     shadow 0 2 0 "#14297f"; shadow 0 6 14 "#2448d859"; inner-shadow 0 1 0 "#ffffff59"
+    :hover { gradient linear 180 "#3354e0" "#1e3ec0" "#1a36a8" }
 }
 // What removes something: a red key, set apart from the safe keys beside it too.
 style "danger" {
     gradient linear 180 @danger-1 @danger-2 @danger-3; color @on-danger; border 1 @danger-1; border-bottom 1 @danger-3
     shadow 0 2 0 @danger-edge; shadow 0 4 7 @shade; inner-shadow 0 1 0 "#ffffff40"
+    :hover { gradient linear 180 @danger-2 @danger-3 @danger-edge }
 }
 style "rule" { h 1; fill @border }
 style "key-hint" { family "JetBrains Mono"; font-size 10; weight 600; border 1 @outline; radius 3; padding 0 4; color @text-md; fill @raised }
@@ -191,7 +194,10 @@ style "plan-step" { family "JetBrains Mono"; color @lcd; upper #true }
 // colour can't be read on it in light and the app would redraw the card black on white.
 style "plan-note" { color @lcd-dim }
 style "plan-warning" { color @led-amber }
-style "plan-confirm" { h 38; radius 5; padding 0 18; weight 700; gap 10; color "#ffffff"; fill @key-blue-fill; border 1 "#3c5ce0"; key-hint #true }
+style "plan-confirm" {
+    h 38; radius 5; padding 0 18; weight 700; gap 10; color "#ffffff"; fill @key-blue-fill; border 1 "#3c5ce0"; key-hint #true
+    :hover { fill "#1e3ec0" }
+}
 style "plan-cancel" { h 38; radius 5; padding 0 14; weight 700; gap 10; color @text-hi; fill @face; border 1 @key-line; key-hint #true }
 style "env-head" { padding 10 14 }
 // The app draws the play-sessions switch over the page with an opaque ground: an inset

@@ -147,6 +147,9 @@ style "button" {
 style "primary" { fill @accent; color @on-accent; border 1 @accent }
 ```
 
+A state beats a base, whichever style holds it (§9.1), so `button`'s `:hover` would
+replace `primary`'s fill. A filled button's style therefore has a `:hover` of its own.
+
 - **Applying styles.** `style="button primary"` applies several styles left to right, and
   properties set on the element itself win. A style that is used and not defined is a load
   error.
@@ -880,16 +883,22 @@ with the skin's variants and part styles.
   effect, of the same styles in the same order; then, last, its own inline properties
   (§4). A state always beats a base, whichever style the base is in: with
   `style="first second"`, `first`'s `:on` beats `second`'s plain `fill`, as `:hover`
-  does over a base in CSS. A node with a `tone` also gets the `<name>.<tone>`
-  variant of each of those styles that exists (`chip.warn`, `mark.success`), after them
-  all. `tone` colours nothing by itself.
+  does over a base in CSS. Once hover is drawn (the binder doesn't apply `:hover` yet),
+  `:on` applies after `:hover` within one style, in whatever order they are written, so a
+  latched control keeps its face under the pointer. A later style's `:hover` still beats
+  an earlier one's `:on`. A node with a `tone` also gets the `<name>.<tone>` variant of
+  each of those styles that exists (`chip.warn`, `mark.success`), after them all. `tone`
+  colours nothing by itself.
 - **Inheritance.** Text properties (§5.2) and `bloom-text` pass from an element to its
   children, starting from `font.body` and `text-hi`. Nothing else passes down, and box
   effects don't: they accumulate only through the style order above.
 - **States.** `:on` is in effect for an element whose `on=` (a `button`, `menu`, `toggle`,
   `dot`, `led`), the current `tabs` section, or `highlight=` row says so, and `:focus` becomes the
   node's focus paint. `:hover`, `:pressed` and `:disabled` are read and checked at load,
-  and have no place in the IR yet.
+  and have no place in the IR yet. The parts of the app's guarded widgets (§5.5) are
+  computed without states, `:focus` apart, so their contrast checks see no skin
+  `:hover`. Drawing hover must hold a part's hover paint to the same rules as its focus
+  paint, or leave the part without it.
 - **Element defaults,** before any style: `row`, `button`, `chip`, `badge`, `display`,
   `menu`, `select`, `field`, `tabs` and `tab` lay their children out in a row with centred
   items (`tabs` aligns to the end, `button` also centres its content); `column`, `box`,

@@ -14,6 +14,7 @@ tokens "dark" {
     on-accent "#0b1430"
     // The main button's own fill: the accent is light here, to be read as text on the dark ground.
     primary "#3b62c4"
+    primary-hover "#3354a8"
     on-primary "#ffffff"
     focus "#9db8ff"
     success "#5fc98f"
@@ -70,6 +71,7 @@ tokens "light" {
     accent "#2b53c0"
     on-accent "#ffffff"
     primary "@accent"
+    primary-hover "#23469f"
     on-primary "@on-accent"
     focus "#2b53c0"
     success "#17653b"
