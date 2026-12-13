@@ -579,36 +579,51 @@ impl Builder<'_> {
             });
             return;
         }
-        // Per-side colours: clip to the ring, then one mitred quad per side.
+        // Per-side colours: clip to the ring, then give each side its share of it. Sides
+        // of one colour go in one path, so no anti-alias seam shows where they meet.
+        let tl = geo.split((r.x0, r.y0), (w[3], w[0]), geo.radii.top_left);
+        let tr = geo.split((r.x1, r.y0), (-w[1], w[0]), geo.radii.top_right);
+        let br = geo.split((r.x1, r.y1), (-w[1], -w[2]), geo.radii.bottom_right);
+        let bl = geo.split((r.x0, r.y1), (w[3], -w[2]), geo.radii.bottom_left);
+        // Every quad turns the same way, so two in one path fill their union.
+        let quads = [
+            [(r.x0, r.y0), (r.x1, r.y0), tr, tl],
+            [(r.x1, r.y0), (r.x1, r.y1), br, tr],
+            [(r.x1, r.y1), (r.x0, r.y1), bl, br],
+            [(r.x0, r.y1), (r.x0, r.y0), tl, bl],
+        ];
+        let mut paths: Vec<(ir::Color, BezPath)> = Vec::new();
+        for (side, q) in quads.iter().enumerate() {
+            let Some(s) = paint.border[side] else {
+                continue;
+            };
+            let i = match paths.iter().position(|(c, _)| *c == s.color) {
+                Some(i) => i,
+                None => {
+                    paths.push((s.color, BezPath::new()));
+                    paths.len() - 1
+                }
+            };
+            let path = &mut paths[i].1;
+            path.move_to(q[0]);
+            for p in &q[1..] {
+                path.line_to(*p);
+            }
+            path.close_path();
+        }
         self.ops.push(Op::PushClip {
             shape: Shape::Path {
                 path: ring,
                 even_odd: true,
             },
         });
-        let (o, i) = (r, inner);
-        let quads = [
-            [(o.x0, o.y0), (o.x1, o.y0), (i.x1, i.y0), (i.x0, i.y0)],
-            [(o.x1, o.y0), (o.x1, o.y1), (i.x1, i.y1), (i.x1, i.y0)],
-            [(o.x1, o.y1), (o.x0, o.y1), (i.x0, i.y1), (i.x1, i.y1)],
-            [(o.x0, o.y1), (o.x0, o.y0), (i.x0, i.y0), (i.x0, i.y1)],
-        ];
-        for (side, q) in quads.iter().enumerate() {
-            let Some(s) = paint.border[side] else {
-                continue;
-            };
-            let mut path = BezPath::new();
-            path.move_to(q[0]);
-            for p in &q[1..] {
-                path.line_to(*p);
-            }
-            path.close_path();
+        for (color, path) in paths {
             self.ops.push(Op::Fill {
                 shape: Shape::Path {
                     path,
                     even_odd: false,
                 },
-                brush: Brush::Solid(pcolor(s.color)),
+                brush: Brush::Solid(pcolor(color)),
             });
         }
         self.ops.push(Op::Pop);
@@ -747,6 +762,26 @@ impl Geo {
             ),
             ellipse: false,
         }
+    }
+
+    /// Where two border sides part, seen from the box's corner: along the mitre through
+    /// the inner corner, carried on until it has crossed the whole corner arc. A side's
+    /// share is only as deep as its border, and the arc is often deeper. `w` is the two
+    /// borders' widths, signed to point into the box. A side of no width gives the whole
+    /// arc to its neighbour.
+    fn split(&self, corner: (f64, f64), w: (f64, f64), radius: f64) -> (f64, f64) {
+        let (rx, ry) = if self.ellipse {
+            (self.rect.width() / 2.0, self.rect.height() / 2.0)
+        } else {
+            (radius, radius)
+        };
+        let reach = |r: f64, w: f64| {
+            if w == 0.0 { f64::INFINITY } else { r / w.abs() }
+        };
+        let k = reach(rx, w.0).min(reach(ry, w.1));
+        // Both widths zero: the corner itself.
+        let k = if k.is_finite() { k.max(1.0) } else { 0.0 };
+        (corner.0 + w.0 * k, corner.1 + w.1 * k)
     }
 
     fn shape(&self) -> Shape {
