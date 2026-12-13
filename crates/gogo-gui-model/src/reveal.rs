@@ -15,6 +15,9 @@ pub struct Revealed {
     pub value: Secret,
     /// The source's word.
     pub source: &'static str,
+    /// The title of the game it was read for, as the engine knows it, never as a skin
+    /// says it: shown in front of the value.
+    pub title: String,
 }
 
 /// `Some(None)`: it could not be read.

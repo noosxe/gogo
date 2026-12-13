@@ -196,6 +196,16 @@ impl DisplayList {
         }
     }
 
+    /// Appends an opaque box of `color`, over everything so far: the ground of what the
+    /// app draws itself.
+    pub fn push_box(&mut self, rect: gogo_ui_layout::Rect, color: gogo_ui_ir::Color) {
+        let [r, g, b, a] = color.0;
+        self.ops.push(Op::Fill {
+            shape: Shape::Rect(Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)),
+            brush: Brush::Solid(Color::from_rgba8(r, g, b, a)),
+        });
+    }
+
     /// Draws `run` over everything so far, its positions from `origin`: for text an
     /// application sets itself instead of putting it in a tree.
     pub fn push_glyphs(&mut self, run: GlyphRun, origin: (f64, f64), color: gogo_ui_ir::Color) {
