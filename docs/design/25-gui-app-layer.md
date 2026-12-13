@@ -455,7 +455,8 @@ cancels none of them: only the user does. Fixed colours (#640).
 - **Limits (S7), applied at bind time** because the loader's static checks are not built:
   text of at least 11 px; Confirm and Cancel at least 24 × 24 px; a card at least 280 px
   wide; parts opaque and not offset or taken out of the flow; no negative margin or drop
-  shadow; card text that wraps in full (no line limit, no negative tracking, a line height
+  shadow; at least 6 px between the buttons, so one's focus ring stays off the other; card
+  text that wraps in full (no line limit, no negative tracking, a line height
   of at least 1, no fixed height); and the limits every guarded part has (below). Text
   must be opaque and at 4.5:1 against every colour that can be under it. A card with text
   that is not, or with nothing known under a clear frame, is drawn black on white as a
@@ -486,24 +487,28 @@ cancels none of them: only the user does. Fixed colours (#640).
 
 ### Guarded widgets (#1074)
 
-The inline plan card, the `setting-toggle` and each Reveal of the env table are app-owned
-controls placed in the page. One mechanism guards all three, against the class of tricks a
+The inline plan card, the `setting-toggle` and the inline env table are app-owned widgets
+placed in the page. One mechanism guards all three, against the class of tricks a
 skin has, not one trick at a time:
 
-- **Lifted.** The binder marks the widget's root (the card's and the toggle's `frame`, the
-  Reveal button) as lifted (`AppPart::lifted`, which a skin can't set). The scene skips a
+- **Lifted.** The binder marks the widget's root, its `frame`, as lifted (`AppPart::lifted`,
+  which a skin can't set). The scene skips a
   lifted subtree where it meets it and draws it after the whole page, inside the clips and
   at the opacity of the nodes above it; layout's hit test takes lifted subtrees last too,
   so a press goes to what is drawn on top. Paint a skin draws outside a box (a later
   sibling's shadow, glow, ring or text bloom, an ancestor's ring, a backdrop) is all under
   it. The press-time check still refuses a control that another lifted widget drawn after
   it reaches over (`inline::Overdraw`, from the scene's `reach`).
-- **Its own look held** (`paint_rules`): a guarded part is a plain box (its shape a
-  rectangle, a radius of at most 16 px), with no glow, backdrop blur or text bloom, borders
-  and rings of at most 4 px, and text of 11 to 24 px and weight 300 or more, with tracking
-  from -0.05 to 0.3 and a line height of at least 1; these are clamped, not refused. Only
-  the root casts a drop shadow (onto the page, never onto another part), of at most 16 px
-  offset and blur and 4 px spread. Its focus look takes its own fill and effects.
+- **Its own look held** (`paint_rules`): a guarded part is a plain box (its shape a rectangle,
+  a radius of at most 16 px), with no glow, backdrop blur or text bloom, borders and rings of
+  at most 4 px, and text of 11 to 24 px and weight 300 or more, with tracking from -0.05 to
+  0.3, a stretch of 75 to 125 and a line height of at least 1; these are clamped, not refused.
+  The root casts a drop shadow onto the page, of at most 16 px offset and blur and 4 px
+  spread. Of the other parts only the env table's buttons (Reveal, Edit, Unset, Add, the row's
+  menu) cast one, of at most 4 px offset and blur and 1 px spread, its offset never upward,
+  where the names are. Its blur and spread still reach about 5 px up, and further the other
+  ways: the bounds keep it slight, they do not keep it inside the button. A control's focus
+  look takes its own fill and effects, and in the app's own look nothing of the skin's.
 - **Judged against every ground.** Text is judged against every colour that can be under
   it: each fill over what is under it, and that with each effect drawn between the fill and
   the text (noise, scanlines, reflection, inner shadow) at its full strength. Every one of
@@ -514,9 +519,14 @@ skin has, not one trick at a time:
   colour of the page under it (the mean of a gradient's), so no skin paint shows through
   any part of it. Nothing known under a clear root is a look that fails.
 - **Failing looks** are the app's own: black on white, for the whole card, the whole
-  toggle, or the one Reveal. The loader's report warns about each, with the part, the
+  toggle or the whole env table. A toggle or a table also fails on a part that is not fully
+  opaque, is offset, is taken out of its place by `position` or has a negative margin; the
+  card holds its parts to that by clamping. (Before #1077 only the failing Reveal of a
+  table fell back, and only the Reveal was lifted: a skin could still paint over the names
+  beside it, or hide them. So the table is now one guarded widget.) The loader's report
+  warns about each, with the part, the
   mode and the check that failed (`plan_card_look_fallback`, `toggle_look_fallback`,
-  `reveal_look_fallback`; the popup's is `popup_look_fallback`). At load it binds each
+  `env_table_look_fallback`; the popup's is `popup_look_fallback`). At load it binds each
   route that places one of them (itself or through a component), in each mode, once per
   section of the route with every `section` variable set to it, with stand-in data (every
   source blank, one secret and one plain env variable, a stand-in plan for every card).
@@ -539,27 +549,59 @@ skin has, not one trick at a time:
   name; not shown off Linux or for a Mac build). With `row-actions="menu"` a row's two are
   behind one button that opens the app's menu. The binder enters each call in the action
   table beside the skin's own, so a press is checked and identified the same way.
-- **Reveal** (`env.reveal`) is on each masked row, drawn lifted and held as a guarded
-  widget ("Guarded widgets" above); a press on one that something covers reveals nothing.
+- **The table is a guarded widget** ("Guarded widgets" above): its frame is lifted and its
+  look judged as one, every part opaque and in place, every text readable. A look that
+  fails is the app's own for the whole table.
+- **Reveal** (`env.reveal`) is on each masked row. A value must never be asked for, or
+  shown, beside a name that is not its own, so a press reveals nothing, and a value shown
+  is masked, unless:
+  - the route is the game page's and the table is for the route's game. This is defence in
+    depth, not the guarantee: a skin sets the route with its own `nav.go` and writes the
+    page's title, so what says whose value is shown is the text in front of it (below);
+  - the table is in order: every block of the frame (the header, each row) is inside the
+    frame and below the one before, every node of a block is inside the block, and no text
+    spills out of its box;
+  - the row's name, its value's cell and its Reveal are plainly shown (inside their clips
+    and the window, and neither they nor anything above them faded or offset, as it is or
+    with the focus on it) with nothing over any of them, the note of a queued job included;
+  - a name cut with `…` shows at least 12 of its characters, whatever their size and
+    spacing, so it still says which variable it is;
+  - no other row's name is drawn the same (two names that differ only past the cut);
+  - the Reveal is nearer its own row's name, up and down, than any other row's, so rows
+    spread far apart, or set side by side, reveal nothing.
+
   It is the app's own call, never a
   skin invocation: `Model::reveal` takes the press, `Backend::reveal` reads one variable
   with core's `env_value` off the UI thread, and the answer comes back through a one-shot
   reply as a `Secret`. It is in no source, effect, job, log or error. A failure to read
   says "The value could not be read" and nothing of the settings file. A reply for a row
   that came to say something else is dropped, and so is one nobody waits for.
-- The app holds the one revealed value. The table leaves an empty box for it, named
-  "value shown on screen" to AccessKit, and the app sets the value over that box and
-  appends it to the display list. It never goes through the tree, a text layout or the
-  shaper: `MonoAlphabet` shapes a fixed alphabet one character at a time and places a
-  value's glyphs from that table. A character outside it, a control or a direction mark
-  reads as `\u{…}`. The value wraps anywhere, in at most 8 lines; one too long ends in how
-  many characters are left out, within those lines. It cannot be selected or copied, and `--render-png` never reveals.
+- The app holds the one revealed value. The table leaves an empty box for it, named "value
+  shown on screen" to AccessKit, and the app fills that box and sets `GAME TITLE › NAME =
+  value` over it, appended to the display list. It never goes through the tree, a text layout
+  or the shaper: `MonoAlphabet` shapes a fixed alphabet one character at a time and places a
+  value's glyphs from that table. A character outside it, a control or a direction mark reads
+  as `\u{…}`. What leads the value and the value itself wrap anywhere as one text, in at most
+  8 lines past those the lead fills from end to end, so the line the lead ends on counts among
+  the value's 8; one too long ends in how many characters are left out, within those lines. It
+  cannot be selected or copied, and `--render-png` never reveals.
+- **The value says whose it is.** The page belongs to the skin: it can read `game.env` and
+  draw other names just outside the table's frame, it sets the route with its own `nav.go`,
+  and it writes the page's title, so it can put one game's table under another's name. No
+  containment of the table and no check of the route stops that. So what stands in front of
+  the value is the app's: `GAME TITLE › NAME = `, on the app's own fill, in its own text
+  colour and size for the mode, over everything else in the frame. The name is the row's. The
+  title comes with the value from the engine that read it, for the same game id: the
+  library's, else the set-up record's, never anything a skin says. Both are shown whole,
+  wrapping and never cut, so two of them never read the same. No value is shown for a game
+  with no title to give, or for a title or a name over 200 characters.
 - It masks again 30 s after the frame that first shows it, on Hide and on another Reveal,
   and at once when: any other control is used (so: another route or tab, a dialog, a menu
   or select, the palette), a safety screen or panel appears, the inspector opens, the
   window loses focus, is occluded or is asked to close, the skin reloads or changes, the
-  mode, size or scale changes, the cell is no longer wholly in sight, or its row is gone
-  or says another source, or `game.env` is read again (a secret written again reads as
+  mode, size or scale changes, any of the conditions above on its name, cell, button or
+  table order stops holding, or its row is gone or says another source, or `game.env` is read
+  again (a secret written again reads as
   the same mask). The value is wiped and its glyphs leave the display list where
   that happens, not at the next frame. The shell looks at the clock every second while a
   value shows, against both the monotonic and the wall clock, so a suspend does not
@@ -578,13 +620,13 @@ skin has, not one trick at a time:
   a vector left behind when it grew; glyph ids a renderer copied (its encoded scene and
   GPU buffers) or still holds; the renderer's cache of glyph outlines; pixels in surfaces
   and the compositor; and a screenshot.
-- **What a skin may do to it.** Of a skin's style, the `reveal`, `value` and `masked`
-  parts take only colours, border, radius, box shadows and the font, with its size from
-  8 to 24 px and its tracking bounded. Position, inset, margin, size, padding, opacity,
-  offset, shape and the other effects are the app's, so no skin can make an unseen Reveal
-  control, a page-wide one, or move the value. A press also does nothing unless the
-  button is inside its row, wholly in sight and nothing above it is faded or offset, and
-  a value stays only while its cell is so.
+- **What a skin may do to it.** Nothing of the shown name and value. Of a skin's style, the
+  `reveal`, `value` and `masked` parts take only colours, border, radius, box shadows and the
+  font, with its size from 11 to 24 px and its tracking bounded. Position, inset, margin,
+  size, padding, opacity, offset, shape and the other effects are the app's, so no skin can
+  make an unseen Reveal control, a page-wide one, or move the value. The other parts keep
+  their layout, within what a guarded widget allows; a layout that puts a name outside its row
+  only leaves the Reveals of that table dead.
 - Wayland tells a window nothing of being minimised or covered; losing focus masks there.
 - A part starts from the app's layout and the page's text, then takes the style
   `env-table.<part>` and the skin's `part`. Unstyled parts therefore stay in the page's
@@ -606,7 +648,7 @@ skin has, not one trick at a time:
   24 px tall however slim the track looks. Its accessible name is the label, and a press
   on the label turns it.
 - **No disguise (S7).** The binder checks the skin's look of the toggle before using it:
-  every part at least 0.9 opaque, not offset, no negative margin; the label and hint
+  every part fully opaque, not offset, no negative margin; the label and hint
   opaque and at 4.5:1 against the fills under them (a gradient's every stop, all on one
   side of the text), their text raised to at least 11 px; the knob at 3:1 against the track, and the track set apart by its edge or its
   fill at 3:1; and the limits of every guarded part ("Guarded widgets" above). A look that

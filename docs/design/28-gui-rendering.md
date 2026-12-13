@@ -59,8 +59,8 @@ own. A node with
 node and its descendants without touching layout.
 
 App-owned widgets are appended after the skin's tree, so they are always on top (S7). An
-app-owned control placed in the page (the inline plan card, the setting toggle, an env
-Reveal) keeps its place in the layout, but its root is *lifted* (`AppPart::lifted`): the
+app-owned widget placed in the page (the inline plan card, the setting toggle, the env
+table) keeps its place in the layout, but its root is *lifted* (`AppPart::lifted`): the
 walk skips the subtree where it meets it, remembering the clips and the opacity of the
 nodes above it, and draws it after the whole tree, in document order, inside one
 `PushClip` of those clips and one `PushOpacity` of that opacity. Layout's hit test takes
