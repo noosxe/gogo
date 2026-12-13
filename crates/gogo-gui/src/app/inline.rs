@@ -120,8 +120,8 @@ pub(super) fn screen_with_plans(
 }
 
 /// Whether all of the card under `slot` can be read and used on the display, in a window of
-/// `size`: every node plainly shown, no text cut off or spilling out of its box, no node's
-/// focus look faded or moved, and nothing over any of it: neither of the page nor the note
+/// `size`: every node plainly shown, as it is and with the focus on it, no text cut off or
+/// spilling out of its box, and nothing over any of it: neither of the page nor the note
 /// of a queued job, a layer of its own.
 fn whole_card_shown(
     screen: &Screen,
@@ -160,21 +160,21 @@ pub(super) fn all_shown(
     true
 }
 
-/// A node whose text fits its box, and whose focus look is as visible as it is.
+/// A node whose text is whole, and fits its box.
 fn readable(screen: &Screen, node: NodeId) -> bool {
-    if let Some(focus) = screen.tree.get(node).and_then(|n| n.focus_paint.as_ref())
-        && (focus.opacity < 1.0 || focus.offset != (0.0, 0.0))
-    {
-        return false;
-    }
+    let cut = screen.laid.text(node).is_some_and(|t| t.is_truncated());
+    !cut && text_fits(screen, node)
+}
+
+/// Whether the text of `node`, cut or whole, stays inside its box; true of a node with
+/// none.
+pub(super) fn text_fits(screen: &Screen, node: NodeId) -> bool {
     let (Some(text), Some(placed)) = (screen.laid.text(node), screen.laid.get(node)) else {
         return true;
     };
     let (w, h) = text.size();
     let content = placed.content;
-    !text.is_truncated()
-        && f64::from(w) <= content.x1 - content.x0 + 0.5
-        && f64::from(h) <= content.y1 - content.y0 + 0.5
+    f64::from(w) <= content.x1 - content.x0 + 0.5 && f64::from(h) <= content.y1 - content.y0 + 0.5
 }
 
 /// What the lifted widgets of a page draw (design 28 §1): drawn after the whole page in

@@ -18,8 +18,10 @@ use gogo_ui_layout::Rect;
 use gogo_ui_scene::Op;
 use gogo_ui_text::{MonoAlphabet, MonoText};
 
+use super::inline::{Overdraw, text_fits, uncovered};
 use super::{App, SHELL_ROUTE};
 use crate::page::Screen;
+use crate::toast;
 
 /// How long a value shows, from the frame that first shows it.
 pub(super) const SHOWN_FOR: Duration = Duration::from_secs(30);
@@ -78,15 +80,21 @@ impl Drawn {
     }
 }
 
+/// The fewest characters a name cut with `…` shows beside a value: fewer don't say which
+/// variable it is.
+const LEAST_CUT_CHARS: usize = 12;
+
 /// Whether all of `node` is in sight in a window of `size`, where it was laid out and
-/// opaque: nothing above it is faded, moved off its box or cut off.
+/// opaque: neither it nor anything above it is faded, moved off its box or cut off, as it
+/// is or with the focus on it.
 pub(super) fn plainly_shown(screen: &Screen, node: NodeId, size: (f32, f32)) -> bool {
     let mut at = Some(node);
     while let Some(id) = at {
         let Some(n) = screen.tree.get(id) else {
             return false;
         };
-        if n.paint.opacity < 1.0 || n.paint.offset != (0.0, 0.0) {
+        let mut looks = std::iter::once(&n.paint).chain(&n.focus_paint);
+        if looks.any(|p| p.opacity < 1.0 || p.offset != (0.0, 0.0)) {
             return false;
         }
         at = screen.tree.parent(id);
@@ -105,21 +113,107 @@ fn within(inner: Rect, outer: Rect) -> bool {
         && inner.y1 <= outer.y1 + 0.5
 }
 
-/// Whether the Reveal control of `slot` is plainly shown, inside the row of its value.
-fn shown_in_its_row(screen: &Screen, slot: &RevealSlot, size: (f32, f32)) -> bool {
-    // The cell is on the row's second line, the line in the row.
-    let row = screen
-        .tree
-        .parent(slot.cell)
-        .and_then(|line| screen.tree.parent(line));
-    let (Some(row), Some(button)) = (row, screen.laid.get(slot.button)) else {
+/// Whether the table under `frame` keeps what each row says in that row: every block of
+/// the frame (its header, each row) inside it and below the one before, everything of a
+/// block inside the block, and no text spilling out of its box. So no name or value lies
+/// beside the controls of another row, however the skin laid the table out.
+fn in_order(screen: &Screen, frame: NodeId) -> bool {
+    let Some(outer) = screen.laid.get(frame).map(|p| p.rect) else {
         return false;
     };
-    plainly_shown(screen, slot.button, size)
-        && screen
-            .laid
-            .get(row)
-            .is_some_and(|row| within(button.rect, row.rect))
+    let mut above = outer.y0;
+    for &block in screen.tree.children(frame) {
+        let Some(rect) = screen.laid.get(block).map(|p| p.rect) else {
+            return false;
+        };
+        if !within(rect, outer) || rect.y0 < above - 0.5 {
+            return false;
+        }
+        above = rect.y1;
+        let mut nodes = vec![block];
+        while let Some(node) = nodes.pop() {
+            nodes.extend_from_slice(screen.tree.children(node));
+            let inside = screen
+                .laid
+                .get(node)
+                .is_some_and(|p| within(p.rect, rect) && within(p.content, p.rect));
+            if !inside || !text_fits(screen, node) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Where the text of the name `node` is drawn, what of it is drawn, and whether that is
+/// a part of it, cut.
+fn drawn_name(screen: &Screen, node: NodeId) -> Option<(Rect, &str, bool)> {
+    let text = screen.laid.text(node)?;
+    let content = screen.laid.get(node)?.content;
+    let (w, h) = text.size();
+    let drawn = Rect::new(
+        content.x0,
+        content.y0,
+        content.x0 + f64::from(w),
+        content.y0 + f64::from(h),
+    );
+    Some((drawn, text.text(), text.is_truncated()))
+}
+
+/// How far apart `a` and `b` are up and down.
+fn between(a: Rect, b: Rect) -> f64 {
+    (b.y0 - a.y1).max(a.y0 - b.y1).max(0.0)
+}
+
+/// Whether the name of the row of `slot` is the one a user reads as its Reveal's: whole,
+/// or with [`LEAST_CUT_CHARS`] of it drawn; drawn unlike every other row's; and nearer
+/// the Reveal, up and down, than any of them.
+fn named_apart(screen: &Screen, slot: &RevealSlot) -> bool {
+    let button = screen.laid.get(slot.button).map(|p| p.rect);
+    let (Some(button), Some((own, said, cut))) = (button, drawn_name(screen, slot.label)) else {
+        return false;
+    };
+    // The `…` is not a character of the name.
+    if cut && said.chars().count() <= LEAST_CUT_CHARS {
+        return false;
+    }
+    let near = between(own, button);
+    screen.tree.children(slot.frame).iter().all(|&block| {
+        let name = screen
+            .tree
+            .key(block)
+            .and_then(|key| screen.tree.by_key(&format!("{key}/name")));
+        // The header and a note have no name.
+        let Some(name) = name.filter(|name| *name != slot.label) else {
+            return true;
+        };
+        drawn_name(screen, name)
+            .is_some_and(|(at, other, _)| other != said && between(at, button) > near + 0.5)
+    })
+}
+
+/// Whether the value of `slot` can be asked for, or go on showing: its table in order, its
+/// name telling it apart, and its name, its cell and its Reveal plainly shown with nothing
+/// over them, the note of a queued job (`toast`) included.
+fn beside_its_name(
+    screen: &Screen,
+    slot: &RevealSlot,
+    size: (f32, f32),
+    toast: Option<&toast::Drawn>,
+) -> bool {
+    if !in_order(screen, slot.frame) || !named_apart(screen, slot) {
+        return false;
+    }
+    let over = Overdraw::of(screen);
+    [slot.label, slot.cell, slot.button]
+        .into_iter()
+        .all(|node| {
+            let noted = toast.is_some_and(|toast| {
+                let placed = screen.laid.get(node);
+                placed.is_some_and(|placed| toast.covers(placed.visible))
+            });
+            !noted && plainly_shown(screen, node, size) && uncovered(screen, node, &over)
+        })
 }
 
 /// The Reveal control of `screen` that `target` is.
@@ -197,16 +291,15 @@ impl App {
         };
         let again = self.reveal.as_ref().is_some_and(|r| r.cell == cell);
         self.mask();
-        // A control the user could not plainly see shows nothing.
-        let size = self.shown.size;
-        let over = super::inline::Overdraw::of(&screen);
+        // A control the user could not plainly see beside its own name shows nothing.
+        let toast = self.shown.toast.as_deref();
+        let game = slot.game.display();
         if again
-            || !shown_in_its_row(&screen, slot, size)
-            || !super::inline::uncovered(&screen, slot.button, &over)
+            || !self.of_this_page(&game)
+            || !beside_its_name(&screen, slot, self.shown.size, toast)
         {
             return;
         }
-        let game = slot.game.display();
         let reads = self.data.env_reads(&game);
         let Some(wait) = self.data.reveal(&game, &slot.name, event) else {
             return;
@@ -260,8 +353,15 @@ impl App {
         }
     }
 
-    /// Whether the cell of the value is still where it was asked for, and all of it in
-    /// sight on `screen` in a window of `size`.
+    /// Whether `game` is the one the page on screen is about. A table for another one,
+    /// placed under this one's title, would pass its values off as this game's.
+    fn of_this_page(&self, game: &str) -> bool {
+        let at = self.data.location();
+        at.route == "game" && at.params.get("id").is_some_and(|id| id.display() == game)
+    }
+
+    /// Whether the cell of the value is still where it was asked for, in sight and beside
+    /// its own name on `screen` in a window of `size`.
     fn in_sight(&self, screen: &Screen, size: (f32, f32)) -> bool {
         let Some(reveal) = &self.reveal else {
             return false;
@@ -272,14 +372,15 @@ impl App {
                 && r.name == reveal.name
                 && r.source == reveal.source
         });
-        let Some(slot) = slot.filter(|_| screen.layer().id == reveal.page) else {
+        let same_page = screen.layer().id == reveal.page && self.of_this_page(&reveal.game);
+        let Some(slot) = slot.filter(|_| same_page) else {
             return false;
         };
         // Reading shows nothing yet, so where the cell is doesn't matter.
         if matches!(reveal.state, State::Reading(_)) {
             return true;
         }
-        plainly_shown(screen, slot.cell, size)
+        beside_its_name(screen, slot, size, self.pending.toast.as_deref())
     }
 
     /// Whether anything is, or is coming, over the page, or the window changed under
@@ -472,8 +573,11 @@ fn glyph_ids(ops: &[Op]) -> Vec<u32> {
 mod tests {
     use std::fs;
 
-    use gogo_gui_model::{Revealed, Secret};
+    use gogo_contract::Value;
+    use gogo_gui_model::{JobId, Revealed, Secret};
+    use gogo_skin::expr::Scope;
     use gogo_ui_interact::Key;
+    use gogo_ui_layout::Viewport;
     use gogo_ui_scene::Op;
     use gogo_ui_shell::accesskit::{Action, ActionRequest, Role, TreeId};
     use gogo_ui_shell::{Input, ShellApp};
@@ -482,6 +586,7 @@ mod tests {
     use super::super::tests::at;
     use super::*;
     use crate::data::Data;
+    use crate::{colors, toast};
 
     /// Wide and high enough for the whole table.
     const BIG: (f32, f32) = (1600.0, 1000.0);
@@ -617,6 +722,41 @@ mod tests {
     }
 
     #[test]
+    fn a_table_for_another_game_than_the_pages_reveals_nothing() {
+        let (_dir, skin) = copy_of_default();
+        let route = skin.join("routes/game.kdl");
+        let text = fs::read_to_string(&route).expect("the game route");
+        let (own, other) = ("env-table game=\"{$id}\"", "env-table game=\"9\"");
+        assert!(text.contains(own));
+        fs::write(&route, text.replace(own, other)).expect("a write");
+        let mut app = fixture_app(Some(&skin));
+        let (_, slot) = app
+            .data
+            .backend()
+            .subscriptions
+            .iter()
+            .find(|(key, _)| key.name() == "game.env")
+            .cloned()
+            .expect("subscribed");
+        let row = [
+            ("name", Value::str("EXAMPLE_API_TOKEN")),
+            ("value", Value::Masked),
+            ("source", Value::str("override")),
+        ];
+        let row = row.map(|(k, v)| (k.to_owned(), v));
+        slot.set(Value::List(vec![Value::Map(row.into_iter().collect())]));
+        app.wake();
+        frame(&mut app, 500);
+        app.data.backend_mut().hold_reveals = true;
+        press(&mut app, REVEAL, 1_000);
+        assert!(
+            app.data.backend_mut().held_reveals.is_empty(),
+            "read for another game's table"
+        );
+        assert!(app.reveal.is_none());
+    }
+
+    #[test]
     fn a_long_value_wraps_and_its_row_grows_to_eight_lines_at_most() {
         let mut app = fixture_app(None);
         app.data.backend_mut().hold_reveals = true;
@@ -742,27 +882,415 @@ mod tests {
         masked(&app);
     }
 
+    /// The end of the Default skin's env table on the game page.
+    const TABLE_END: &str = "part \"header\" style=\"env-head\"\n                    }";
+
+    /// An app on a copy of the Default skin that styles `parts` of the env table, puts the
+    /// table in `wrap` when given (an element up to its `{`) and has `after` following it,
+    /// with `styles` added.
+    fn table_app(
+        parts: &[(&str, &str)],
+        wrap: Option<&str>,
+        after: &str,
+        styles: &str,
+    ) -> (tempfile::TempDir, App) {
+        let (dir, skin) = copy_of_default();
+        let route = skin.join("routes/game.kdl");
+        let text = fs::read_to_string(&route).expect("the game route");
+        let start = text.find("env-table game=").expect("the table");
+        let end = text.find(TABLE_END).expect("its end") + TABLE_END.len();
+        let mut table = text[start..end].to_owned();
+        let mut added = styles.to_owned();
+        for (i, (part, style)) in parts.iter().enumerate() {
+            added.push_str(&format!("\nstyle \"t-{i}\" {{ {style} }}"));
+            let line = format!("part \"{part}\" style=\"t-{i}\"");
+            // Ahead of the skin's own for the title and the header: the first one counts.
+            table.insert_str(
+                table.find("{\n").expect("a brace") + 2,
+                &format!("{line}\n"),
+            );
+        }
+        if let Some(wrap) = wrap {
+            table = format!("{wrap} {{\n{table}\n}}");
+        }
+        let text = format!("{}{table}\n{after}{}", &text[..start], &text[end..]);
+        fs::write(&route, text).expect("a write");
+        let path = skin.join("styles.kdl");
+        let styles = fs::read_to_string(&path).expect("the styles");
+        fs::write(&path, format!("{styles}\n{added}\n")).expect("a write");
+        let app = fixture_app(Some(&skin));
+        assert!(app.problems.is_empty(), "{:?}", app.problems);
+        (dir, app)
+    }
+
+    #[track_caller]
+    fn reveals_nothing(mut app: App, what: &str) {
+        press(&mut app, REVEAL, 1_000);
+        assert!(app.reveal.is_none(), "{what}: read");
+        assert!(app.secret_from.is_none(), "{what}: drawn");
+    }
+
     #[test]
-    fn a_faded_or_moved_part_gives_the_apps_table_which_reveals() {
-        for faded in [
-            "style \"env-table.row\" { opacity 0.5 }",
-            "style \"env-table.frame\" { opacity 0 }",
-            "style \"env-table.row\" { offset 600 0 }",
+    fn a_table_faded_or_moved_from_above_reveals_nothing() {
+        for (wrap, style) in [
+            ("column", "opacity 0.5"),
+            ("column", "opacity 0"),
+            ("column", "offset 600 0"),
+            // Only while it has the focus: the page's names would move under the table,
+            // which is drawn where layout put it.
+            (
+                "button label=\"Wrap\" action=\"nav.go\" args=\"library\"",
+                ":focus { offset 0 -40 }",
+            ),
+            (
+                "button label=\"Wrap\" action=\"nav.go\" args=\"library\"",
+                ":focus { opacity 0.5 }",
+            ),
         ] {
-            let (_dir, skin) = copy_of_default();
-            let path = skin.join("styles.kdl");
-            let styles = fs::read_to_string(&path).expect("the styles");
-            // The built-in skin styles these parts: take its own away first.
-            let part = faded.split('"').nth(1).expect("a name");
-            let kept: Vec<&str> = styles
-                .lines()
-                .filter(|l| !l.starts_with(&format!("style \"{part}\"")))
-                .collect();
-            fs::write(&path, format!("{}\n{faded}\n", kept.join("\n"))).expect("a write");
-            let mut app = fixture_app(Some(&skin));
-            assert!(app.problems.is_empty(), "{:?}", app.problems);
+            let wrap = format!("{wrap} style=\"t-wrap\"");
+            let styles = format!("style \"t-wrap\" {{ {style} }}");
+            let (_dir, app) = table_app(&[], Some(&wrap), "", &styles);
+            reveals_nothing(app, style);
+        }
+        // The same wrappers with nothing to say leave it working.
+        let wrap = "button label=\"Wrap\" action=\"nav.go\" args=\"library\"";
+        let (_dir, mut app) = table_app(&[], Some(wrap), "", "");
+        press(&mut app, REVEAL, 1_000);
+        assert!(shows(&app), "not shown");
+    }
+
+    #[test]
+    fn a_layout_that_takes_a_name_out_of_its_row_reveals_nothing() {
+        // Each keeps to what the loader judges: opaque, in place, readable.
+        for (part, style) in [
+            // Rows lower than what they hold, so the next row's name lies by the Reveal.
+            ("row", "h 10"),
+            ("row", "max-h 24"),
+            // A frame or a header lower than what it holds.
+            ("frame", "h 60"),
+            ("header", "h 1; padding 0"),
+            // Text spilling out of its box.
+            ("name", "h 1"),
+            ("name", "h 1; padding 30 0 0 0"),
+            // Rows side by side in tracks too narrow for them.
+            ("frame", "columns \"60 60\""),
+            // A name too narrow to say which it is.
+            ("name", "max-w 30"),
+            ("name", "max-w 0"),
+        ] {
+            let (_dir, app) = table_app(&[(part, style)], None, "", "");
+            reveals_nothing(app, &format!("{part}: {style}"));
+        }
+    }
+
+    #[test]
+    fn a_reveal_nearer_another_rows_name_than_its_own_reveals_nothing() {
+        let tall = (1600.0, 2400.0);
+        let (_dir, mut app) = table_app(&[("row", "gap 120; padding 0")], None, "", "");
+        app.draw_window(tall, 1.0);
+        app.show(at(10));
+        let screen = app.shown.screen.clone().expect("a screen");
+        let slot = &screen.reveals[0];
+        let rect = |node| screen.laid.rect(node).expect("laid out");
+        let button = rect(slot.button);
+        let own = between(rect(slot.label), button);
+        let rows = screen.tree.children(slot.frame);
+        let nearest = rows
+            .iter()
+            .filter_map(|&row| {
+                let key = screen.tree.key(row).expect("a key");
+                screen.tree.by_key(&format!("{key}/name"))
+            })
+            .filter(|&name| name != slot.label)
+            .map(|name| between(rect(name), button))
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest < own, "{nearest} {own}");
+        assert!(button.y1 < f64::from(tall.1), "in the window: {button:?}");
+        let tree = app.accessibility_tree();
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(REVEAL))
+            .expect("a Reveal");
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        };
+        app.accessibility_action(request, at(1_000));
+        assert!(app.reveal.is_none(), "read");
+    }
+
+    #[test]
+    fn a_skin_that_moves_or_hides_names_gets_the_apps_table_which_reveals() {
+        for (part, style) in [
+            ("name", "offset 0 40"),
+            ("name", "margin -20 0 0 0"),
+            ("name", "inset 20 0 0 0"),
+            ("name", "color \"#ffffff00\""),
+            ("row", "margin -30 0 0 0"),
+        ] {
+            let (_dir, mut app) = table_app(&[(part, style)], None, "", "");
             press(&mut app, REVEAL, 1_000);
-            assert!(shows(&app), "{faded}");
+            assert!(shows(&app), "{part}: {style}");
+        }
+    }
+
+    #[test]
+    fn what_a_skin_pulls_over_the_names_lies_under_the_table() {
+        let after =
+            "column id=\"over\" style=\"t-over\" margin=\"-400 0 0 0\" { text \"OTHER_NAME\" }";
+        let styles = "style \"t-over\" { h 400; fill \"#000000\"; shadow 0 -400 0 \"#000000\" }";
+        let (_dir, mut app) = table_app(&[], None, after, styles);
+        let screen = app.shown.screen.clone().expect("a screen");
+        let over = screen.tree.by_name("over").expect("the sibling");
+        let over = screen.laid.rect(over).expect("laid out");
+        let label = screen.laid.rect(screen.reveals[0].label).expect("laid out");
+        assert!(
+            over.y0 < label.y1 && label.y0 < over.y1,
+            "{over:?} is not over {label:?}"
+        );
+        press(&mut app, REVEAL, 1_000);
+        // Armed only with nothing over the name, the value and the Reveal.
+        assert!(shows(&app), "not shown");
+    }
+
+    /// The characters drawn of the first secret's name, and whether it is cut.
+    fn drawn(app: &App) -> (usize, bool) {
+        let screen = app.shown.screen.as_ref().expect("a screen");
+        let text = screen.laid.text(screen.reveals[0].label).expect("text");
+        let cut = text.is_truncated();
+        (text.text().chars().count() - usize::from(cut), cut)
+    }
+
+    #[test]
+    fn a_name_cut_short_reveals_only_with_twelve_characters_drawn() {
+        let mut seen = [false; 2];
+        for width in (80..=140).step_by(4) {
+            let style = format!("max-w {width}");
+            let (_dir, mut app) = table_app(&[("name", &style)], None, "", "");
+            let (chars, cut) = drawn(&app);
+            let enough = !cut || chars >= LEAST_CUT_CHARS;
+            press(&mut app, REVEAL, 1_000);
+            assert_eq!(app.reveal.is_some(), enough, "{width}: {chars}");
+            seen[usize::from(enough)] |= cut;
+        }
+        assert_eq!(seen, [true; 2], "both sides of the floor, cut");
+
+        // However wide in pixels, large spaced letters say little.
+        let style = "font-size 24; tracking 0.3; max-w 160";
+        let (_dir, app) = table_app(&[("name", style)], None, "", "");
+        assert!(drawn(&app).0 < LEAST_CUT_CHARS);
+        reveals_nothing(app, style);
+    }
+
+    /// Answers the env of the fixture's game again, each row changed by `change`.
+    fn change_env(app: &mut App, change: impl Fn(&mut Value)) {
+        let (_, slot) = app
+            .data
+            .backend()
+            .subscriptions
+            .iter()
+            .find(|(key, _)| key.name() == "game.env")
+            .cloned()
+            .expect("subscribed");
+        let mut rows = Scope::call(&app.data.scope(), "game.env", &[&Value::str("1")])
+            .expect("known")
+            .expect("read");
+        let Value::List(list) = &mut rows else {
+            panic!("no rows");
+        };
+        list.iter_mut().for_each(change);
+        slot.set(rows);
+        app.wake();
+        frame(app, 500);
+    }
+
+    /// Renames the variable `from`, and gives it `source` when there is one.
+    fn rename(row: &mut Value, from: &str, to: &str, source: Option<&str>) {
+        let Value::Map(row) = row else {
+            panic!("no row");
+        };
+        if row.get("name") == Some(&Value::str(from)) {
+            row.insert("name".to_owned(), Value::str(to));
+            if let Some(source) = source {
+                row.insert("source".to_owned(), Value::str(source));
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_drawn_like_another_rows_reveals_nothing() {
+        let (production, test) = ("EXAMPLE_API_KEY_PRODUCTION", "EXAMPLE_API_KEY_TEST");
+        let reveal = format!("Reveal {production}");
+        for (width, apart) in [(130, false), (600, true)] {
+            let style = format!("max-w {width}");
+            let (_dir, mut app) = table_app(&[("name", &style)], None, "", "");
+            change_env(&mut app, |row| {
+                rename(row, "EXAMPLE_API_TOKEN", production, None);
+                rename(row, "DXVK_HUD", test, None);
+            });
+            if !apart {
+                let (chars, cut) = drawn(&app);
+                assert!(cut && (LEAST_CUT_CHARS..=16).contains(&chars), "{chars}");
+            }
+            press(&mut app, &reveal, 1_000);
+            assert_eq!(app.reveal.is_some(), apart, "{width}");
+        }
+    }
+
+    #[test]
+    fn a_value_shown_is_masked_when_its_row_no_longer_holds_it() {
+        let height = {
+            let app = fixture_app(None);
+            let screen = app.shown.screen.as_ref().expect("a screen");
+            // The tallest of the rows, so the limit cuts none as they are.
+            let rows = screen.tree.children(screen.reveals[0].frame);
+            rows.iter()
+                .map(|&row| screen.laid.rect(row).expect("laid out").height())
+                .fold(0.0, f64::max)
+        };
+        let style = format!("max-h {}", height + 4.0);
+        let (_dir, mut app) = table_app(&[("row", &style)], None, "", "");
+        app.data.backend_mut().hold_reveals = true;
+        press(&mut app, REVEAL, 1_000);
+        assert!(app.reveal.is_some(), "not armed");
+        let (_, reply) = app.data.backend_mut().held_reveals.remove(0);
+        reply.send(Some(Revealed {
+            value: Secret::new("x".repeat(2_000)),
+            source: "override",
+        }));
+        app.wake();
+        frame(&mut app, 2_000);
+        frame(&mut app, 2_001);
+        masked(&app);
+    }
+
+    #[test]
+    fn the_note_of_a_queued_job_over_a_row_counts_as_covering_it() {
+        let mut app = fixture_app(None);
+        let screen = app.shown.screen.clone().expect("a screen");
+        let slot = &screen.reveals[0];
+        assert!(beside_its_name(&screen, slot, app.shown.size, None));
+        let button = screen.laid.rect(slot.button).expect("laid out");
+        // A window whose lower right corner, where the note lies, is the Reveal.
+        let corner = Viewport::new(button.x1 as f32 + 16.0, button.y1 as f32 + 16.0);
+        let mut toasts = toast::Toasts::default();
+        toasts.push(JobId::new("1"), "Download queued".to_owned());
+        let colors = colors::of(app.page.mode());
+        let note = toasts
+            .draw(&mut app.page.fonts, corner, colors)
+            .expect("drawn")
+            .expect("a note");
+        assert!(!beside_its_name(&screen, slot, app.shown.size, Some(&note)));
+    }
+
+    /// An app whose game has long names, a long title and a long unbroken source.
+    fn long_app(skin: &str, mode: Mode, size: (f32, f32)) -> App {
+        let mut app = fixture_app(None);
+        app.page
+            .choose_built_in(gogo_skins::named(skin).expect("built in"))
+            .expect("loads");
+        app.page.want = Some(mode);
+        app.draw_window(size, 1.0);
+        app.show(at(10));
+        let long = "A_VERY_LONG_VARIABLE_NAME_".repeat(8);
+        let title = "A Very Long Title of a Game ".repeat(8);
+        change_env(&mut app, |row| {
+            rename(row, "DXVK_HUD", &long, Some(&"x".repeat(200)));
+            rename(row, "WINEDLLOVERRIDES", &format!("{long}TOO"), None);
+        });
+        let (_, slot) = app
+            .data
+            .backend()
+            .subscriptions
+            .iter()
+            .find(|(key, _)| key.name() == "game")
+            .cloned()
+            .expect("subscribed");
+        let mut game = Scope::call(&app.data.scope(), "game", &[&Value::str("1")])
+            .expect("known")
+            .expect("read");
+        let Value::Map(fields) = &mut game else {
+            panic!("no game");
+        };
+        fields.insert("title".to_owned(), Value::str(title));
+        slot.set(game);
+        app.wake();
+        app.draw_window(size, 1.0);
+        app.show(at(20));
+        app
+    }
+
+    #[test]
+    fn every_built_in_skin_reveals_in_a_narrow_window_with_long_texts() {
+        let size = (640.0, 3200.0);
+        for skin in gogo_skins::builtin() {
+            for mode in [Mode::Dark, Mode::Light] {
+                let name = skin.name;
+                let mut app = long_app(name, mode, size);
+                if !heard(&mut app, REVEAL) {
+                    press(&mut app, "Overview", 30);
+                    app.draw_window(size, 1.0);
+                    app.show(at(40));
+                }
+                let tree = app.accessibility_tree();
+                let (id, _) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(REVEAL))
+                    .unwrap_or_else(|| panic!("{name} {mode:?}: no Reveal"));
+                let request = ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                };
+                app.accessibility_action(request, at(1_000));
+                app.draw_window(size, 1.0);
+                app.show(at(1_000));
+                assert!(shows(&app), "{name} {mode:?}: not shown");
+            }
+        }
+    }
+
+    #[test]
+    fn every_built_in_skin_reveals_in_both_modes() {
+        for skin in gogo_skins::builtin() {
+            for mode in [Mode::Dark, Mode::Light] {
+                let name = skin.name;
+                let mut app = fixture_app(None);
+                app.page
+                    .choose_built_in(gogo_skins::named(name).expect("built in"))
+                    .expect("loads");
+                app.page.want = Some(mode);
+                // Tall enough for all of a two-column game page.
+                app.draw_window((1600.0, 2400.0), 1.0);
+                app.show(at(10));
+                // Slab opens the page on another tab than the one with the table.
+                if !heard(&mut app, REVEAL) {
+                    press(&mut app, "Overview", 20);
+                    app.draw_window((1600.0, 2400.0), 1.0);
+                    app.show(at(30));
+                }
+                let tree = app.accessibility_tree();
+                let (id, _) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(REVEAL))
+                    .unwrap_or_else(|| panic!("{name} {mode:?}: no Reveal"));
+                let request = ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                };
+                app.accessibility_action(request, at(1_000));
+                app.draw_window((1600.0, 2400.0), 1.0);
+                app.show(at(1_000));
+                assert!(shows(&app), "{name} {mode:?}: not shown");
+            }
         }
     }
 
