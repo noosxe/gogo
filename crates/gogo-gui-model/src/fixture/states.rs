@@ -123,7 +123,7 @@ impl Fixture {
         for field in ["count", "installed", "disk_bytes", "updates"] {
             self.set_field("library.stats", field, num(0.0));
         }
-        for field in ["active", "queued"] {
+        for field in ["active", "queued", "unfinished"] {
             self.set_field("queue.summary", field, num(0.0));
         }
         // Nothing runs, so nothing measures a rate.
@@ -169,6 +169,11 @@ impl Fixture {
                 .filter(|j| field(j, "state") == Some("queued"))
                 .count();
             f.set_field("queue.summary", "queued", num(queued as f64));
+            let unfinished = jobs
+                .iter()
+                .filter(|j| matches!(field(j, "state"), Some("running" | "queued" | "paused")))
+                .count();
+            f.set_field("queue.summary", "unfinished", num(unfinished as f64));
             f.set_var("queue", list(jobs));
         }
         for value in f.vars.values_mut().chain(f.calls.values_mut()) {

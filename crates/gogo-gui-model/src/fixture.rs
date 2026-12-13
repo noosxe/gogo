@@ -408,6 +408,7 @@ impl Fixture {
             map(vec![
                 ("active", num(1.0)),
                 ("queued", num(2.0)),
+                ("unfinished", num(3.0)),
                 ("rate", num(48_200_000.0)),
                 ("rate_limit", Value::Null),
                 ("current", current),

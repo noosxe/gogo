@@ -622,6 +622,14 @@ impl JobTable {
                 "queued",
                 Value::Num(in_state(JobState::Queued).count() as f64),
             ),
+            (
+                "unfinished",
+                Value::Num(
+                    self.listed()
+                        .filter(|e| !e.status.state.is_terminal())
+                        .count() as f64,
+                ),
+            ),
             ("rate", rate.map_or(Value::Null, |r| Value::Num(r as f64))),
             (
                 "rate_limit",
