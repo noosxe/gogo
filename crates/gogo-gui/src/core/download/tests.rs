@@ -256,6 +256,7 @@ impl Rig {
         let started = Instant::now();
         loop {
             self.model.pump();
+            crate::dialog::assert_modal_says_kind_once(self.model.modal());
             if done(&self.model) {
                 return;
             }
@@ -573,7 +574,7 @@ async fn signing_out_waits_for_the_queue() {
     let downloads = Arc::clone(&rig.downloads);
     rig.until("nothing held", |_| !downloads.holds_jobs()).await;
     rig.invoke(&sign_out);
-    assert!(rig.card().await.contains("Remove the stored sign-in"));
+    assert!(rig.card().await.contains("The stored sign-in"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -832,7 +833,7 @@ async fn a_damaged_file_is_found_and_only_it_is_downloaded_again() {
     let asked_a = asked(&server, "/cdn/aaa").await;
     rig.invoke(&invocation("game.verify_fix", 1));
     let card = rig.card().await;
-    assert!(card.contains("Download again"), "{card}");
+    assert!(card.contains(", again"), "{card}");
     assert!(
         card.contains("bbb") || card.contains("Setup · part 2"),
         "{card}"
@@ -991,7 +992,7 @@ async fn a_job_that_appears_after_the_card_stops_the_sign_out() {
     let mut rig = Rig::new(&server);
     let spec = actions::action("account.sign_out").expect("an action");
     rig.invoke(&Invocation::new(spec).arg("purge_state", Value::Bool(false)));
-    assert!(rig.card().await.contains("Remove the stored sign-in"));
+    assert!(rig.card().await.contains("The stored sign-in"));
     assert!(!rig.downloads.holds_jobs(), "none when it was planned");
 
     // A run that is still ending counts as held, as a job does.

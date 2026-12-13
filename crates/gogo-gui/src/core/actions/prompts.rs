@@ -280,7 +280,7 @@ fn write_or_card(edit: Edit, title: &str, what: &str, warnings: Vec<String>) -> 
             verb: "Save".to_string(),
             title: format!("Save {what} for {title}?"),
             subject: title.to_string(),
-            steps: vec![step(StepKind::Replace, format!("Writes {what}"))],
+            steps: vec![step(StepKind::Replace, format!("Your setting of {what}"))],
             warnings,
             reversible: true,
             ..Plan::default()
@@ -488,7 +488,7 @@ fn unset(gogid: &str, title: &str, name: &str) -> Result<Computed, ErrorView> {
             title: format!("Unset {name} for {title}?"),
             subject: title.to_string(),
             steps: vec![
-                step(StepKind::Delete, format!("Removes your setting of {name}")),
+                step(StepKind::Delete, format!("Your setting of {name}")),
                 step(StepKind::Info, then),
             ],
             warnings,

@@ -411,6 +411,56 @@ pub(crate) fn size_words(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// Fails a test whose plan has a step that opens by saying its kind again: a card puts
+/// the kind in front of the text ([`step_words`]), so it would read "Delete: Remove …".
+/// A note must not open with an action either. Each clause after a colon counts.
+#[cfg(test)]
+pub(crate) fn assert_kind_said_once(plan: &Plan) {
+    for step in &plan.steps {
+        let verbs: &str = match step.kind {
+            StepKind::Download => "download downloads downloaded downloading",
+            StepKind::Replace => {
+                "replace replaces replaced replacing overwrite overwrites overwritten \
+                 overwriting put puts write writes written writing"
+            }
+            StepKind::Delete => "delete deletes deleted deleting remove removes removed removing",
+            StepKind::Snapshot => "snapshot snapshots snapshotted take takes taking",
+            StepKind::Move => "move moves moved moving convert converts converted converting",
+            StepKind::Info => {
+                "note notes upload uploads download downloads delete deletes remove removes \
+                 replace replaces overwrite overwrites stop stops"
+            }
+        };
+        for clause in step.text.split(": ") {
+            let clause = clause.to_lowercase();
+            let clause = clause.strip_prefix("a ").unwrap_or(&clause);
+            let first = clause.split([' ', ',']).next().unwrap_or_default();
+            assert!(
+                !verbs.split_whitespace().any(|v| v == first),
+                "{}",
+                step_words(step)
+            );
+        }
+    }
+}
+
+/// [`assert_kind_said_once`] on the plan `modal` shows, if it shows one. The test rigs
+/// call it as they wait, so every card a test raises is checked.
+#[cfg(test)]
+pub(crate) fn assert_modal_says_kind_once(modal: Option<gogo_gui_model::Modal<'_>>) {
+    use gogo_gui_model::{Modal, PromptSpec};
+    match modal {
+        Some(Modal::PlanCard { plan, .. } | Modal::Strong { plan, .. }) => {
+            assert_kind_said_once(plan);
+        }
+        Some(Modal::Prompt {
+            spec: PromptSpec::Plan(plan),
+            ..
+        }) => assert_kind_said_once(plan),
+        _ => {}
+    }
+}
+
 pub(crate) fn step_words(step: &PlanStep) -> String {
     let kind = match step.kind {
         StepKind::Download => "Download",

@@ -288,12 +288,13 @@ async fn compute_repair(
             let t = &f.task;
             let name = t.entry.name.as_deref().unwrap_or(&t.file.id);
             let part = t.entry.files.iter().position(|p| p.id == t.file.id);
-            let mut line = format!("Download again: {name}");
+            let mut line = name.to_string();
             if t.entry.files.len() > 1
                 && let Some(at) = part
             {
                 line.push_str(&format!(" · part {} of {}", at + 1, t.entry.files.len()));
             }
+            line.push_str(", again");
             PlanStep {
                 kind: StepKind::Download,
                 text: text::line(&line),

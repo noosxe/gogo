@@ -140,7 +140,7 @@ fn conversion(convert: Option<Vec<String>>, steps: &mut Vec<PlanStep>) {
     if let Some(lines) = convert {
         steps.push(step(
             StepKind::Move,
-            "Converts the game's folder to a btrfs subvolume first",
+            "The game's folder, to a btrfs subvolume first",
         ));
         steps.extend(
             lines
@@ -199,10 +199,7 @@ pub(super) fn plan(
             conversion(planned.convert.as_ref().map(|c| c.lines()), &mut steps);
             steps.push(step(
                 StepKind::Snapshot,
-                format!(
-                    "Takes a snapshot labelled \"{}\"",
-                    errors::clean(&planned.label)
-                ),
+                format!("The game, labelled \"{}\"", errors::clean(&planned.label)),
             ));
             let plan = card(
                 "Create",
@@ -504,11 +501,11 @@ pub(super) fn plan_rollback(
     let mut steps = vec![
         step(
             StepKind::Snapshot,
-            "Takes a snapshot of the game as it is now, so this can be undone",
+            "The game as it is now, so this can be undone",
         ),
         step(
             StepKind::Replace,
-            format!("Replaces the game, its prefix and saves with snapshot {n}"),
+            format!("The game, its prefix and saves, with snapshot {n}"),
         ),
     ];
     steps.extend(

@@ -187,11 +187,8 @@ impl FakeBackend {
         pull.plan.title = "Pull the saves".to_string();
         pull.plan.subject = "Example Quest".to_string();
         pull.plan.steps = [
-            (StepKind::Snapshot, "Take a snapshot first"),
-            (
-                StepKind::Replace,
-                "Overwrite on this computer: saves/campaign.sav",
-            ),
+            (StepKind::Snapshot, "The game, first"),
+            (StepKind::Replace, "On this computer: saves/campaign.sav"),
         ]
         .map(|(kind, text)| PlanStep {
             kind,

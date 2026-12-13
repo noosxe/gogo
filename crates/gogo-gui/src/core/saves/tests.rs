@@ -462,10 +462,7 @@ fn a_pull_that_only_adds_files_takes_the_plain_card() {
         app.invoke("saves.pull", &[]);
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Confirm, "{text}");
-        assert!(
-            text.contains("Download 1 file not on this computer yet"),
-            "{text}"
-        );
+        assert!(text.contains("1 file not on this computer yet"), "{text}");
         assert!(
             !saves.join("theirs.sav").exists(),
             "nothing before the confirm"
@@ -537,7 +534,7 @@ fn a_pull_that_overwrites_asks_for_a_hold_and_copies_and_snapshots_first() {
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Destructive, "{text}");
         assert!(
-            text.contains("Overwrite on this computer: saves/slot.sav (3 B, "),
+            text.contains("On this computer: saves/slot.sav (3 B, "),
             "{text}"
         );
         assert!(text.contains("keep a copy of everything"), "{text}");
@@ -761,14 +758,8 @@ fn a_push_that_replaces_cloud_saves_asks_for_the_title_and_copies_them_first() {
         app.invoke("saves.push", &[]);
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Destructive, "{text}");
-        assert!(
-            text.contains("Overwrite in the cloud: saves/slot.sav ("),
-            "{text}"
-        );
-        assert!(
-            text.contains("Delete in the cloud: saves/gone.sav ("),
-            "{text}"
-        );
+        assert!(text.contains("In the cloud: saves/slot.sav ("), "{text}");
+        assert!(text.contains("In the cloud: saves/gone.sav ("), "{text}");
         assert!(!text.contains("snapshot"), "{text}");
         private(&text);
         app.confirm().await;
@@ -831,7 +822,7 @@ fn a_push_of_new_files_takes_the_plain_card_and_conflicts_offer_no_cloud_side() 
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Gated, "{text}");
         assert!(
-            text.contains("Upload 1 file not in the cloud yet"),
+            text.contains("To upload: 1 file not in the cloud yet"),
             "{text}"
         );
         // Nothing in the app takes a cloud write back, an added file included.
@@ -875,7 +866,7 @@ fn a_sync_asks_as_strongly_as_what_it_loses() {
         cloud.serve(&[("saves/slot.sav", b"elsewhere")]).await;
         app.invoke("saves.sync", &[("prefer", Value::str("local"))]);
         let (text, _) = card(&mut app).await;
-        assert!(text.contains("Overwrite in the cloud"), "{text}");
+        assert!(text.contains("In the cloud: "), "{text}");
         assert!(text.contains("settled by the skin's choice"), "{text}");
         app.confirm().await;
         type_title(&mut app).await;
@@ -1559,7 +1550,7 @@ fn a_backup_takes_the_plain_card_and_writes_only_its_folder() {
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Confirm, "{text}");
         assert!(
-            text.contains("Download 1 file from the cloud into a new folder in "),
+            text.contains("1 file from the cloud, into a new folder in "),
             "{text}"
         );
         assert!(
@@ -1815,7 +1806,10 @@ fn a_backup_of_deletion_markers_alone_records_them() {
         app.invoke("saves.backup", &[]);
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Confirm, "{text}");
-        assert!(text.contains("note its 1 deletion marker in "), "{text}");
+        assert!(
+            text.contains("note of its 1 deletion marker goes into a new folder in "),
+            "{text}"
+        );
         app.confirm().await;
         let (state, said) = job(&mut app, 1).await;
         assert_eq!(state, JobState::Done, "{said}");

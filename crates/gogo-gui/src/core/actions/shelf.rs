@@ -682,11 +682,7 @@ fn pruning(engine: &Engine, shelf: Shelf, which: &str) -> Result<Pruning, ErrorV
         } else {
             format!("{} ({versions})", tree.target)
         };
-        steps.push(step(
-            StepKind::Delete,
-            format!("Remove {what}"),
-            Some(bytes),
-        ));
+        steps.push(step(StepKind::Delete, what, Some(bytes)));
     }
     for (target, users) in &plan.kept {
         let text = format!("Keeps {target}: used by {}", used_by(engine, users));
