@@ -58,6 +58,10 @@ fn empty_has_no_games_jobs_updates_or_saves() {
     }
     assert_eq!(field(f.var("library.stats"), "count"), &Value::Num(0.0));
     assert_eq!(field(f.var("queue.summary"), "current"), &Value::Null);
+    assert_eq!(
+        field(f.var("queue.summary"), "unfinished"),
+        &Value::Num(0.0)
+    );
     for id in [GAME_ID, "9", "11"] {
         let saves = f.call("game.saves", id);
         assert_eq!(field(saves, "files"), &Value::List(Vec::new()), "{id}");
@@ -93,6 +97,10 @@ fn long_has_long_texts_many_rows_and_the_failed_job_in_view() {
     let queue = items(&f, "queue");
     assert_eq!(queue.len(), 20);
     assert_eq!(field(f.var("queue.summary"), "queued"), &Value::Num(18.0));
+    assert_eq!(
+        field(f.var("queue.summary"), "unfinished"),
+        &Value::Num(19.0)
+    );
     assert_eq!(field(queue.get(1), "state"), &Value::str("failed"));
     let Value::Str(message) = field(Some(field(queue.get(1), "error")), "message") else {
         panic!("the failed job says why");

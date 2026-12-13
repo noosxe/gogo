@@ -195,7 +195,7 @@ Live job sources update at most 10 times a second each, and keep only the newest
 | Source | Shape | Live | From |
 |---|---|---|---|
 | `queue` | `List<Job>` | live | `ProgressEvent`, depot and `Work*` events |
-| `queue.summary` | `{ active: Number, queued: Number, rate: Bytes?, rate_limit: Bytes?, current: Job? }` | live | same |
+| `queue.summary` | `{ active: Number, queued: Number, unfinished: Number, rate: Bytes?, rate_limit: Bytes?, current: Job? }` | live | same |
 | `job(id)` | `Job` | live | same |
 | `job.log(id)` | log lines, **only** through the app-owned `log-view` widget | live | run logs, setup output |
 
@@ -213,6 +213,11 @@ install count bytes and a rate while they fetch; a check counts the bytes it rea
 update and a DLC change count them while they download, and only bytes while they lay
 the files; a move counts them while it copies, and only `fraction` while it checks the
 copy. A job that has ended has no rate or ETA, and one that is done has all its bytes.
+`queue.summary.active` counts the running jobs and `queued` the waiting ones.
+`unfinished` is how much the queue still holds: the running, waiting and paused jobs,
+not the ones that are done, failed or cancelled. It is what a queue badge shows, since
+a skin can't add the counts itself.
+
 `queue.summary.rate` is the sum of the running jobs' rates, null when none of them
 measures one.
 

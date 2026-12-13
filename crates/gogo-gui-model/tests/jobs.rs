@@ -237,6 +237,31 @@ fn job_values_have_the_contract_shape() {
 
 /// A job that counts no bytes and measures no rate says null, not zero (#960).
 #[test]
+fn the_summary_counts_every_job_that_has_not_ended_as_unfinished() {
+    let mut rig = Rig::new();
+    let states = [
+        JobState::Running,
+        JobState::Queued,
+        JobState::Queued,
+        JobState::Paused,
+        JobState::Done,
+        JobState::Failed,
+        JobState::Cancelled,
+    ];
+    for state in states {
+        let (_, sink) = rig.add("job", true);
+        assert!(sink.report(status(state)));
+    }
+    rig.table.drain();
+    let Value::Map(summary) = rig.table.summary_value(None) else {
+        panic!("a record")
+    };
+    assert_eq!(summary["active"], Value::Num(1.0));
+    assert_eq!(summary["queued"], Value::Num(2.0));
+    assert_eq!(summary["unfinished"], Value::Num(4.0));
+}
+
+#[test]
 fn figures_a_job_does_not_have_are_null() {
     let mut rig = Rig::new();
     let (quiet, sink) = rig.add("a", true);

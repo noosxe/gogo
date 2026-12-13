@@ -724,6 +724,7 @@ pub static QUEUE_SUMMARY: Shape = shape(
     &[
         f("active", T::Number),
         f("queued", T::Number),
+        f("unfinished", T::Number),
         f("rate", OPT_BYTES),
         f("rate_limit", OPT_BYTES),
         f("current", T::Option(&JOB_T)),

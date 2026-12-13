@@ -7,7 +7,7 @@ component "nav-library" {
 
 component "nav-queue" {
     button "Queue" style="nav" action="nav.go" args="queue" on="{route.current == queue}" id="nav-queue" {
-        badge "{queue.summary.active}" style="count" tone="queue"
+        badge "{queue.summary.unfinished}" style="count" tone="queue"
     }
 }
 

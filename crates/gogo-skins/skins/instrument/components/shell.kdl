@@ -13,7 +13,7 @@ component "mode-queue" {
     column style="mode" {
         led on="{route.current == queue}"
         button "Queue" style="small" action="nav.go" args="queue" on="{route.current == queue}" id="nav-queue" {
-            badge "{queue.summary.active}"
+            badge "{queue.summary.unfinished}"
         }
     }
 }

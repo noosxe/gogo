@@ -49,6 +49,7 @@ fn scope(job: Value, rate: Value) -> FixtureScope {
         record(&[
             ("active", Value::Num(1.0)),
             ("queued", Value::Num(0.0)),
+            ("unfinished", Value::Num(1.0)),
             ("rate", rate),
             ("rate_limit", Value::Null),
             ("current", job),

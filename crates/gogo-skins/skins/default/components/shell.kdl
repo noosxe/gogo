@@ -12,7 +12,7 @@ component "nav-library" params="wide" {
 component "nav-queue" params="wide" {
     button "Queue" style="nav" gap="{wide ? 10 : 5}" padding="{wide ? '0 10 0 7' : '0 7 0 4'}" action="nav.go" args="queue" on="{route.current == queue}" id="nav-queue" {
         spacer when="{wide}"
-        badge "{queue.summary.active}" style="count"
+        badge "{queue.summary.unfinished}" style="count"
     }
 }
 
