@@ -687,7 +687,7 @@ that source and the field `count`.
 
 A source call is checked too: the source must exist, can't be one that reaches a skin
 only through an app widget (`job.log`), and takes the number of arguments it declares.
-A formatter or status helper is checked by name only.
+A formatter or status helper has a signature, checked the same way (below).
 
 ### What the loader checks
 
@@ -710,6 +710,19 @@ A formatter or status helper is checked by name only.
   - `progress` takes a `Fraction`;
   - an action argument that is a plain field path takes the type of that action's
     parameter (design 26 §4); a computed value (`not on`, `a ? b : c`) is not checked.
+- **Helper calls.** Each formatter and status helper takes a set number of arguments, and
+  each argument a kind, looking through `Option`:
+  - `fmt.bytes`, `rate`, `hours`, `pct`, `date`, `eta`, `ago` and the first argument of
+    `fmt.count` take any numeric type (`Number`, `Bytes`, `Time`, `Duration`, `Fraction`):
+    the unit is not checked;
+  - `fmt.label` and the two words of `fmt.count` take any value that is a string when it
+    is evaluated: `Text`, a set of words, `Status`, `Os`, `RichText`, `Color`, `Image`,
+    `GameId`, `JobId`;
+  - `status.word` and `status.tone` take a status, text, or a set of words that holds a
+    status; a written word that is no status is an error.
+  A masked value is refused by all of them: once hidden, it is no string.
+  A setting's value (text or a number) fits any of them. A type the loader can't tell
+  passes.
 - **What the clipboard takes** (design 26 §4.1). The argument of `clipboard.copy` is a
   name, or fields of one (`?.` too): `{g.slug}`, `{account.username}`, or `{v}` where `v`
   stands for such a path. A literal, a template, a call (`{game($id).slug}`: bind it with
@@ -739,9 +752,10 @@ checks pass, these can still fail, because they depend on the data:
 - a field of a null, without `?.` (`g.update.to` when `update` is null);
 - a field that a record does not have, or a field of a value that has none;
 - a call that returns an error, or a source the app cannot answer;
-- a type mismatch the load-time checks don't cover: `-x` or `fmt.bytes(x)` on text,
+- a type mismatch the load-time checks don't cover: `-x` on text, `fmt.bytes(x)` on a
+  value the loader couldn't type that turns out to be text,
   `take n` or `skip n` with a non-number, `<` between a number and text, an `alpha=` that is not a
-  number, a status helper on a word that is not a status;
+  number, a status helper on a text that is not a status;
 - a list stage (`sort`, `where`, `take`, …) on a value that is not a list or null.
 - an action argument a component receives as an optional field: a required parameter given
   a field that may be null passes the load check (the type is right) but fails when the

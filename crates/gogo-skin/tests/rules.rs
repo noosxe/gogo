@@ -3266,6 +3266,148 @@ fn contract_cases() -> Vec<Case> {
     ]
 }
 
+/// A formatter or status helper called wrongly: what the route gets, the code and the
+/// text the finding points at.
+const BAD_CALLS: &[(&str, &str, Code, &str)] = &[
+    (
+        "fmt.bytes()",
+        "no argument",
+        Code::SourceArgs,
+        "fmt.bytes()",
+    ),
+    (
+        "fmt.bytes(1, 2)",
+        "one too many",
+        Code::SourceArgs,
+        "fmt.bytes(1, 2)",
+    ),
+    (
+        "fmt.count(1, 'file')",
+        "no plural",
+        Code::SourceArgs,
+        "fmt.count(1, 'file')",
+    ),
+    (
+        "status.word()",
+        "no status",
+        Code::SourceArgs,
+        "status.word()",
+    ),
+    (
+        "fmt.bytes(game($id))",
+        "a record",
+        Code::TypeMismatch,
+        "fmt.bytes(game($id))",
+    ),
+    (
+        "fmt.date('today')",
+        "text",
+        Code::TypeMismatch,
+        "fmt.date('today')",
+    ),
+    (
+        "fmt.pct(library)",
+        "a list",
+        Code::TypeMismatch,
+        "fmt.pct(library)",
+    ),
+    (
+        "fmt.label(library.stats.count)",
+        "a number",
+        Code::TypeMismatch,
+        "fmt.label(library.stats.count)",
+    ),
+    (
+        "fmt.count(1, 2, 'files')",
+        "a number as a word",
+        Code::TypeMismatch,
+        "fmt.count(1, 2, 'files')",
+    ),
+    (
+        "status.tone(library.stats.count)",
+        "a number",
+        Code::TypeMismatch,
+        "status.tone(library.stats.count)",
+    ),
+    (
+        "fmt.label((game.env($id) | first)?.value)",
+        "a masked value",
+        Code::TypeMismatch,
+        "fmt.label((game.env($id) | first)?.value)",
+    ),
+    (
+        "status.word('nope')",
+        "no such status",
+        Code::TypeMismatch,
+        "status.word('nope')",
+    ),
+];
+
+#[test]
+fn a_helper_called_wrongly_fails_the_route_at_the_call() {
+    for (call, what, code, text) in BAD_CALLS {
+        let mut files = base();
+        game_insert(&mut files, &format!("text \"{{{call}}}\""));
+        let all = findings(load(files));
+        let [f] = all.as_slice() else {
+            panic!("{call} ({what}): {all:?}");
+        };
+        assert_eq!(f.code, *code, "{call} ({what}): {}", f.message);
+        assert_eq!(f.level, Level::Route("game".into()), "{call}");
+        assert_eq!(f.text.as_deref(), Some(*text), "{call}");
+    }
+}
+
+#[test]
+fn a_helper_called_as_it_evaluates_loads() {
+    let calls = [
+        // Any numeric type, whatever the unit, and a null that may come.
+        "fmt.bytes(512)",
+        "fmt.bytes(library.stats.count)",
+        "fmt.rate(library.stats.disk_bytes)",
+        "fmt.hours(game($id).playtime)",
+        "fmt.label('runtime_install')",
+        "fmt.label(game($id).status)",
+        // Every type that is a string when it is evaluated.
+        "fmt.label(game($id).id)",
+        "fmt.label(game($id).description)",
+        "fmt.count(library.stats.count, 'game', 'games')",
+        "status.word(game($id).status)",
+        "status.word('ready')",
+        "status.tone(game($id).title)",
+        // A type the loader can't tell passes.
+        "fmt.bytes(library.stats.count == 0 ? 1 : 'x')",
+    ];
+    for call in calls {
+        let mut files = base();
+        game_insert(&mut files, &format!("text \"{{{call}}}\""));
+        let all = findings(load(files));
+        assert!(all.is_empty(), "{call}: {all:?}");
+    }
+}
+
+#[test]
+fn a_parameter_of_the_wrong_type_for_a_helper_is_reported_at_the_use() {
+    let mut files = base();
+    append(
+        &mut files,
+        "components/game.kdl",
+        "\ncomponent \"size\" params=\"n\" {\n    text \"{fmt.bytes(n)}\"\n}\n",
+    );
+    game_insert(&mut files, "use \"size\" n=\"{game($id).title}\"");
+    let all = findings(load(files));
+    let [f] = all.as_slice() else {
+        panic!("{all:?}");
+    };
+    assert_eq!(f.code, Code::TypeMismatch);
+    assert_eq!(
+        f.text.as_deref(),
+        Some("\"{game($id).title}\""),
+        "{}",
+        f.message
+    );
+}
+
 fn findings(r: Result<SkinPackage, gogo_skin::Report>) -> Vec<gogo_skin::Finding> {
     match r {
         Ok(p) => p.report().findings().to_vec(),

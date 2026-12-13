@@ -203,19 +203,86 @@ pub(crate) fn type_name(t: &FieldType) -> String {
     }
 }
 
-/// The formatters and status helpers, resolved by name at evaluation (design 26 §2).
-const HELPERS: &[&str] = &[
-    "fmt.bytes",
-    "fmt.rate",
-    "fmt.hours",
-    "fmt.pct",
-    "fmt.date",
-    "fmt.eta",
-    "fmt.ago",
-    "fmt.label",
-    "fmt.count",
-    "status.word",
-    "status.tone",
+/// What a helper's argument may be, when the loader knows its type. `Option` is looked
+/// through: whether a value is null is data. `Masked` is not: a hidden value is no string
+/// at evaluation, so every helper refuses it.
+#[derive(Debug, Clone, Copy)]
+enum Takes {
+    /// Any numeric type: a formatter doesn't care which unit it was given.
+    Number,
+    Text,
+    /// A status, or a word that may be one.
+    Status,
+}
+
+impl Takes {
+    fn accepts(self, ft: &FieldType) -> bool {
+        use FieldType as F;
+        match (self, ft.inner()) {
+            (_, F::Scalar) => true,
+            (Takes::Number, t) => matches!(
+                t,
+                F::Number | F::Bytes | F::Time | F::Duration | F::Fraction
+            ),
+            // Every type that is a string when it is evaluated.
+            (Takes::Text, t) => matches!(
+                t,
+                F::Text
+                    | F::OneOf(_)
+                    | F::Status
+                    | F::Os
+                    | F::RichText
+                    | F::Color
+                    | F::Image
+                    | F::GameId
+                    | F::JobId
+            ),
+            (Takes::Status, F::OneOf(words)) => {
+                words.iter().any(|w| Status::from_name(w).is_some())
+            }
+            (Takes::Status, t) => matches!(t, F::Status | F::Text),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Takes::Number => "a number",
+            Takes::Text => "text",
+            Takes::Status => "a status",
+        }
+    }
+}
+
+/// A formatter or status helper (design 26 §2).
+struct Helper {
+    name: &'static str,
+    params: &'static [(&'static str, Takes)],
+}
+
+const fn helper(name: &'static str, params: &'static [(&'static str, Takes)]) -> Helper {
+    Helper { name, params }
+}
+
+/// The formatters and status helpers, resolved by name at evaluation.
+const HELPERS: &[Helper] = &[
+    helper("fmt.bytes", &[("x", Takes::Number)]),
+    helper("fmt.rate", &[("x", Takes::Number)]),
+    helper("fmt.hours", &[("x", Takes::Number)]),
+    helper("fmt.pct", &[("x", Takes::Number)]),
+    helper("fmt.date", &[("t", Takes::Number)]),
+    helper("fmt.eta", &[("x", Takes::Number)]),
+    helper("fmt.ago", &[("t", Takes::Number)]),
+    helper("fmt.label", &[("x", Takes::Text)]),
+    helper(
+        "fmt.count",
+        &[
+            ("n", Takes::Number),
+            ("one", Takes::Text),
+            ("many", Takes::Text),
+        ],
+    ),
+    helper("status.word", &[("s", Takes::Status)]),
+    helper("status.tone", &[("s", Takes::Status)]),
 ];
 
 /// A source with no required parameter: it can be named bare.
@@ -625,18 +692,17 @@ impl Checker<'_> {
         else {
             return Ty::default();
         };
-        for a in args.iter_mut() {
-            self.expr(a, loc, k);
-        }
-        if HELPERS.contains(&name.as_str()) {
+        let tys: Vec<Ty> = args.iter_mut().map(|a| self.expr(a, loc, k)).collect();
+        let at = loc.span(k, *span);
+        if let Some(h) = HELPERS.iter().find(|h| h.name == name.as_str()) {
+            self.helper_args(h, args, &tys, at);
             return Ty::computed(Some(FieldType::Text));
         }
-        let at = loc.span(k, *span);
         let Some(spec) = sources::source(name) else {
             let cands = sources::SOURCES
                 .iter()
                 .map(|s| s.name)
-                .chain(HELPERS.iter().copied());
+                .chain(HELPERS.iter().map(|h| h.name));
             let help = match suggest(name, cands) {
                 Some(s) => format!("did you mean `{s}`?"),
                 None => "design 26 §3 lists the sources and §2 the formatters".to_owned(),
@@ -668,6 +734,44 @@ impl Checker<'_> {
         }
         *source = Some(spec);
         source_ty(spec.name)
+    }
+
+    /// A helper's arguments against its signature (S16). A type the loader can't tell
+    /// passes.
+    fn helper_args(&mut self, h: &Helper, args: &[Expr], tys: &[Ty], at: Span) {
+        let name = h.name;
+        let names: Vec<&str> = h.params.iter().map(|p| p.0).collect();
+        let help = format!("`{name}({})`", names.join(", "));
+        if args.len() != h.params.len() {
+            let msg = format!(
+                "`{name}` takes {} argument{}, found {} (S16)",
+                h.params.len(),
+                if h.params.len() == 1 { "" } else { "s" },
+                args.len()
+            );
+            self.emit(None, Code::SourceArgs, at, msg, Some(help));
+            return;
+        }
+        for ((arg, ty), (param, takes)) in args.iter().zip(tys).zip(h.params) {
+            let msg = match (takes, arg, ty.ft) {
+                (Takes::Status, Expr::Lit(Value::Str(w)), _) if Status::from_name(w).is_none() => {
+                    format!("`{w}` is no status (S16)")
+                }
+                (_, _, Some(ft)) if !takes.accepts(&ft) => {
+                    let why = match ft.inner() {
+                        FieldType::Masked(_) => ": a masked value can't be formatted",
+                        _ => "",
+                    };
+                    format!(
+                        "`{name}` takes {} as `{param}`, found {}{why} (S16)",
+                        takes.name(),
+                        type_name(&ft)
+                    )
+                }
+                _ => continue,
+            };
+            self.emit(Some(ty), Code::TypeMismatch, at, msg, Some(help.clone()));
+        }
     }
 
     // ---- pipes ----
