@@ -516,8 +516,8 @@ semantic tokens (§6.1). They come in three **depths**:
 | `secret-input` | A | — | Sign-in code, env value edit. The input never enters the binding scope |
 | `picker` | B | variant `layout: list\|grid\|keys` | Choices inside a plan flow (runtime, renderer, build, DLC). Skins build their own selectors for immediate actions from `game.runner` |
 | `saves-conflicts` | B | parts `row, side.local, side.cloud, choice` | One decision per file; nothing applied until all are decided |
-| `env-table` | B | parts `frame, header, title, row, name, value, source, masked, reveal, edit, unset, add, menu`; variant `row-actions: inline\|menu` | Masking and reveal are the app's: `reveal` is on each masked row and becomes Hide. A reveal shows the value for 30 s at most, inside the widget only, one at a time; the app masks it earlier whenever something else takes the screen or the attention. Of a skin's style, `reveal`, `value` and `masked` take only colours, border, radius, box shadows and the font, its size bounded: their place and size are the app's (design 25, "As built: the env table"). Its own controls run `env.edit` (a row, or `add` without a name) and `env.unset` (a row the override sets, `own`); with `menu` those two are behind the row's `menu` button |
-| `setting-toggle` | B | parts `frame, label, switch, hint`; placement `inline(slot)` | One app-only setting that is on or off (§4.9), named by `setting=` (today `gameplay.report_sessions`). The label, the hint and the switch's state are the app's, read from the `settings` source; a skin styles the parts and places the slot. The switch runs `settings.set_app` and nothing else; it is the whole line (label, track, state word), at least 24 px tall. Of a skin's style, `switch` takes only paint. S7: parts at least 0.9 opaque, not offset, no negative margin; text at least 11 px and at 4.5:1 on the fills under it; the knob and the track's edge or fill at 3:1. A look that fails is the app's own, and the loader's report warns (`toggle_look_fallback`). A key the app has no toggle for is a bind error |
+| `env-table` | B | parts `frame, header, title, row, name, value, source, masked, reveal, edit, unset, add, menu`; variant `row-actions: inline\|menu` | Masking and reveal are the app's: `reveal` is on each masked row and becomes Hide. A reveal shows `GAME TITLE › NAME = value` for 30 s at most, inside the widget only, one at a time, in the app's own look (its fill, colour and size). That lead, with the title the app resolves from the table's game, is what says whose value it is: the page around it is the skin's, which sets the route and writes the titles, so nothing on it is a promise. The reveal also works only on the game route, in a table for the route's game; the app masks it earlier whenever something else takes the screen or the attention. Of a skin's style, `reveal`, `value` and `masked` take only colours, border, radius, box shadows and the font, its size bounded: their place and size are the app's. The table is drawn and hit after the whole page and its look is judged as one (S7): a part that is not fully opaque, is offset, taken out of its place or has a negative margin, or text under 4.5:1, gives the app's own look for the whole table (`env_table_look_fallback`). A Reveal does nothing while a name or value is outside its own row (design 25, "As built: the env table"). Its own controls run `env.edit` (a row, or `add` without a name) and `env.unset` (a row the override sets, `own`); with `menu` those two are behind the row's `menu` button |
+| `setting-toggle` | B | parts `frame, label, switch, hint`; placement `inline(slot)` | One app-only setting that is on or off (§4.9), named by `setting=` (today `gameplay.report_sessions`). The label, the hint and the switch's state are the app's, read from the `settings` source; a skin styles the parts and places the slot. The switch runs `settings.set_app` and nothing else; it is the whole line (label, track, state word), at least 24 px tall. Of a skin's style, `switch` takes only paint. S7: parts fully opaque, not offset, no negative margin; text at least 11 px and at 4.5:1 on the fills under it; the knob and the track's edge or fill at 3:1. A look that fails is the app's own, and the loader's report warns (`toggle_look_fallback`). A key the app has no toggle for is a bind error |
 | `log-view` | B | parts `frame, line, line.warn, line.error, timestamp` | Virtualised, scrubbed text; skins never get log lines as data |
 | `error` | B | parts `frame, title, message, hint, actions` | The class word is always shown |
 | `toast` | B | parts `frame, icon, title, message, action, dismiss`; variant `corner: bottom-right\|bottom-left\|top-right\|top-left` | Start, finish and failure only. Always an overlay on top of the page, never inline; the corner defaults to `bottom-right` |
@@ -634,28 +634,32 @@ Where each is enforced is in design 25 §4.
   - borders and focus indicators ≥ 3:1;
   - minimum sizes: text ≥ 11 logical px, every control (confirm, cancel, field) a target of
     at least 24 × 24 logical px, and the plan card ≥ 280 px wide;
-  - opacity of every part ≥ 0.9;
+  - opacity of every part ≥ 0.9 (an inline widget's parts are fully opaque);
   - not clipped: after layout, each part's box lies wholly inside its ancestors' clips and
     the window;
   - not covered: hit-testing the centre and the four inset corners of each control returns
     that control. App widgets are drawn on the top layer, so only another app widget can
-    cover one. An inline one (the `plan-card`, the `setting-toggle`, the env table's
-    Reveal) keeps its place in the page but is drawn and hit after all of it (design 28
+    cover one. An inline one (the `plan-card`, the `setting-toggle`, the `env-table`)
+    keeps its place in the page but is drawn and hit after all of it (design 28
     §1), so nothing the skin draws, inside its boxes or outside them, lies over it. It is
     never armed while another app widget drawn after it reaches over any of its nodes, or a
     queued job's note covers it (design 25, "Guarded widgets");
   - the look of an inline widget held as a whole: plain boxes with no glow, backdrop blur
-    or text bloom, and a small drop shadow on the root only; text of 11 to 24 px judged
+    or text bloom, and a small drop shadow on the root and on the env table's buttons
+    only; text of 11 to 24 px judged
     against every colour that can be under it, each effect drawn over its fill included,
     all on one side of the text; and a root that
     is opaque, filled with the colour under it when a skin leaves it clear, so no skin
     paint shows through. Consent to send the user's data is still given in the app's own
     dialog, not by a `setting-toggle`'s switch alone (§4.9).
 
+  An inline widget falls back as a whole: before #1077 an env table fell back one Reveal
+  at a time.
+
   A failing skin's values are replaced with the default skin's for that widget, and the
   loader's report warns with the part, the mode and the check that failed:
   `popup_look_fallback`, `plan_card_look_fallback`, `toggle_look_fallback` and
-  `reveal_look_fallback` (design 25, "Guarded widgets"). The report judges the routes
+  `env_table_look_fallback` (design 25, "Guarded widgets"). The report judges the routes
   with stand-in data (blank sources, one destructive plan per card, one secret and one
   plain env variable), so a clean report is no guarantee: the guard at bind time decides
   on the app's own data. Static checks are planned (#563).
