@@ -201,8 +201,8 @@ codes! {
     PlanCardLookFallback = "plan_card_look_fallback",
     /// The look of a `setting-toggle` fails S7, so the app draws its own.
     ToggleLookFallback = "toggle_look_fallback",
-    /// The look of an env table's Reveal fails S7, so the app draws its own for it.
-    RevealLookFallback = "reveal_look_fallback",
+    /// The look of an env table fails S7, so the app draws its own for the whole table.
+    EnvTableLookFallback = "env_table_look_fallback",
 }
 
 impl fmt::Display for Code {

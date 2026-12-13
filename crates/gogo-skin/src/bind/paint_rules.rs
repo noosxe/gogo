@@ -1,20 +1,22 @@
 //! What the bound widgets share to hold a skin's paint to S7: contrast, blending and the
 //! paint a skin may give an app-owned part.
 //!
-//! **Guarded widgets.** The inline `plan-card`, the `setting-toggle` and the env table's
-//! Reveal are app-owned controls in the page. Each is drawn lifted: its root
+//! **Guarded widgets.** The inline `plan-card`, the `setting-toggle` and the inline
+//! `env-table` are app-owned controls in the page. Each is drawn lifted: its frame
 //! ([`lifted_root`]) and all under it are drawn and hit after the whole page (design 28
 //! §1), so nothing the skin draws lies over it. What is left to a skin is the look of the
-//! guarded parts themselves, held here by one rule for all three:
+//! widget's parts, held here by one rule for all three:
 //! - [`hold`]: a plain box (no shape, a radius of at most 16 px), no glow, backdrop blur or
-//!   text bloom, a small drop shadow on the root only, lines of at most 4 px, text of 11 to
-//!   24 px and weight 300 or more, tracking of -0.05 to 0.3 and a line height of at least 1;
+//!   text bloom, a small drop shadow on the frame and the env table's buttons only
+//!   ([`drop_shadow`]), lines of at most 4 px, text of 11 to 24 px and weight 300 or more,
+//!   tracking of -0.05 to 0.3, stretch of 75 to 125 and a line height of at least 1;
+//! - [`in_place`]: a part is opaque and where the layout put it;
 //! - [`ground`]: text is judged against every colour that can be under it: the fill, and
 //!   the fill with each effect drawn between it and the text at full strength;
 //! - [`backing`]: the root is opaque, filled with the one colour under it when the skin
 //!   left it clear, so no skin paint shows through any part of it.
 
-use gogo_ui_ir::{Color, Effect, Fill, Paint, Shape, Stroke};
+use gogo_ui_ir::{Color, Effect, Fill, Paint, Position, Shape, Stroke};
 
 use super::style::Computed;
 
@@ -78,10 +80,19 @@ pub(super) fn plain_paint(mut own: Paint, skin: &Paint) -> Paint {
 
 /// The most radius of a guarded part, in px.
 const MOST_RADIUS: f32 = 16.0;
-/// The most offset and blur of a guarded part's drop shadow, in px.
-const MOST_SHADOW: f32 = 16.0;
-/// The most spread of a guarded part's drop shadow, in px.
-const MOST_SPREAD: f32 = 4.0;
+/// The most a drop shadow may be on a widget's frame, which it casts onto the page.
+const FRAME_SHADOW: DropShadow = DropShadow {
+    reach: 16.0,
+    up: 16.0,
+    spread: 4.0,
+};
+/// The most a drop shadow may be on a button of the env table, which lies under the
+/// table's names and beside its values: little, and never cast upward.
+const BUTTON_SHADOW: DropShadow = DropShadow {
+    reach: 4.0,
+    up: 0.0,
+    spread: 1.0,
+};
 /// The least size of a guarded part's text, in px.
 const LEAST_TEXT: f32 = 11.0;
 /// The most size of a guarded part's text, in px.
@@ -89,40 +100,63 @@ const MOST_TEXT: f32 = 24.0;
 /// The least weight of a guarded part's text.
 const LEAST_WEIGHT: f32 = 300.0;
 
-/// Whether `part` of `widget` is guarded (see the module).
-pub(super) fn guarded(widget: &str, part: &str) -> bool {
-    match widget {
-        "plan-card" | "setting-toggle" => true,
-        "env-table" => part == "reveal",
-        _ => false,
+/// The most a drop shadow of a part may be, in px.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DropShadow {
+    /// The most offset sideways or down, and blur.
+    reach: f32,
+    /// The most offset upward.
+    up: f32,
+    spread: f32,
+}
+
+/// Whether `part` of a guarded widget is the root of its subtree, drawn lifted.
+pub(super) fn lifted_root(part: &str) -> bool {
+    part == "frame"
+}
+
+/// The drop shadow `part` of `widget` may cast; `None`: it may cast none.
+pub(super) fn drop_shadow(widget: &str, part: &str) -> Option<DropShadow> {
+    match (widget, part) {
+        (_, "frame") => Some(FRAME_SHADOW),
+        ("env-table", "reveal" | "edit" | "unset" | "add" | "menu") => Some(BUTTON_SHADOW),
+        _ => None,
     }
 }
 
-/// Whether `part` of `widget` is the root of a guarded subtree, drawn lifted.
-pub(super) fn lifted_root(widget: &str, part: &str) -> bool {
-    matches!(
-        (widget, part),
-        ("plan-card" | "setting-toggle", "frame") | ("env-table", "reveal")
-    )
-}
-
-/// `look` of a guarded part held to what can't hide or blur it (see the module). `root`:
-/// the part is the widget's lifted root, the one part that may cast a drop shadow (onto
-/// the page, never onto another part).
-pub(super) fn hold(look: &mut Computed, root: bool) {
-    hold_paint(&mut look.paint, root);
+/// `look` of a guarded part held to what can't hide or blur it (see the module), its drop
+/// shadow to `shadow` ([`drop_shadow`]).
+pub(super) fn hold(look: &mut Computed, shadow: Option<DropShadow>) {
+    hold_paint(&mut look.paint, shadow);
     let text = &mut look.text;
     text.bloom = None;
     // `family` is a bundled one: the loader refuses any other (`fonts.rs`). If skin-shipped
     // fonts are ever accepted, guarded parts stay on the bundled families.
     text.size = text.size.clamp(LEAST_TEXT, MOST_TEXT);
     text.weight = text.weight.max(LEAST_WEIGHT);
+    text.width = text.width.clamp(75.0, 125.0);
     text.tracking = text.tracking.clamp(-0.05, 0.3);
     text.line_height = text.line_height.map(|l| l.max(1.0));
 }
 
+/// Why `look` is not opaque and where the layout put it, if it isn't.
+pub(super) fn in_place(look: &Computed) -> Result<(), String> {
+    let m = &look.layout.margin;
+    if look.paint.opacity < 1.0 {
+        Err("it is not fully opaque".to_owned())
+    } else if look.paint.offset != (0.0, 0.0) {
+        Err("it is moved by an offset".to_owned())
+    } else if look.layout.position != Position::Relative {
+        Err("it is taken out of its place by `position`".to_owned())
+    } else if [m.top, m.right, m.bottom, m.left].iter().any(|v| *v < 0.0) {
+        Err("it has a negative margin".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
 /// The paint of a guarded part, or its focus paint, held as [`hold`] says.
-pub(super) fn hold_paint(paint: &mut Paint, root: bool) {
+pub(super) fn hold_paint(paint: &mut Paint, shadow: Option<DropShadow>) {
     let line = |s: Stroke| Stroke {
         width: s.width.min(MOST_LINE),
         ..s
@@ -137,7 +171,7 @@ pub(super) fn hold_paint(paint: &mut Paint, root: bool) {
     paint.ring = paint.ring.map(line);
     paint.effects.retain(|e| match e {
         Effect::Glow { .. } | Effect::BackdropBlur { .. } => false,
-        Effect::Shadow { .. } => root,
+        Effect::Shadow { .. } => shadow.is_some(),
         _ => true,
     });
     for e in &mut paint.effects {
@@ -149,10 +183,11 @@ pub(super) fn hold_paint(paint: &mut Paint, root: bool) {
             ..
         } = e
         {
-            *dx = dx.clamp(-MOST_SHADOW, MOST_SHADOW);
-            *dy = dy.clamp(-MOST_SHADOW, MOST_SHADOW);
-            *blur = blur.clamp(0.0, MOST_SHADOW);
-            *spread = spread.clamp(-MOST_SPREAD, MOST_SPREAD);
+            let Some(most) = shadow else { continue };
+            *dx = dx.clamp(-most.reach, most.reach);
+            *dy = dy.clamp(-most.up, most.reach);
+            *blur = blur.clamp(0.0, most.reach);
+            *spread = spread.clamp(-most.spread, most.spread);
         }
     }
 }

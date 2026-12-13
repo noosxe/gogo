@@ -7,7 +7,7 @@
 //! `settings.set_app`, which no skin can bind.
 //!
 //! A skin may style the parts, but not so as to disguise a consent switch (S7): every part
-//! opaque (at least 0.9), in its place (no offset, no negative margin), its text opaque
+//! fully opaque, in its place (no offset, no negative margin), its text opaque
 //! at 4.5:1 against the solid fill under it (and raised to 11 px), and the knob and the
 //! switch's edge at 3:1, with what every guarded part is held to (`paint_rules`: drawn
 //! lifted, its frame opaque, its text judged against every colour that can be under it).
@@ -22,13 +22,13 @@
 use gogo_contract::Value;
 use gogo_contract::settings::{APP_TOGGLES, app_toggle};
 use gogo_ui_ir::{
-    Align, Color, Dim, Direction, Fill, Justify, Node, NodeId, Paint, Position, Role, Shape, Sides,
-    Stroke,
+    Align, Color, Dim, Direction, Fill, Justify, Node, NodeId, Paint, Role, Shape, Sides, Stroke,
 };
 
 use super::env_table::Table;
 use super::paint_rules::{
-    LEAST_EDGE, NOTHING_UNDER, against, backing, colours, contrast, ground, judge, on, readable,
+    LEAST_EDGE, NOTHING_UNDER, against, backing, colours, contrast, ground, in_place, judge, on,
+    readable,
 };
 use super::style::Computed;
 use super::{BindErrorKind, Binder, Cx, R, WidgetSlot};
@@ -47,8 +47,6 @@ pub struct ToggleSlot {
     pub node: NodeId,
 }
 
-/// The least opacity of a part.
-const LEAST_OPACITY: f32 = 0.9;
 /// The least height of the switch's target, in px.
 const LEAST_TARGET: f32 = 24.0;
 
@@ -358,21 +356,5 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// A part opaque enough and where the layout put it.
-fn in_place(look: &Computed) -> Result<(), String> {
-    let m = &look.layout.margin;
-    if look.paint.opacity < LEAST_OPACITY {
-        Err(format!("its opacity is under {LEAST_OPACITY}"))
-    } else if look.paint.offset != (0.0, 0.0) {
-        Err("it is moved by an offset".to_owned())
-    } else if look.layout.position != Position::Relative {
-        Err("it is taken out of its place by `position`".to_owned())
-    } else if [m.top, m.right, m.bottom, m.left].iter().any(|v| *v < 0.0) {
-        Err("it has a negative margin".to_owned())
-    } else {
-        Ok(())
-    }
-}
-
 /// What [`Binder::held`] finds: `Err` names the part that fails, and why.
-type Held = Result<(), (&'static str, String)>;
+pub(super) type Held = Result<(), (&'static str, String)>;

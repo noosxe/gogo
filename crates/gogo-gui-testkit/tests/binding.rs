@@ -1470,7 +1470,7 @@ fn every_built_in_skin_keeps_its_own_guarded_looks() {
                     Code::PopupLookFallback
                         | Code::PlanCardLookFallback
                         | Code::ToggleLookFallback
-                        | Code::RevealLookFallback
+                        | Code::EnvTableLookFallback
                 )
             })
             .map(|f| f.message.as_str())
@@ -3083,7 +3083,7 @@ fn lifted(b: &Bound, id: NodeId) -> bool {
 }
 
 #[test]
-fn the_card_the_switch_and_each_reveal_are_drawn_lifted() {
+fn the_card_the_switch_and_the_env_table_are_drawn_lifted() {
     let b = styled_card("");
     let frame = b
         .tree
@@ -3097,11 +3097,13 @@ fn the_card_the_switch_and_each_reveal_are_drawn_lifted() {
     let game = bind(&default_skin(), "game", &FixtureScope::new());
     assert!(!game.reveals.is_empty());
     for r in &game.reveals {
-        assert!(lifted(&game, r.button));
-        assert!(
-            !lifted(&game, r.cell),
-            "the value is drawn by the app over it"
-        );
+        // The whole table, so nothing lies over a name; nothing in it on its own, so no
+        // part of it is drawn over another.
+        assert!(lifted(&game, r.frame));
+        for part in [r.row, r.label, r.button, r.cell] {
+            assert!(!lifted(&game, part));
+        }
+        assert_eq!(game.tree.parent(r.row), Some(r.frame));
     }
 }
 
@@ -3159,56 +3161,185 @@ fn a_clear_frame_is_filled_with_what_is_under_it() {
     assert!(card_texts(&b).iter().any(|(_, s)| s.color != BLACK));
 }
 
-/// The Default skin's game page with the Reveal control styled by `style`.
-fn styled_reveal(style: &str) -> Bound {
+/// The Default skin's game page with the env table's `part` styled by `style`.
+fn styled_env(part: &str, style: &str) -> Bound {
     let mut f = base();
     append(
         &mut f,
         "styles.kdl",
-        &format!("\nstyle \"t-reveal\" {{ {style} }}\n"),
+        &format!("\nstyle \"t-part\" {{ {style} }}\n"),
     );
     rep(
         &mut f,
         "routes/game.kdl",
         r#"part "header" style="env-head""#,
-        r#"part "header" style="env-head"
-                        part "reveal" style="t-reveal""#,
+        &format!(
+            r#"part "header" style="env-head"
+                        part "{part}" style="t-part""#
+        ),
     );
     bind(&skin("default", f), "game", &FixtureScope::new())
 }
 
-/// The colour of the Reveal control's word, and its box's fill.
-fn reveal_look(b: &Bound) -> (gogo_skin::ir::Color, Option<Fill>) {
-    let button = b.reveals[0].button;
-    let word = b
-        .tree
-        .children(button)
-        .iter()
+/// The colour of the word of `node` or of the text `node` is, and its box's fill.
+fn env_look(b: &Bound, node: NodeId) -> (gogo_skin::ir::Color, Option<Fill>) {
+    let word = std::iter::once(&node)
+        .chain(b.tree.children(node))
         .find_map(|id| match &b.tree.get(*id)?.kind {
             Kind::Text { style, .. } => Some(style.color),
             _ => None,
         });
-    let fill = b.tree.get(button).and_then(|n| n.paint.fill.clone());
-    (word.expect("the control's word"), fill)
+    let fill = b.tree.get(node).and_then(|n| n.paint.fill.clone());
+    (word.expect("a word"), fill)
+}
+
+/// Whether every table of `b` is in the app's own look: black on a white frame.
+fn in_the_apps_own_look(b: &Bound) -> bool {
+    let white = Some(Fill::Solid(gogo_skin::ir::Color::WHITE));
+    let r = &b.reveals[0];
+    let frame = b.tree.get(r.frame).and_then(|n| n.paint.fill.clone());
+    frame == white && env_look(b, r.label).0 == BLACK && env_look(b, r.button).0 == BLACK
 }
 
 #[test]
-fn a_reveal_nobody_could_see_is_drawn_in_the_apps_own_look() {
-    let app = (BLACK, Some(Fill::Solid(gogo_skin::ir::Color::WHITE)));
-    for style in [
-        // Text nobody can see, on nothing.
-        "color \"#ffffff00\"; border 0 \"#00000000\"",
-        // Text in the colour of its fill.
-        "color \"#202020\"; fill \"#202020\"",
+fn a_look_that_could_hide_or_move_a_part_puts_the_whole_env_table_in_the_apps_look() {
+    for (part, style) in [
+        // Text nobody can see.
+        ("name", "color \"#ffffff00\""),
+        ("value", "color \"#ffffff00\""),
+        ("reveal", "color \"#ffffff00\"; border 0 \"#00000000\""),
+        ("name", "color \"#202020\"; fill \"#202020\""),
         // An inset shadow in the text's colour over the fill.
-        "color \"#f0f0f0\"; fill \"#101010\"; inner-shadow 0 0 200 \"#f0f0f0\"",
+        (
+            "name",
+            "color \"#f0f0f0\"; fill \"#101010\"; inner-shadow 0 0 200 \"#f0f0f0\"",
+        ),
+        // A part moved off its place.
+        ("name", "offset 0 40"),
+        ("name", "margin -20 0 0 0"),
+        ("name", "inset 20 0 0 0"),
+        ("row", "margin -30 0 0 0"),
+        ("source", "offset -200 0"),
+        ("frame", "opacity 0.95"),
     ] {
-        assert_eq!(reveal_look(&styled_reveal(style)), app, "{style}");
+        let b = styled_env(part, style);
+        assert!(in_the_apps_own_look(&b), "{part}: {style}");
+        let [said] = &b.look_fallbacks[..] else {
+            panic!("{part}: {style}: {:?}", b.look_fallbacks);
+        };
+        assert_eq!((said.widget, said.part), ("env-table", part), "{style}");
     }
-    // A readable one keeps the skin's look, filled with what is under it when clear.
-    let (word, fill) = reveal_look(&bind(&default_skin(), "game", &FixtureScope::new()));
-    assert_ne!(word, BLACK);
+    // A readable one keeps the skin's look, the frame opaque.
+    let b = bind(&default_skin(), "game", &FixtureScope::new());
+    assert!(!in_the_apps_own_look(&b));
+    assert!(b.look_fallbacks.is_empty(), "{:?}", b.look_fallbacks);
+    let fill = b
+        .tree
+        .get(b.reveals[0].frame)
+        .and_then(|n| n.paint.fill.clone());
     assert!(
         matches!(fill, Some(Fill::Solid(c)) if c.0[3] == 255 && c != gogo_skin::ir::Color::WHITE)
     );
+}
+
+#[test]
+fn an_env_table_s_buttons_cast_only_a_small_shadow_and_its_other_parts_none() {
+    use gogo_skin::ir::Effect;
+    let big = "shadow 0 -16 16 \"#000000\" 4";
+    let shadows = |b: &Bound, node: NodeId| -> Vec<(f32, f32, f32, f32)> {
+        b.tree
+            .get(node)
+            .expect("node")
+            .paint
+            .effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Shadow {
+                    dx,
+                    dy,
+                    blur,
+                    spread,
+                    ..
+                } => Some((*dx, *dy, *blur, *spread)),
+                _ => None,
+            })
+            .collect()
+    };
+    let b = styled_env("reveal", big);
+    assert_eq!(
+        shadows(&b, b.reveals[0].button),
+        [(0.0, 0.0, 4.0, 1.0)],
+        "under the names, a button reaches little and not upward"
+    );
+    let b = styled_env("name", big);
+    assert_eq!(shadows(&b, b.reveals[0].label), []);
+    let b = styled_env("row", big);
+    assert_eq!(shadows(&b, b.reveals[0].row), []);
+    let b = styled_env("frame", big);
+    assert_eq!(shadows(&b, b.reveals[0].frame), [(0.0, -16.0, 16.0, 4.0)]);
+}
+
+#[test]
+fn a_card_s_controls_keep_their_focus_rings_apart() {
+    let b = styled_card("style \"plan-card.actions\" { gap 0 }");
+    let confirm = b.plans[0].confirm.expect("confirm");
+    let actions = b.tree.parent(confirm).expect("the actions");
+    let l = &b.tree.get(actions).expect("node").layout;
+    assert!(l.column_gap >= 6.0 && l.row_gap >= 6.0, "{l:?}");
+}
+
+#[test]
+fn a_card_in_the_apps_look_does_not_use_the_skins_focus_look() {
+    // Text that doesn't show puts the card in the app's look, on a white ground.
+    let mut f = base();
+    rep(
+        &mut f,
+        "styles.kdl",
+        "style \"plan-step\" { color @text-md }",
+        "style \"plan-step\" { color \"#ffffff00\" }",
+    );
+    append(
+        &mut f,
+        "styles.kdl",
+        "\nstyle \"plan-card.confirm\" { :focus { ring 2 \"#ffffff\" } }\n",
+    );
+    let b = with_plan(&skin("default", f), Some(a_plan(2)));
+    assert!(!b.look_fallbacks.is_empty());
+    let confirm = b
+        .tree
+        .get(b.plans[0].confirm.expect("confirm"))
+        .expect("node");
+    let focus = confirm.focus_paint.as_ref().expect("a focus paint");
+    assert_eq!(focus.ring.expect("a ring").color, BLACK);
+}
+
+#[test]
+fn a_guarded_widgets_letters_are_stretched_a_little_at_most() {
+    for (said, held) in [(25, 75.0), (200, 125.0)] {
+        let b = styled_env("name", &format!("stretch {said}"));
+        let label = b.tree.get(b.reveals[0].label).expect("node");
+        let Kind::Text { style, .. } = &label.kind else {
+            panic!("not a text");
+        };
+        assert_eq!(style.width, held);
+    }
+}
+
+#[test]
+fn a_toggle_that_is_not_fully_opaque_is_in_the_apps_own_look() {
+    let faded = |opacity: &str| {
+        let mut f = base();
+        append(
+            &mut f,
+            "styles.kdl",
+            &format!("\nstyle \"setting-toggle.label\" {{ opacity {opacity} }}\n"),
+        );
+        bind(&skin("default", f), "settings", &reporting(true))
+    };
+    assert!(faded("1").look_fallbacks.is_empty());
+    let b = faded("0.9");
+    let [said] = &b.look_fallbacks[..] else {
+        panic!("{:?}", b.look_fallbacks);
+    };
+    assert_eq!((said.widget, said.part), ("setting-toggle", "label"));
 }
