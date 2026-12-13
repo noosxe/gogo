@@ -26,7 +26,7 @@ component "game-cloud-saves" params="entry" {
             text "Checked {fmt.ago(s.checked_at)}" style="mono-lo" when="{s.checked_at > 0}"
             text "Last sync {fmt.ago(s.last_sync)}" style="mono-lo" when="{s.last_sync != null}"
         }
-        each "note" in="{s.notes}" { text "{note}" style="mono-lo" }
+        each "note" in="{s.notes}" { text "{note}" style="mono-lo" text-wrap=#true min-w=0 }
         use "saves-skipped" s="{s}"
         card title="Save files" when="{s.files}" {
             data-table label="Save files of {entry.title}" rows="{s.files}" {
