@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gogo_gui_model::{InputEvent, RevealWait, Secret};
+use gogo_gui_model::{InputEvent, RevealWait, Revealed, Secret};
 use gogo_skin::{Mode, RevealSlot, RevealView};
 use gogo_ui_interact::{LayerId, Target};
 use gogo_ui_ir::NodeId;
@@ -21,7 +21,7 @@ use gogo_ui_text::{MonoAlphabet, MonoText};
 use super::inline::{Overdraw, text_fits, uncovered};
 use super::{App, SHELL_ROUTE};
 use crate::page::Screen;
-use crate::toast;
+use crate::{colors, toast};
 
 /// How long a value shows, from the frame that first shows it.
 pub(super) const SHOWN_FOR: Duration = Duration::from_secs(30);
@@ -30,8 +30,13 @@ pub(super) const SHOWN_FOR: Duration = Duration::from_secs(30);
 /// through a suspend, so the wall clock is looked at this often.
 const LOOK_AT_CLOCK: Duration = Duration::from_secs(1);
 
-/// The most lines of a value shown.
+/// The most lines of a value shown, past those its name fills from end to end: the line
+/// the name ends on counts among them.
 const MAX_LINES: u16 = 8;
+
+/// The longest name, and the longest game title, in characters, a value is shown for:
+/// both are shown whole in front of the value, so that the user reads whose it is.
+const LONGEST_LABEL: usize = 200;
 
 /// The one value being read or shown.
 pub(super) struct Reveal {
@@ -54,6 +59,8 @@ enum State {
     Reading(RevealWait),
     Shown {
         value: Secret,
+        /// The title of its game, from the engine that read it.
+        title: String,
         lines: u16,
         /// On the shell's clock; set by the first frame that shows it.
         until: Option<Duration>,
@@ -63,15 +70,24 @@ enum State {
     },
 }
 
-/// A value to append to the frame being built.
+/// A value to append to the frame being built, with its variable's name: all in the app's
+/// own look, over its cell, so no skin styles or hides any of it.
 pub(super) struct Drawn {
     text: MonoText,
     origin: (f64, f64),
+    /// The cell, filled under the text.
+    ground: Rect,
+    fill: gogo_ui_ir::Color,
     color: gogo_ui_ir::Color,
 }
 
 impl Drawn {
-    /// Draws it over everything in the app's list so far.
+    /// Fills the cell, over everything in the app's list so far.
+    pub(super) fn push_ground(&self, list: &mut gogo_ui_scene::DisplayList) {
+        list.push_box(self.ground, self.fill);
+    }
+
+    /// Draws the glyphs over everything in the app's list so far.
     pub(super) fn push(mut self, list: &mut gogo_ui_scene::DisplayList) {
         // Moved, not copied.
         for run in std::mem::take(&mut self.text.runs) {
@@ -293,8 +309,10 @@ impl App {
         self.mask();
         // A control the user could not plainly see beside its own name shows nothing.
         let toast = self.shown.toast.as_deref();
+        let long = slot.name.chars().count() > LONGEST_LABEL;
         let game = slot.game.display();
         if again
+            || long
             || !self.of_this_page(&game)
             || !beside_its_name(&screen, slot, self.shown.size, toast)
         {
@@ -335,10 +353,16 @@ impl App {
         let Some(answer) = wait.take() else {
             return;
         };
-        match answer.filter(|found| found.source == reveal.source) {
+        let usable = |found: &Revealed| {
+            found.source == reveal.source
+                && !found.title.trim().is_empty()
+                && found.title.chars().count() <= LONGEST_LABEL
+        };
+        match answer.filter(usable) {
             Some(found) => {
                 reveal.state = State::Shown {
                     value: found.value,
+                    title: found.title,
                     lines: 1,
                     until: None,
                     seen: self.latest,
@@ -418,7 +442,13 @@ impl App {
                 break;
             };
             reveal.view = Some((size, self.pending.scale, self.page.mode()));
-            let State::Shown { value, lines, .. } = &mut reveal.state else {
+            let State::Shown {
+                value,
+                title,
+                lines,
+                ..
+            } = &mut reveal.state
+            else {
                 return None;
             };
             let slot = screen
@@ -437,7 +467,11 @@ impl App {
             let Some(alphabet) = &self.alphabet else {
                 break;
             };
-            let text = alphabet.set(
+            // Set apart from the value, so the value is copied into no other text.
+            let text = alphabet.set_after(
+                // Whose it is, in the app's words: the page around the table is the
+                // skin's, and may be titled for another game.
+                &format!("{title} › {} = ", reveal.name),
                 value.expose(),
                 slot.size,
                 slot.line,
@@ -445,10 +479,13 @@ impl App {
                 MAX_LINES,
             );
             if text.lines == *lines {
+                let colors = colors::of(self.page.mode());
                 return Some(Drawn {
                     text,
                     origin: (content.x0, content.y0),
-                    color: slot.color,
+                    ground: placed.rect,
+                    fill: colors.card,
+                    color: colors.text,
                 });
             }
             *lines = text.lines;
@@ -574,7 +611,7 @@ mod tests {
     use std::fs;
 
     use gogo_contract::Value;
-    use gogo_gui_model::{JobId, Revealed, Secret};
+    use gogo_gui_model::{JobId, Secret};
     use gogo_skin::expr::Scope;
     use gogo_ui_interact::Key;
     use gogo_ui_layout::Viewport;
@@ -586,7 +623,6 @@ mod tests {
     use super::super::tests::at;
     use super::*;
     use crate::data::Data;
-    use crate::{colors, toast};
 
     /// Wide and high enough for the whole table.
     const BIG: (f32, f32) = (1600.0, 1000.0);
@@ -595,6 +631,9 @@ mod tests {
     const VALUE: &str = "fictional-value-not-a-real-token";
 
     const REVEAL: &str = "Reveal EXAMPLE_API_TOKEN";
+
+    /// The fixture game's title.
+    const TITLE: &str = "Example Quest";
 
     fn frame(app: &mut App, ms: u64) {
         app.draw_window(BIG, 1.0);
@@ -640,7 +679,9 @@ mod tests {
         let Some(from) = app.secret_from else {
             return false;
         };
-        let drawn = &app.list.ops[from..];
+        let [Op::Fill { .. }, drawn @ ..] = &app.list.ops[from..] else {
+            panic!("no ground");
+        };
         assert!(drawn.iter().all(|op| matches!(op, Op::Glyphs { .. })));
         !drawn.is_empty()
     }
@@ -680,9 +721,12 @@ mod tests {
             assert!(shows(&app), "{ms}");
         }
         assert_eq!(app.next_deadline(), Some(at(31_000)));
+        let from = app.secret_from.expect("drawn");
         assert!(app.timer(at(31_000)));
-        // Gone from the list the renderer holds, before any new frame.
+        // Gone from the list the renderer holds, before any new frame: its ground too,
+        // which would stand there as a blank box.
         masked(&app);
+        assert_eq!(app.list.ops.len(), from);
         assert_eq!(app.next_deadline(), None);
         frame(&mut app, 31_001);
         assert!(heard(&mut app, REVEAL));
@@ -715,6 +759,7 @@ mod tests {
             value: Secret::new(VALUE),
             // The row says `override`.
             source: "renderer",
+            title: TITLE.to_owned(),
         }));
         app.wake();
         frame(&mut app, 2_000);
@@ -756,6 +801,88 @@ mod tests {
         assert!(app.reveal.is_none());
     }
 
+    /// Gives the fixture's game `id` the title `title`, and its env one secret.
+    fn another_game(app: &mut App, id: &str, title: &str) {
+        let row = [
+            ("name", Value::str("EXAMPLE_API_TOKEN")),
+            ("value", Value::Masked),
+            ("source", Value::str("override")),
+        ];
+        let row = row.map(|(k, v)| (k.to_owned(), v));
+        let env = Value::List(vec![Value::Map(row.into_iter().collect())]);
+        let fixture = app.data.backend_mut().fixture.as_mut().expect("a fixture");
+        // All a game's page reads, as the first game has it.
+        for call in [
+            "game.builds",
+            "game.compat",
+            "game.doctor",
+            "game.dlc",
+            "game.exes",
+            "game.files",
+            "game.runner",
+            "game.saves",
+            "game.snapshots",
+        ] {
+            if let Some(answer) = fixture.call(call, "1").cloned() {
+                fixture.set_call(call, id, answer);
+            }
+        }
+        fixture.set_call("game.env", id, env);
+        let Some(Value::Map(mut game)) = fixture.call("game", "1").cloned() else {
+            panic!("no game");
+        };
+        game.insert("title".to_owned(), Value::str(title));
+        fixture.set_call("game", id, Value::Map(game));
+    }
+
+    /// A page titled for one game in the skin's words, on the route of another, with
+    /// that other's table: the app says whose value it is.
+    #[test]
+    fn a_page_titled_for_another_game_shows_the_tables_game_before_the_value() {
+        let (_dir, skin) = copy_of_default();
+        let route = skin.join("routes/game.kdl");
+        let text = fs::read_to_string(&route).expect("the game route");
+        let own = "text \"{g.title}\" style=\"h1\"";
+        assert!(text.contains(own));
+        // Its own way to the other game, too.
+        let claimed = format!(
+            "button label=\"Elsewhere\" action=\"nav.go\" args=\"game 9\"\n\
+             text \"{TITLE}\" style=\"h1\""
+        );
+        fs::write(&route, text.replace(own, &claimed)).expect("a write");
+        let mut app = fixture_app(Some(&skin));
+        another_game(&mut app, "9", "Sample Racer");
+        press(&mut app, "Elsewhere", 400);
+        frame(&mut app, 500);
+        assert!(heard(&mut app, TITLE), "the page claims the first game");
+
+        press(&mut app, REVEAL, 1_000);
+        assert!(shows(&app), "not shown");
+        let said = spelt(&app, &format!("Sample Racer › EXAMPLE_API_TOKEN = {VALUE}"));
+        assert_eq!(drawn_glyphs(&app), said);
+        // Every one a glyph of its own, not spelt out.
+        assert_eq!(spelt(&app, "›™").len(), 2);
+    }
+
+    #[test]
+    fn a_value_of_a_game_with_no_title_to_show_is_not_shown() {
+        let title = "A Long Title ".repeat(20);
+        for unusable in ["", "  ", &title[..LONGEST_LABEL + 1]] {
+            let mut app = fixture_app(None);
+            another_game(&mut app, "1", unusable);
+            press(&mut app, REVEAL, 1_000);
+            masked(&app);
+        }
+        // As long as may be, it is shown whole.
+        let title = &title[..LONGEST_LABEL];
+        let mut app = fixture_app(None);
+        another_game(&mut app, "1", title);
+        press(&mut app, REVEAL, 1_000);
+        assert!(shows(&app), "not shown");
+        let said = spelt(&app, &format!("{title} › EXAMPLE_API_TOKEN = {VALUE}"));
+        assert_eq!(drawn_glyphs(&app), said);
+    }
+
     #[test]
     fn a_long_value_wraps_and_its_row_grows_to_eight_lines_at_most() {
         let mut app = fixture_app(None);
@@ -765,13 +892,15 @@ mod tests {
         reply.send(Some(Revealed {
             value: Secret::new("x".repeat(2_000)),
             source: "override",
+            title: TITLE.to_owned(),
         }));
         app.wake();
         frame(&mut app, 2_000);
         assert!(shows(&app));
         // Eight lines at most, how much is left out among them.
         let from = app.secret_from.expect("drawn");
-        let lines = app.list.ops.len() - from;
+        // After the ground.
+        let lines = app.list.ops.len() - from - 1;
         assert!(lines <= 8 && lines > 6, "{lines}");
         let screen = app.shown.screen.clone().expect("a screen");
         let slot = &screen.reveals[0];
@@ -812,6 +941,7 @@ mod tests {
         reply.send(Some(Revealed {
             value: Secret::new(VALUE),
             source: "override",
+            title: TITLE.to_owned(),
         }));
         // It arrives, and no frame follows.
         app.wake();
@@ -876,6 +1006,7 @@ mod tests {
         reply.send(Some(Revealed {
             value: Secret::new(VALUE),
             source: "override",
+            title: TITLE.to_owned(),
         }));
         app.wake();
         frame(&mut app, 3_000);
@@ -1160,11 +1291,100 @@ mod tests {
         reply.send(Some(Revealed {
             value: Secret::new("x".repeat(2_000)),
             source: "override",
+            title: TITLE.to_owned(),
         }));
         app.wake();
         frame(&mut app, 2_000);
         frame(&mut app, 2_001);
         masked(&app);
+    }
+
+    /// The glyph ids drawn for the value shown.
+    fn drawn_glyphs(app: &App) -> Vec<u32> {
+        let from = app.secret_from.expect("shown");
+        // The ground first.
+        app.list.ops[from + 1..]
+            .iter()
+            .flat_map(|op| match op {
+                Op::Glyphs { run, .. } => run.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(),
+                _ => panic!("not glyphs"),
+            })
+            .collect()
+    }
+
+    /// The glyph ids `text` is set with, whatever the width.
+    fn spelt(app: &App, text: &str) -> Vec<u32> {
+        let set = app.alphabet.as_ref().expect("the mono face");
+        let set = set.set(text, 13.0, 19.0, 100_000.0, 8);
+        set.runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.id))
+            .collect()
+    }
+
+    #[test]
+    fn a_value_is_shown_behind_the_name_of_its_own_row() {
+        let mut app = fixture_app(None);
+        change_env(&mut app, |row| {
+            rename(row, "DXVK_HUD", "EXAMPLE_OTHER_KEY", None);
+            let Value::Map(row) = row else {
+                panic!("no row");
+            };
+            if row.get("name") == Some(&Value::str("EXAMPLE_OTHER_KEY")) {
+                row.insert("value".to_owned(), Value::Masked);
+            }
+        });
+        for name in ["EXAMPLE_OTHER_KEY", "EXAMPLE_API_TOKEN"] {
+            press(&mut app, &format!("Reveal {name}"), 1_000);
+            assert!(shows(&app), "{name}: not shown");
+            let said = spelt(&app, &format!("{TITLE} › {name} = {VALUE}"));
+            assert_eq!(drawn_glyphs(&app), said, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_shown_value_and_its_name_are_in_the_apps_look_whatever_the_skin_says() {
+        let style = "color \"#202020\"; fill \"#ffffff\"; font-size 24; border 4 \"#ff0000\"";
+        let (_dir, mut app) = table_app(&[("value", style)], None, "", "");
+        press(&mut app, REVEAL, 1_000);
+        assert!(shows(&app), "not shown");
+        let screen = app.shown.screen.clone().expect("a screen");
+        let cell = screen.laid.rect(screen.reveals[0].cell).expect("laid out");
+        let colors = colors::of(app.page.mode());
+        let mut expected = gogo_ui_scene::DisplayList::blank(1.0, 1.0);
+        expected.push_box(cell, colors.card);
+        let from = app.secret_from.expect("shown");
+        // Its ground, over everything before it, and the glyphs right after.
+        assert_eq!(app.list.ops[from], expected.ops[0]);
+        for op in &app.list.ops[from + 1..] {
+            let Op::Glyphs { run, brush, .. } = op else {
+                panic!("not glyphs");
+            };
+            assert_eq!(run.size, 13.0);
+            let mut said = gogo_ui_scene::DisplayList::blank(1.0, 1.0);
+            said.push_glyphs((**run).clone(), (0.0, 0.0), colors.text);
+            let Op::Glyphs { brush: own, .. } = &said.ops[0] else {
+                panic!("not glyphs");
+            };
+            assert_eq!(brush, own);
+        }
+    }
+
+    #[test]
+    fn a_name_is_shown_whole_or_its_value_is_not_shown() {
+        for (length, shown) in [(LONGEST_LABEL, true), (LONGEST_LABEL + 1, false)] {
+            let name = "N".repeat(length);
+            let mut app = fixture_app(None);
+            change_env(&mut app, |row| {
+                rename(row, "EXAMPLE_API_TOKEN", &name, None);
+            });
+            press(&mut app, &format!("Reveal {name}"), 1_000);
+            assert_eq!(app.reveal.is_some(), shown, "{length}");
+            if shown {
+                let said = spelt(&app, &format!("{TITLE} › {name} = {VALUE}"));
+                assert_eq!(drawn_glyphs(&app), said);
+            }
+        }
     }
 
     #[test]

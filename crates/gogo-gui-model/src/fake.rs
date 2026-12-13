@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use gogo_contract::{Gates, PlanFacts};
+use gogo_contract::{Gates, PlanFacts, Value};
 
 use crate::backend::{Backend, Run, Subscription};
 use crate::call::Call;
@@ -297,14 +297,23 @@ impl Backend for FakeBackend {
     }
 
     /// Over the fictional data every variable has a fictional value.
-    fn reveal(&mut self, _id: &str, name: &str, reply: RevealReply) {
+    fn reveal(&mut self, id: &str, name: &str, reply: RevealReply) {
         if self.hold_reveals {
             self.held_reveals.push((name.to_owned(), reply));
             return;
         }
-        reply.send(self.fixture.is_some().then(|| Revealed {
+        // The fixture's title of that game: without one, nothing is revealed.
+        let title = self
+            .fixture
+            .as_ref()
+            .and_then(|fixture| match fixture.call("game", id)? {
+                Value::Map(game) => game.get("title").map(Value::display),
+                _ => None,
+            });
+        reply.send(title.map(|title| Revealed {
             value: Secret::new("fictional-value-not-a-real-token"),
             source: "override",
+            title,
         }));
     }
 

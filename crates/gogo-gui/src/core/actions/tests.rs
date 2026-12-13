@@ -1323,7 +1323,7 @@ fn env_value_reads_the_line_each_row_shows() {
 }
 
 /// Scans the whole display list for each canary's glyphs: only `shown`'s are there,
-/// once, where the app drew the value.
+/// once, where the app drew the value, behind its game's title and its variable's name.
 #[track_caller]
 fn only_drawn(app: &App, canaries: &[Vec<u32>], shown: Option<usize>) {
     let stream = app.list_glyphs();
@@ -1336,7 +1336,13 @@ fn only_drawn(app: &App, canaries: &[Vec<u32>], shown: Option<usize>) {
             .map(|(at, _)| at)
             .collect();
         let expected: Vec<usize> = (shown == Some(n))
-            .then(|| app.secret_start().expect("the value's place"))
+            .then(|| {
+                let from = app.secret_start().expect("the value's place");
+                let name = ["MADE_UP_TOKEN", "MADE_UP_KEY"][n];
+                let lead = glyphs_of(&format!("Made Up › {name} = "));
+                assert_eq!(stream[from..from + lead.len()], lead, "whose it is");
+                from + lead.len()
+            })
             .into_iter()
             .collect();
         assert_eq!(found, expected, "canary {n}");
@@ -1389,6 +1395,14 @@ fn a_revealed_value_is_on_its_cell_and_nowhere_else() {
         window.until("Made Up").await;
         window.press("Details of Made Up");
         window.until("Reveal MADE_UP_TOKEN").await;
+        // The table is low on the page: a row that grows must stay in the window.
+        let wheel = gogo_ui_shell::Input::Wheel {
+            x: 900.0,
+            y: 400.0,
+            dy: 200.0,
+        };
+        window.app.input(wheel, window.now);
+        window.step();
         let glyphs = canaries.map(glyphs_of);
         let (token, key) = (0, 1);
         only_drawn(&window.app, &glyphs, None);

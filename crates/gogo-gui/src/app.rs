@@ -1293,7 +1293,9 @@ impl App {
         }
         self.draw_dialog(size);
         if let Some(revealed) = revealed.filter(|_| self.reveal.is_some()) {
+            // From here on is what a mask takes out again, the ground with it.
             self.secret_from = Some(self.list.ops.len());
+            revealed.push_ground(&mut self.list);
             revealed.push(&mut self.list);
         }
         self.reveal_changed = false;

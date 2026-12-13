@@ -244,9 +244,25 @@ impl Actions {
             if let Err(e) = for_linux(&engine, id).await {
                 return failed(e);
             }
+            // The library's title, else the set-up record's. A value is not shown
+            // without saying whose it is.
+            let title = match engine.known_title(id) {
+                Some(title) => Some(title),
+                None => installed(&engine)
+                    .await
+                    .ok()
+                    .and_then(|games| games.get(&id).and_then(|game| game.title.clone())),
+            };
             if reply.is_abandoned() {
                 return;
             }
+            let Some(title) = title else {
+                failed(ErrorView::failed(
+                    "The value could not be read",
+                    "The game's title is not known.",
+                ));
+                return reply.send(None);
+            };
             let read =
                 tokio::task::spawn_blocking(move || envargs::env_value(&id.to_string(), &name))
                     .await;
@@ -255,6 +271,7 @@ impl Actions {
                     // Moved, not copied: the one buffer is wiped when dropped.
                     value: Secret::new(std::mem::take(&mut *value)),
                     source: super::reads::env_source(&source),
+                    title,
                 }),
                 Ok(Err(e)) => {
                     tracing::warn!("{}", errors::logged(&e));

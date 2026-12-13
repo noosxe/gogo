@@ -41,6 +41,8 @@ const MASK: &str = "••••••";
 
 /// The height of a line of a shown value, of its text size.
 const SHOWN_LINE: f32 = 1.4;
+/// The size of the text the app shows for a revealed value: its own, never the skin's.
+const SHOWN_SIZE: f32 = 13.0;
 
 /// Each part of the table with text, and the part whose fill is between it and the frame.
 const TEXT_ON: [(&str, &str); 10] = [
@@ -74,9 +76,9 @@ pub struct RevealSlot {
     pub name: String,
     /// The row's source word.
     pub source: String,
-    /// The size and colour of the value's text, and the height of one of its lines.
+    /// The size of the text the app shows for the value, and the height of one of its
+    /// lines. The app's own: no skin sets them.
     pub size: f32,
-    pub color: Color,
     pub line: f32,
 }
 
@@ -454,7 +456,7 @@ impl<'a> Binder<'a> {
             .and_then(|l| l.reveal.as_ref())
             .filter(|r| r.cell == value_key && row.value.is_none())
             .map(|r| r.lines);
-        // The cell of a secret, with the size and colour of its text.
+        // The cell of a secret.
         let mut secret = None;
         match (&row.value, shown) {
             (Some(value), _) => {
@@ -468,13 +470,12 @@ impl<'a> Binder<'a> {
                 if let Some(node) = self.tree.node_mut(mask) {
                     node.a11y.name = Some("hidden value".to_owned());
                 }
-                let look = self.part_look(table, "value", cx)?.look;
-                secret = Some((mask, look.text.size, look.text.color));
+                secret = Some(mask);
             }
         }
         let controls_key = format!("{key}/controls");
         let controls = self.controls_box(table, bottom, &controls_key)?;
-        if let Some((cell, size, color)) = secret {
+        if let Some(cell) = secret {
             let name = row.name;
             let (word, said) = match shown {
                 None => ("Reveal", format!("Reveal {name}")),
@@ -498,16 +499,14 @@ impl<'a> Binder<'a> {
                 game: table.game.clone(),
                 name: name.to_owned(),
                 source: row.word.clone(),
-                size,
-                color,
-                line: (size * SHOWN_LINE).ceil(),
+                size: SHOWN_SIZE,
+                line: (SHOWN_SIZE * SHOWN_LINE).ceil(),
             });
         }
         self.row_controls(table, row, controls, &controls_key, cx)
     }
 
-    /// The empty box a shown value is drawn over, `lines` high, with the size and colour
-    /// of the value's text.
+    /// The empty box a shown value is drawn over, `lines` of the app's text high.
     fn shown_box(
         &mut self,
         table: &Table<'a>,
@@ -515,12 +514,12 @@ impl<'a> Binder<'a> {
         key: &str,
         lines: u16,
         cx: &Cx,
-    ) -> R<(NodeId, f32, Color)> {
+    ) -> R<NodeId> {
         let part = self.part_look(table, "value", cx)?;
-        let (size, color) = (part.look.text.size, part.look.text.color);
         let mut node = Self::node_of(&part.look);
         let padding = node.layout.padding.top + node.layout.padding.bottom;
-        node.layout.height = Dim::Px(f32::from(lines).mul_add((size * SHOWN_LINE).ceil(), padding));
+        let line = (SHOWN_SIZE * SHOWN_LINE).ceil();
+        node.layout.height = Dim::Px(f32::from(lines).mul_add(line, padding));
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: Some(part.id),
@@ -528,8 +527,7 @@ impl<'a> Binder<'a> {
         });
         node.a11y.role = Role::Label;
         node.a11y.name = Some("value shown on screen".to_owned());
-        let id = self.add(parent, key, node, table.at)?;
-        Ok((id, size, color))
+        self.add(parent, key, node, table.at)
     }
 
     /// The box at the end of a row's second line.

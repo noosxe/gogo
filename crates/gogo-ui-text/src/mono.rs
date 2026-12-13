@@ -23,7 +23,7 @@ const SHAPED_AT: f32 = 100.0;
 
 /// What is shown as itself. Left out on purpose: controls, combining marks, the no-break
 /// space and the soft hyphen, and every direction and joining control.
-const ALPHABET: [RangeInclusive<u32>; 9] = [
+const ALPHABET: [RangeInclusive<u32>; 11] = [
     0x20..=0x7e,
     0xa1..=0xac,
     0xae..=0x2ff,
@@ -32,7 +32,9 @@ const ALPHABET: [RangeInclusive<u32>; 9] = [
     0x2010..=0x2015,
     0x2018..=0x201e,
     0x2020..=0x2022,
+    0x2039..=0x203a,
     0x20ac..=0x20ac,
+    0x2122..=0x2122,
 ];
 
 /// The glyphs of a text set in lines.
@@ -149,13 +151,35 @@ impl MonoAlphabet {
         width: f32,
         max_lines: u16,
     ) -> MonoText {
+        self.set_after("", text, size, line_height, width, max_lines)
+    }
+
+    /// [`set`](Self::set) with `lead` in front, in the same lines: what says whose text
+    /// it is. All of `lead` is always shown, and the lines it fills are on top of
+    /// `max_lines`.
+    pub fn set_after(
+        &self,
+        lead: &str,
+        text: &str,
+        size: f32,
+        line_height: f32,
+        width: f32,
+        max_lines: u16,
+    ) -> MonoText {
         let advance = self.advance * size;
         // Truncation is meant: a part of a column holds no glyph.
         let columns = ((width / advance).floor() as usize).max(1);
-        let max = usize::from(max_lines.max(2));
+        let cap = usize::from(max_lines.max(2));
+        let mut head = Vec::new();
+        lead.chars().for_each(|c| self.spell(c, &mut head));
+        let max = cap.saturating_add(head.len() / columns);
         // Room for one line past the cap is enough to know the text does not fit.
         let most = columns.saturating_mul(max);
-        let mut cells = Vec::with_capacity(most.saturating_add(16));
+        // Sized once, so no copy of the text's ids is left behind by growing.
+        let room = most.saturating_add(head.len()).saturating_add(16);
+        let mut cells = Vec::with_capacity(room);
+        cells.append(&mut head);
+        let head = cells.len();
         // Where each character that is in `cells` ends.
         let mut ends = Vec::new();
         let mut total = 0;
@@ -172,7 +196,7 @@ impl MonoAlphabet {
             out
         };
         if text.is_empty() {
-            cells = spelt("(empty)");
+            cells.extend(spelt("(empty)"));
         }
         let mut note = Vec::new();
         let mut shown = cells.len();
@@ -183,9 +207,9 @@ impl MonoAlphabet {
             loop {
                 let room = columns.saturating_mul(max - kept);
                 let fits = ends.partition_point(|&end| end <= room);
-                shown = fits.checked_sub(1).map_or(0, |last| ends[last]);
+                shown = fits.checked_sub(1).map_or(head, |last| ends[last]);
                 note = spelt(&format!("{} more characters not shown", total - fits));
-                let needed = note.len().div_ceil(columns).min(max - 1);
+                let needed = note.len().div_ceil(columns).min(cap - 1);
                 if needed <= kept {
                     break;
                 }
@@ -284,6 +308,31 @@ mod tests {
             ["x".repeat(40), "60 more characters not shown".to_owned()]
         );
         assert_eq!(set.lines, 2);
+    }
+
+    #[test]
+    fn what_leads_a_text_is_shown_whole_and_is_not_counted_against_its_cap() {
+        let a = alphabet();
+        let width = a.advance * 10.0 * 10.0 + 0.5;
+        let lead = "A_LONG_NAME_OF_25_LETTERS = ";
+        let set = a.set_after(lead, &"x".repeat(12), 10.0, 14.0, width, 2);
+        assert_eq!(read(&a, &set).concat(), format!("{lead}{}", "x".repeat(12)));
+        // The lead fills two lines, on top of the text's eight.
+        let set = a.set_after(lead, &"x".repeat(500), 10.0, 14.0, width, 8);
+        let drawn = read(&a, &set);
+        assert_eq!(drawn.len(), 10, "{drawn:?}");
+        let all = drawn.concat();
+        assert!(all.starts_with(lead), "{all}");
+        assert!(all.ends_with("more characters not shown"), "{all}");
+        let (kept, note) = all[lead.len()..].split_at(all[lead.len()..].rfind('x').expect("x") + 1);
+        assert_eq!(
+            note,
+            format!("{} more characters not shown", 500 - kept.len())
+        );
+        assert_eq!(
+            read(&a, &a.set_after("N = ", "", 10.0, 14.0, width, 2)),
+            ["N = (empty", ")"]
+        );
     }
 
     #[test]
