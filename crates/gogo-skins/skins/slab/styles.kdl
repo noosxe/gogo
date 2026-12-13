@@ -50,8 +50,14 @@ style "chip-flat" { family "JetBrains Mono"; font-size 12; weight 800; color @te
 // ---- blocks
 style "block" { fill @paper; border 3 @ink; shadow 6 6 0 @ink; padding 14; gap 10 }
 style "block-yellow" { fill @yellow-block; color @on-bright }
-style "key-lime" { fill @lime; color @on-bright }
-style "key-yellow" { fill @yellow; color @on-bright }
+style "key-lime" {
+    fill @lime; color @on-bright
+    :hover { fill @lime-hover }
+}
+style "key-yellow" {
+    fill @yellow; color @on-bright
+    :hover { fill @yellow-hover }
+}
 style "block-cobalt" { fill @cobalt; color @on-solid }
 style "block-ink" { fill @solid; border 3 @ink; shadow 6 6 0 @pink; padding 14; gap 6 }
 style "log" { color @on-solid; font-size 12 }
@@ -118,12 +124,21 @@ style "button" {
     :focus { ring 3 @focus }
 }
 style "big" { h 52; font-size 15; padding 0 20 }
-style "primary" { fill @lime; color @on-bright; h 60; font-size 20; padding 0 26 }
-style "ink-button" { fill @solid; color @on-solid; shadow 4 4 0 @paper }
+style "primary" {
+    fill @lime; color @on-bright; h 60; font-size 20; padding 0 26
+    :hover { fill @lime-hover }
+}
+style "ink-button" {
+    fill @solid; color @on-solid; shadow 4 4 0 @paper
+    :hover { fill @solid-hover }
+}
 style "small" { h 28; padding 0 9; font-size 11; border 2 @ink; shadow 3 3 0 @ink }
 style "ghost" { shadow none; border 2 "transparent"; fill "transparent"; color @accent }
 // What removes something: a red block, set apart from the safe ones beside it too.
-style "danger" { fill @error-fill; color @on-solid }
+style "danger" {
+    fill @error-fill; color @on-solid
+    :hover { fill @error-fill-hover }
+}
 style "rule" { h 2; fill @ink }
 style "key-hint" { border 2 @ink; radius 4; fill @paper; color @ink; padding 0 5; font-size 11; weight 800; shadow 2 2 0 @ink }
 style "menu" { h 36; padding 0 12; gap 8; border 3 @ink; fill @paper; shadow 4 4 0 @ink; weight 800; upper #true; font-size 12 }
@@ -177,7 +192,10 @@ style "plan-title" { family "Noto Sans"; font-size 24; weight 800; color @on-bri
 style "plan-badge" { fill @paper; border 2 @ink; font-size 11; weight 800; padding 2 7 }
 style "plan-step" { color @on-bright }
 style "plan-warning" { color @on-bright; weight 800 }
-style "plan-confirm" { fill @solid; color @on-solid; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
+style "plan-confirm" {
+    fill @solid; color @on-solid; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true
+    :hover { fill @solid-hover }
+}
 style "plan-cancel" { fill @paper; color @ink; border 3 @ink; h 44; padding 0 18; weight 800; gap 10; key-hint #true }
 style "env-head" { padding 10 14 }
 style "env-table.frame" { fill @paper; border 3 @ink; shadow 6 6 0 @ink }
