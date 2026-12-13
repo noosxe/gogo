@@ -443,6 +443,98 @@ fn borders_are_one_even_odd_ring_or_clipped_quads_for_different_sides() {
     assert!(scene(&root_tree(boxed(50.0, 50.0, none)).0).ops.is_empty());
 }
 
+/// Every point well inside the border's ring is inside some side's share of it, so no
+/// corner is left unpainted.
+fn assert_ring_painted(l: &DisplayList, what: &str) {
+    use peniko::kurbo::{Point, Shape as _};
+    let mut ring = None;
+    let mut sides = Vec::new();
+    for op in &l.ops {
+        match op {
+            Op::PushClip {
+                shape: Shape::Path { path, .. },
+            } => ring = Some(path),
+            Op::Fill {
+                shape: Shape::Path { path, .. },
+                ..
+            } => sides.push(path),
+            _ => {}
+        }
+    }
+    let ring = ring.expect("a clipped ring");
+    let area = ring.bounding_box();
+    let mut inside = 0;
+    for yi in 0..200 {
+        for xi in 0..200 {
+            // Off the grid of the edges themselves.
+            let p = Point::new(
+                area.x0 + area.width() * (f64::from(xi) + 0.37) / 200.0,
+                area.y0 + area.height() * (f64::from(yi) + 0.61) / 200.0,
+            );
+            if ring.winding(p) % 2 == 0 {
+                continue;
+            }
+            inside += 1;
+            assert!(
+                sides.iter().any(|s| s.winding(p) != 0),
+                "{what}: nothing paints {p:?}"
+            );
+        }
+    }
+    assert!(inside > 0, "{what}: the ring is empty");
+}
+
+#[test]
+fn rounded_borders_of_different_sides_paint_their_corners() {
+    let side = |width: f32, color| Some(Stroke { width, color });
+    let (a, b) = (Color::WHITE, red());
+    let borders = [
+        [side(1.0, a), side(1.0, a), side(1.0, a), side(3.0, b)],
+        [side(2.0, a), side(2.0, b), side(2.0, a), side(2.0, b)],
+        [None, None, None, side(3.0, b)],
+        [side(1.0, a), None, side(6.0, b), None],
+        [side(6.0, a), side(1.0, b), None, side(2.0, b)],
+    ];
+    for border in borders {
+        for radius in [2.0, 12.0, 20.0, 25.0] {
+            for (w, h) in [(120.0, 50.0), (50.0, 90.0)] {
+                for shape in [IrShape::Rect, IrShape::Circle] {
+                    // With a side absent and the radius half the box, the ring thins out
+                    // past the middle of the neighbouring sides: not a case of corners.
+                    let round = shape == IrShape::Circle || radius * 2.0 >= f32::min(w, h);
+                    if round && border.iter().any(Option::is_none) {
+                        continue;
+                    }
+                    let p = paint(|p| {
+                        p.border = border;
+                        p.radius = [radius; 4];
+                        p.shape = shape;
+                    });
+                    let l = scene(&root_tree(boxed(w, h, p)).0);
+                    assert!(balanced(&l));
+                    assert_ring_painted(&l, &format!("{border:?} r{radius} {w}x{h} {shape:?}"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn border_sides_of_one_colour_share_a_path() {
+    let side = |width, color| Some(Stroke { width, color });
+    let p = paint(|p| {
+        p.border = [
+            side(1.0, Color::WHITE),
+            side(1.0, Color::WHITE),
+            side(1.0, Color::WHITE),
+            side(3.0, red()),
+        ];
+        p.radius = [12.0; 4];
+    });
+    let l = scene(&root_tree(boxed(50.0, 50.0, p)).0);
+    assert_eq!(kinds(&l), ["PushClip", "Fill", "Fill", "Pop"]);
+}
+
 fn text_node(s: &str, style: TextStyle) -> Node {
     Node::new(Kind::Text {
         text: s.into(),

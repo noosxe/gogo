@@ -45,7 +45,8 @@ list. `Renderer::render(&DisplayList, &dyn ImageStore, scale, &mut Surface)` dra
 6. scanlines;
 7. reflection;
 8. inner shadow;
-9. border;
+9. border (sides of different colours part along the mitre of each corner, carried
+   across the whole rounded corner);
 10. the node's own text runs (after the border, so a border never covers text);
 11. children;
 12. focus ring.
