@@ -27,11 +27,11 @@ pub(super) fn going() -> ErrorView {
 
 fn what(purged: Purged) -> &'static str {
     match purged {
-        Purged::DownloadRecords => "the download records",
-        Purged::ProductCache => "the product cache",
-        Purged::VerifyCache => "the verify cache",
-        Purged::CometUsername => "the user name kept for Comet",
-        Purged::Covers => "the cover pictures",
+        Purged::DownloadRecords => "download records",
+        Purged::ProductCache => "product cache",
+        Purged::VerifyCache => "verify cache",
+        Purged::CometUsername => "user name kept for Comet",
+        Purged::Covers => "cover pictures",
     }
 }
 
@@ -47,12 +47,12 @@ fn card(store: TokenStoreKind, purge: bool, running: bool, home: Option<&str>) -
     };
     let mut steps = vec![step(
         StepKind::Delete,
-        format!("Remove the stored sign-in from {from}"),
+        format!("The stored sign-in in {from}"),
     )];
     if purge {
         steps.extend(Purged::ALL.into_iter().map(|p| {
             let path = text::shown(&p.path().display().to_string(), home);
-            step(StepKind::Delete, format!("Delete {} ({path})", what(p)))
+            step(StepKind::Delete, format!("The {} ({path})", what(p)))
         }));
     }
     steps.push(step(
@@ -154,7 +154,7 @@ impl CoreBackend {
                     shared.refresh();
                     for (purged, e) in &left {
                         tracing::warn!(
-                            "{} not deleted: {}",
+                            "the {} not deleted: {}",
                             what(*purged),
                             errors::clean(&e.to_string())
                         );
@@ -332,23 +332,25 @@ mod tests {
         };
         let kept = "Games, downloads, saves, prefixes and settings stay.";
         let plain = card(TokenStoreKind::Keyring, false, false, None);
+        crate::dialog::assert_kind_said_once(&plain);
         assert_eq!(
             lines(&plain),
-            ["Remove the stored sign-in from the system keyring", kept]
+            ["The stored sign-in in the system keyring", kept]
         );
         assert!(plain.reversible && plain.warnings.is_empty());
         assert_eq!(plain.title, "Sign out?");
 
         let purge = card(TokenStoreKind::File, true, true, Some("/nowhere"));
+        crate::dialog::assert_kind_said_once(&purge);
         let said = lines(&purge);
-        assert_eq!(said[0], "Remove the stored sign-in from the token file");
+        assert_eq!(said[0], "The stored sign-in in the token file");
         assert_eq!(said.last().map(String::as_str), Some(kept));
         for (line, what) in said[1..].iter().zip([
-            "Delete the download records (",
-            "Delete the product cache (",
-            "Delete the verify cache (",
-            "Delete the user name kept for Comet (",
-            "Delete the cover pictures (",
+            "The download records (",
+            "The product cache (",
+            "The verify cache (",
+            "The user name kept for Comet (",
+            "The cover pictures (",
         ]) {
             assert!(line.starts_with(what), "{line}");
         }

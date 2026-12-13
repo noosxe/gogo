@@ -461,6 +461,7 @@ impl Rig {
         let started = Instant::now();
         loop {
             self.model.pump();
+            crate::dialog::assert_modal_says_kind_once(self.model.modal());
             if done(self) {
                 return;
             }
@@ -893,7 +894,7 @@ fn the_gogo_command_is_the_one_beside_the_app_else_on_the_path() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resume_that_would_replace_a_game_or_write_elsewhere_asks_again() {
-    for (moved, line) in [(false, "Replaces the game files"), (true, "library")] {
+    for (moved, line) in [(false, "The game files in "), (true, "library")] {
         let (mut rig, _server) = build_rig().await;
         rig.ask_build();
         rig.card().await;

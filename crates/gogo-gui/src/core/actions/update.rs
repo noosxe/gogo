@@ -293,12 +293,12 @@ pub(super) fn plan_settle(
         ));
         if !half.removing.is_empty() {
             let removed = names(half.removing.iter().map(String::as_str));
-            steps.push(step(StepKind::Delete, format!("Remove DLC: {removed}")));
+            steps.push(step(StepKind::Delete, format!("DLC: {removed}")));
         }
     } else {
         steps.push(step(
             StepKind::Replace,
-            "Replaced and removed files are put back, new ones are removed",
+            "The old files are put back, new ones are removed",
         ));
         warnings.push(
             "Afterwards the game can't be updated in place: set it up again to update.".to_string(),
@@ -443,7 +443,7 @@ fn card(p: &UpdatePlan, title: &str) -> Plan {
     if p.resume {
         steps.push(step(StepKind::Info, "Continues a download that stopped"));
     } else if p.autosnapshot {
-        steps.push(step(StepKind::Snapshot, "A snapshot is taken first"));
+        steps.push(step(StepKind::Snapshot, "The game as it is, first"));
     } else {
         warnings.push(
             "No snapshot is taken first (they are off or unavailable), so the update \
@@ -453,7 +453,7 @@ fn card(p: &UpdatePlan, title: &str) -> Plan {
     }
     steps.push(PlanStep {
         kind: StepKind::Download,
-        text: "Download, at most (only changed files are fetched)".to_string(),
+        text: "Changed files only, at most".to_string(),
         bytes: Some(p.download_size),
     });
     steps.push(step(
@@ -470,7 +470,7 @@ fn card(p: &UpdatePlan, title: &str) -> Plan {
         let removed = names(p.removing.iter().map(|d| d.title.as_str()));
         steps.push(PlanStep {
             kind: StepKind::Delete,
-            text: format!("Remove DLC the new build lacks: {removed}"),
+            text: format!("DLC the new build lacks: {removed}"),
             bytes: Some(p.dlc_files.iter().filter_map(|e| e.size).sum()),
         });
         warnings.push(format!(

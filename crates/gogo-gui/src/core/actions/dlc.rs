@@ -353,7 +353,7 @@ impl Lines {
         if resume {
             self.push(StepKind::Info, "Continues a change that stopped");
         } else if taken {
-            self.push(StepKind::Snapshot, "A snapshot is taken first");
+            self.push(StepKind::Snapshot, "The game as it is, first");
         } else {
             self.warnings.push(
                 "No snapshot is taken first (they are off or unavailable), so this can't be \
@@ -375,12 +375,12 @@ impl Lines {
 
     fn runtime(&mut self, needs: dc::RuntimeNeeds) {
         let what = match (needs.proton, needs.umu) {
-            (true, true) => "Proton and umu are",
-            (true, false) => "Proton is",
-            (false, true) => "umu is",
+            (true, true) => "Proton and umu",
+            (true, false) => "Proton",
+            (false, true) => "umu",
             (false, false) => return,
         };
-        self.push(StepKind::Download, format!("{what} downloaded first"));
+        self.push(StepKind::Download, format!("{what}, first"));
     }
 }
 
@@ -394,7 +394,7 @@ fn lines(planned: &Planned) -> Option<(Change, String, Lines)> {
             l.push(StepKind::Info, format!("DLC: {named}"));
             l.snapshot(a.resume, a.autosnapshot);
             if p.download_size > 0 {
-                l.download("Download, at most", p.download_size);
+                l.download("The DLC's files, at most", p.download_size);
             } else {
                 l.push(StepKind::Info, "Nothing needs downloading");
             }
@@ -438,7 +438,7 @@ fn lines(planned: &Planned) -> Option<(Change, String, Lines)> {
                 .filter_map(|f| f.file.size)
                 .sum();
             if p.downloads() {
-                l.download("Download the versions without the DLC", fetched);
+                l.download("The versions without the DLC", fetched);
             }
             l.steps.push(sized(
                 StepKind::Delete,
@@ -449,7 +449,7 @@ fn lines(planned: &Planned) -> Option<(Change, String, Lines)> {
                 l.steps.push(sized(
                     StepKind::Replace,
                     format!(
-                        "Puts back {} the DLC changed",
+                        "{} the DLC changed, put back",
                         counted(p.restored.len(), "file")
                     ),
                     p.restored_bytes,
@@ -468,7 +468,7 @@ fn lines(planned: &Planned) -> Option<(Change, String, Lines)> {
             l.snapshot(a.resume, a.autosnapshot);
             l.runtime(a.runtime);
             if a.download_size > 0 {
-                l.download("Download the DLC installers", a.download_size);
+                l.download("The DLC installers", a.download_size);
             } else {
                 l.push(StepKind::Info, "The installers are already downloaded");
             }

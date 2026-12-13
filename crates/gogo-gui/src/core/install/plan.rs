@@ -304,7 +304,7 @@ fn card(preview: &SetupPreview, answers: &Answers, snapshots: bool) -> (Plan, Ve
         steps.push(step(
             StepKind::Snapshot,
             format!(
-                "Snapshot first, where the game's folder allows it: {} to {}",
+                "Before the change from {} to {}, where the game's folder allows it",
                 errors::path(from),
                 errors::path(to)
             ),
@@ -511,12 +511,12 @@ fn build_card(asked: &Asked, preview: &BuildPreview, build: &Build) -> (Plan, Ve
     if preview.rebuild {
         steps.push(step(
             StepKind::Replace,
-            format!("Replaces the game files in {dir}"),
+            format!("The game files in {dir}"),
             None,
         ));
         steps.push(step(
             StepKind::Snapshot,
-            "A snapshot first, where the game's folder allows it and snapshots are on",
+            "The game first, where its folder allows it and snapshots are on",
             None,
         ));
     } else {

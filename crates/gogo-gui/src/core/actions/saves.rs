@@ -239,13 +239,26 @@ impl Decide for Agreement<'_> {
     }
 }
 
+/// A size to the byte, its digits grouped in threes.
+fn exact_words(bytes: u64) -> String {
+    let digits = bytes.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out + " bytes"
+}
+
 /// The two copies' sizes as they are shown: rounded, unless rounding would make two
 /// copies read alike, then both to the byte.
 fn size_pair(local: Option<u64>, cloud: Option<u64>) -> (String, String) {
     let words = |bytes: Option<u64>| bytes.map(size_words).unwrap_or_default();
     match (local, cloud) {
         (Some(l), Some(c)) if l >= 1000 && size_words(l) == size_words(c) => {
-            (format!("{l} bytes"), format!("{c} bytes"))
+            (exact_words(l), exact_words(c))
         }
         _ => (words(local), words(cloud)),
     }
@@ -504,7 +517,7 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
                 lost.push(step(
                     StepKind::Replace,
                     format!(
-                        "Overwrite on this computer: {name} ({}) with the cloud's ({}){settled}",
+                        "On this computer: {name} ({}), with the cloud's ({}){settled}",
                         side.local, side.cloud
                     ),
                 ));
@@ -532,7 +545,7 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
                 facts.overwrites_saves = true;
                 lost.push(step(
                     StepKind::Delete,
-                    format!("Delete on this computer: {name} ({}){settled}", side.local),
+                    format!("On this computer: {name} ({}){settled}", side.local),
                 ));
             }
             Op::Upload => {
@@ -540,7 +553,7 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
                 lost.push(step(
                     StepKind::Replace,
                     format!(
-                        "Overwrite in the cloud: {name} ({}) with this computer's ({}){settled}",
+                        "In the cloud: {name} ({}), with this computer's ({}){settled}",
                         side.cloud, side.local
                     ),
                 ));
@@ -549,7 +562,7 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
                 facts.replaces_cloud_saves = true;
                 lost.push(step(
                     StepKind::Delete,
-                    format!("Delete in the cloud: {name} ({}){settled}", side.cloud),
+                    format!("In the cloud: {name} ({}){settled}", side.cloud),
                 ));
             }
         }
@@ -559,7 +572,7 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
     if facts.overwrites_saves {
         steps.push(step(
             StepKind::Snapshot,
-            "Take a snapshot first, if the game has automatic snapshots",
+            "The game first, if it has automatic snapshots",
         ));
     }
     if facts.overwrites_saves || facts.replaces_cloud_saves || kept_both {
@@ -574,19 +587,19 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
     if downloads > 0 {
         steps.push(step(
             StepKind::Download,
-            format!("Download {} not on this computer yet", files(downloads)),
+            format!("{} not on this computer yet", files(downloads)),
         ));
     }
     if uploads > 0 {
         steps.push(step(
             StepKind::Info,
-            format!("Upload {} not in the cloud yet", files(uploads)),
+            format!("To upload: {} not in the cloud yet", files(uploads)),
         ));
     }
     if records > 0 {
         steps.push(step(
             StepKind::Info,
-            format!("Note {} as the same on both sides", files(records)),
+            format!("{} recorded as the same on both sides", files(records)),
         ));
     }
 
@@ -875,7 +888,7 @@ mod unit {
         let pair = |l, c| size_pair(Some(l), Some(c));
         assert_eq!(
             pair(1_234_567, 1_239_999),
-            ("1234567 bytes".into(), "1239999 bytes".into())
+            ("1,234,567 bytes".into(), "1,239,999 bytes".into())
         );
         assert_eq!(
             pair(1_234_567, 2_000_000),

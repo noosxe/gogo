@@ -142,7 +142,7 @@ fn card(title: &str, id: u64, report: &full::Report) -> Result<(Plan, PlanFacts)
         step(
             StepKind::Info,
             format!(
-                "The cloud holds no save files: note its {} in a new folder in {into}",
+                "The cloud holds no save files: only a note of its {} goes into a new folder in {into}",
                 markers(report.deleted)
             ),
         )
@@ -150,7 +150,7 @@ fn card(title: &str, id: u64, report: &full::Report) -> Result<(Plan, PlanFacts)
         step(
             StepKind::Download,
             format!(
-                "Download {} from the cloud into a new folder in {into}",
+                "{} from the cloud, into a new folder in {into}",
                 files(report.files)
             ),
         )

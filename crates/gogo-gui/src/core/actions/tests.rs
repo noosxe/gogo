@@ -604,6 +604,7 @@ impl Driven {
         let started = Instant::now();
         loop {
             self.model.pump();
+            crate::dialog::assert_modal_says_kind_once(self.model.modal());
             if done(self) {
                 return;
             }
@@ -2311,7 +2312,7 @@ fn a_downgrade_and_a_removed_dlc_ask_for_the_title() {
         let mut app = Driven::new().await;
         let said = card(&mut app, &[]).await;
         assert!(
-            said.contains("Remove DLC the new build lacks: Extra Pack"),
+            said.contains("DLC the new build lacks: Extra Pack"),
             "{said}"
         );
         assert!(said.contains("may not load without it"), "{said}");
@@ -2649,7 +2650,7 @@ fn finishing_a_lay_that_takes_dlc_out_asks_for_the_title() {
 
         app.invoke("game.update_finish", &[]);
         let said = app.confirm().await;
-        assert!(said.contains("Remove DLC: Extra Pack"), "{said}");
+        assert!(said.contains("DLC: Extra Pack"), "{said}");
         type_title(&mut app).await;
         app.until("the update finished", |d| {
             d.model
@@ -3235,7 +3236,7 @@ fn a_prune_shows_what_goes_and_keeps_what_games_use() {
         // it is no version a set-up would miss.
         press_prune(&mut app, "unused");
         let said = app.confirm().await;
-        assert!(said.contains("Remove ge-proton/V1"), "{said}");
+        assert!(said.contains(r#"text: "ge-proton/V1"#), "{said}");
         assert!(said.contains("Keeps ge-proton/V3: "), "{said}");
         assert!(!said.contains("downloads it again"), "{said}");
         app.until("the prune", |d| job_is(d, JobState::Done)).await;
@@ -3255,7 +3256,7 @@ fn a_prune_by_id_says_when_the_default_runtime_goes() {
         let mut app = Driven::new().await;
         press_prune(&mut app, "ge-proton");
         let said = app.confirm().await;
-        assert!(said.contains("Remove ge-proton (V1, V2)"), "{said}");
+        assert!(said.contains(r#"text: "ge-proton (V1, V2)""#), "{said}");
         assert!(
             said.contains("ge-proton V2, the newest of the default runtime"),
             "{said}"
@@ -3302,7 +3303,7 @@ fn a_prune_is_refused_while_the_store_is_used_and_shown_again_when_it_changed() 
         let press = app.press(ticket);
         app.model.confirm(ticket, press);
         let said = app.confirm().await;
-        assert!(said.contains("Remove ge-proton (V1, V2, V3)"), "{said}");
+        assert!(said.contains(r#"text: "ge-proton (V1, V2, V3)""#), "{said}");
         // The install's job and the prune's: the versions go one at a time.
         app.until("the prune", |d| {
             let jobs = d.model.jobs();

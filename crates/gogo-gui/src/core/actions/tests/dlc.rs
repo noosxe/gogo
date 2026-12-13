@@ -417,7 +417,7 @@ fn an_add_asks_on_its_card_and_a_removal_asks_for_the_title() {
         for part in [
             "Add Extra Pack, Second Pack to Made Up?",
             "No snapshot is taken first",
-            "Download, at most",
+            "The DLC's files, at most",
             "Its files are put into the game",
             "download cache",
         ] {
@@ -606,9 +606,9 @@ fn an_installer_add_asks_the_language_and_stops_between_installers() {
         assert_eq!(options, ["en"]);
         let said = app.confirm().await;
         for part in [
-            "Download the DLC installers",
+            "The DLC installers",
             "can't be stopped midway",
-            "Proton is downloaded first",
+            "Proton, first",
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
