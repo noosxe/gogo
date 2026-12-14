@@ -363,7 +363,7 @@ impl Shared {
     async fn load(&self, key: Key, asked: u64) -> Result<Image, ArtError> {
         let _slot = self.gate.acquire().await.map_err(|_| ArtError::Fetch)?;
         let (id, kind) = key;
-        let page = self.engine.overview(id).await;
+        let page = self.engine.links(id).await;
         let address = page.as_ref().as_ref().and_then(|o| match kind {
             Kind::Cover => o.cover.clone(),
             Kind::Background => o.background.clone(),

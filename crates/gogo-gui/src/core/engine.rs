@@ -1,7 +1,7 @@
 //! Reading gogo-core and shaping what it says into sources (design 25 §2). Every method
 //! here runs on the runtime, never on the UI thread.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -132,6 +132,52 @@ impl Drop for Taking<'_> {
 
 type InstalledCell = Arc<OnceCell<Arc<Installed>>>;
 
+/// The most whole pages kept. A page is read for a game that is opened, one at a time,
+/// so this covers going back and forth among the last ones; at core's bounds on a page
+/// they take about 10 MiB together.
+pub(super) const PAGES_KEPT: usize = 32;
+
+/// The whole pages of the games last asked for, the oldest first.
+#[derive(Default)]
+struct Pages(VecDeque<(u64, Cell<Option<Overview>>)>);
+
+impl Pages {
+    /// The page of `id` if it is kept, or being read. It does not count as a use.
+    fn kept(&self, id: u64) -> Option<Cell<Option<Overview>>> {
+        let (_, cell) = self.0.iter().find(|(kept, _)| *kept == id)?;
+        Some(Arc::clone(cell))
+    }
+
+    /// The cell of `id`, which is now the last used.
+    fn cell(&mut self, id: u64) -> Cell<Option<Overview>> {
+        let at = self.0.iter().position(|(kept, _)| *kept == id);
+        let cell = at
+            .and_then(|at| self.0.remove(at))
+            .map_or_else(Arc::default, |(_, cell)| cell);
+        self.0.push_back((id, Arc::clone(&cell)));
+        if self.0.len() > PAGES_KEPT {
+            self.0.pop_front();
+        }
+        cell
+    }
+}
+
+/// The addresses of a game's pictures: all that is kept of a page read for them alone,
+/// as that is done for every game of the library.
+pub(super) struct Links {
+    pub(super) cover: Option<String>,
+    pub(super) background: Option<String>,
+}
+
+impl Links {
+    fn of(page: &Overview) -> Self {
+        Links {
+            cover: page.cover.clone(),
+            background: page.background.clone(),
+        }
+    }
+}
+
 /// How far a sign-out is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SigningOut {
@@ -177,7 +223,8 @@ pub(crate) struct Engine {
     pub(super) updating: AtomicBool,
     /// What the checks of this session found of newer builds, per game.
     pub(super) found: Mutex<HashMap<u64, Found>>,
-    overviews: Mutex<HashMap<u64, Cell<Option<Overview>>>>,
+    overviews: Mutex<Pages>,
+    links: Mutex<HashMap<u64, Cell<Option<Links>>>>,
     /// What GOG last said of each game's DLC.
     dlc_catalog: Mutex<HashMap<u64, DlcCatalog>>,
     /// What the cloud-save checks of this session found.
@@ -255,6 +302,7 @@ impl Engine {
             updating: AtomicBool::new(false),
             found: Mutex::default(),
             overviews: Mutex::default(),
+            links: Mutex::default(),
             dlc_catalog: Mutex::default(),
             saves: Mutex::default(),
             playtimes: Mutex::default(),
@@ -612,7 +660,8 @@ impl Engine {
     pub(crate) fn forget(&self) {
         *lock(&self.snapshot) = Arc::default();
         self.forget_installed();
-        lock(&self.overviews).clear();
+        *lock(&self.overviews) = Pages::default();
+        lock(&self.links).clear();
         // Kept, to show if asking again fails.
         for catalog in lock(&self.dlc_catalog).values_mut() {
             catalog.fresh = false;
@@ -723,20 +772,50 @@ impl Engine {
         Ok(session.bearer().await?)
     }
 
-    /// A product's public page, read once. `None` when it could not be read.
+    /// A product's public page, read once while it is among the [`PAGES_KEPT`] last
+    /// asked for. `None` when it could not be read.
     pub(crate) async fn overview(&self, id: u64) -> Arc<Option<Overview>> {
-        let cell = Arc::clone(lock(&self.overviews).entry(id).or_default());
-        let read = cell.get_or_init(|| async {
-            let read = self.parts.endpoints.overview(&self.parts.http, id).await;
-            if let Err(e) = &read {
-                tracing::warn!(
-                    "{}",
-                    errors::view("A game's page could not be read", e).message
-                );
-            }
-            Arc::new(read.ok())
-        });
+        let cell = lock(&self.overviews).cell(id);
+        self.page_in(id, &cell).await
+    }
+
+    /// The picture addresses of a product's page, taken from the whole page when that is
+    /// kept; otherwise the page is read and only they are kept. `None` when it could not
+    /// be read.
+    pub(super) async fn links(&self, id: u64) -> Arc<Option<Links>> {
+        let kept = lock(&self.overviews).kept(id);
+        if let Some(cell) = kept {
+            let page = self.page_in(id, &cell).await;
+            return Arc::new(page.as_ref().as_ref().map(Links::of));
+        }
+        let cell = Arc::clone(lock(&self.links).entry(id).or_default());
+        let read = cell
+            .get_or_init(|| async { Arc::new(self.read_page(id).await.as_ref().map(Links::of)) });
         Arc::clone(read.await)
+    }
+
+    async fn page_in(&self, id: u64, cell: &Cell<Option<Overview>>) -> Arc<Option<Overview>> {
+        let read = cell.get_or_init(|| async { Arc::new(self.read_page(id).await) });
+        Arc::clone(read.await)
+    }
+
+    async fn read_page(&self, id: u64) -> Option<Overview> {
+        let read = self.parts.endpoints.overview(&self.parts.http, id).await;
+        if let Err(e) = &read {
+            tracing::warn!(
+                "{}",
+                errors::view("A game's page could not be read", e).message
+            );
+        }
+        read.ok()
+    }
+
+    /// The games whose whole page is kept, and how many have only their pictures'
+    /// addresses kept.
+    #[cfg(test)]
+    pub(super) fn pages_kept(&self) -> (Vec<u64>, usize) {
+        let whole = lock(&self.overviews).0.iter().map(|(id, _)| *id).collect();
+        (whole, lock(&self.links).len())
     }
 
     async fn snapshot(&self) -> Arc<Snapshot> {

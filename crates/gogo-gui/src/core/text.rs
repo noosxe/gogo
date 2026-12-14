@@ -1,15 +1,17 @@
 //! Server text made fit for a skin: plain, bounded, and without addresses (design 26
 //! §3.7).
 
+use gogo::gog::overview::DESCRIPTION_MAX_BYTES;
+
 use crate::plain::visible;
 
 /// The longest description a skin gets, in characters.
 const DESCRIPTION_MAX: usize = 4000;
 
-/// How much of a description's HTML is read, in bytes. Real ones are a few tens of KB at
-/// most and only [`DESCRIPTION_MAX`] characters are kept, so this is several times what
-/// any needs and bounds what a hostile one costs.
-const DESCRIPTION_INPUT_MAX: usize = 256 * 1024;
+/// How much of a description's HTML is read, in bytes: as much as core keeps of one. Real
+/// ones are a few tens of KB at most and only [`DESCRIPTION_MAX`] characters are kept, so
+/// this is several times what any needs and bounds what a hostile one costs.
+const DESCRIPTION_INPUT_MAX: usize = DESCRIPTION_MAX_BYTES;
 
 /// The longest single-line text (a title, a name), in characters.
 const LINE_MAX: usize = 200;

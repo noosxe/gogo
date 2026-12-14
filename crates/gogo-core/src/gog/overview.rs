@@ -4,9 +4,35 @@
 //! dates, genre, description and the links to its pictures. Every field is optional
 //! in what is read, so a product missing one still shows the rest.
 
-use serde_json::Value;
+use std::collections::HashSet;
+
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value};
 
 use crate::gog::error::ApiError;
+
+/// The most of a page's body that is read. A real page is at most a few hundred KB of
+/// JSON, so this is several times what any needs and bounds what a hostile answer costs.
+const BODY_MAX: usize = 1024 * 1024;
+
+// What is kept of a page is cached for as long as the program runs, so each part of it
+// has a bound of its own.
+
+/// The most of a description that is kept, in bytes.
+pub const DESCRIPTION_MAX_BYTES: usize = 256 * 1024;
+
+/// The most of a name, a title or a date that is kept, in bytes.
+const NAME_MAX_BYTES: usize = 256;
+
+/// The longest address that is kept, in bytes.
+const LINK_MAX_BYTES: usize = 2048;
+
+/// The most names kept of one list.
+const NAMES_MAX: usize = 32;
+
+/// The most entries of one list that are looked at. More than [`NAMES_MAX`], as a name
+/// may come more than once: a language is listed for its text and again for its audio.
+const ENTRIES_MAX: usize = 1024;
 
 /// What the store says about a product. The picture links are the server's text and
 /// are not checked here: a caller that fetches them decides which hosts it trusts.
@@ -39,17 +65,172 @@ fn text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// The texts `name` finds in the entries of a list, without repeats.
+/// The texts `name` finds in the entries of a list, without repeats, at most
+/// [`NAMES_MAX`] of them.
 fn names(list: &Value, name: impl Fn(&Value) -> &Value) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for entry in list.as_array().into_iter().flatten() {
-        if let Some(text) = text(name(entry))
-            && !out.contains(&text)
-        {
-            out.push(text);
-        }
+    // A set beside the list: looking through the list is quadratic in its length.
+    let mut seen = HashSet::new();
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| name(entry).as_str())
+        .filter(|s| !s.is_empty() && seen.insert(*s))
+        .take(NAMES_MAX)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Which parts of the page's JSON are kept: what [`read`] uses, each bounded. The rest
+/// is skipped as it is parsed, so it takes no memory however much of it there is. A
+/// value of another kind than named here is read as `null`.
+enum Keep {
+    /// A string, cut to this many bytes.
+    Text(usize),
+    /// An address. A longer one is dropped: a cut one would name something else.
+    Link,
+    Object(&'static [(&'static str, Keep)]),
+    /// A list's first [`ENTRIES_MAX`] entries.
+    List(&'static Keep),
+}
+
+const NAME: Keep = Keep::Text(NAME_MAX_BYTES);
+const NAMED: Keep = Keep::Object(&[("name", NAME)]);
+const HREF: Keep = Keep::Object(&[("href", Keep::Link)]);
+
+const PAGE_KEPT: Keep = Keep::Object(&[
+    ("description", Keep::Text(DESCRIPTION_MAX_BYTES)),
+    (
+        "_links",
+        Keep::Object(&[
+            ("store", HREF),
+            ("boxArtImage", HREF),
+            ("galaxyBackgroundImage", HREF),
+            ("backgroundImage", HREF),
+        ]),
+    ),
+    (
+        "_embedded",
+        Keep::Object(&[
+            (
+                "product",
+                Keep::Object(&[
+                    ("title", NAME),
+                    ("globalReleaseDate", NAME),
+                    ("gogReleaseDate", NAME),
+                ]),
+            ),
+            ("publishers", Keep::List(&NAMED)),
+            ("publisher", NAMED),
+            ("developers", Keep::List(&NAMED)),
+            ("tags", Keep::List(&NAMED)),
+            (
+                "localizations",
+                Keep::List(&Keep::Object(&[(
+                    "_embedded",
+                    Keep::Object(&[("language", NAMED)]),
+                )])),
+            ),
+            (
+                "supportedOperatingSystems",
+                Keep::List(&Keep::Object(&[("operatingSystem", NAMED)])),
+            ),
+        ]),
+    ),
+]);
+
+impl<'de> DeserializeSeed<'de> for &Keep {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
+        from.deserialize_any(self)
     }
-    out
+}
+
+impl<'de> Visitor<'de> for &Keep {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+        Ok(match *self {
+            Keep::Text(max) => Value::from(&s[..s.floor_char_boundary(max)]),
+            Keep::Link if s.len() <= LINK_MAX_BYTES => Value::from(s),
+            _ => Value::Null,
+        })
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let fields = match *self {
+            Keep::Object(fields) => fields,
+            _ => &[],
+        };
+        let mut kept = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            match fields.iter().find(|(name, _)| *name == key) {
+                Some((_, keep)) => {
+                    let value = map.next_value_seed(keep)?;
+                    kept.insert(key, value);
+                }
+                None => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(match self {
+            Keep::Object(_) => Value::Object(kept),
+            _ => Value::Null,
+        })
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut kept = Vec::new();
+        if let Keep::List(entry) = *self {
+            while kept.len() < ENTRIES_MAX
+                && let Some(value) = seq.next_element_seed(entry)?
+            {
+                kept.push(value);
+            }
+        }
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(match self {
+            Keep::List(_) => Value::Array(kept),
+            _ => Value::Null,
+        })
+    }
+}
+
+/// The kept parts of the body `json`.
+fn kept(json: &[u8]) -> serde_json::Result<Value> {
+    let mut from = serde_json::Deserializer::from_slice(json);
+    let page = PAGE_KEPT.deserialize(&mut from)?;
+    from.end()?;
+    Ok(page)
+}
+
+fn too_large() -> ApiError {
+    ApiError::Other("the store page's data is too large".into())
 }
 
 fn read(page: &Value) -> Overview {
@@ -85,16 +266,28 @@ fn read(page: &Value) -> Overview {
     }
 }
 
-/// Fetch a product's public page data.
+/// Fetch a product's public page data. It sets no timeout of its own, so the caller's
+/// client has to have one.
 pub(crate) async fn overview_at(
     http: &reqwest::Client,
     product_id: u64,
     base: &str,
 ) -> Result<Overview, ApiError> {
     let url = format!("{base}/v2/games/{product_id}?locale=en-US");
-    let resp = ApiError::check(http.get(url).send().await?).await?;
-    let page: Value = resp.json().await.map_err(ApiError::decode)?;
-    Ok(read(&page))
+    let mut resp = ApiError::check(http.get(url).send().await?).await?;
+    if resp.content_length().is_some_and(|n| n > BODY_MAX as u64) {
+        return Err(too_large());
+    }
+    // All of it at once, so that growing never holds the body twice.
+    let named = resp.content_length().unwrap_or(0).min(BODY_MAX as u64);
+    let mut body = Vec::with_capacity(named as usize);
+    while let Some(chunk) = resp.chunk().await.map_err(ApiError::decode)? {
+        if body.len() + chunk.len() > BODY_MAX {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(read(&kept(&body)?))
 }
 
 #[cfg(test)]
@@ -177,6 +370,129 @@ mod tests {
         assert_eq!((o.description, o.slug, o.background), (None, None, None));
         assert!(o.cover.is_some());
         assert_eq!(read(&serde_json::json!([1])), Overview::default());
+    }
+
+    #[tokio::test]
+    async fn a_body_past_the_cap_is_refused() {
+        let server = MockServer::start().await;
+        // JSON of exactly `len` bytes.
+        let page = |len: usize| format!("{{}}{}", " ".repeat(len - 2));
+        for (id, len) in [(1, BODY_MAX), (2, BODY_MAX + 1)] {
+            Mock::given(path(format!("/v2/games/{id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(page(len)))
+                .mount(&server)
+                .await;
+        }
+        let http = crate::gog::http().unwrap();
+        let o = overview_at(&http, 1, &server.uri()).await.unwrap();
+        assert_eq!(o, Overview::default());
+        let e = overview_at(&http, 2, &server.uri()).await.unwrap_err();
+        assert!(matches!(e, ApiError::Other(_)), "{e:?}");
+    }
+
+    #[test]
+    fn only_what_is_read_is_kept_of_a_body() {
+        let junk = format!("[{}0]", r#"{"":0},"#.repeat(10_000));
+        let body = format!(
+            r#"{{"junk":{junk},"description":{junk},"_links":{{"store":{{"href":1,"x":{junk}}}}},
+                "_embedded":{{"other":{junk},"product":"x",
+                "tags":[{{"name":"Indie","x":{junk}}},7]}}}}"#
+        );
+        assert_eq!(
+            kept(body.as_bytes()).unwrap(),
+            serde_json::json!({
+                "description": null,
+                "_links": {"store": {"href": null}},
+                "_embedded": {"product": null, "tags": [{"name": "Indie"}, null]},
+            })
+        );
+        assert!(kept(b"{} {}").is_err());
+        assert!(kept(b"{\"junk\":").is_err());
+    }
+
+    #[tokio::test]
+    async fn what_is_kept_of_a_page_is_bounded() {
+        let list = |n: usize, long: &str| -> Vec<Value> {
+            (0..n)
+                .map(|i| serde_json::json!({ "name": format!("{i}{long}") }))
+                .collect()
+        };
+        // Each language twice, for its text and its audio.
+        let languages: Vec<Value> = (0..200)
+            .map(|i| {
+                let name = format!("l{}", i / 2);
+                serde_json::json!({"_embedded": {"language": {"name": name}}})
+            })
+            .collect();
+        let long = "\u{e9}".repeat(NAME_MAX_BYTES);
+        let page = serde_json::json!({
+            "description": "\u{e9}".repeat(DESCRIPTION_MAX_BYTES),
+            "_links": {
+                "boxArtImage": {"href": "h".repeat(LINK_MAX_BYTES)},
+                "backgroundImage": {"href": "h".repeat(LINK_MAX_BYTES + 1)},
+            },
+            "_embedded": {
+                "product": {"title": long},
+                "developers": list(100, &long),
+                "publishers": list(100, ""),
+                "tags": list(100, ""),
+                "localizations": languages,
+            },
+        });
+        let server = MockServer::start().await;
+        Mock::given(path("/v2/games/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page))
+            .mount(&server)
+            .await;
+        let http = crate::gog::http().unwrap();
+        let o = overview_at(&http, 7, &server.uri()).await.unwrap();
+        assert_eq!(o.description.unwrap().len(), DESCRIPTION_MAX_BYTES);
+        assert!(o.title.unwrap().len() <= NAME_MAX_BYTES);
+        for names in [&o.developers, &o.publishers, &o.genres, &o.languages] {
+            assert_eq!(names.len(), NAMES_MAX);
+            assert!(names.iter().all(|n| n.len() <= NAME_MAX_BYTES));
+        }
+        assert_eq!(o.languages[NAMES_MAX - 1], "l31");
+        assert_eq!(o.cover.unwrap().len(), LINK_MAX_BYTES);
+        assert_eq!(o.background, None);
+    }
+
+    /// A server that answers one request with `response`, then leaves the connection
+    /// open until the client closes it.
+    fn answers(response: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(&response);
+            while stream.read(&mut request).is_ok_and(|n| n > 0) {}
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_body_past_the_cap_is_refused_however_it_is_sent() {
+        let head = "HTTP/1.1 200 OK\r\n";
+        let over = BODY_MAX + 1;
+        // Only the length is sent: it is refused without waiting for the body.
+        let named = format!("{head}content-length: {over}\r\n\r\n").into_bytes();
+        // No length named, and no end: it is refused as soon as it passes the cap.
+        let mut chunked =
+            format!("{head}transfer-encoding: chunked\r\n\r\n{over:x}\r\n").into_bytes();
+        chunked.resize(chunked.len() + over, b' ');
+        let http = crate::gog::http().unwrap();
+        for response in [named, chunked] {
+            let server = answers(response);
+            let answer = overview_at(&http, 7, &server);
+            let e = tokio::time::timeout(std::time::Duration::from_secs(60), answer)
+                .await
+                .expect("refused without the whole body")
+                .unwrap_err();
+            assert!(matches!(e, ApiError::Other(_)), "{e:?}");
+        }
     }
 
     #[tokio::test]

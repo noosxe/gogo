@@ -16,12 +16,13 @@ use gogo_contract::{Value, actions, shapes, sources};
 use gogo_gui_model::{InputEvent, Invocation, Modal, Model, Retry, SourceKey};
 use gogo_ui_scene::{ImageKey, ImageStore};
 use image::ImageFormat;
-use wiremock::matchers::{header, header_exists, path};
+use wiremock::matchers::{header, header_exists, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::account::Account;
 use super::art::ArtStore;
 use super::browser::Browser;
+use super::engine::PAGES_KEPT;
 use super::local::{
     Built, Check, Checks, Installed, Local, Machine, Shelved, UnreadRecords, Unreadable,
 };
@@ -779,6 +780,64 @@ async fn a_cover_a_purge_overtook_is_shown_but_not_kept() {
     }
     assert!(art.get(&cover).is_some(), "it is still drawn");
     assert!(!cache.exists(), "and nothing of it written");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_pages_are_kept_for_the_last_games_opened_only() {
+    let server = gog().await;
+    Mock::given(path_regex("^/v2/games/1[0-9]{3}$"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(page(&server.uri()), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let rig = rig(&server, Arc::new(SignedIn(true)));
+    let origin = server.uri();
+    let art = ArtStore::new(
+        Arc::clone(&rig.engine),
+        tokio::runtime::Handle::current(),
+        Arc::new(move |url: &reqwest::Url| url.as_str().starts_with(&origin)),
+        None,
+        || {},
+    )
+    .expect("a store");
+    let games: Vec<u64> = (1000..1000 + PAGES_KEPT as u64 + 8).collect();
+    let started = Instant::now();
+    loop {
+        // Every one is asked for, each round: only so many wait at once.
+        let waiting = games
+            .iter()
+            .filter(|id| {
+                let cover = ImageKey::Handle(format!("art:{id}:cover").into());
+                art.get(&cover).is_none()
+            })
+            .count();
+        if waiting == 0 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "no covers");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(rig.engine.pages_kept(), (Vec::new(), games.len()));
+
+    for &id in &games {
+        assert!(rig.engine.overview(id).await.is_some());
+    }
+    assert_eq!(rig.engine.pages_kept().0, games[8..]);
+
+    // A use keeps a page; the one used longest ago goes, and is read again.
+    rig.engine.overview(games[8]).await;
+    rig.engine.overview(games[0]).await;
+    let (kept, _) = rig.engine.pages_kept();
+    assert_eq!(kept.len(), PAGES_KEPT);
+    assert!(kept.contains(&games[8]) && !kept.contains(&games[9]));
+    let requests = server.received_requests().await.expect("recorded");
+    let read = |id: u64| {
+        let page = format!("/v2/games/{id}");
+        requests.iter().filter(|r| r.url.path() == page).count()
+    };
+    // Once for its cover, then once each time it was opened anew.
+    assert_eq!((read(games[0]), read(games[8])), (3, 2));
 }
 
 /// A token store with nothing in it.
