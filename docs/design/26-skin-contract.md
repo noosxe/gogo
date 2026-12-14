@@ -234,12 +234,18 @@ pads or a table of contents (§5: these are stock components).
 |---|---|---|---|
 | `updates` | `List<UpdateHint{ game: GameSummary, from, to, state: available\|not_checked, size: Bytes?, removes_dlc: Bool }>` | on demand + event | `update`, `builds --installed` |
 | `apps` | `List<App{ game: GameSummary, entry_kind: menu\|app_bundle, runtime, renderer, dlc: Number, size: Bytes, last_launch: Time? }>` | event | `apps list` |
-| `runtimes`, `renderers` | `List<CatalogEntry{ id, latest, cached: [Text], used_by: [GameSummary], os: Os }>` | on demand | `runtimes list`, `renderers list` |
+| `runtimes`, `renderers` | `List<CatalogEntry{ id, latest, cached: [Text], latest_cached: Bool?, used_by: [GameSummary], os: Os }>` | on demand | `runtimes list`, `renderers list` |
 | `doctor.all` | `List<{ game: GameSummary, summary{ok: Number, warn: Number, fail: Number} }>` | on demand | `doctor` for every app |
 | `settings` | `List<Setting{ key, type, value, default, source: file\|env\|default, description, choices: [Text]?, restart: Bool }>`; `value` and `default` are text, a number or a yes/no, as `type` says; `value` is the settings file's as last read, and `restart` says this run still uses another value until the app is started again | event | `config get` |
 
 A `runtimes` or `renderers` entry's `os` is this machine's system: the shelves list what
 this machine has cached, so every entry is for it.
+
+The app asks no one for newer versions, so `latest` is the version the catalog pins for the
+entry, or `not checked` for an entry with no pin. `latest_cached` says whether installing the
+latest would fetch anything: `false` when nothing is cached or the pinned version isn't,
+`true` when the pinned version is, and null when that isn't known (no pin, something cached).
+A skin offers "Install latest" as the main key only on `latest_cached == false`.
 
 ### 3.6 Plan previews
 

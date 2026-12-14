@@ -917,6 +917,7 @@ impl Local for Two {
         vec![Shelved {
             id: id.to_string(),
             cached: vec!["1.0".to_string()],
+            pinned: (!renderers).then(|| "1.1".to_string()),
             used_by: vec![10, 12],
         }]
     }
@@ -933,7 +934,13 @@ async fn runtimes_and_renderers_say_what_is_here_and_ask_nobody() {
             panic!("{value:?}");
         };
         assert_eq!(field(entry, "id"), &Value::str(id));
-        assert_eq!(field(entry, "latest"), &Value::str("not checked"));
+        // Only the runtime has a pin: what is here is not it.
+        let (latest, cached) = match source {
+            "runtimes" => ("1.1", Value::Bool(false)),
+            _ => ("not checked", Value::Null),
+        };
+        assert_eq!(field(entry, "latest"), &Value::str(latest));
+        assert_eq!(field(entry, "latest_cached"), &cached);
         assert_eq!(items(field(entry, "cached")), [Value::str("1.0")]);
         let users = items(field(entry, "used_by"));
         let titles: Vec<_> = users.iter().map(|g| field(g, "title")).collect();

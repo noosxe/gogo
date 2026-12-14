@@ -240,10 +240,19 @@ fn queue() -> Value {
     ])
 }
 
+/// As the real app says it: not known when `latest` isn't and something is cached.
+fn latest_cached(latest: &str, cached: &[&str]) -> Value {
+    if latest == "not checked" && !cached.is_empty() {
+        return Value::Null;
+    }
+    Value::Bool(cached.contains(&latest))
+}
+
 fn catalog(id: &str, latest: &str, cached: &[&str], used_by: &[&str]) -> Value {
     map(vec![
         ("id", text(id)),
         ("latest", text(latest)),
+        ("latest_cached", latest_cached(latest, cached)),
         ("cached", list(cached.iter().map(|v| text(v)).collect())),
         (
             "used_by",

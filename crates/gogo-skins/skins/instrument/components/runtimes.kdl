@@ -17,7 +17,9 @@ component "catalog-entry" params="entry install prune" {
             text "no game" style="mono-lo" when="{(entry.used_by | len) == 0}"
         }
         row gap=@space.3 wrap=#true padding="0 4 4 0" {
-            button "Install latest" style="small" action="{install}" args="{entry.id}" label="Install latest {entry.id}"
+            // The main key while there is something new to fetch.
+            button "Install latest" action="{install}" args="{entry.id}" label="Install latest {entry.id}" style="primary small" when="{entry.latest_cached == false}"
+            button "Install latest" action="{install}" args="{entry.id}" label="Install latest {entry.id}" style="small" when="{not (entry.latest_cached == false)}"
             spacer
             button "Remove unused versions" style="small danger" action="{prune}" args="{entry.id}" label="Remove unused versions of {entry.id}" when="{entry.cached}"
         }
