@@ -294,12 +294,12 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
 
 | Element | Meaning |
 |---|---|
-| `text "<template>"` | One line, unless `text-wrap #true` (wraps at word boundaries) or `lines N` with N > 1 (wraps, at most N lines, the last cut with `…`). `lines 1` keeps one line and cuts it with `…` at its box; without `lines` a line wider than its box runs past it |
+| `text "<template>"` | One line, unless `text-wrap #true` (wraps at word boundaries) or `lines N` with N > 1 (wraps, at most N lines, the last cut with `…`). `lines 1` keeps one line and cuts it with `…` at its box; without `lines` a line wider than its box runs past it. Takes `a11y-hidden` (§5.3) |
 | `icon "<name>"` | A vector icon shipped with the engine: `play`, `square`, `circle`, `chevron-down`, `dot`. An unknown name is a load error |
 | `art "{g.art.cover}"` | Game art by handle, with `fit="cover"` (default), `"contain"` or `"fill"` (stretch to the box); `label=` names it for screen readers (S14) |
-| `image src="assets/x.png"` | A PNG or SVG from the skin folder, by the `src` property: plain text, a path from the skin root that names an asset the skin has. A URL (`https:`, `data:`, any scheme), a path with `..`, or a file that isn't an image is a load error (S10, S11). Needs `label=` (S14) |
+| `image src="assets/x.png"` | A PNG or SVG from the skin folder, by the `src` property: plain text, a path from the skin root that names an asset the skin has. A URL (`https:`, `data:`, any scheme), a path with `..`, or a file that isn't an image is a load error (S10, S11). Needs `label=` (S14), unless `a11y-hidden=#true` (§5.3) |
 | `label "<template>"` | Text, like `text` |
-| `chip`, `badge` | Small labelled marks, with `tone=` (a word, usually a status or a semantic colour, that picks style variants such as `chip.warn`: §9.1) and `icon=`; read as a label |
+| `chip`, `badge` | Small labelled marks, with `tone=` (a word, usually a status or a semantic colour, that picks style variants such as `chip.warn`: §9.1) and `icon=`; read as a label. A `badge` takes `a11y-hidden` (§5.3) |
 | `display "<template>"` | Like `chip`, but read as a live status (an LCD-style readout) |
 | `dot`, `led` | An 8 px circle; `on="{expr}"` puts it in its `:on` state, and `tone=` picks variants such as `dot.success` like a `chip`'s. A `led` with `label=` is read as an on/off indicator |
 | `card`, `module` | A titled panel (`title=`, `link=`, `link-action=`); `module` is the same element under a name that suits instrument-style skins |
@@ -372,6 +372,23 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
   `image`. The name is the element's own text, a non-empty `label=` or `title=`, or an
   enclosing `field "<label>"`. A `card` or `module` with `link-action` needs `link=` text.
   `tabs` is named by its sections.
+- **`a11y-hidden=#true`** (S14) keeps a `text`, `badge` or `image` from screen readers; it
+  changes nothing that is drawn. It is `#true` or `#false`, never an expression, and on any
+  other element it is an unknown property. An `image` with it needs no `label`. The engine
+  leaves the node out only when nothing is lost:
+  - it has no name (an unlabelled `image`, an empty text); or
+  - its name (the text, or the image's `label`) stands, word for word, in the name of the
+    control just before or just after it under the same parent. That sibling is a control,
+    or holds exactly one (a lamp over a key, say). Case and the punctuation around a word
+    are not compared; punctuation on its own (`!`) is never taken as said.
+
+  Otherwise the node is read as if the property weren't there. Inside a control that takes
+  its name from its content, the name keeps the text.
+
+  ```kdl
+  menu "More" label="More pages, {warned} warnings" id="nav-more" { … }
+  badge "{warned}" a11y-hidden=#true
+  ```
 - `when=` and `ui.set` are the only ways a skin reacts. Nothing fires on load, hover or a
   timer (S4).
 

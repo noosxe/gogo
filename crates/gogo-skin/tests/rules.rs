@@ -1229,6 +1229,52 @@ fn cases() -> Vec<Case> {
             Some("menu"),
         ),
         case(
+            "§5.3 S14",
+            "a control hidden from screen readers",
+            |f| {
+                rep(
+                    f,
+                    SHELL,
+                    "button \"Settings\"",
+                    "button \"Settings\" a11y-hidden=#true",
+                )
+            },
+            UnknownProperty,
+            Route("shell"),
+            Some("a11y-hidden"),
+        ),
+        case(
+            "§5.3 S14",
+            "an app widget hidden from screen readers",
+            |f| {
+                rep(
+                    f,
+                    GAME,
+                    "plan-card for=",
+                    "plan-card a11y-hidden=#true for=",
+                )
+            },
+            UnknownProperty,
+            Route("game"),
+            Some("a11y-hidden"),
+        ),
+        case(
+            "§5.2 S14",
+            "a container hidden from screen readers",
+            |f| game_insert(f, "row a11y-hidden=#true {\n        text \"x\"\n    }"),
+            UnknownProperty,
+            Route("game"),
+            Some("a11y-hidden"),
+        ),
+        case(
+            "§5.2 S14",
+            "a11y-hidden that is not a yes or no",
+            |f| game_insert(f, "text \"x\" a11y-hidden=\"{1 == 1}\""),
+            PropertyValue,
+            Route("game"),
+            Some("\"{1 == 1}\""),
+        ),
+        case(
             "§5.2 S14",
             "art without a label",
             |f| rep(f, GAME, " label=\"{g.title} cover\"", ""),
@@ -4744,4 +4790,26 @@ fn a_section_listed_twice_in_tabs_is_refused() {
     assert!(dup.message.contains("twice"), "{}", dup.message);
     assert_eq!(dup.level, Level::Route("game".into()));
     assert_eq!(dup.text.as_deref(), Some("overview"));
+}
+
+#[test]
+fn an_image_hidden_from_screen_readers_needs_no_label() {
+    let with = |hidden: &str| {
+        let mut f = base();
+        add(&mut f, "assets/mark.png", png());
+        let image = format!("image src=\"assets/mark.png\"{hidden}\n    tabs ");
+        rep(&mut f, "routes/game.kdl", "tabs ", &image);
+        load(f).unwrap_or_else(|r| panic!("{r}"))
+    };
+    let hidden = with(" a11y-hidden=#true");
+    assert!(hidden.report().is_clean(), "{}", hidden.report());
+    for hidden in ["", " a11y-hidden=#false"] {
+        let pkg = with(hidden);
+        let found = pkg.report().findings();
+        assert!(
+            found.iter().any(|f| f.code == Code::AccessibleName),
+            "{}",
+            pkg.report()
+        );
+    }
 }

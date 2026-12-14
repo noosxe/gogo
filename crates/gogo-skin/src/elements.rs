@@ -87,11 +87,14 @@ static ELEMENTS: &[Spec] = &[
     el("spacer", Args::None, &[], Kids::None),
     el("divider", Args::None, &[], Kids::None),
     // 5.2 Content
-    el("text", Args::One, &["mono"], Kids::None),
+    el("text", Args::One, &["mono", "a11y-hidden"], Kids::None),
     el("label", Args::One, &["mono"], Kids::None),
     el("icon", Args::One, &[], Kids::None),
     el("art", Args::One, &["fit"], Kids::None),
-    req(el("image", Args::None, &["src"], Kids::None), &["src"]),
+    req(
+        el("image", Args::None, &["src", "a11y-hidden"], Kids::None),
+        &["src"],
+    ),
     el(
         "chip",
         Args::ZeroOrOne,
@@ -101,7 +104,7 @@ static ELEMENTS: &[Spec] = &[
     el(
         "badge",
         Args::ZeroOrOne,
-        &["tone", "icon", "mono"],
+        &["tone", "icon", "mono", "a11y-hidden"],
         Kids::None,
     ),
     el("display", Args::One, &["tone", "icon", "mono"], Kids::None),
@@ -563,6 +566,15 @@ impl Walk<'_, '_> {
                     );
                 }
             }
+            "a11y-hidden" => {
+                if !matches!(a.val, Val::Bool(_)) {
+                    bad(
+                        self,
+                        Code::PropertyValue,
+                        "`a11y-hidden` takes `#true` or `#false`".to_owned(),
+                    );
+                }
+            }
             "hidden" => {
                 if !matches!(a.val, Val::Bool(_)) {
                     bad(
@@ -824,6 +836,8 @@ impl Walk<'_, '_> {
                 explicit || me.in_field,
                 "`label=` or a surrounding `field`",
             ),
+            // A picture kept from screen readers says nothing, so it may go unnamed.
+            "image" if matches!(prop("a11y-hidden"), Some(Val::Bool(true))) => (false, true, ""),
             "art" | "image" => (true, explicit || me.in_field, "`label=`"),
             "card" | "module" if n.prop("link-action").is_some() => {
                 (true, non_empty(prop("link")), "`link=` text")
