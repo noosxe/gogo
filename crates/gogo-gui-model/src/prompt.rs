@@ -84,6 +84,34 @@ pub enum PromptSpec {
     },
 }
 
+impl PromptSpec {
+    /// Every text the question shows, replaced by what `map` makes of it. A text
+    /// field's start value is what the answer saves, and a conflict's `id` is what the
+    /// answer names it by: both stay.
+    pub(crate) fn map_text(&mut self, map: fn(&str) -> String) {
+        let apply = |text: &mut String| *text = map(text);
+        match self {
+            PromptSpec::Text { label, .. }
+            | PromptSpec::Secret { label, .. }
+            | PromptSpec::Folder { label, .. }
+            | PromptSpec::Confirm { label }
+            | PromptSpec::Offer { label, .. } => apply(label),
+            PromptSpec::Choice { label, options } => {
+                apply(label);
+                options.iter_mut().for_each(apply);
+            }
+            PromptSpec::Plan(plan) => plan.map_text(map),
+            PromptSpec::Conflicts { files } => {
+                for file in files {
+                    for text in [&mut file.name, &mut file.local, &mut file.cloud] {
+                        apply(text);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A file that changed on both sides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConflictFile {
@@ -205,5 +233,101 @@ impl Drop for PromptReply {
 impl fmt::Debug for PromptReply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PromptReply")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorView;
+    use crate::jobs::{JobKind, JobStatus, Step, StepState};
+    use crate::plan::{Plan, PlanStep, StepKind};
+
+    fn upper(text: &str) -> String {
+        text.to_uppercase()
+    }
+
+    #[test]
+    fn a_confirmation_is_typed_without_what_cant_be_typed() {
+        // A kept joiner, an emoji's selector and the app's isolates.
+        let want = "\u{2068}\u{645}\u{6cc}\u{200c}\u{631}\u{2069} \u{2764}\u{fe0f}";
+        let typed = " \u{645}\u{6cc}\u{631} \u{2764} ";
+        assert!(crate::typed_matches(typed, want));
+        assert!(crate::typed_matches(want, want));
+        assert!(!crate::typed_matches("\u{645}\u{6cc} \u{2764}", want));
+        // A CJK ideograph with its own variation selector.
+        assert!(crate::typed_matches("\u{845b}", "\u{845b}\u{e0100}"));
+        // Decomposed in the data, composed as typed.
+        assert!(crate::typed_matches("Pok\u{e9}", "Poke\u{301}"));
+    }
+
+    #[test]
+    fn a_jobs_step_names_and_error_are_mapped() {
+        let mut status = JobStatus::queued(JobKind::Update);
+        status.steps = vec![Step {
+            name: "a".to_string(),
+            state: StepState::Pending,
+            took: None,
+        }];
+        status.error = Some(ErrorView::failed("b", "c"));
+        status.map_text(upper);
+        let error = status.error.expect("kept");
+        assert_eq!(
+            (status.steps[0].name.as_str(), error.message.as_str()),
+            ("A", "C")
+        );
+    }
+
+    #[test]
+    fn mapping_changes_what_is_shown_and_not_what_names_something() {
+        let mut plan = Plan {
+            verb: "go".to_string(),
+            title: "go a\nb?".to_string(),
+            subject: "a\nb".to_string(),
+            steps: vec![PlanStep {
+                kind: StepKind::Info,
+                text: "c".to_string(),
+                bytes: None,
+            }],
+            download: None,
+            disk_delta: None,
+            free: None,
+            warnings: vec!["d".to_string()],
+            reversible: true,
+        };
+        plan.map_text(upper);
+        assert_eq!(
+            (plan.title.as_str(), plan.subject.as_str()),
+            ("GO A\nB?", "A B")
+        );
+        assert_eq!(
+            (plan.steps[0].text.as_str(), plan.warnings[0].as_str()),
+            ("C", "D")
+        );
+
+        let mut spec = PromptSpec::Text {
+            wording: Wording::SIGN_IN,
+            label: "name".to_string(),
+            default: "kept".to_string(),
+        };
+        spec.map_text(upper);
+        assert!(matches!(
+            &spec,
+            PromptSpec::Text { label, default, .. } if label == "NAME" && default == "kept"
+        ));
+        let mut spec = PromptSpec::Conflicts {
+            files: vec![ConflictFile {
+                id: "raw".to_string(),
+                name: "shown".to_string(),
+                local: "here".to_string(),
+                cloud: "there".to_string(),
+                choices: Vec::new(),
+            }],
+        };
+        spec.map_text(upper);
+        assert!(matches!(
+            &spec,
+            PromptSpec::Conflicts { files } if files[0].id == "raw" && files[0].name == "SHOWN"
+        ));
     }
 }

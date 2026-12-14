@@ -626,7 +626,7 @@ expression.
 | optional | `g.update?.to else "—"` | `else` gives a default when the value is null |
 | compare, logic | `g.status == ready and not g.running` | enum values are bare words |
 | ternary | `s.kind == auto ? "auto" : "manual"` | |
-| list pipes | `game.builds($id) \| sort -date \| take 4` | also `where`, `skip n` (the list without its first n items), `len`, `first`, `upper`, `lower`, `trim n` (at most n characters, an ellipsis last when cut), `before x`, `after x` |
+| list pipes | `game.builds($id) \| sort -date \| take 4` | also `where`, `skip n` (the list without its first n items), `len`, `first`, `upper`, `lower`, `trim n` (at most n characters, an ellipsis last when cut; a bidi isolate the cut leaves open is closed before it, not counted), `before x`, `after x` |
 | formatters | `fmt.bytes(x)`, `fmt.ago(t)`, `fmt.count(n, 'file', 'files')` | the fixed list in design 26 §2. `fmt.count` gives the number and the first word when it is 1, else the second |
 | status helpers | `status.word(s)`, `status.tone(s)` | |
 | tokens | `@accent` | |

@@ -647,3 +647,13 @@ fn eval_lends_what_it_does_not_compute() {
     let t = parse_template("{g.title}").unwrap();
     assert!(matches!(t.eval_text(&sc).unwrap(), Cow::Borrowed(_)));
 }
+
+#[test]
+fn close_of_isolates_survives_trim() {
+    // A title the app isolated, cut inside the isolate.
+    let cut = ev("'ab \u{2068}cd\u{2066}ef\u{2069}g\u{2069} h' | trim 8").unwrap();
+    assert_eq!(cut, Value::str("ab \u{2068}cd\u{2066}\u{2069}\u{2069}…"));
+    // One already closed gets no more.
+    let cut = ev("'\u{2068}ab\u{2069} cdef' | trim 7").unwrap();
+    assert_eq!(cut, Value::str("\u{2068}ab\u{2069} c…"));
+}

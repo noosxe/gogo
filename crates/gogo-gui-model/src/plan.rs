@@ -109,12 +109,30 @@ pub(crate) enum Planning {
     Ask(PromptSpec),
 }
 
+impl Plan {
+    /// Every text the card shows, each replaced by what `map` makes of it. The subject
+    /// is typed back to confirm, so it also stays one line.
+    pub fn map_text(&mut self, map: fn(&str) -> String) {
+        for text in [&mut self.verb, &mut self.title] {
+            *text = map(text);
+        }
+        self.subject = map(&self.subject).replace('\n', " ");
+        for step in &mut self.steps {
+            step.text = map(&step.text);
+        }
+        for warning in &mut self.warnings {
+            *warning = map(warning);
+        }
+    }
+}
+
 /// Where the backend puts one plan, from any thread. Dropping it unanswered is a failure.
 pub struct PlanReply {
     cell: Arc<Mutex<Option<Planning>>>,
     signal: Arc<Signal>,
     answers: Vec<PromptAnswer>,
     sent: bool,
+    map: Option<fn(&str) -> String>,
 }
 
 impl PlanReply {
@@ -129,6 +147,7 @@ impl PlanReply {
             signal,
             answers,
             sent: false,
+            map: None,
         };
         (reply, wait)
     }
@@ -137,6 +156,16 @@ impl PlanReply {
     /// order asked.
     pub fn answers(&self) -> &[PromptAnswer] {
         &self.answers
+    }
+
+    /// The same reply, with every text shown from what it is handed (a plan, a question,
+    /// an error) replaced by what `map` makes of it: one place for a backend to clean
+    /// all of it. What names something (an answer's id, a field's start value, an
+    /// error's retry) is left as it is.
+    #[must_use]
+    pub fn map_text(mut self, map: fn(&str) -> String) -> Self {
+        self.map = Some(map);
+        self
     }
 
     /// Hand the plan, or why there is none, to the model.
@@ -161,8 +190,15 @@ impl PlanReply {
         Arc::strong_count(&self.cell) == 1
     }
 
-    fn put(&mut self, result: Planning) {
+    fn put(&mut self, mut result: Planning) {
         self.sent = true;
+        if let Some(map) = self.map {
+            match &mut result {
+                Planning::Done(Ok(planned)) => planned.plan.map_text(map),
+                Planning::Done(Err(error)) => error.map_text(map),
+                Planning::Ask(spec) => spec.map_text(map),
+            }
+        }
         *lock(&self.cell) = Some(result);
         self.signal.raise();
     }

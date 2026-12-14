@@ -89,6 +89,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # `gogo search` text matching (design 17 §4): NFKD folding, "did you mean" distance.
 unicode-normalization = "0.1"
 strsim = "0.11"
+# Unicode properties for the GUI's cleaner of untrusted text; already in the tree through url.
+icu_properties = "2"
 object = { version = "0.40", default-features = false, features = ["read_core", "pe", "std"] }
 
 # — errors / secrets —

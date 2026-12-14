@@ -431,16 +431,7 @@ const UNNAMED: &str = "a save location";
 /// app's own sentence around it; an address is hidden, and a long name is cut. `None`
 /// when nothing is left.
 pub(super) fn location_name(name: &str) -> Option<String> {
-    let visible: String = name
-        .chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '\u{200b}'..='\u{200f}' | '\u{061c}' | '\u{2060}' | '\u{feff}'
-            )
-        })
-        .collect();
-    let plain = crate::plain::name(&visible, NAME_MAX);
+    let plain = crate::plain::name(name, NAME_MAX);
     if plain.contains("://") {
         return Some(text::HIDDEN.to_string());
     }

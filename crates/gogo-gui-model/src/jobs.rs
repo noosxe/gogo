@@ -113,6 +113,19 @@ pub struct Step {
     pub took: Option<f64>,
 }
 
+impl JobStatus {
+    /// Every sentence the job shows (its steps' names and its error), replaced by what
+    /// `map` makes of it.
+    pub(crate) fn map_text(&mut self, map: fn(&str) -> String) {
+        for step in &mut self.steps {
+            step.name = map(&step.name);
+        }
+        if let Some(error) = &mut self.error {
+            error.map_text(map);
+        }
+    }
+}
+
 /// One file of a job.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileProgress {
@@ -254,13 +267,17 @@ pub struct JobSink {
     run: u64,
     /// Numbers the questions of every job.
     asked: Arc<AtomicU64>,
+    map: Option<fn(&str) -> String>,
 }
 
 impl JobSink {
     /// Replace the job's status. Returns `false`, changing nothing, once the job has
     /// ended or this sink belongs to an earlier run: a late progress report can't hide a
     /// failure.
-    pub fn report(&self, status: JobStatus) -> bool {
+    pub fn report(&self, mut status: JobStatus) -> bool {
+        if let Some(map) = self.map {
+            status.map_text(map);
+        }
         let ended;
         {
             let mut latest = lock(&self.latest);
@@ -283,7 +300,10 @@ impl JobSink {
 
     /// Ask the user something on this job's behalf. The reply gets `None` at once if the
     /// job has ended or this sink belongs to an earlier run.
-    pub fn ask(&self, spec: PromptSpec, reply: PromptReply) {
+    pub fn ask(&self, mut spec: PromptSpec, reply: PromptReply) {
+        if let Some(map) = self.map {
+            spec.map_text(map);
+        }
         let refused = {
             let mut latest = lock(&self.latest);
             if latest.run != self.run || latest.status.state.is_terminal() {
@@ -307,6 +327,8 @@ struct Entry {
     listed: bool,
     latest: Arc<Mutex<Latest>>,
     control: Box<dyn JobControl>,
+    /// What [`Jobs::map_text`] set, kept for the sink of a retry.
+    map: Option<fn(&str) -> String>,
     seen: u64,
     /// As of the last drain.
     status: JobStatus,
@@ -375,6 +397,7 @@ impl JobTable {
             table: self,
             listed,
             added: Vec::new(),
+            map: None,
         }
     }
 
@@ -396,6 +419,7 @@ impl JobTable {
             listed,
             latest: Arc::clone(&latest),
             control,
+            map: None,
             seen: 0,
             status,
         });
@@ -405,6 +429,7 @@ impl JobTable {
             signal: Arc::clone(&self.signal),
             run: 0,
             asked: Arc::clone(&self.asked),
+            map: None,
         }
     }
 
@@ -525,6 +550,7 @@ impl JobTable {
             signal: Arc::clone(&signal),
             run,
             asked,
+            map: e.map,
         };
         start(e.control.as_mut(), sink);
         signal.raise();
@@ -651,6 +677,7 @@ pub struct Jobs<'a> {
     table: &'a mut JobTable,
     listed: bool,
     added: Vec<JobId>,
+    map: Option<fn(&str) -> String>,
 }
 
 impl Jobs<'_> {
@@ -665,8 +692,26 @@ impl Jobs<'_> {
         self.push(true, status, control)
     }
 
-    fn push(&mut self, listed: bool, status: JobStatus, control: Box<dyn JobControl>) -> JobSink {
-        let sink = self.table.add(listed, status, control);
+    /// Pass the steps, errors and questions of every job added from here on through
+    /// `map`, as [`PlanReply::map_text`](crate::PlanReply::map_text) does a plan's.
+    pub fn map_text(&mut self, map: fn(&str) -> String) {
+        self.map = Some(map);
+    }
+
+    fn push(
+        &mut self,
+        listed: bool,
+        mut status: JobStatus,
+        control: Box<dyn JobControl>,
+    ) -> JobSink {
+        if let Some(map) = self.map {
+            status.map_text(map);
+        }
+        let mut sink = self.table.add(listed, status, control);
+        sink.map = self.map;
+        if let Some(entry) = self.table.entries.last_mut() {
+            entry.map = self.map;
+        }
         if let Some(e) = self.table.entries.last() {
             self.added.push(e.id.clone());
         }

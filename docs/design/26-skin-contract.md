@@ -281,6 +281,26 @@ warnings: [Text], reversible }`.
    the core's own and names a folder outside home, even one of a single part, the whole
    line is replaced: part by part a name with a space would leave its tail, and these
    fields can be copied (§4.1).
+6. **Characters that hide or reorder text.** Text from GOG or from this machine (titles,
+   names, versions, descriptions) is cleaned before a skin or the app's own cards,
+   questions, errors, menus and notes show it, and before it is copied (a text field's start
+   value and a revealed env value stay exact, being what is stored). Removed: control
+   characters, every format character (general category Cf: the direction marks,
+   embeddings, overrides and isolates, the soft hyphen, tags; not the few that draw: the
+   Arabic number signs and end of ayah, the Syriac abbreviation mark) and every other
+   Default_Ignorable_Code_Point. Two kinds stay where they spell something: a zero-width
+   joiner or non-joiner between two visible non-ASCII characters (an emoji sequence,
+   Persian, Indic scripts), and a variation selector right after a character that takes
+   one (an emoji, a CJK ideograph). A letter keeps at most 4 combining marks, counted
+   in its canonical decomposition, so a precomposed letter's own marks are among the 4.
+   The cleaning comes before the checks of 2–5, so an invisible character can't carry an
+   address or a secret's name past them.
+7. **Right-to-left text in the app's sentences and paths.** After cleaning, the app puts
+   each stretch of right-to-left text in a sentence of its own, or in a path it shows,
+   in an isolate (FSI…PDI), ending a stretch at a path separator, so a title or a folder
+   can't reorder what is around it. Text without right-to-left characters is unchanged.
+   A confirmation typed back is compared without the isolates, joiners and variation
+   selectors, both sides composed (NFC).
 
 ## 4. Actions
 

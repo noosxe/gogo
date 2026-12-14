@@ -61,7 +61,7 @@ impl Classed for super::local::UnreadRecords {
 
 /// A folder as the app shows it (design 26 §3.7).
 pub(crate) fn path(path: &str) -> String {
-    clean(path)
+    crate::plain::isolate(&clean(path))
 }
 
 /// Nobody is signed in.
@@ -202,7 +202,8 @@ pub(crate) fn unchecked(games: u32) -> ErrorView {
 
 /// `text` safe to show.
 pub(super) fn clean(text: &str) -> String {
-    let mut out = gogo::redact::scrub_text(text);
+    // Made plain first: see [`super::text::shown`].
+    let mut out = gogo::redact::scrub_text(&crate::plain::block(text));
     if let Some(home) = home() {
         out = shorten(&out, &home);
     }
@@ -223,7 +224,7 @@ pub(crate) fn of_class(class: Class, title: &str, message: String) -> ErrorView 
         Class::Network => ("Network", "4", "Check the connection and try again."),
         Class::Other => ("Error", "1", ""),
     };
-    ErrorView::new(class, title, message, hint, exit)
+    ErrorView::new(class, title, crate::plain::isolate(&message), hint, exit)
 }
 
 /// For an action the app does not carry out yet.

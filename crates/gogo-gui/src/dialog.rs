@@ -1080,7 +1080,7 @@ fn buttons(
         Content::Plan { plan, ask, .. } => match ask {
             Ask::Confirm => b.button(at, CONFIRM, verb(plan), enabled_if(complete, MAIN))?,
             Ask::Typed { want, typed } => {
-                let matches = complete && typed.text.trim() == want;
+                let matches = complete && gogo_gui_model::typed_matches(&typed.text, want);
                 b.button(at, TYPED, verb(plan), enabled_if(matches, GRAVE))?;
             }
             Ask::Hold(_) => {
