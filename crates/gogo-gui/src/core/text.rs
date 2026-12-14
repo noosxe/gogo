@@ -6,6 +6,11 @@ use crate::plain::visible;
 /// The longest description a skin gets, in characters.
 const DESCRIPTION_MAX: usize = 4000;
 
+/// How much of a description's HTML is read, in bytes. Real ones are a few tens of KB at
+/// most and only [`DESCRIPTION_MAX`] characters are kept, so this is several times what
+/// any needs and bounds what a hostile one costs.
+const DESCRIPTION_INPUT_MAX: usize = 256 * 1024;
+
 /// The longest single-line text (a title, a name), in characters.
 const LINE_MAX: usize = 200;
 
@@ -159,6 +164,30 @@ fn a_users_folder(path: &str) -> bool {
 /// attributes (so no link survives as an address); `script` and `style` go with their
 /// content; the common entities are read; words that are web addresses are dropped.
 pub(crate) fn description(html: &str) -> String {
+    let html = &html[..html.floor_char_boundary(DESCRIPTION_INPUT_MAX)];
+    // Before the words are looked at, as in [`shown`].
+    let text = visible(&unescape(&strip_tags(html)));
+
+    let mut paragraphs = Vec::new();
+    for raw in text.split('\n') {
+        let words: Vec<&str> = raw
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|w| !w.is_empty() && !w.contains("://") && !w.starts_with("www."))
+            .collect();
+        if !words.is_empty() {
+            paragraphs.push(words.join(" "));
+        }
+    }
+    paragraphs
+        .join("\n")
+        .chars()
+        .take(DESCRIPTION_MAX)
+        .collect()
+}
+
+/// `html` without its tags, and without what `script` and `style` hold; a tag that breaks
+/// a line becomes one. Linear in the input.
+fn strip_tags(html: &str) -> String {
     let mut out = String::new();
     let mut rest = html;
     while let Some(open) = rest.find('<') {
@@ -177,37 +206,25 @@ pub(crate) fn description(html: &str) -> String {
             .collect::<String>()
             .to_ascii_lowercase();
         match name.as_str() {
-            "script" | "style" if !tag.starts_with('/') => {
-                let end = format!("</{name}");
-                let lower = rest.to_ascii_lowercase();
-                rest = match lower.find(&end) {
-                    Some(at) => &rest[at..],
-                    None => "",
-                };
-            }
+            "script" | "style" if !tag.starts_with('/') => rest = from_closing_tag(rest, &name),
             "br" | "p" | "div" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" => out.push('\n'),
             _ => out.push(' '),
         }
     }
     out.push_str(rest);
-    // Before the words are looked at, as in [`shown`].
-    let text = visible(&unescape(&out));
+    out
+}
 
-    let mut paragraphs = Vec::new();
-    for raw in text.split('\n') {
-        let words: Vec<&str> = raw
-            .split(|c: char| c.is_whitespace() || c.is_control())
-            .filter(|w| !w.is_empty() && !w.contains("://") && !w.starts_with("www."))
-            .collect();
-        if !words.is_empty() {
-            paragraphs.push(words.join(" "));
-        }
-    }
-    paragraphs
-        .join("\n")
-        .chars()
-        .take(DESCRIPTION_MAX)
-        .collect()
+/// `text` from the first `</name` in it, in any case; nothing when there is none. It reads
+/// no further than that and copies nothing, as one is looked for at every such tag.
+fn from_closing_tag<'a>(text: &'a str, name: &str) -> &'a str {
+    text.match_indices("</")
+        .find(|&(at, end)| {
+            text.as_bytes()[at + end.len()..]
+                .get(..name.len())
+                .is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
+        })
+        .map_or("", |(at, _)| &text[at..])
 }
 
 fn unescape(text: &str) -> String {
@@ -391,6 +408,39 @@ mod tests {
         let html = r#"<div style="x"><a href="https://example.com/a?token=t"><img src="https://example.com/i.png"></a>
             <p>One &amp; two&#33;</p><script>alert(1)</script><ul><li>Three</li><li>see https://example.com/x</li></ul></div>"#;
         assert_eq!(description(html), "One & two!\nThree\nsee");
+    }
+
+    #[test]
+    fn many_script_and_style_tags_are_stripped_in_linear_time() {
+        // Past the input cap, which would hide a scan that is not linear.
+        let mut html = "a<script></script><style></STYLE>b".repeat(200_000);
+        html.push_str("<script");
+        let (send, stripped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(strip_tags(&html)));
+        // Milliseconds when linear, many minutes when each tag copies or rescans the rest.
+        let text = stripped
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("tags are stripped in linear time");
+        assert_eq!(text.matches('a').count(), 200_000);
+        assert_eq!(text.matches('b').count(), 200_000);
+    }
+
+    #[test]
+    fn script_and_style_end_at_their_closing_tag_or_the_end() {
+        assert_eq!(description("a<SCRIPT>x</y></ScRiPt >b"), "a b");
+        assert_eq!(description("a<style>p</p></sty</style>b"), "a b");
+        for unclosed in ["a <script", "a <script>x", "a <style>x</script> b</"] {
+            assert_eq!(description(unclosed), "a", "{unclosed}");
+        }
+    }
+
+    #[test]
+    fn a_description_is_read_up_to_its_cap() {
+        let tags = |len: usize| "<i>".repeat(len / 3) + &" ".repeat(len % 3);
+        let max = DESCRIPTION_INPUT_MAX;
+        assert_eq!(description(&(tags(max - 1) + "ab")), "a");
+        // A character across the cap is left out whole.
+        assert_eq!(description(&(tags(max - 2) + "a\u{e9}b")), "a");
     }
 
     #[test]
