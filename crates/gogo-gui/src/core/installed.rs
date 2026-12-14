@@ -6,7 +6,7 @@ use gogo::macapp::catalog;
 use gogo_contract::Value;
 
 use super::engine::{Engine, Read, record, summary, unread_installed};
-use super::local::{Built, Installed, Machine};
+use super::local::{Built, Installed, Machine, Shelved};
 use super::values::{line, list, map, num, opt, os_word, str};
 use gogo_gui_model::ErrorView;
 
@@ -108,9 +108,15 @@ impl Engine {
                 let title = title.unwrap_or_else(|| id.to_string());
                 record(summary(id, &title, &machine))
             });
+            let latest = entry
+                .pinned
+                .as_deref()
+                .map_or_else(|| str(NOT_CHECKED), line);
+            let latest_cached = latest_cached(&entry);
             map([
                 ("id", line(&entry.id)),
-                ("latest", str(NOT_CHECKED)),
+                ("latest", latest),
+                ("latest_cached", opt(latest_cached.map(Value::Bool))),
                 ("cached", list(entry.cached.iter().map(|v| line(v)))),
                 ("used_by", list(used_by)),
                 ("os", os_word(os)),
@@ -144,5 +150,36 @@ impl Engine {
             .collect();
         games.sort_by_cached_key(|g| (g.title.to_lowercase(), g.id));
         games
+    }
+}
+
+/// Whether installing the latest would fetch nothing; `None` when that isn't known.
+fn latest_cached(entry: &Shelved) -> Option<bool> {
+    if entry.cached.is_empty() {
+        return Some(false);
+    }
+    let pinned = entry.pinned.as_ref()?;
+    Some(entry.cached.contains(pinned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whether_the_latest_is_here_is_said_only_when_known() {
+        let ask = |cached: &[&str], pinned: Option<&str>| {
+            latest_cached(&Shelved {
+                id: "a-runtime".to_string(),
+                cached: cached.iter().map(|v| v.to_string()).collect(),
+                pinned: pinned.map(str::to_string),
+                used_by: Vec::new(),
+            })
+        };
+        assert_eq!(ask(&[], Some("2")), Some(false));
+        assert_eq!(ask(&[], None), Some(false));
+        assert_eq!(ask(&["1"], Some("2")), Some(false));
+        assert_eq!(ask(&["1", "2"], Some("2")), Some(true));
+        assert_eq!(ask(&["1"], None), None);
     }
 }

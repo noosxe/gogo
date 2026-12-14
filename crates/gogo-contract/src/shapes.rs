@@ -750,6 +750,7 @@ pub static CATALOG_ENTRY: Shape = shape(
         f("id", T::Text),
         f("latest", T::Text),
         f("cached", TEXTS),
+        f("latest_cached", T::Option(&T::Bool)),
         f("used_by", GAMES),
         f("os", T::Os),
     ],

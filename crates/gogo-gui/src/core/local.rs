@@ -93,6 +93,9 @@ pub(crate) struct Shelved {
     pub id: String,
     /// The downloaded versions, without the runtimes derived from them.
     pub cached: Vec<String>,
+    /// The version the catalog pins, as `cached` writes it. `None`: the newest is only
+    /// known upstream.
+    pub pinned: Option<String>,
     /// The games that name it, in their records, snapshots or overrides.
     pub used_by: Vec<u64>,
 }
@@ -413,6 +416,11 @@ impl Local for ThisMachine {
                 Some(Shelved {
                     id: e.id.to_string(),
                     cached,
+                    pinned: e
+                        .discovery
+                        .as_ref()
+                        .and_then(|d| d.pinned_version())
+                        .map(|v| shown_version(v).to_string()),
                     used_by: used_by.iter().filter_map(|g| g.parse().ok()).collect(),
                 })
             })
@@ -616,6 +624,11 @@ mod tests {
         let this = ThisMachine {
             download_dir: home.join("downloads"),
         };
+        let pin = |id: &str| {
+            let entry = gogo::macapp::catalog::find(id).expect("in the catalog");
+            let pinned = entry.discovery.as_ref().and_then(|d| d.pinned_version());
+            Some(shown_version(pinned.expect("pinned")).to_string())
+        };
 
         let runtimes = this.shelf(false);
         let renderers = this.shelf(true);
@@ -625,6 +638,7 @@ mod tests {
             [Shelved {
                 id: "ge-proton".to_string(),
                 cached: vec!["10.1".to_string()],
+                pinned: pin("ge-proton"),
                 used_by: vec![10],
             }]
         );
@@ -633,6 +647,7 @@ mod tests {
             [Shelved {
                 id: "cnc-ddraw".to_string(),
                 cached: Vec::new(),
+                pinned: pin("cnc-ddraw"),
                 used_by: vec![10],
             }]
         );
