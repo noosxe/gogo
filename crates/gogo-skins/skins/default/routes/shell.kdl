@@ -21,7 +21,7 @@ route "shell" {
                 item "Doctor{warned > 0 ? ' (' : ''}{warned > 0 ? warned : ''}{warned > 0 ? ')' : ''}" action="nav.go" args="doctor"
                 item "Settings" action="nav.go" args="settings"
             }
-            badge "{warned}" style="count" color=@warn when="{in_more and warned > 0}" id="more-count"
+            badge "{warned}" style="count" color=@warn when="{in_more and warned > 0}" a11y-hidden=#true id="more-count"
             spacer
             text "rate limit" style="marker" when="{q.rate_limit}" id="header-rate-limit"
             button "Search" style="top-search" key="Ctrl K" action="palette.open" label="Search and commands" id="search"

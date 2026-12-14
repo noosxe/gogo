@@ -80,6 +80,10 @@ pub struct A11y {
     pub disabled: bool,
     /// The keyboard shortcut announced with the node (`P`, `Enter`).
     pub key: Option<String>,
+    /// The skin asks that assistive technology is not told of the node (`a11y-hidden`,
+    /// design 26 S14). Only a request: the node is left out of the accessibility tree when
+    /// it says nothing, or a control beside it says the same.
+    pub hidden: bool,
 }
 
 impl A11y {

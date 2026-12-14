@@ -34,7 +34,7 @@ route "shell" {
                         item "Settings" action="nav.go" args="settings"
                     }
                 }
-                badge "{warned}" tone="warn" margin="0 0 5 0" when="{in_more and warned > 0}" id="more-count"
+                badge "{warned}" tone="warn" margin="0 0 5 0" when="{in_more and warned > 0}" a11y-hidden=#true id="more-count"
                 spacer
                 badge "rate limit" tone="warn" margin="0 0 5 0" when="{q.rate_limit}" id="header-rate-limit"
             }

@@ -145,3 +145,56 @@ fn default_game_states_text_and_bounds() {
         (ours.x0 * 2.0, ours.y0 * 2.0, ours.x1 * 2.0, ours.y1 * 2.0)
     );
 }
+
+#[test]
+fn s14_the_compact_count_badge_is_not_read_twice() {
+    for skin in gogo_skins::builtin() {
+        let package = gogo_gui_testkit::built_in(*skin);
+        let mut scope = FixtureScope::new().on("doctor", None);
+        let window = Viewport::new(640.0, 400.0);
+        scope.set_area(window);
+        let ui = UiState::defaults(&package.manifest);
+        let binding = Binding {
+            scope: &scope,
+            ui: &ui,
+            mode: package.manifest.drawn_mode(None),
+            default: None,
+        };
+        let bound = package
+            .bind("shell", &binding)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", skin.name));
+        let badge = bound
+            .tree
+            .iter()
+            .filter_map(|id| bound.tree.get(id))
+            .find(|n| n.name.as_deref() == Some("more-count"))
+            .unwrap_or_else(|| panic!("{}: no badge", skin.name));
+        let count = badge.a11y.name.clone().expect("a count");
+        let laid = layout(
+            &bound.tree,
+            &mut FontSet::bundled(),
+            window,
+            &Scroll::none(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let identity = identities(&bound);
+        let layers =
+            [Layer::new(LayerId(1), LayerKind::Page, &bound.tree, &laid).identity(&identity)];
+        let frame = Frame { layers: &layers };
+        let input = Interaction::new(Config::default());
+        let mut a11y = A11yTree::new("window");
+        let tree = Tree::new(a11y.update(&frame, &input, 1.0), true);
+        let mut nodes = Vec::new();
+        all(tree.state().root(), &mut nodes);
+        let read: Vec<String> = nodes
+            .iter()
+            .filter_map(|n| n.label().or_else(|| n.value()))
+            .collect();
+        assert!(!read.contains(&count), "{}: {read:?}", skin.name);
+        assert!(
+            read.iter().any(|w| w.contains("Doctor warnings in ")),
+            "{}: {read:?}",
+            skin.name
+        );
+    }
+}

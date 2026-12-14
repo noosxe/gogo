@@ -26,7 +26,7 @@ route "shell" {
                     item "Doctor{warned > 0 ? ' (' : ''}{warned > 0 ? warned : ''}{warned > 0 ? ')' : ''}" action="nav.go" args="doctor"
                     item "Settings" action="nav.go" args="settings"
                 }
-                badge "{warned}" style="count" tone="update" align-self="center" when="{in_more and warned > 0}" id="more-count"
+                badge "{warned}" style="count" tone="update" align-self="center" when="{in_more and warned > 0}" a11y-hidden=#true id="more-count"
                 spacer
                 badge "rate limit" style="count" tone="update" align-self="center" when="{q.rate_limit}" id="header-rate-limit"
                 row style="transfer percent" label="{q.current.kind == download or q.current.kind == update ? 'Downloading' : fmt.label(q.current.kind)} {q.current.game?.title else ''}, {fmt.pct(q.current.fraction)}" when="{q.current and q.current.fraction != null}" id="transfer" {

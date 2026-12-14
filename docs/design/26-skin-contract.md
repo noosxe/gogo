@@ -705,6 +705,11 @@ Where each is enforced is in design 25 §4.
   node is in it.
 - **S14. Named for screen readers.** Every element with an action has an accessible name:
   its text, or an explicit `label`. The validator rejects one without.
+  A skin may ask that a `text`, `badge` or `image` is not read (`a11y-hidden=#true`, design
+  27 §5.3), for a count or a mark that repeats the control beside it. It is refused at load
+  on anything else, controls and app widgets among them, and it is only a request: the node
+  stays in the accessibility tree unless it says nothing, or the control beside it already
+  says it.
 - **S15. Reduced motion wins.** With reduced motion on, transforms and loops are removed,
   and fades are capped at 150 ms, whatever the skin declares.
 - **S16. The contract is checked before use.** A route that names an unknown source, field,

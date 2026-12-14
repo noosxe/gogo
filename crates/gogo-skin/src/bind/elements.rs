@@ -668,6 +668,10 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
+    fn a11y_hidden(&self, n: &'a AstNode) -> R<bool> {
+        Ok(self.prop(n, "a11y-hidden")?.is_some_and(|v| v.truthy()))
+    }
+
     /// The accessible name of a control: `label=`, `title=`, its own text, or the `field`
     /// around it (S14).
     fn name_of(&self, n: &'a AstNode, own: Option<&str>, cx: &Cx) -> R<Option<String>> {
@@ -881,6 +885,7 @@ impl<'a> Binder<'a> {
         node.layout = c.layout;
         node.paint = c.paint;
         node.a11y.role = Role::Label;
+        node.a11y.hidden = self.a11y_hidden(n)?;
         self.add(parent, key, node, n.span)
     }
 
@@ -921,7 +926,8 @@ impl<'a> Binder<'a> {
             fit: gogo_ui_ir::Fit::Cover,
         };
         let name = self.name_of(n, None, cx)?;
-        if name.is_none() {
+        node.a11y.hidden = self.a11y_hidden(n)?;
+        if name.is_none() && !node.a11y.hidden {
             return Err(self.fail(BindErrorKind::NoName("`image`"), Some(n.span)));
         }
         node.a11y.role = Role::Image;
@@ -967,6 +973,7 @@ impl<'a> Binder<'a> {
             Role::Label
         };
         node.a11y.name = Some(text.clone());
+        node.a11y.hidden = self.a11y_hidden(n)?;
         let id = self.add(parent, key, node, n.span)?;
         if let Some(icon) = self.prop_text(n, "icon")? {
             self.icon_child(id, &format!("{key}/icon"), &icon, &c.text, n.span)?;

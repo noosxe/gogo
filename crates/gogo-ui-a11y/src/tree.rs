@@ -93,6 +93,78 @@ fn role_of(node: &gogo_ui_ir::Node) -> Option<Role> {
     })
 }
 
+/// The name the node is read with: the one it carries, else, for a node read as one
+/// thing, all the text in it, else its own text.
+fn label_of(layer: &Layer<'_>, at: IrId, node: &gogo_ui_ir::Node, leaf: bool) -> Option<String> {
+    node.a11y.name.clone().or_else(|| {
+        if leaf {
+            let mut parts = Vec::new();
+            text_of(layer, at, &mut parts);
+            (!parts.is_empty()).then(|| parts.join(" "))
+        } else {
+            match &node.kind {
+                Kind::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            }
+        }
+    })
+}
+
+/// The controls at and under `at`.
+fn controls(layer: &Layer<'_>, at: IrId, out: &mut Vec<IrId>) {
+    let Some(node) = layer.tree.get(at) else {
+        return;
+    };
+    if node.a11y.focusable || activatable(node) {
+        out.push(at);
+    }
+    for &child in layer.tree.children(at) {
+        controls(layer, child, out);
+    }
+}
+
+/// The words of `text`, lower case, without the punctuation around each.
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c| "()[]{},.:;!?\"'\u{b7}\u{2026}".contains(c))
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Whether the sibling just before `at`, or just after, is a control (or holds exactly
+/// one) whose name says `text`, word for word.
+fn said_beside(layer: &Layer<'_>, at: IrId, text: &str) -> bool {
+    // Punctuation alone, a "!" say, is never taken as said.
+    let wanted = words(text);
+    let Some(parent) = layer.tree.parent(at).filter(|_| !wanted.is_empty()) else {
+        return false;
+    };
+    let siblings = layer.tree.children(parent);
+    let Some(i) = siblings.iter().position(|&s| s == at) else {
+        return false;
+    };
+    let beside = [i.checked_sub(1), Some(i + 1)];
+    beside.into_iter().flatten().any(|j| {
+        let Some(&sibling) = siblings.get(j) else {
+            return false;
+        };
+        let mut found = Vec::new();
+        controls(layer, sibling, &mut found);
+        let [control] = found[..] else {
+            return false;
+        };
+        let Some(node) = layer.tree.get(control) else {
+            return false;
+        };
+        let leaf = role_of(node).is_some_and(whole) && !holds_controls(layer, control);
+        label_of(layer, control, node, leaf)
+            .is_some_and(|name| words(&name).windows(wanted.len()).any(|w| w == wanted))
+    })
+}
+
 /// Whether the node is read as one thing.
 fn whole(role: Role) -> bool {
     matches!(
@@ -249,20 +321,19 @@ impl Build<'_> {
             role_of(node).or(group.then_some(Role::Group))
         };
         let inside = scrolled || node.scroll.is_some();
-        let own_text = match &node.kind {
-            Kind::Text { text, .. } => Some(text.clone()),
-            _ => None,
-        };
         let leaf = role.is_some_and(whole) && !holds_controls(layer, at);
-        let label = node.a11y.name.clone().or_else(|| {
-            if leaf {
-                let mut parts = Vec::new();
-                text_of(layer, at, &mut parts);
-                (!parts.is_empty()).then(|| parts.join(" "))
-            } else {
-                own_text
-            }
-        });
+        let label = label_of(layer, at, node, leaf);
+        // S14: what the skin hides goes only when nothing is lost by it.
+        if node.a11y.hidden
+            && !node.a11y.focusable
+            && !activatable(node)
+            && label
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty() || said_beside(layer, at, text))
+            && !holds_controls(layer, at)
+        {
+            return Vec::new();
+        }
         // An unnamed picture or empty text is decoration.
         let decoration = matches!(role, Some(Role::Image | Role::Label))
             && label.as_deref().is_none_or(str::is_empty)
