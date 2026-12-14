@@ -23,6 +23,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
+use unicode_normalization::UnicodeNormalization as _;
 
 use gogo_contract::actions::Escalation;
 use gogo_contract::{ActionSpec, Decision, Gate, Gates, Kind, PlanFacts, Tier};
@@ -34,6 +35,36 @@ use crate::jobs::{JobId, JobState, JobTable, Transition};
 use crate::plan::{Plan, PlanHandle, PlanReply, PlanWait, Planned, Planning};
 use crate::prompt::{PromptAnswer, PromptReply, PromptSpec};
 use crate::source::Signal;
+
+/// `text` without what can't be typed: the joiners a name may keep, the isolates the app
+/// puts around one, variation selectors and other characters that draw nothing. Then
+/// composed (NFC), as an input method types it.
+fn typeable(text: &str) -> String {
+    let typed: String = text
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{ad}'
+                    | '\u{61c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{fe00}'..='\u{fe0f}'
+                    | '\u{feff}'
+                    | '\u{e0100}'..='\u{e01ef}'
+            )
+        })
+        .nfc()
+        .collect();
+    typed.trim().to_owned()
+}
+
+/// Whether `typed` confirms a plan that asks for `want`: the same text, once both are
+/// without what can't be typed.
+pub fn typed_matches(typed: &str, want: &str) -> bool {
+    typeable(typed) == typeable(want)
+}
 
 /// How long a hold must last (S6).
 pub const HOLD: Duration = Duration::from_secs(1);
@@ -1058,7 +1089,7 @@ impl SafetyFlow {
         }
         // A plan with no title is named by the game's id, never confirmed more weakly.
         let subject = match shown.plan.subject.trim() {
-            "" => request.call.text("id").unwrap_or_default(),
+            title if typeable(title).is_empty() => request.call.text("id").unwrap_or_default(),
             title => title,
         };
         // Cloud saves have no undo, so they ask like the actions that name a game.
@@ -1110,7 +1141,7 @@ impl SafetyFlow {
                         ..
                     },
                 ..
-            }) if typed.trim() == want => self.recheck(engine, request, shown),
+            }) if typed_matches(typed, &want) => self.recheck(engine, request, shown),
             Some(other) => {
                 self.dialog = Some(other);
                 Outcome::Ignored

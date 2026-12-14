@@ -87,6 +87,13 @@ impl ErrorView {
         ErrorView::new("Error", title, message, "", "1")
     }
 
+    /// The title, message and hint, each replaced by what `map` makes of it.
+    pub(crate) fn map_text(&mut self, map: fn(&str) -> String) {
+        for text in [&mut self.title, &mut self.message, &mut self.hint] {
+            *text = map(text);
+        }
+    }
+
     /// The record a skin reads (the contract's `ErrorView` shape).
     pub fn to_value(&self) -> Value {
         let text = |s: &str| Value::str(s);

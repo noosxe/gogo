@@ -924,6 +924,25 @@ impl Local for Two {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_library_title_reaches_a_skin_made_plain() {
+    let server = gog().await;
+    let dirty = LIBRARY.replace(
+        "Made Up",
+        "\\u202eMa\\u200bde U\\u200ep\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301",
+    );
+    Mock::given(path("/account/getFilteredProducts"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(dirty, "application/json"))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let mut rig = rig(&server, Arc::new(SignedIn(true)));
+    let library = value(&mut rig.model, "library", &[]).await;
+    let titles: Vec<_> = items(&library).iter().map(|g| field(g, "title")).collect();
+    let made = format!("Made Up{}", "\u{301}".repeat(4));
+    assert!(titles.contains(&&Value::str(made)), "{titles:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn runtimes_and_renderers_say_what_is_here_and_ask_nobody() {
     let server = MockServer::start().await;
     let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::new(Two));

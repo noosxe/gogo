@@ -13,6 +13,7 @@ fake = []
 
 [dependencies]
 gogo-contract.workspace = true
+unicode-normalization.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

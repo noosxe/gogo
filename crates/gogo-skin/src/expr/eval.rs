@@ -321,6 +321,7 @@ fn stage<'a>(v: Cow<'a, Value>, st: &Stage, s: &dyn Scope) -> Result<Cow<'a, Val
             } else {
                 // The ellipsis takes the last of the `n` characters.
                 let mut out: String = text.chars().take(n.saturating_sub(1)).collect();
+                close_isolates(&mut out);
                 if n > 0 {
                     out.push('…');
                 }
@@ -515,4 +516,15 @@ fn status_arg(name: &str, args: &[&Value], span: Span) -> Result<Status, EvalErr
             name: v.display(),
             span,
         })
+}
+
+/// Ends every bidi isolate (LRI, RLI, FSI) that `text` leaves open, so a cut can't let
+/// one reorder what a skin writes after it.
+fn close_isolates(text: &mut String) {
+    let open = text.chars().fold(0_usize, |open, c| match c {
+        '\u{2066}'..='\u{2068}' => open + 1,
+        '\u{2069}' => open.saturating_sub(1),
+        _ => open,
+    });
+    text.extend(std::iter::repeat_n('\u{2069}', open));
 }

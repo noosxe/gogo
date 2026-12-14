@@ -46,7 +46,7 @@ pub use prompt::{ConflictFile, PromptAnswer, PromptReply, PromptSpec, Secret, Si
 pub use reveal::{RevealReply, RevealWait, Revealed};
 pub use safety::{
     DWELL, Effect, GuiFlag, HOLD, InputEvent, Modal, Outcome, Press, Preview, Route, SafetyFlow,
-    Strength, Ticket, Toast,
+    Strength, Ticket, Toast, typed_matches,
 };
 pub use source::{Signal, Slot, SourceKey, SourceStore};
 

@@ -1,14 +1,16 @@
 //! Server text made fit for a skin: plain, bounded, and without addresses (design 26
 //! §3.7).
 
+use crate::plain::visible;
+
 /// The longest description a skin gets, in characters.
 const DESCRIPTION_MAX: usize = 4000;
 
 /// The longest single-line text (a title, a name), in characters.
 const LINE_MAX: usize = 200;
 
-/// One line of server text: control characters become spaces, and it is cut at a
-/// bound.
+/// One line of server text: control characters become spaces, what is left is made
+/// [`visible`], and it is cut at a bound.
 pub(crate) fn line(text: &str) -> String {
     bounded(text, LINE_MAX)
 }
@@ -16,10 +18,14 @@ pub(crate) fn line(text: &str) -> String {
 fn bounded(text: &str, max: usize) -> String {
     let flat: String = text
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(max)
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
         .collect();
-    flat.trim().to_string()
+    let cut: String = visible(&flat).chars().take(max).collect();
+    cut.trim().to_string()
 }
 
 /// The words of a command line as a skin may see them: the value of anything named like
@@ -64,12 +70,16 @@ const FOLDER: &str = "custom path";
 /// An environment variable's or an option's name that says its value is secret, by the
 /// CLI's rule.
 pub(crate) fn is_secret_name(name: &str) -> bool {
+    let name = visible(name);
     gogo::linuxapp::envargs::is_secret(&name.trim_start_matches('-').replace('-', "_"))
 }
 
 /// One value as a skin may see it: an address or a folder outside home is not shown,
 /// home is `~` and anything else the scrubber knows is gone.
 pub(crate) fn shown(value: &str, home: Option<&str>) -> String {
+    // First: a character that draws nothing must not hide an address or a secret from
+    // the checks below and then be dropped.
+    let value = &visible(value);
     if value.contains("://") {
         return HIDDEN.to_string();
     }
@@ -180,7 +190,8 @@ pub(crate) fn description(html: &str) -> String {
         }
     }
     out.push_str(rest);
-    let text = unescape(&out);
+    // Before the words are looked at, as in [`shown`].
+    let text = visible(&unescape(&out));
 
     let mut paragraphs = Vec::new();
     for raw in text.split('\n') {
@@ -276,6 +287,42 @@ mod tests {
                 "--pass",
                 "<hidden>"
             ]
+        );
+    }
+
+    #[test]
+    fn what_skins_read_is_made_plain_before_it_is_checked() {
+        assert_eq!(super::line("Ma\u{202e}de\u{200b}\n Up "), "Made  Up");
+        assert_eq!(super::line("a\u{2028}b\u{2029}c\u{85}d"), "a b c d");
+        // A soft hyphen hides no address.
+        assert_eq!(
+            super::description("see https:&#173;//example.com/claim"),
+            "see"
+        );
+        // The cut counts what is left.
+        assert_eq!(super::line(&format!("{}ab", "\u{200b}".repeat(300))), "ab");
+        assert_eq!(
+            super::description("<p>Ma\u{2066}de</p><p>Up\u{feff}</p>"),
+            "Made\nUp"
+        );
+        assert_eq!(
+            super::description("&#8238;Up https&#8203;://example.com/x"),
+            "Up"
+        );
+        // A character that draws nothing hides no address and no secret's name.
+        assert_eq!(
+            super::shown("https:\u{200b}//example.com/x", None),
+            super::HIDDEN
+        );
+        assert!(super::is_secret_name("--to\u{200b}ken"));
+        let words = ["--pass\u{200d}word".to_string(), "abc".to_string()];
+        assert_eq!(super::words(&words), ["--password", "<hidden>"]);
+        let shown = crate::core::errors::path("https:\u{2060}//example.com/x?token=abc");
+        assert!(!shown.contains("abc"), "{shown}");
+        // A path's right-to-left parts keep their order.
+        assert_eq!(
+            crate::core::errors::path("/g/\u{5d0}/\u{5d1}"),
+            "/g/\u{2068}\u{5d0}\u{2069}/\u{2068}\u{5d1}\u{2069}"
         );
     }
 

@@ -271,7 +271,7 @@ impl Actions {
                     // Moved, not copied: the one buffer is wiped when dropped.
                     value: Secret::new(std::mem::take(&mut *value)),
                     source: super::reads::env_source(&source),
-                    title,
+                    title: crate::plain::isolate(&crate::plain::line(&title)),
                 }),
                 Ok(Err(e)) => {
                     tracing::warn!("{}", errors::logged(&e));

@@ -59,7 +59,7 @@ pub(crate) fn line(status: &JobStatus) -> String {
         .map(|title| plain::name(title, TITLE))
         .filter(|title| !title.is_empty());
     match title {
-        Some(title) => format!("Added to the queue: {what} \u{b7} {title}"),
+        Some(title) => plain::isolate(&format!("Added to the queue: {what} \u{b7} {title}")),
         None => format!("Added to the queue: {what}"),
     }
 }

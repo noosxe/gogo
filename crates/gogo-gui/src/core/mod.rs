@@ -802,6 +802,9 @@ impl Backend for CoreBackend {
     }
 
     fn plan(&mut self, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply) {
+        // Cards, questions and errors name games, files and versions: all made plain
+        // here (design 26 §3.7).
+        let reply = reply.map_text(crate::plain::sentence);
         if self.shared.engine.signing_out() {
             return reply.send(Err(sign_out::going()));
         }
@@ -874,6 +877,8 @@ impl Backend for CoreBackend {
         if self.shared.engine.signing_out() {
             return Err(sign_out::going());
         }
+        // Job lines, their errors and what they ask, as plan cards are.
+        jobs.map_text(crate::plain::sentence);
         match run.call().name() {
             "account.sign_out" => self.run_sign_out(run),
             "game.download" | "game.verify_fix" => self.downloads.run(run, jobs),

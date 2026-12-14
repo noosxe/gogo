@@ -2146,6 +2146,7 @@ dependencies = [
  "gogo-ui-scene",
  "gogo-ui-shell",
  "gogo-ui-text",
+ "icu_properties",
  "image",
  "jiff",
  "log",
@@ -2160,6 +2161,7 @@ dependencies = [
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "unicode-normalization",
  "wiremock",
  "zbus",
  "zeroize",
@@ -2171,6 +2173,7 @@ version = "0.1.0"
 dependencies = [
  "gogo-contract",
  "gogo-gui-model",
+ "unicode-normalization",
  "zeroize",
 ]
 
