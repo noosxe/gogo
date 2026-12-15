@@ -293,7 +293,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # nextest is the canonical runner (docs/design/08); the .cargo/config.toml
       # dev-signing runner degrades to plain exec here (no codesigning identity
-      # on CI runners) and never signs test binaries (*/deps/*).
+      # on CI runners) and never signs test binaries (every binary except one beside deps/).
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         id: nextest
         continue-on-error: true
