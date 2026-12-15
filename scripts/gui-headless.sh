@@ -126,7 +126,7 @@
 #   card. A screenshot of each (1-start, 2-menu, 3-card, 4-closed, 5-dlc,
 #   6-dlc-card, 7-dlc-closed). Takes run's options.
 #
-# tour [--skin NAME] [--mode dark|light] [--no-states] -- GOGO_GUI
+# tour [--skin NAME] [--mode dark|light] [--size WxH] [--big-screen] [--no-states] -- GOGO_GUI
 #   the review tour, screenshots for a visual review, not a check of CI's: on each
 #   built-in skin (or NAME) in dark and light (or the one mode) it starts GOGO_GUI on
 #   fictional data and opens every state a plain start doesn't show, with a screenshot
@@ -141,6 +141,11 @@
 #   is its own run with its own folder and time limit; a state that isn't reached is
 #   in that run's missed.txt and the tour goes on. The end lists the runs, what each
 #   missed and where the screenshots are; the exit code is 1 if anything failed.
+#   --size WxH sets the output (1280x800), --big-screen starts the application in big
+#   screen: both are for a tour of the small and the large layouts, where the game page's
+#   tabs and the cloud-save buttons are past the first screen and a state scrolls to them
+#   as a user would. The runs and screenshots then carry the size or "big" in their names.
+#   The default matrix is the one at 1280x800.
 #
 # self-test
 #   checks the sandbox, the screenshot and the teardown with a small Wayland
@@ -478,21 +483,38 @@ wait_target() { # [options] role name
     target "$@" >/dev/null || { log "no target: $*"; return 1; }
 }
 
-# Scrolls the page down (with --up, up) until a control by name is in view: a skin may
-# lay it out further down than the window shows. Leaves the pointer over the page.
+# Scrolls the page down (with --up, up first) until a control by name is in view: a skin
+# may lay it out further down than the window shows, and a small window or big screen
+# puts more of the page past its end. When that way does not find it, the other way is
+# tried too, back over the whole page. Bounded to a few screens each way, so that a
+# control that is not there costs about half a minute, not more; leaves the pointer over
+# the page.
 reveal() { # [--up] [options] role name
-    local main notches=3
+    local main notches=6 i
     [ "${1:-}" != --up ] || { notches=-3; shift; }
     step "reveal: $*"
     target --timeout 1 "$@" >/dev/null 2>&1 && return 0
     main="$(target Region Main)" || { log "no target: Region Main"; return 1; }
     # shellcheck disable=SC2086 # `x y`
     swaymsg -q seat - cursor set $main
-    for _ in $(seq 20); do
-        scroll "$notches"
+    for i in $(seq 24); do
+        # 8 steps the first way, then 16 back the other way.
+        if [ "$i" -le 8 ]; then scroll "$notches"; else scroll "$((-notches))"; fi
         target --timeout 1 "$@" >/dev/null 2>&1 && return 0
     done
-    target "$@" >/dev/null || { log "no target: $*"; return 1; }
+    target --timeout 1 "$@" >/dev/null || { log "no target: $*"; return 1; }
+}
+
+# Scrolls the page to its very top, with the wheel: the start every tour state expects,
+# whatever a state before scrolled to.
+page_top() {
+    local main
+    step "page_top"
+    main="$(target Region Main)" || { log "no target: Region Main"; return 1; }
+    # shellcheck disable=SC2086 # `x y`
+    swaymsg -q seat - cursor set $main
+    scroll -200
+    sleep 0.3
 }
 
 # `reveal`, then the settled screen as the baseline for the next `shot_changed`: a
@@ -683,6 +705,7 @@ saves_to_hold() { # before saves backup closed conflict card hold
     wait_log "gui: route saves" $((routes + 1)) || return 1
     shot_changed "$2" "$1" || return 1
 
+    reveal Button "Back up cloud saves of Example Quest" || return 1
     click_on Button "Back up cloud saves of Example Quest" || return 1
     wait_log "gui: dialog plan card" $((cards + 1)) || return 1
     shot_changed "$3" "$2" || return 1
@@ -690,6 +713,7 @@ saves_to_hold() { # before saves backup closed conflict card hold
     shot_changed "$4" "$3" || return 1
 
     sleep 0.3
+    reveal Button "Pull saves of Example Quest" || return 1
     click_on Button "Pull saves of Example Quest" || return 1
     wait_log "gui: dialog prompt" $((prompts + 1)) || return 1
     shot_changed "$5" "$4" || return 1
@@ -1265,8 +1289,13 @@ tour_now() {
     settle "$TOUR_LAST"
 }
 
-# The top of the game page, where its tabs are: a state before may have scrolled down.
-tour_top() { reveal --up Tab Overview; }
+# The game page's tabs, in view: a state before may have scrolled down, and in a small
+# window or big screen the tabs are past the first screen, so from the top they are
+# scrolled to.
+tour_top() {
+    page_top || return 1
+    reveal Tab Overview
+}
 
 # Back to the game page from wherever a state stopped.
 tour_recover() {
@@ -1277,13 +1306,17 @@ tour_recover() {
     sleep 0.5
     palette "go to example quest" "Go to Example Quest" || key Escape
     wait_log "gui: route game" $((routes + 1)) || return 1
-    tour_top || return 1
+    page_top || return 1
+    wait_target Button Play || return 1
     tour_now
 }
 
-# The states. Each one starts on the game page and ends there, its card, menu or
-# dialog closed; one that needs the overview scrolls back to its top first. Nothing is confirmed: a card leads only to the confirmation
-# that guards it, which is cancelled, and a hold is let go before its time.
+# The states. Each one starts on the game page and ends on it, its card, menu or dialog
+# closed. A state that needs the page's top or its tabs scrolls to them first (`page_top`,
+# `tour_top`), so none relies on where the one before left the page. A state that scrolls
+# leaves the page there; `tour_recover` brings it back to the top.
+# Nothing is confirmed: a card leads only to the confirmation that guards it, which is
+# cancelled, and a hold is let go before its time.
 
 tour_hover() {
     point_at Button Play || return 1
@@ -1292,6 +1325,7 @@ tour_hover() {
 
 tour_pressed() {
     local at
+    tour_top || return 1
     at="$(target Tab Builds)" || return 1
     # shellcheck disable=SC2086 # `x y`
     swaymsg -q seat - cursor set $at
@@ -1302,6 +1336,7 @@ tour_pressed() {
     wait_target --flag selected Tab Builds || return 1
     click_on Tab Overview || return 1
     wait_target --flag selected Tab Overview || return 1
+    page_top || return 1
     tour_now
 }
 
@@ -1373,6 +1408,7 @@ tour_env() {
 
 tour_tab() { # tab state
     tour_top || return 1
+    reveal Tab "$1" || return 1
     click_on Tab "$1" || return 1
     wait_target --flag selected Tab "$1" || return 1
     tour_shot "$2"
@@ -1434,6 +1470,7 @@ tour_typed() {
     strong="$(logged "gui: dialog destructive confirmation")"
     palette "go to installed apps" "Go to Installed apps" || return 1
     wait_log "gui: route apps" $((routes + 1)) || return 1
+    reveal Button "Remove game Example Quest" || return 1
     click_on Button "Remove game Example Quest" || return 1
     wait_log "gui: dialog plan card" $((cards + 1)) || return 1
     tour_shot remove-plan-card
@@ -1904,7 +1941,7 @@ tour_one() { # name run-options… -- command…
 }
 
 cmd_tour() {
-    local skins="default instrument slab" modes="dark light" states=1
+    local skins="default instrument slab" modes="dark light" states=1 size="" big=0
     while [ $# -gt 0 ]; do
         case "$1" in
         --skin) skins="${2:?}"; shift 2 ;;
@@ -1912,6 +1949,12 @@ cmd_tour() {
             case "${2:-}" in dark | light) modes="$2" ;; *) usage ;; esac
             shift 2
             ;;
+        --size)
+            [[ "${2:-}" =~ ^[0-9]+x[0-9]+$ ]] || usage
+            size="$2"
+            shift 2
+            ;;
+        --big-screen) big=1; shift ;;
         --no-states) states=0; shift ;;
         --) shift; break ;;
         *) usage ;;
@@ -1925,17 +1968,22 @@ cmd_tour() {
     trap 'exit 130' INT TERM HUP
 
     TOUR_RESULTS=() TOUR_DIRS=() TOUR_FAILED=()
+    # What each run is told, and what its name says of it.
+    local run=() app=() tag=""
+    [ -z "$size" ] || { run+=(--size "$size"); tag="-$size"; }
+    [ "$big" = 0 ] || { app+=(--big-screen); tag="$tag-big"; }
     local skin mode state
     for skin in $skins; do
         for mode in $modes; do
             # Over 25 screenshots, each held until the screen is still: about 90 s for a
             # debug build drawing in software, and a state not reached adds its bounded
-            # waits (up to a minute). Well past run's 120 s.
-            tour_one "tour-$skin-$mode" --skin "$skin" --timeout 420 -- "$gui" --mode "$mode"
+            # waits (about half a minute each, at most). Well past run's 120 s.
+            tour_one "tour-$skin-$mode$tag" --skin "$skin" --timeout 420 "${run[@]}" -- \
+                "$gui" --mode "$mode" "${app[@]}"
             [ "$states" = 1 ] || continue
             for state in $TOUR_FIXTURE_STATES; do
-                tour_one "tour-$skin-$mode-$state" --skin "$skin" --timeout 90 -- \
-                    "$gui" --fixture-state "$state" --mode "$mode"
+                tour_one "tour-$skin-$mode-$state$tag" --skin "$skin" --timeout 90 "${run[@]}" -- \
+                    "$gui" --fixture-state "$state" --mode "$mode" "${app[@]}"
             done
         done
     done
