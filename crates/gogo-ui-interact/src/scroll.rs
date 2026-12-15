@@ -105,7 +105,8 @@ pub(crate) fn containers<'a>(
 
 /// Whether the control is in sight enough to be activated without the pointer: its
 /// centre inside what its scroll containers show, or for a control the app drew, all of it.
-/// A control in no scroll container always is.
+/// A control in no scroll container always is. Only scroll containers cut what is seen: an
+/// app overlay over the control does not (design 26 §7 S22 says when that is allowed).
 pub(crate) fn seen(layer: &Layer<'_>, node: NodeId) -> bool {
     let scrolled = chain(layer, node)
         .skip(1)

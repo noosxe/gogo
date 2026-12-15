@@ -763,6 +763,25 @@ Where each is enforced is in design 25 §4.
   brings it into view, but a hold is confirmed only on what is seen. Tests are
   interaction tests over scrolled frames (design 25 §4).
 
+  "Seen" is about scroll containers. An app overlay (the note of a queued job) is not one,
+  and a control under it still counts as seen. That is allowed only while the overlay
+  can't hide anything a key could use without a plan or a confirmation: it takes no
+  pointer input (a press on it reaches nothing, in particular not the control under it);
+  every guarded control stays unarmed while the overlay is over any part of it, and takes
+  its full dwell again once it is uncovered; and it goes by itself within seconds. The
+  guarded controls, and what keeps each unarmed (all of them test every node, since a part
+  can reach outside its slot, against the overlay's area):
+  - an inline plan card's confirm: `inline::all_shown`, when the card is presented, which
+    is what arms it (`inline_presented`); an unarmed card confirms nothing;
+  - an app consent switch (§4.9): `inline::all_shown`, at the press;
+  - Reveal: `beside_its_name` over its label, cell and button, at the press and while the
+    value shows;
+  - a hold: it lives only in a dialog, and the overlay isn't drawn while a dialog, panel
+    or popup is up or a value is revealed (`build_toast`), so a hold is never under it.
+
+  An overlay that can't meet all of this counts what it covers as not seen, in
+  `scroll::seen`, and a new guarded control joins the list with its own check.
+
 ## 8. Versioning and fallback
 
 - **Version.** The contract is `MAJOR.MINOR`. A skin declares `contract "1.2"`, meaning
