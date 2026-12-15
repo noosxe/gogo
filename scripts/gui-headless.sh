@@ -29,9 +29,11 @@
 # reload [options] -- GOGO_GUI
 #   the hot-reload check: starts GOGO_GUI on fictional data over a copy of the
 #   built-in skin, edits the copy, breaks it and mends it, with a screenshot of
-#   each (1-start, 2-edited, 3-broken, 4-mended). The change and the error must each
-#   be on screen soon after the file is written (RELOAD_MS); the times are printed.
-#   Takes run's options.
+#   each (1-start, 2-edited, 3-broken, 4-mended). The application must say it reloaded
+#   (the "gui: skin reloaded" or "reload failed" line) within RELOAD_EVENT_MS of the
+#   file being written, and the change or the error must be on screen within RELOAD_MS
+#   of that line; both times are printed. The first bound is a first guess, to tighten
+#   once CI's numbers are in. Takes run's options.
 #
 # input [options] -- GOGO_GUI
 #   the input check: starts GOGO_GUI on fictional data, clicks a tab and a
@@ -184,8 +186,11 @@ SELF="$REPO/scripts/gui-headless.sh"
 HELPER="$REPO/scripts/linux-e2e-helper.py"
 ROOT="$REPO/target/gui-headless"
 RUNTIME_DIR=/run/gui
-# From writing a skin file to the screen that shows it, at most. The aim is a second
-# (#548); debug builds with software rendering on a shared runner need the room.
+# The reload check's bounds. From writing a skin file to the application's own line that
+# it reloaded, at most; a first guess, to tighten once CI's numbers are in.
+RELOAD_EVENT_MS=9000
+# From that line to the screen that shows the skin, at most. The aim is a second (#548);
+# debug builds with software rendering on a shared runner need the room.
 RELOAD_MS=3000
 # A screen that differs from the empty compositor by this much shows a window.
 SHOWN_PCT=2
@@ -357,28 +362,48 @@ screen_sum() {
     sha256sum <"$OUT/.now.ppm"
 }
 
-# Runs COMMAND, which writes a skin file, and times it until the screen shows something
-# else: nothing else changes it here. Gives up 2 s past the limit.
-shown_within() { # what command…
-    local what="$1" before now start ms=0
-    shift
+# Runs COMMAND, which writes a skin file, and times its two legs: until the application
+# says EVENT (a line of app.log, new since now), and from then until the screen shows
+# something else: nothing else changes it here. Each leg has its own bound; a line that
+# never comes is a failure that says so.
+shown_within() { # what event command…
+    local what="$1" event="$2" before now start t=0 at_event="" seen
+    shift 2
+    seen="$(logged "$event")"
     before="$(screen_sum)"
     start="$(date +%s%N)"
     "$@" || return 1
     while true; do
+        # The line is looked for before and after each screenshot, which takes a while: leg
+        # 1 can be over-reported and leg 2 under-reported by about one screenshot period,
+        # so the printed leg 2 is a lower bound.
+        [ -n "$at_event" ] || [ "$(logged "$event")" -le "$seen" ] ||
+            at_event=$((($(date +%s%N) - start) / 1000000))
         now="$(screen_sum)"
-        ms=$((($(date +%s%N) - start) / 1000000))
+        t=$((($(date +%s%N) - start) / 1000000))
+        [ -n "$at_event" ] || [ "$(logged "$event")" -le "$seen" ] || at_event="$t"
         [ "$now" = "$before" ] || break
         app_alive || { log "the application ended (see app.log)"; return 1; }
-        if [ "$ms" -gt $((RELOAD_MS + 2000)) ]; then
-            log "reload check failed: $what: nothing new on screen after $ms ms"
+        if [ -z "$at_event" ] && [ "$t" -gt "$RELOAD_EVENT_MS" ]; then
+            log "reload check failed: $what: no \"$event\" line in app.log after $t ms"
+            return 1
+        fi
+        if [ -n "$at_event" ] && [ "$((t - at_event))" -gt $((RELOAD_MS + 2000)) ]; then
+            log "reload check failed: $what: nothing new on screen $((t - at_event)) ms after \"$event\""
             return 1
         fi
         sleep 0.02
     done
     rm -f "$OUT/.now.ppm"
-    log "$what: on screen after $ms ms"
-    [ "$ms" -le "$RELOAD_MS" ] || { log "reload check failed: $what took over $RELOAD_MS ms"; return 1; }
+    if [ -z "$at_event" ]; then
+        log "reload check failed: $what: the screen changed, but app.log has no new \"$event\" line"
+        return 1
+    fi
+    log "$what: write -> \"$event\" $at_event ms, then on screen after $((t - at_event)) ms"
+    [ "$at_event" -le "$RELOAD_EVENT_MS" ] ||
+        { log "reload check failed: $what: \"$event\" came after $at_event ms, over $RELOAD_EVENT_MS ms"; return 1; }
+    [ "$((t - at_event))" -le "$RELOAD_MS" ] ||
+        { log "reload check failed: $what: on screen $((t - at_event)) ms after \"$event\", over $RELOAD_MS ms"; return 1; }
 }
 
 break_route() { printf '\nnonsense {\n' >>"$1"; }
@@ -396,13 +421,13 @@ scenario_reload() {
     wait_shown 1-start || return 1
 
     # A colour edit shows.
-    shown_within "an edit" sed -i 's/accent "#7aa2ff"/accent "#ff7a45"/' "$skin/tokens.kdl" ||
+    shown_within "an edit" "gui: skin reloaded" sed -i 's/accent "#7aa2ff"/accent "#ff7a45"/' "$skin/tokens.kdl" ||
         return 1
     wait_log "gui: skin reloaded" || return 1
     shot_changed 2-edited 1-start || return 1
 
     # A broken edit keeps the last good skin, with the error over it.
-    shown_within "an error" break_route "$route" || return 1
+    shown_within "an error" "gui: skin reload failed" break_route "$route" || return 1
     wait_log "gui: skin reload failed" || return 1
     shot_changed 3-broken 2-edited || return 1
     check "the broken edit changed the skin on screen" same_top 2-edited 3-broken || return 1
