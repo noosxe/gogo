@@ -27,7 +27,7 @@ let
   # One for both packages: `fixture` only changes workspace crates, and the
   # dependency build stubs those. So nothing here may depend on `fixture`.
   # The test build takes the whole package: stub sources have no `--test cli`.
-  cargoArtifacts = craneLib.buildDepsOnly (common.args // buildDeps // {
+  cargoArtifacts = craneLib.buildDepsOnly (common.args // common.depsArgs // buildDeps // {
     pname = "gogo-gui";
     buildPhaseCargoCommand = "cargoWithProfile build --locked -p gogo-gui";
     checkPhaseCargoCommand = "cargoWithProfile test --locked -p gogo-gui --no-run";
