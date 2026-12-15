@@ -30,7 +30,7 @@ nix profile install github:noosxe/gogo#gogo-linux-app
 nix run github:noosxe/gogo#gogo-gui
 nix profile install github:noosxe/gogo#gogo-gui
 
-# or build from source (Rust 1.99+)
+# or build from source (Rust 1.100+)
 cargo install --locked --git https://github.com/noosxe/gogo
 ```
 
@@ -73,7 +73,7 @@ nixpkgs and Rust toolchain whatever channel you're on: the same store paths
 as `nix profile install`.
 
 `gogo.inputs.nixpkgs.follows = "nixpkgs"` builds gogo against your nixpkgs
-instead (still with gogo's pinned Rust 1.99): one nixpkgs in your lock and no
+instead (still with gogo's pinned Rust 1.100): one nixpkgs in your lock and no
 second copy of glibc/openssl. The trade-off: new store paths, so gogo
 compiles on your machine and no cache has it, and your channel isn't the one
 gogo is tested on.

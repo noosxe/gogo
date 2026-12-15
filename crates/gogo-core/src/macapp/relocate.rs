@@ -682,6 +682,9 @@ pub fn plan(
 /// device, or (btrfs) a subvolume root in the same mount. A btrfs subvolume
 /// has its own device number, but its root renames across the subvolumes of
 /// one mount; a plain dir doesn't.
+// Without the Linux block below (macOS) the function is a bare `if` returning
+// `true` before a final `false`, which clippy 1.100 wants as one expression.
+#[cfg_attr(not(target_os = "linux"), allow(clippy::needless_bool))]
 fn same_filesystem(from: &Path, near: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt as _;
     if from.metadata()?.dev() == near.metadata()?.dev() {
