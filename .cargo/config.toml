@@ -16,8 +16,9 @@ runner = ["scripts/dev-run.sh"]
 runner = ["scripts/dev-run.sh"]
 
 # On Linux the same runner only guards test runs from the real sound devices
-# (#1056): test binaries (deps/) get a dead sound server and null devices;
-# `cargo run` is untouched. Covers `cargo test` and `cargo nextest run`.
+# (#1056): every binary except one sitting directly in the profile directory
+# beside deps/ (what a plain `cargo run` executes) gets a dead sound server and
+# null devices. Covers `cargo test` and `cargo nextest run`.
 [target.'cfg(target_os = "linux")']
 runner = ["scripts/dev-run.sh"]
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # cargo `runner` for local development: on macOS re-sign the binary with a
-# STABLE identity, then exec it as-is. Test binaries (deps/) also get the
-# no-audio guard env (scripts/test-audio/env.sh, #1056).
+# STABLE identity, then exec it as-is. Test binaries also get the no-audio
+# guard env (scripts/test-audio/env.sh, #1056).
 #
 # Where it is the runner: `aarch64-apple-darwin` and `x86_64-apple-darwin` (signing) and Linux (guard
 # only, no signing), see .cargo/config.toml. On macOS the guard env is exported
@@ -21,26 +21,35 @@
 set -eu
 BIN="$1"; shift
 
-# Never re-sign test binaries (target/**/deps/*): cargo-nextest runs ONE process
-# per test, re-invoking this runner each time, and codesigning a file that backs
-# a still-running process makes the kernel SIGKILL that process (found live
-# 2026-10-11: escalating SIGKILL test failures). Tests never touch the keychain
-# (GOGO_HOME isolation), so they need no stable identity.
-case "$BIN" in
-    */deps/*)
-        # Test runs never reach the real sound devices (#1056): the guard env
-        # points sound at a dead server and null devices, on Linux and macOS
-        # alike. `cargo run` binaries are not in deps/, so the app keeps its audio.
-        AUDIO_DIR="$(cd "$(dirname "$0")" && pwd)/test-audio"
-        # Captured first: a failing env.sh inside the heredoc would not stop the run.
-        audio_env="$("$AUDIO_DIR/env.sh" "$AUDIO_DIR")" || exit 1
-        # shellcheck disable=SC2163  # kv is KEY=VALUE
-        while IFS= read -r kv; do export "$kv"; done <<EOF
+# What is a test binary? Anything except the binary `cargo run` executes, which
+# sits directly in the profile directory (target/<profile>/<name>, or
+# target/<triple>/<profile>/<name>), the directory that also holds deps/. Test
+# binaries live elsewhere: target/<profile>/deps/ up to Cargo 1.99, and
+# target/<profile>/build/<crate>/<hash>/out/ from Cargo 1.100. Deciding by what
+# the app is, not by where tests used to be, fails closed: a future layout
+# change makes a test binary silent, never loud. The check assumes deps/ shares
+# the profile directory: a user `build.build-dir` setting, or `cargo run
+# --example` (examples/ has no deps/ sibling), gets silenced and, on macOS, not
+# re-signed. That is deliberate: it errs toward silence.
+BIN_DIR="$(dirname "$BIN")"
+if [ ! -d "$BIN_DIR/deps" ]; then
+    # Never re-sign test binaries: cargo-nextest runs ONE process per test,
+    # re-invoking this runner each time, and codesigning a file that backs a
+    # still-running process makes the kernel SIGKILL that process (found live
+    # 2026-10-11: escalating SIGKILL test failures). Tests never touch the
+    # keychain (GOGO_HOME isolation), so they need no stable identity.
+    #
+    # Test runs never reach the real sound devices (#1056): the guard env points
+    # sound at a dead server and null devices, on Linux and macOS alike.
+    AUDIO_DIR="$(cd "$(dirname "$0")" && pwd)/test-audio"
+    # Captured first: a failing env.sh inside the heredoc would not stop the run.
+    audio_env="$("$AUDIO_DIR/env.sh" "$AUDIO_DIR")" || exit 1
+    # shellcheck disable=SC2163  # kv is KEY=VALUE
+    while IFS= read -r kv; do export "$kv"; done <<EOF
 $audio_env
 EOF
-        exec "$BIN" "$@"
-        ;;
-esac
+    exec "$BIN" "$@"
+fi
 
 if command -v codesign >/dev/null 2>&1; then
     IDENT="${GOGO_CODESIGN_IDENTITY:-}"
