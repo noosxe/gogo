@@ -2,16 +2,16 @@
   description = "gogo — GOG.com offline-installer downloader (Rust CLI): dev environment + installable package";
 
   inputs = {
-    # Pinned by full commit hash: nixos-unstable branch, fetched 2026-11-12.
+    # Pinned by full commit hash: nixos-unstable branch, fetched 2026-12-15.
     # flake.lock additionally freezes the resolved revision — commit both.
     # All nixpkgs tools in the dev shell (nix/devshell.nix: rust-analyzer,
     # cargo-nextest, cargo-deny, git, just, pkg-config, stdenv.cc) inherit their
     # exact versions from this single pin.
-    nixpkgs.url = "github:NixOS/nixpkgs/177d0540942fb205af6993b1d5fa0b57799e09f8";
+    nixpkgs.url = "github:NixOS/nixpkgs/a349d4b3ce421fa2a68b233bf13609665ebf0884";
 
     # Rust toolchains with exact, text-visible versions (see rustToolchain below).
     rust-overlay = {
-      url = "github:oxalica/rust-overlay/0070500a3d72ade21323092e7bdd7125c5268482";
+      url = "github:oxalica/rust-overlay/4740c1e9f7ac4f135d7944780e1e891f5605a9cd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
