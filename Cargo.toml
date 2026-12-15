@@ -26,7 +26,6 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-authors = ["Levon Kirakosyan"]
 # Dual-licensed (ecosystem standard: Apache-2.0 adds the explicit patent grant,
 # MIT stays GPLv2-compatible). Copyright 2026 Levon Kirakosyan.
 # Distribution is GitHub-only (git + releases) — crates.io is deliberately out.
