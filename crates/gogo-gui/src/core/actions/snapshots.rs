@@ -417,9 +417,70 @@ impl Op {
     }
 }
 
+/// How long a folder time stays with the rollback card that named it.
+const PIN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The time part of the folder a rollback copies newer saves to, kept per game for the
+/// card that named it. A plan is made again when the name is typed, and the card is
+/// shown again if it differs: a time taken afresh each plan would differ whenever the
+/// clock ticked in between. Only the clock is pinned: what the plan says of the
+/// snapshot and the saves is read again, so a real change still shows a new card. A
+/// folder that exists by the time it runs is never used (core picks another name).
+#[derive(Default)]
+pub(super) struct Pins(std::sync::Mutex<std::collections::HashMap<u64, Pin>>);
+
+/// The snapshot and the saves choice a rollback card was asked for.
+type Asked = (Option<u64>, Option<bool>);
+
+struct Pin {
+    stamp: String,
+    asked: Asked,
+    at: std::time::Instant,
+}
+
+impl Pins {
+    /// The time for this plan of `call`'s rollback of game `id`: the one pinned for
+    /// the same ask, else a new one, which is pinned.
+    pub(super) fn stamp(&self, id: u64, call: &Call) -> String {
+        let asked = (
+            match call.arg("n") {
+                Some(Value::Num(n)) => Some(*n as u64),
+                _ => None,
+            },
+            call.bool("drop_saves"),
+        );
+        self.stamp_at(id, asked, std::time::Instant::now())
+    }
+
+    /// The game's rollback card was answered: forget its time.
+    pub(super) fn clear(&self, id: u64) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+
+    fn stamp_at(&self, id: u64, asked: Asked, now: std::time::Instant) -> String {
+        let mut pins = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        pins.retain(|_, p| now.duration_since(p.at) < PIN_FOR);
+        if let Some(pin) = pins.get(&id).filter(|p| p.asked == asked) {
+            return pin.stamp.clone();
+        }
+        let stamp = rollback::new_stamp();
+        pins.insert(
+            id,
+            Pin {
+                stamp: stamp.clone(),
+                asked,
+                at: now,
+            },
+        );
+        stamp
+    }
+}
+
 /// What tells a confirmed rollback from another: the snapshot, whether the saves
 /// are dropped, and what the card says. `stamp` names the folder the saves would
-/// be copied to: it is the time of planning, so it differs on every plan.
+/// be copied to. The time is pinned for a card, but the name is `<time>-N` when
+/// the folder is taken by the next plan, so the name is masked: only what the
+/// plan says of the snapshot and the saves tells one rollback from another.
 fn rollback_inputs(asked: (u32, bool), plan: &Plan, stamp: Option<&str>) -> u64 {
     let still = |text: &String| match stamp {
         Some(stamp) => text.replace(stamp, "<now>"),
@@ -440,6 +501,7 @@ pub(super) fn plan_rollback(
     call: &Call,
     keep_auto: usize,
     build_files: Option<BuildFiles>,
+    stamp: Option<String>,
 ) -> Result<Planned, ErrorView> {
     let title = errors::path(title);
     let card = |verb: &str, question: String, steps, warnings| Plan {
@@ -489,6 +551,7 @@ pub(super) fn plan_rollback(
         drop_saves: call.bool("drop_saves") == Some(true),
         keep_auto,
         build_files,
+        stamp,
         ..RollbackOptions::default()
     };
     let plan =
@@ -535,6 +598,48 @@ pub(super) fn plan_rollback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_keeps_its_time_for_the_same_ask_only_and_for_a_while() {
+        use std::time::{Duration, Instant};
+        let pins = Pins::default();
+        let t0 = Instant::now();
+        let first = pins.stamp_at(10, (Some(1), Some(false)), t0);
+        // Same game, same ask: the same time, however often it is planned.
+        let later = t0 + Duration::from_secs(5);
+        assert_eq!(pins.stamp_at(10, (Some(1), Some(false)), later), first);
+        // Another game has its own: it is pinned apart.
+        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
+        let other = pins.stamp_at(11, (Some(1), Some(false)), later);
+        assert_ne!(other, "A");
+        assert_eq!(pins.stamp_at(10, (Some(1), Some(false)), later), "A");
+        // Another snapshot or saves choice is another card: a fresh time.
+        assert_ne!(pins.stamp_at(10, (Some(2), Some(false)), later), "A");
+        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
+        assert_ne!(pins.stamp_at(10, (Some(2), Some(true)), later), "A");
+        // It expires.
+        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
+        let at = pins.0.lock().unwrap()[&10].at;
+        assert_eq!(
+            pins.stamp_at(
+                10,
+                (Some(2), Some(true)),
+                at + PIN_FOR - Duration::from_secs(1)
+            ),
+            "A"
+        );
+        assert_ne!(pins.stamp_at(10, (Some(2), Some(true)), at + PIN_FOR), "A");
+    }
+
+    #[test]
+    fn an_answered_card_forgets_its_time() {
+        let pins = Pins::default();
+        let t0 = std::time::Instant::now();
+        pins.stamp_at(10, (Some(1), Some(false)), t0);
+        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
+        pins.clear(10);
+        assert_ne!(pins.stamp_at(10, (Some(1), Some(false)), t0), "A");
+    }
 
     #[test]
     fn another_snapshot_or_saves_choice_is_another_rollback() {

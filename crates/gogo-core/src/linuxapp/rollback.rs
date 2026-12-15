@@ -92,6 +92,10 @@ pub struct RollbackOptions {
     /// How long to wait for a running cloud-save sync before refusing; `None`:
     /// [`CLOUD_LOCK_WAIT`].
     pub cloud_lock_wait: Option<std::time::Duration>,
+    /// The time part of the saves-aside folder's name (a [`new_stamp`]), when a caller
+    /// plans the same rollback more than once and wants the folder it names to stay
+    /// the same; `None`: the time of the plan. A stamp of another shape is ignored.
+    pub stamp: Option<String>,
     /// Crash injection: stop right after this step, leaving everything as it
     /// is (design 20 §10.2).
     #[doc(hidden)]
@@ -936,10 +940,18 @@ fn copy_unattributed(found: &Found, aside: &Path) -> bool {
             .is_some_and(|f| saves::can_clone(&f.abs, aside))
 }
 
-/// `<data_root>/saves-aside/<gogid>/<UTC time>/`, a name not taken yet.
-fn aside_dir(gogid: &str) -> PathBuf {
+/// The time part of a saves-aside folder's name: now, in UTC, to the second.
+pub fn new_stamp() -> String {
+    Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// `<data_root>/saves-aside/<gogid>/<UTC time>/`, a name not taken yet. `stamp` is the
+/// time part when the caller pinned one.
+fn aside_dir(gogid: &str, stamp: Option<&str>) -> PathBuf {
     let base = crate::state::data_root().join("saves-aside").join(gogid);
-    let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
+    let stamp = stamp
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()) && s.len() <= 32)
+        .map_or_else(new_stamp, str::to_string);
     let mut dir = base.join(&stamp);
     let mut i = 2;
     while dir.exists() {
@@ -1041,7 +1053,7 @@ pub fn plan(
         snap::OverrideCopy::Absent => None,
     };
     let found = find_saves(gogid, &dirs, b, &meta, opts.build_files.clone());
-    let saves_aside = aside_dir(gogid);
+    let saves_aside = aside_dir(gogid, opts.stamp.as_deref());
     Ok(Planned::Plan(Box::new(RollbackPlan {
         copy_unattributed: copy_unattributed(&found, &saves_aside),
         gogid: gogid.to_string(),
@@ -1331,7 +1343,8 @@ fn run(
         None
     } else {
         let dir = if plan.saves_aside.exists() {
-            aside_dir(gogid)
+            // Taken since the plan: another name next to the plan's, never a merge.
+            aside_dir(gogid, opts.stamp.as_deref())
         } else {
             plan.saves_aside.clone()
         };
