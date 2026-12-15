@@ -67,8 +67,29 @@ let
     # which would make the two derivations' bindgen inputs differ.
     NIX_OUTPATH_USED_AS_RANDOM_SEED = "gogoseed00";
   };
+
+  # Cargo 1.100 writes the RUSTFLAGS above, store path included, into one
+  # fingerprint JSON per compiled crate (and `.rustc_info.json` holds the
+  # sysroot). The dependency build's `target.tar.zst` is compressed, but zstd
+  # leaves stretches of it as raw bytes, so Nix's reference scan found the
+  # toolchain in it and `disallowedReferences` rejected the output. Blank the
+  # hash part of the store path in those files (same length) before they are
+  # archived; the guard stays as it is. Cargo takes "fresh" from the fingerprint
+  # hash file, not from this JSON, which is only read to explain a rebuild, and
+  # it recreates `.rustc_info.json` as needed.
+  depsArgs = {
+    preInstall = ''
+      toolchain_hash="$(basename ${rustToolchain})"
+      toolchain_hash="''${toolchain_hash%%-*}"
+      blank="$(printf '%*s' "''${#toolchain_hash}" "" | tr ' ' x)"
+      rm -f "''${CARGO_TARGET_DIR:-target}/.rustc_info.json"
+      grep -rlF --include='*.json' "$toolchain_hash" "''${CARGO_TARGET_DIR:-target}" \
+        | while IFS= read -r f; do sed -i "s/$toolchain_hash/$blank/g" "$f"; done
+    '';
+  };
 in
 {
-  # `args` is merged into each dependency build and each package build.
-  inherit craneLib args;
+  # `args` is merged into each dependency build and each package build;
+  # `depsArgs` only into each dependency build.
+  inherit craneLib args depsArgs;
 }
