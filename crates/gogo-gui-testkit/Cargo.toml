@@ -15,9 +15,9 @@ gogo-ui-ir.workspace = true
 gogo-ui-text.workspace = true
 gogo-ui-layout.workspace = true
 gogo-ui-scene.workspace = true
-gogo-render-cpu.workspace = true
 png.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+gogo-render-cpu.workspace = true

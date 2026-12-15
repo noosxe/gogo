@@ -10,7 +10,6 @@ license.workspace = true
 gogo-ui-scene.workspace = true
 gogo-ui-layout.workspace = true
 gogo-ui-interact.workspace = true
-gogo-ui-a11y.workspace = true
 winit.workspace = true
 accesskit.workspace = true
 accesskit_winit.workspace = true

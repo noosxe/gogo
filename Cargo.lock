@@ -2318,7 +2318,6 @@ dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
- "gogo-ui-a11y",
  "gogo-ui-interact",
  "gogo-ui-ir",
  "gogo-ui-layout",
