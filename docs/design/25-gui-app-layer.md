@@ -277,7 +277,12 @@ app control is told apart by its `DrawnBy::App` part and tree key.
     arm inside the container, even when the control stays under the pointer. A control is
     *seen* when its centre is in view, and an app-drawn one only when all of it is.
     Enter or Space on a focused control that isn't seen brings it back and does nothing
-    else; a running hold ends; a `key=` shortcut doesn't fire.
+    else; a running hold ends; a `key=` shortcut doesn't fire. An app overlay is not a
+    scroll container: what it covers still counts as seen, because it takes no pointer
+    input, leaves every covered guarded control (plan-card confirm, consent switch, Reveal)
+    unarmed until it goes, is never drawn over a hold (they live in dialogs), and goes by
+    itself (the queued-job note; S22 lists the checks and the conditions any other overlay
+    must meet).
   - A **screen reader** can activate what it read even out of sight, which brings it into
     view; a hold control it first only brings into view, and arms once seen.
   - Offsets last for the session, per route and parameters for what holds the `outlet`
