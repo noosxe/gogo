@@ -14062,6 +14062,96 @@ mod rollback {
     }
 
     #[test]
+    fn a_pinned_stamp_names_the_saves_folder_and_another_shape_is_ignored() {
+        let Some(w) = World::launcher("rb-stamp", false) else {
+            return;
+        };
+        let (_, b) = fake();
+        let (_, n) = dress(&w, &b);
+        let base = w.home.join("saves-aside").join(ID);
+        let with = |stamp: &str| {
+            plan(
+                &b,
+                n,
+                &RollbackOptions {
+                    stamp: Some(stamp.to_string()),
+                    ..opts()
+                },
+            )
+            .saves_aside
+        };
+        let pinned = "20990101T000000Z";
+        assert_eq!(with(pinned), base.join(pinned));
+        // Taken: the next name, beside it.
+        std::fs::create_dir_all(base.join(pinned)).unwrap();
+        assert_eq!(with(pinned), base.join(format!("{pinned}-2")));
+        // A stamp that is not letters and digits, or is long, is the clock's:
+        // always one folder under the game's, never a path of its own.
+        for bad in [
+            "",
+            &"A".repeat(33),
+            "a/b",
+            "../x",
+            "..",
+            ".",
+            "a.b",
+            "a b",
+            "é",
+        ] {
+            let aside = with(bad);
+            assert_eq!(aside.parent(), Some(base.as_path()), "{bad:?}: {aside:?}");
+            let name = aside.file_name().unwrap().to_str().unwrap();
+            assert_ne!(name, bad);
+            assert!(
+                name.len() >= 16
+                    && name.as_bytes()[8] == b'T'
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+                "{bad:?}: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saves_folder_taken_since_the_plan_is_left_alone_and_another_one_beside_it_is_used() {
+        let Some(w) = World::launcher("rb-clash", false) else {
+            return;
+        };
+        let (_, b) = fake();
+        let (_, n) = dress(&w, &b);
+        let pinned = "20990101T000000Z";
+        let o = RollbackOptions {
+            stamp: Some(pinned.to_string()),
+            ..opts()
+        };
+        let p = plan(&b, n, &o);
+        let base = w.home.join("saves-aside").join(ID);
+        assert_eq!(p.saves_aside, base.join(pinned));
+        // Another rollback, or anything, took the folder after the plan.
+        std::fs::create_dir_all(&p.saves_aside).unwrap();
+        std::fs::write(p.saves_aside.join("mine"), "mine").unwrap();
+
+        let out = rb::rollback(ID, &b, n, &p, &o).unwrap();
+        let aside = out.saves_copied_to.clone().expect("copied aside");
+        assert_eq!(aside, base.join(format!("{pinned}-2")));
+        assert!(out.last_line().contains(&aside.display().to_string()));
+        assert!(
+            aside
+                .join("users/steamuser/Saved Games/Studio/new.sav")
+                .is_file()
+        );
+        // The taken folder holds what it held.
+        let held: Vec<_> = std::fs::read_dir(&p.saves_aside)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(held, ["mine"]);
+        assert_eq!(
+            std::fs::read_to_string(p.saves_aside.join("mine")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[test]
     fn keep_override_keeps_it_and_the_launcher_runs_setup() {
         let Some(w) = World::launcher("rb-keep", false) else {
             return;

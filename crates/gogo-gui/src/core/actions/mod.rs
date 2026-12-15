@@ -117,6 +117,8 @@ pub(super) struct Tells<C, R, S, P, F> {
 pub(crate) struct Actions {
     /// What each args or wrapper field was last filled from, by game and action.
     filled: Mutex<HashMap<(u64, &'static str), u64>>,
+    /// The folder time each game's rollback card named (see [`snapshots::Pins`]).
+    pins: snapshots::Pins,
     engine: Arc<Engine>,
     installs: Arc<Installs>,
     downloads: Arc<Downloads>,
@@ -177,6 +179,7 @@ impl Actions {
         });
         Arc::new(Actions {
             filled: Mutex::default(),
+            pins: snapshots::Pins::default(),
             engine,
             installs,
             downloads,
@@ -338,9 +341,10 @@ impl Actions {
         let filled_from = lock(&self.filled).get(&(id, action)).copied();
         let answers: Vec<PromptAnswer> = answer.cloned().into_iter().chain(given.clone()).collect();
         if snapshots::ACTIONS.contains(&action) {
+            let stamp = (action == "snapshot.rollback").then(|| self.pins.stamp(id, call));
             let call = call.clone();
             self.runtime.spawn(async move {
-                let planned = snapshot_plan(&engine, &installs, id, call, answers).await;
+                let planned = snapshot_plan(&engine, &installs, id, call, answers, stamp).await;
                 // A rollback may have renewed the sign-in to read the build's files.
                 engine.persist().await;
                 if reply.is_abandoned() {
@@ -825,6 +829,10 @@ impl Actions {
                     ..
                 }) => Edit::AutoOff,
                 Some(Agreed::Snapshot { op, title }) => {
+                    // The card is answered: a later rollback names a current time.
+                    if matches!(op, snapshots::Op::Rollback(_)) {
+                        self.pins.clear(id);
+                    }
                     return self.queue_job(id, &title, op, jobs);
                 }
                 None => {
@@ -930,6 +938,7 @@ async fn snapshot_plan(
     id: u64,
     call: Call,
     answers: Vec<PromptAnswer>,
+    stamp: Option<String>,
 ) -> Result<(snapshots::Planned, String), ErrorView> {
     built(engine, id).await?;
     let title = installs.title(id).await;
@@ -943,7 +952,7 @@ async fn snapshot_plan(
         let (backends, keep_auto) = pipelines.snapshots();
         let gogid = id.to_string();
         if call.name() == "snapshot.rollback" {
-            snapshots::plan_rollback(&gogid, &named, &backends, &call, keep_auto, files)
+            snapshots::plan_rollback(&gogid, &named, &backends, &call, keep_auto, files, stamp)
         } else {
             snapshots::plan(&gogid, &named, &backends, &call, &answers)
         }

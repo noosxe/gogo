@@ -1717,6 +1717,126 @@ fn a_rollback_asks_for_the_title_and_hides_secrets() {
     });
 }
 
+/// A game with a snapshot, then a newer save, as the rollback tests start.
+fn rollback_game() {
+    build_game();
+    let data = root().join("games").join(ID).join("game").join("data");
+    std::fs::write(&data, b"old").expect("a file");
+    let (backends, _) = Stub.snapshots();
+    snapshots::create(ID, &backends, Some("before")).expect("a snapshot");
+    std::fs::write(&data, b"new").expect("a change");
+}
+
+/// Plan a rollback and press confirm: the typed screen, and the folder its card named.
+async fn rollback_to_typed(app: &mut Driven) -> String {
+    app.invoke(
+        "snapshot.rollback",
+        &[("n", Value::Num(1.0)), ("drop_saves", Value::Bool(false))],
+    );
+    let card = app.confirm().await;
+    app.until("the typed confirmation", |d| {
+        matches!(d.model.modal(), Some(Modal::Strong { .. }))
+    })
+    .await;
+    let at = card.find("saves-aside/").expect("the folder on the card");
+    let folder = &card[at..];
+    folder[..folder.find('"').expect("its end")].to_string()
+}
+
+async fn type_made_up(app: &mut Driven) {
+    let ticket = app.model.modal().expect("the screen").ticket();
+    let press = app.press(ticket);
+    app.model.type_name(ticket, "Made Up", press);
+}
+
+#[test]
+fn a_rollback_goes_on_when_the_clock_ticked_since_its_card_and_copies_where_it_said() {
+    if !isolated(
+        "a_rollback_goes_on_when_the_clock_ticked_since_its_card_and_copies_where_it_said",
+        false,
+    ) {
+        return;
+    }
+    rollback_game();
+    run(async {
+        let mut app = Driven::new().await;
+        let folder = rollback_to_typed(&mut app).await;
+        // The folder's name has the time to the second.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        type_made_up(&mut app).await;
+        app.until("the rollback", |d| {
+            d.model.jobs().ids().next().is_some() && !d.model.backend().actions().busy()
+        })
+        .await;
+        assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
+        let aside = root().join(folder.replace("~/gogo/", ""));
+        assert_eq!(
+            std::fs::read(aside.join("game").join("data")).ok(),
+            Some(b"new".to_vec())
+        );
+    });
+}
+
+#[test]
+fn a_rollback_whose_saves_changed_since_its_card_shows_a_new_card() {
+    if !isolated(
+        "a_rollback_whose_saves_changed_since_its_card_shows_a_new_card",
+        false,
+    ) {
+        return;
+    }
+    rollback_game();
+    run(async {
+        let mut app = Driven::new().await;
+        let first = rollback_to_typed(&mut app).await;
+        std::fs::write(
+            root().join("games").join(ID).join("game").join("more"),
+            b"x",
+        )
+        .expect("another save");
+        type_made_up(&mut app).await;
+        app.until("a new card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        let card = format!("{:?}", app.model.modal());
+        assert!(card.contains("can't attribute"), "{card}");
+        // Nothing ran, and the card still names the folder the first one did.
+        assert!(card.contains(&first), "{first}: {card}");
+        assert_eq!(
+            std::fs::read(root().join("games").join(ID).join("game").join("data")).ok(),
+            Some(b"new".to_vec())
+        );
+    });
+}
+
+#[test]
+fn a_rollback_never_copies_into_a_folder_that_exists() {
+    if !isolated("a_rollback_never_copies_into_a_folder_that_exists", false) {
+        return;
+    }
+    rollback_game();
+    run(async {
+        let mut app = Driven::new().await;
+        let folder = rollback_to_typed(&mut app).await;
+        let taken = root().join(folder.replace("~/gogo/", ""));
+        std::fs::create_dir_all(&taken).expect("a clash");
+        std::fs::write(taken.join("keep"), b"mine").expect("a file");
+        type_made_up(&mut app).await;
+        // The name moved on, so the card is asked again, and nothing ran.
+        app.until("a new card", |d| {
+            matches!(d.model.modal(), Some(Modal::PlanCard { .. }))
+        })
+        .await;
+        assert!(!format!("{:?}", app.model.modal()).contains(&format!("{folder}\"")));
+        assert_eq!(
+            std::fs::read(taken.join("keep")).ok(),
+            Some(b"mine".to_vec())
+        );
+        assert!(!taken.join("game").exists());
+    });
+}
+
 #[test]
 fn a_rollback_that_stopped_part_way_is_finished_first() {
     if !isolated("a_rollback_that_stopped_part_way_is_finished_first", false) {
