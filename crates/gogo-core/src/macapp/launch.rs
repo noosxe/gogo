@@ -734,7 +734,7 @@ impl Library {
             ("gogo's renderer store", Some(super::store::renderers_dir())),
             (
                 "the depot cache",
-                crate::gog::depot::default_cache_dir().map(|c| c.join("gogo/depot")),
+                crate::gog::depot::default_cache_dir().map(|c| c.join("depot")),
             ),
         ];
         for (what, other) in inside {
@@ -1873,7 +1873,7 @@ mod launch_tests {
             refused(&root.join(inside), "inside gogo's data dir");
         }
         if let Some(cache) = crate::gog::depot::default_cache_dir() {
-            refused(&cache.join("gogo/depot/1"), "depot cache");
+            refused(&cache.join("depot/1"), "depot cache");
         }
         // Reached through a symlink, it's still the download dir.
         let link = tmp.path().join("looks-fine");

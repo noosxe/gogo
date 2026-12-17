@@ -45,7 +45,7 @@ network 4, depot failure 7 (conversion/download). (Until #175 Linux exited 2 wit
   dependencies/                  ← global_dependencies_root (shared across games)
 ```
 
-- `dirs::cache_dir()` + `gogo`; `--dir` replaces the `depot/<id>` level only.
+- gogo's cache root (`state::cache::cache_dir()`: `gogo` in the platform cache dir, or `$GOGO_HOME/cache` when `GOGO_HOME` is set; design 06 §1). `--dir` replaces the `depot/<id>` level only. A cache made before the root followed `GOGO_HOME` is a miss under a `GOGO_HOME`.
 - `support_root` = `depot/<product-id>/gog-support` — support files stay inside the
   game's own subtree (self-contained per game), while dependencies dedupe globally.
 - No `InstallRecord`, no state writes: the cache is disposable by contract (17 §3);

@@ -671,7 +671,7 @@ pub enum Wanted {
 pub struct PlanOptions {
     /// `[snapshots]`, to say whether one is taken.
     pub snapshots: AutoOptions,
-    /// The user cache dir ([`depot::default_cache_dir`]); depot lane.
+    /// gogo's cache root ([`depot::default_cache_dir`]); depot lane.
     pub cache_base: Option<PathBuf>,
     /// The language of the base installer, as asked after
     /// [`Planned::NeedsLanguage`]; offline-installer adds only.

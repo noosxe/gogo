@@ -172,9 +172,13 @@ sandbox_args() { # mode: build | game
     for d in /run/opengl-driver /run/opengl-driver-32 /run/current-system; do
         SB+=(--ro-bind-try "$d" "$d")
     done
+    # gogo's cache root is `$GOGO_HOME/cache`: the depot cache goes there. The root is
+    # vetted (private), so it is made here, not left to bwrap's mountpoint.
+    mkdir -p "$GOGO_HOME_DIR/cache/depot"
+    chmod 700 "$GOGO_HOME_DIR/cache"
     SB+=(--bind "$RUN" "$RUN" --bind "$RESULTS" "$RESULTS"
          --bind "$CACHE/store" "$RUN/store"
-         --bind "$CACHE/depot" "$RUN/xdg/cache/gogo/depot"
+         --bind "$CACHE/depot" "$GOGO_HOME_DIR/cache/depot"
          --bind "$CACHE/umu" "$RUN/xdg/data/umu")
     case "$GOGO" in /nix/store/*) ;; ?*) SB+=(--ro-bind "$GOGO" "$GOGO") ;; esac
     if [ "$mode" = build ]; then
@@ -688,8 +692,7 @@ snapshot_prep_phase() {
 seed_scratch() {
     mkdir -p "$CACHE/store/runtimes" "$CACHE/store/renderers" "$CACHE/depot" "$CACHE/umu" \
         "$RUN/home" "$RUN/xdg/data/umu" "$RUN/xdg/config" "$RUN/xdg/cache" "$RUN/xdg/state" \
-        "$RUN/harness" "$RUN/store" "$GOGO_HOME_DIR" \
-        "$RUN/xdg/cache/gogo/depot"
+        "$RUN/harness" "$RUN/store" "$GOGO_HOME_DIR"
     # One mount: the store stages renderers in runtimes/.tmp and renames them
     # over, which two bind mounts refuse (EXDEV), and cnc-ddraw falls back.
     ln -s "$RUN/store/runtimes" "$GOGO_HOME_DIR/runtimes"

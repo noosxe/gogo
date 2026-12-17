@@ -101,8 +101,8 @@ pub fn lookup(game: &Game) -> Lookup {
     lookup_in(game, crate::gog::depot::default_cache_dir().as_deref())
 }
 
-/// [`lookup`] with the user cache dir `cache_base` (the depot cache is
-/// `<cache_base>/gogo/depot/<gogid>`).
+/// [`lookup`] with gogo's cache root `cache_base` (the depot cache is
+/// `<cache_root>/depot/<gogid>`).
 pub fn lookup_in(game: &Game, cache_base: Option<&Path>) -> Lookup {
     let dirs = GameDirs::at(game.root.clone());
     let cache_root = game

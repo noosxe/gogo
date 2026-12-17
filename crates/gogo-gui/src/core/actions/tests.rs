@@ -2326,7 +2326,7 @@ fn on_b1(id: &str, dlc: bool) {
     .expect("content.toml");
     let cache = depot::default_cache_dir()
         .expect("a cache dir")
-        .join("gogo/depot")
+        .join("depot")
         .join(id);
     std::fs::create_dir_all(cache.join(TREE)).expect("the cache");
     std::fs::write(cache.join(TREE).join("data.pak"), b"data of B1").expect("a file");
