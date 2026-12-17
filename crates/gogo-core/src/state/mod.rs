@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn round_trip_and_corrupt_recovery() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_util::private_tmp();
         let _guard = crate::test_util::env_lock();
         // SAFETY: env mutation under the shared env mutex.
         unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn update_never_writes_over_a_store_it_could_not_read() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_util::private_tmp();
         let _guard = crate::test_util::env_lock();
         // SAFETY: env mutation under the shared env mutex.
         unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
@@ -584,7 +584,7 @@ mod tests {
     /// link to nothing is an error.
     #[test]
     fn non_regular_files_are_refused_without_blocking() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_util::private_tmp();
         let _guard = crate::test_util::env_lock();
         // SAFETY: env mutation under the shared env mutex.
         unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn set_aside_moves_the_file_to_a_name_nothing_has() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_util::private_tmp();
         let _guard = crate::test_util::env_lock();
         // SAFETY: env mutation under the shared env mutex.
         unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
@@ -663,7 +663,7 @@ mod tests {
 
     impl Home {
         fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_util::private_tmp();
             let guard = crate::test_util::env_lock();
             // SAFETY: env mutation under the shared env mutex.
             unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn a_symlinked_state_json_stays_a_link_and_its_target_gets_the_save() {
         let home = Home::new();
-        let elsewhere = tempfile::tempdir().unwrap();
+        let elsewhere = crate::test_util::private_tmp();
         let target = elsewhere.path().join("dotfiles-state.json");
         std::fs::write(&target, r#"{"installs":[]}"#).unwrap();
         std::os::unix::fs::symlink(&target, State::path()).unwrap();
@@ -940,7 +940,7 @@ mod tests {
     #[test]
     fn a_state_dir_others_can_write_is_refused_whatever_is_in_it() {
         let home = Home::new();
-        let elsewhere = tempfile::tempdir().unwrap();
+        let elsewhere = crate::test_util::private_tmp();
         let victim = elsewhere.path().join("config.json");
         std::fs::write(&victim, r#"{"auths":{}}"#).unwrap();
         std::os::unix::fs::symlink(&victim, State::path()).unwrap();
@@ -1109,7 +1109,7 @@ mod tests {
     #[test]
     fn a_symlinked_directory_in_a_shared_dir_is_refused() {
         let home = Home::new();
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let shared = area.path().join("shared");
         let real = area.path().join("real");
         let victim_dir = area.path().join("victim");
@@ -1177,7 +1177,7 @@ mod tests {
     #[test]
     fn an_absolute_target_through_private_dirs_is_followed_and_a_shared_final_dir_is_fine() {
         let home = Home::new();
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let real = area.path().join("real");
         std::fs::create_dir(&real).unwrap();
         std::fs::write(real.join("state.json"), r#"{"installs":[]}"#).unwrap();
@@ -1216,24 +1216,41 @@ mod tests {
 
     #[test]
     fn a_state_dir_is_made_private_with_its_parents_whatever_the_umask() {
-        let area = tempfile::tempdir().unwrap();
-        let home = area.path().join("a").join("b").join("gogo");
-        let old = rustix::process::umask(rustix::fs::Mode::empty());
-        let saved = at_home(&home, || State::default().save());
-        rustix::process::umask(old);
-        saved.unwrap();
-        for d in ["a", "a/b", "a/b/gogo"] {
-            assert_eq!(mode_of(&area.path().join(d)), 0o700, "{d}");
-        }
-        // A load makes nothing.
-        let none = area.path().join("none");
-        assert!(at_home(&none, State::load).unwrap().installs.is_empty());
-        assert!(!none.exists());
+        // The umask is the process's: the body runs in a child process (see `with_umasks`).
+        crate::test_util::with_umasks(
+            "state::tests::a_state_dir_is_made_private_with_its_parents_whatever_the_umask",
+            &[0o000],
+            || {
+                let area = crate::test_util::private_tmp();
+                let home = area.path().join("a").join("b").join("gogo");
+                at_home(&home, || State::default().save()).unwrap();
+                for d in ["a", "a/b", "a/b/gogo"] {
+                    assert_eq!(mode_of(&area.path().join(d)), 0o700, "{d}");
+                }
+                // A load makes nothing.
+                let none = area.path().join("none");
+                assert!(at_home(&none, State::load).unwrap().installs.is_empty());
+                assert!(!none.exists());
+            },
+        );
+    }
+
+    #[test]
+    fn the_private_tempdir_is_0700_whatever_the_umask() {
+        // The child process runs the body under each umask (see `with_umasks`).
+        crate::test_util::with_umasks(
+            "state::tests::the_private_tempdir_is_0700_whatever_the_umask",
+            &[0o000, 0o002, 0o022, 0o077],
+            || {
+                let dir = crate::test_util::private_tmp();
+                assert_eq!(mode_of(dir.path()), 0o700);
+            },
+        );
     }
 
     #[test]
     fn a_state_dir_through_a_shared_folder_is_refused_unless_it_is_sticky() {
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let shared = area.path().join("shared");
         std::fs::create_dir_all(shared.join("mid")).unwrap();
         let home = shared.join("mid").join("gogo");
@@ -1269,7 +1286,7 @@ mod tests {
 
     #[test]
     fn a_group_writable_parent_is_fine_only_with_a_per_user_group() {
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let parent = area.path().join("parent");
         std::fs::create_dir(&parent).unwrap();
         chmod(&parent, 0o775);
@@ -1294,7 +1311,7 @@ mod tests {
 
     #[test]
     fn a_link_to_the_state_dir_is_followed_only_where_nobody_else_can_make_one() {
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let real = area.path().join("real");
         let victim = area.path().join("victim");
         for d in [&real, &victim] {
@@ -1338,7 +1355,7 @@ mod tests {
 
     #[test]
     fn a_state_dir_swapped_for_a_link_after_it_was_opened_does_not_redirect_the_save() {
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let home = area.path().join("gogo");
         let moved = area.path().join("moved");
         let other = area.path().join("other");
@@ -1394,7 +1411,7 @@ mod tests {
 
     #[test]
     fn a_folder_that_can_only_be_searched_is_walked_through() {
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let outer = area.path().join("outer");
         let home = outer.join("gogo");
         std::fs::create_dir_all(&home).unwrap();
@@ -1424,7 +1441,7 @@ mod tests {
 
     #[test]
     fn a_state_dir_with_many_missing_parents_is_made_and_a_dangling_link_loads_empty() {
-        let area = tempfile::tempdir().unwrap();
+        let area = crate::test_util::private_tmp();
         let deep = area.path().join("a/b/c/d/e/f/g/h/i/j/k/gogo");
         at_home(&deep, || State::default().save()).unwrap();
         assert!(deep.join("state.json").is_file());

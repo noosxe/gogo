@@ -37,6 +37,71 @@ pub(crate) mod test_util {
             .unwrap()
     }
 
+    /// Run `body` in a child process of this test binary, once under each of `umasks`, and
+    /// fail unless it passes. A process-wide umask can't be changed in a test of its
+    /// own without racing the other test threads of `cargo test`; in a child process of
+    /// its own it is safe under that and under nextest alike. Call it first in a test,
+    /// with the test's full name (`state::tests::a_test`): the child runs that one test
+    /// again, finds `GOGO_UMASK_CHILD` set, sets the umask and runs `body` itself. The
+    /// child is killed after a minute.
+    pub fn with_umasks(test: &str, umasks: &[rustix::fs::RawMode], body: impl Fn()) {
+        use std::io::Read as _;
+        const CHILD: &str = "GOGO_UMASK_CHILD";
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+        if std::env::var_os(CHILD).is_some() {
+            for &umask in umasks {
+                rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
+                body();
+            }
+            return;
+        }
+        // The child gets the environment as it is at the spawn, so no other test is
+        // changing it then.
+        let mut child = {
+            let _env = env_lock();
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let read = |mut pipe: Box<dyn std::io::Read + Send>| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = pipe.read_to_string(&mut text);
+                text
+            })
+        };
+        let out = read(Box::new(child.stdout.take().unwrap()));
+        let err = read(Box::new(child.stderr.take().unwrap()));
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if started.elapsed() > LIMIT {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let text = format!("{}{}", out.join().unwrap(), err.join().unwrap());
+        let ok = status.is_some_and(|s| s.success());
+        // A name that matched nothing exits 0 too: the one test must have run.
+        assert!(
+            ok && text.contains("test result: ok. 1 passed"),
+            "{test} under umasks {umasks:?}{}:\n{text}",
+            if status.is_none() {
+                ", killed after 60 s"
+            } else {
+                ""
+            }
+        );
+    }
+
     /// A tracing writer that keeps what it is given.
     #[derive(Clone, Default)]
     pub struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
