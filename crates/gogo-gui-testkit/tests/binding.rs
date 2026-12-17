@@ -3061,7 +3061,11 @@ fn lines_on_a_column_is_only_1_and_only_with_a_template() {
         ("col \"V\" \"{row.version}\" lines=2", "lines=1"),
         (
             "col \"V\" lines=1 { text \"{row.version}\" }",
-            "children has none",
+            "needs a cell template",
+        ),
+        (
+            "col \"V\" w=fit { text \"{row.version}\" }",
+            "needs a cell template",
         ),
     ] {
         let mut f = base();

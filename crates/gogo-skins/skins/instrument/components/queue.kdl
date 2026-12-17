@@ -43,7 +43,7 @@ component "queue-job" params="job" {
         }
         column style="inset" when="{job.files}" {
             data-table label="Files of {name}" rows="{job.files}" {
-                col "File" "{row.name}" mono=#true grow=1
+                col "File" "{row.name}" mono=#true grow=1 lines=1
                 col "Done" "{fmt.bytes(row.bytes)} of {fmt.bytes(row.total)}" mono=#true w=210
                 col "Chunks" "{row.chunks_done} / {row.chunks_total}" mono=#true w=100
             }

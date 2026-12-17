@@ -30,7 +30,7 @@ component "game-cloud-saves" params="entry" {
         use "saves-skipped" s="{s}"
         card title="Save files" when="{s.files}" {
             data-table label="Save files of {entry.title}" rows="{s.files}" {
-                col "File" "{row.display_path}" mono=#true grow=1
+                col "File" "{row.display_path}" mono=#true grow=1 lines=1
                 col "Action" "{fmt.label(row.action)}" w=100
                 col "" w=120 { badge "Conflict" tone="warn" when="{row.conflict}" }
             }
