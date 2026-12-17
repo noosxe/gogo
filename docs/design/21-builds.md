@@ -325,7 +325,9 @@ unknown (gogo builds <game> checks)`.
 
 ### 4.2 The cache (D7)
 
-`<cache>/gogo/builds/<os>/<gogid>.json` (beside `products/`, the catalog cache, design 06):
+`<cache>/gogo/builds/<os>/<gogid>.json` (beside `products/`, the catalog cache, design 06). It is read
+(at most 4 MiB, a link or a file others could have written is a miss) and written (a temp file and a rename)
+by name in the checked cache folder, never by pathname:
 
 ```json
 { "schema": 1, "checked": "2026-11-12T09:14:03Z", "totalCount": 270,

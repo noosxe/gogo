@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn for_content_reads_the_listing_cache_and_the_catalog() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_util::private_tmp();
         let listing = cp();
         builds::write_cache(
             dir.path(),

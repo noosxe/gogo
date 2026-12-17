@@ -51,7 +51,20 @@ pub fn open_folder(path: &Path, create: bool) -> anyhow::Result<Option<PrivateDi
 /// [`open_folder`] for a reader: a folder that can't be used is a miss, and why is
 /// said once.
 pub fn folder_to_read(path: &Path) -> Option<PrivateDir> {
-    open_folder(path, false).unwrap_or_else(|e| {
+    or_miss(open_folder(path, false))
+}
+
+/// [`folder_to_read`] for the folder `sub` of the cache folder at `path`.
+pub fn subfolder_to_read(path: &Path, sub: &str) -> Option<PrivateDir> {
+    or_miss(open_folder(path, false).and_then(|d| match d {
+        Some(d) => d.sub(sub, false),
+        None => Ok(None),
+    }))
+}
+
+/// A folder that can't be used is a miss, and why is said once.
+fn or_miss(opened: anyhow::Result<Option<PrivateDir>>) -> Option<PrivateDir> {
+    opened.unwrap_or_else(|e| {
         let why = format!("{e:#}");
         if unsaid(&format!("read: {why}")) {
             tracing::warn!("the cache is not used: {why}");
