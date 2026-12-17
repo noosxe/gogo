@@ -910,15 +910,16 @@ pub struct DownloadRecord {
 
 /// The target of an update of `gogid` that stopped while it downloaded for the
 /// installed build, if it can still be continued: not once the builds list cached
-/// under `cache_base` has no such build.
+/// under `cache_root` (gogo's cache root, [`crate::state::cache::cache_dir`]) has no
+/// such build.
 pub fn stopped_download(
     root: &Path,
-    cache_base: Option<&Path>,
+    cache_root: Option<&Path>,
     gogid: &str,
     installed: &str,
 ) -> Option<BuildSide> {
     let record = read_download(root).filter(|r| r.from == installed)?;
-    let listing = cache_base
+    let listing = cache_root
         .zip(gogid.parse().ok())
         .and_then(|(base, id)| builds::read_cache(base, Platform::Windows, id));
     listing

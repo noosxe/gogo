@@ -468,8 +468,8 @@ fn built(app: &App) -> Built {
     let mut update_ids = hint.and_then(|b| Some((b.id.clone()?, b.newest.as_ref()?.id.clone()?)));
     // A stopped download is what Update continues, so it is what the update is.
     let pending = content.and_then(|c| c.build_id.as_deref()).and_then(|id| {
-        let cache = gogo::gog::depot::default_cache_dir();
-        gogo::linuxapp::update::stopped_download(&app.root, cache.as_deref(), &app.gogid, id)
+        let cache = gogo::state::cache::cache_dir();
+        gogo::linuxapp::update::stopped_download(&app.root, Some(&cache), &app.gogid, id)
             .map(|to| (id.to_string(), to))
     });
     if let (Some(update), Some((from, to))) = (&mut update, pending) {
@@ -546,8 +546,8 @@ fn stopped_update(root: &Path, gogid: &str, content: Option<&Content>) -> Option
         return Some("half_laid");
     }
     let installed = content?.build_id.as_deref()?;
-    let cache = gogo::gog::depot::default_cache_dir();
-    gogo::linuxapp::update::stopped_download(root, cache.as_deref(), gogid, installed)
+    let cache = gogo::state::cache::cache_dir();
+    gogo::linuxapp::update::stopped_download(root, Some(&cache), gogid, installed)
         .map(|_| "download_stopped")
 }
 

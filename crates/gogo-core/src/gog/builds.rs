@@ -461,7 +461,11 @@ impl CachedListing {
     }
 }
 
-/// `<cache>/gogo/builds/<os>/<gogid>.json`, beside `depot/` and `dependencies/`.
+/// `<cache>/builds/<os>/<gogid>.json`, where `<cache>` is gogo's cache root
+/// ([`crate::state::cache::cache_dir`]: `GOGO_HOME/cache`, else the platform's cache dir
+/// plus `gogo`), beside `products/` and `verify-cache/`. Without `GOGO_HOME` that is
+/// where an earlier gogo kept it; with it, a listing cached earlier in the platform
+/// cache dir is not read: it is a miss and is fetched again.
 /// For messages and tests: the cache is read and written by name in the checked
 /// folder, never through this path.
 pub fn cache_path(cache_base: &Path, os: Platform, product_id: u64) -> PathBuf {
@@ -471,7 +475,7 @@ pub fn cache_path(cache_base: &Path, os: Platform, product_id: u64) -> PathBuf {
 }
 
 fn builds_folder(cache_base: &Path) -> PathBuf {
-    cache_base.join("gogo").join("builds")
+    cache_base.join("builds")
 }
 
 fn cache_name(product_id: u64) -> String {
@@ -547,9 +551,13 @@ pub async fn fetch_listing(
         builds: resp.items().to_vec(),
         with_password,
     };
-    if let Some(base) = dirs::cache_dir()
-        && let Err(e) = write_cache(&base, os, product_id, &listing, Timestamp::now())
-        && crate::state::cache::first_report(&anyhow::anyhow!("{e}"))
+    if let Err(e) = write_cache(
+        &crate::state::cache::cache_dir(),
+        os,
+        product_id,
+        &listing,
+        Timestamp::now(),
+    ) && crate::state::cache::first_report(&anyhow::anyhow!("{e}"))
     {
         tracing::warn!("builds listing cache not written: {e}");
     }
@@ -855,11 +863,32 @@ mod tests {
     #[test]
     fn the_cache_lives_under_the_cache_dir_per_os_and_game() {
         let p = cache_path(Path::new("/c"), Platform::Windows, 42);
-        assert_eq!(p, Path::new("/c/gogo/builds/windows/42.json"));
+        assert_eq!(p, Path::new("/c/builds/windows/42.json"));
         assert_eq!(
             cache_path(Path::new("/c"), Platform::OsX, 42),
-            Path::new("/c/gogo/builds/osx/42.json")
+            Path::new("/c/builds/osx/42.json")
         );
+    }
+
+    #[test]
+    fn the_cache_root_follows_gogo_home() {
+        let t = crate::test_util::private_tmp();
+        let _guard = crate::test_util::env_lock();
+        let old = std::env::var_os("GOGO_HOME");
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", t.path()) };
+        let root = crate::state::cache::cache_dir();
+        let wrote = write_cache(&root, Platform::Windows, 7, &cyberpunk(), Timestamp::now());
+        // SAFETY: see above.
+        unsafe {
+            match old {
+                Some(old) => std::env::set_var("GOGO_HOME", old),
+                None => std::env::remove_var("GOGO_HOME"),
+            }
+        }
+        assert!(wrote.unwrap());
+        assert!(t.path().join("cache/builds/windows/7.json").is_file());
+        assert!(read_cache(&t.path().join("cache"), Platform::Windows, 7).is_some());
     }
 
     #[test]
@@ -1089,12 +1118,13 @@ mod tests {
     fn a_cache_folder_others_can_change_is_not_used() {
         use std::os::unix::fs::PermissionsExt as _;
         let t = crate::test_util::private_tmp();
-        // The folder above the cache: others could swap `gogo` for one of their own.
-        let base = t.path().join("shared");
-        std::fs::create_dir(&base).unwrap();
-        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o777)).unwrap();
+        // The folder above the cache root: others could swap `cache` for one of their own.
+        let shared = t.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let base = shared.join("cache");
         assert!(write_cache(&base, Platform::Windows, 7, &cyberpunk(), Timestamp::now()).is_err());
-        assert!(!base.join("gogo").exists());
+        assert!(!base.join("builds").exists());
         assert!(read_cache(&base, Platform::Windows, 7).is_none());
     }
 

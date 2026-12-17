@@ -26,7 +26,7 @@ which one is "newest", and what gogo keeps about the installed one.
 | How many | Only what GOG returns: a handful of recent builds (2–6 in the games tried), never `total_count` (5–270). Paging parameters are ignored (§1.2). The footer says how many GOG counts. |
 | Newest | The newest **public build on the default branch** (`branch` null). Builds on a named branch (Cyberpunk's `1_63_legacy_patch`) are listed, but never picked on their own (§1.3, D3). |
 | Pick | `--build <id\|version>` on `gogo depot` and `gogo linux-app <game>` (build and rebuild). It matches an exact build id, else a version name exactly. Unknown or ambiguous: exit 2 with the list (§3). |
-| Hint | `apps list`, `apps show` and `doctor` compare the installed build with a **cached listing** (`<cache>/gogo/builds/<os>/<gogid>.json`), with no network call. Commands that fetch the list anyway refresh it. `gogo builds --installed` refreshes every built game on request (§4). |
+| Hint | `apps list`, `apps show` and `doctor` compare the installed build with a **cached listing** (`<cache>/builds/<os>/<gogid>.json`), with no network call. Commands that fetch the list anyway refresh it. `gogo builds --installed` refreshes every built game on request (§4). |
 | Kept for updates | The installed build's manifest goes into the game dir as `build-manifest.json` (a few KB), so an update can diff from it after GOG stops listing the build (§5, D6). |
 | Installer lane | GOG serves the newest installer only. `gogo builds` shows its version and GOG's patch files; `--build` is refused there, and the hint compares with the catalog's version (§6). |
 | Update (later) | `gogo linux-app update <gogid> [--build X]`: gog-warp `upgrade_from(installed manifest)` on the depot cache, then design 19's journaled lay onto `game/` (now with deletions), DLC kept, and the `before update <old> → <new>` snapshot first (§7). It depends on #362. |
@@ -325,7 +325,7 @@ unknown (gogo builds <game> checks)`.
 
 ### 4.2 The cache (D7)
 
-`<cache>/gogo/builds/<os>/<gogid>.json` (beside `products/`, the catalog cache, design 06). It is read
+`<cache>/builds/<os>/<gogid>.json` (beside `products/`, the catalog cache, design 06; `<cache>` is gogo's cache root, which follows `GOGO_HOME`). It is read
 (at most 4 MiB, a link or a file others could have written is a miss) and written (a temp file and a rename)
 by name in the checked cache folder, never by pathname:
 
@@ -539,7 +539,7 @@ Decided on 2026-11-12: every answer below was accepted as written.
 | D4 | List the generation-1 builds that only a `generation=1` query returns? | **No**: gog-warp can't load them (no `urls`), they are from 2015, and the generation-2 list already includes a generation-1 build where GOG offers one (§1.2). |
 | D5 | The depot cache on another build? | **`upgrade_from` the cached build when its manifest is known, else `verify()`**. One build per cache. The `upgrade_from` path waits for #362 (§3.5). |
 | D6 | Keep the installed build's manifest? | **Yes, `build-manifest.json` in the game dir** (a few KB), so an update can diff from a build GOG no longer lists. A snapshot keeps it in step with `content.toml` (§5.2). |
-| D7 | Where does the hint's "newest" come from, and how fresh is it? | **A per-game listing cache in the user cache dir**, written by every command that fetches the list anyway, never expired, always shown with its date. No background or launch-time check; `gogo builds --installed` refreshes on request (§4.2). |
+| D7 | Where does the hint's "newest" come from, and how fresh is it? | **A per-game listing cache in gogo's cache root** (`GOGO_HOME/cache`, else the platform cache dir plus `gogo`), written by every command that fetches the list anyway, never expired, always shown with its date. No background or launch-time check; `gogo builds --installed` refreshes on request (§4.2). |
 | D8 | A chosen build lacks an installed or recorded DLC? | **Refuse and name it** (exit 2) with the `--dlc` hint. Never drop a DLC silently (§3.4). |
 | D9 | `--build` on the installer lane? | **Refused**: GOG serves the newest installer only. The hint compares with the cached catalog version (§6). |
 | D10 | Name of the later update command? | **`gogo linux-app update <gogid>`**, since `gogo update` is the installer re-download (design 03) (§7). |
@@ -563,7 +563,7 @@ Decided on 2026-11-12.
 - `gog/builds.rs` holds `pick_build` (re-exported from `gog::depot`), the `Listing` type
   (gog-warp `Build`s plus `total_count`), `BuildEntry` rows, `Listing::resolve` with
   `BuildResolveError` (`Unknown`, `Ambiguous`, messages as §3.3), and the cache functions.
-- The cache path is §4.2's `<cache>/gogo/builds/<os>/<gogid>.json` (the §0 summary row
+- The cache path is §4.2's `<cache>/builds/<os>/<gogid>.json` (the §0 summary row
   said it without `<os>`). The file carries `schema`, `checked`, `totalCount` and `items`.
   A listing fetched with a password is never written.
 - `builds::fetch_listing` fetches and writes the cache, best effort. `depot::installed_build`,

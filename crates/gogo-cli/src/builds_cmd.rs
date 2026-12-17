@@ -280,6 +280,8 @@ async fn installed(
     act: &crate::depot_progress::Activity,
 ) -> Result<i32, AppError> {
     let cache_base = depot::default_cache_dir();
+    // The listing cache lives in gogo's cache root, not the platform cache dir.
+    let listing_root = gogo::state::cache::cache_dir();
     let ttl = 24;
     let mut rows = Vec::new();
     let ids = gogo::macapp::apps::game_ids()?;
@@ -313,7 +315,7 @@ async fn installed(
         let hint = build_hint::for_content(
             &game.content,
             &gogid,
-            cache_base.as_deref(),
+            Some(listing_root.as_path()),
             detail.as_ref(),
             Some(now),
             ttl,
