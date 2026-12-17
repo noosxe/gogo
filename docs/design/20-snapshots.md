@@ -303,7 +303,7 @@ Outside the game dir, each thing is settled one way:
 | Menu entry, launcher | `$XDG_DATA_HOME/applications/gogo-<gogid>.desktop`, `launch.sh` | no (`launch.sh` is inside but rewritten) | rewritten by `launcher::write` from the restored files, as `move` does: always the current `LAUNCHER_VERSION` |
 | Logs | `$XDG_STATE_HOME/gogo/logs/<gogid>/` | no | untouched; they're history. The rollback appends a line to `launch.log`. |
 | Runtime, renderers | the store (`<data_root>/runtimes/`, `renderers/`) | no, referenced | the store's GC counts every snapshot's runtime and renderers as in use (§9.6), so a rollback never finds its GE-Proton pruned |
-| Depot cache | `$XDG_CACHE_HOME/gogo/depot/<gogid>` | no | untouched. It may now hold another build than the game; `gogo list` already shows that (`+ cache (other build)`). |
+| Depot cache | `$XDG_CACHE_HOME/gogo/depot/<gogid>` (`$GOGO_HOME/cache/depot/<gogid>` when `GOGO_HOME` is set) | no | untouched. It may now hold another build than the game; `gogo list` already shows that (`+ cache (other build)`). |
 | Snapshot metadata, autosnapshot setting | `<data_root>/snapshots/<gogid>/` | no | updated by the rollback itself |
 
 Why copy the L4 file rather than move it into the game dir: L4 is the cross-lane override

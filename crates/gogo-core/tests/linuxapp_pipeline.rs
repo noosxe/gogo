@@ -8924,12 +8924,13 @@ mod dlc_add {
         w
     }
 
+    /// gogo's cache root: `GOGO_HOME/cache`, where the code that finds it itself looks.
     fn cache_base(w: &World) -> PathBuf {
-        w.root.join("user-home/.cache")
+        w.home.join("cache")
     }
 
     fn cache_root(w: &World) -> PathBuf {
-        cache_base(w).join("gogo/depot").join(ID)
+        cache_base(w).join("depot").join(ID)
     }
 
     /// A depot cache of build B1 (en-US, no DLC) holding the game's tree.
@@ -16152,12 +16153,13 @@ mod update {
     const TREE: &str = "Test Game";
     const DLC: u64 = 777001;
 
+    /// gogo's cache root: `GOGO_HOME/cache`, where the code that finds it itself looks.
     fn cache_base(w: &World) -> PathBuf {
-        w.root.join("user-home/.cache")
+        w.home.join("cache")
     }
 
     fn cache_root(w: &World) -> PathBuf {
-        cache_base(w).join("gogo/depot").join(ID)
+        cache_base(w).join("depot").join(ID)
     }
 
     /// A built game on build `B1` (`1.0`, en-US) with `dlc` recorded, an

@@ -45,8 +45,8 @@ pub struct Game {
     pub content: Content,
     /// No `content.toml`: derived from the infos and the cache record.
     pub derived: bool,
-    /// The game's depot cache root (`<cache>/gogo/depot/<gogid>`), when there is a
-    /// user cache dir.
+    /// The game's depot cache root (`<cache root>/depot/<gogid>`), when there is a
+    /// cache root.
     pub cache_root: Option<PathBuf>,
 }
 

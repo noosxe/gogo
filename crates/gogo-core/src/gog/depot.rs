@@ -180,7 +180,7 @@ pub struct DepotOptions {
     /// `--build`: an id or version name (design 21 §3.2). `None`: the newest public
     /// build on the default branch.
     pub build: Option<String>,
-    /// Replaces `<cache>/gogo/depot/<id>` as the install root.
+    /// Replaces `<cache root>/depot/<id>` as the install root.
     pub dir: Option<PathBuf>,
     /// The library a build of this game would go to, for the plan's cost.
     pub library: Option<crate::macapp::launch::Library>,
@@ -354,24 +354,27 @@ pub fn state_event(s: DownloadState) -> Option<DepotEvent> {
     }
 }
 
-/// The user-level cache base (`~/Library/Caches` on macOS; XDG on Linux),
-/// or `None` where the platform has none.
+/// gogo's cache root ([`crate::state::cache::cache_dir`]: `GOGO_HOME/cache`, else `gogo`
+/// in the platform cache dir). The depot cache is `depot/<id>` in it. `None` when
+/// neither `GOGO_HOME` nor a platform cache dir is there: the cache root would then be
+/// a folder in the working directory, which is no place for multi-GB downloads.
 pub fn default_cache_dir() -> Option<PathBuf> {
-    dirs::cache_dir()
+    (crate::state::gogo_home().is_some() || dirs::cache_dir().is_some())
+        .then(crate::state::cache::cache_dir)
 }
 
 /// Cache roots (design 14 D2): `(install_root, support_root, global_deps_root)`.
 /// `None` when no user cache directory exists on this platform.
 pub fn cache_roots(
-    cache_base: Option<&Path>,
+    cache_root: Option<&Path>,
     product_id: u64,
     override_dir: Option<&Path>,
 ) -> Option<(PathBuf, PathBuf, PathBuf)> {
-    let base = override_dir.map(|p| p.to_path_buf()).or_else(|| {
-        cache_base.map(|c| c.join("gogo").join("depot").join(product_id.to_string()))
-    })?;
+    let base = override_dir
+        .map(|p| p.to_path_buf())
+        .or_else(|| cache_root.map(|c| c.join("depot").join(product_id.to_string())))?;
     let support = base.join("gog-support");
-    let deps = cache_base?.join("gogo").join("dependencies");
+    let deps = cache_root?.join("dependencies");
     Some((base, support, deps))
 }
 
@@ -528,9 +531,9 @@ pub async fn run(
     free_space: &(dyn crate::engine::FreeSpace + Send + Sync),
 ) -> Result<PathBuf, DepotError> {
     stop_if_cancelled(cancel)?;
-    let cache_base = dirs::cache_dir();
+    let cache_root = default_cache_dir();
     let (install_root, support_root, deps_root) =
-        cache_roots(cache_base.as_deref(), product_id, opts.dir.as_deref())
+        cache_roots(cache_root.as_deref(), product_id, opts.dir.as_deref())
             .ok_or(DepotError::NoCacheDir)?;
 
     let builds =
@@ -2907,14 +2910,35 @@ mod tests {
     #[test]
     fn roots_layout() {
         let (install, support, deps) = cache_roots(Some(Path::new("/C")), 42, None).unwrap();
-        assert_eq!(install, Path::new("/C/gogo/depot/42"));
-        assert_eq!(support, Path::new("/C/gogo/depot/42/gog-support"));
-        assert_eq!(deps, Path::new("/C/gogo/dependencies"));
+        assert_eq!(install, Path::new("/C/depot/42"));
+        assert_eq!(support, Path::new("/C/depot/42/gog-support"));
+        assert_eq!(deps, Path::new("/C/dependencies"));
 
         let (install, ..) =
             cache_roots(Some(Path::new("/C")), 42, Some(Path::new("/D/here"))).unwrap();
         assert_eq!(install, Path::new("/D/here"));
         assert!(cache_roots(None, 42, None).is_none());
+    }
+
+    #[test]
+    fn the_depot_cache_and_dependencies_follow_gogo_home() {
+        let t = crate::test_util::private_tmp();
+        let _guard = crate::test_util::env_lock();
+        let old = std::env::var_os("GOGO_HOME");
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", t.path()) };
+        let roots = cache_roots(default_cache_dir().as_deref(), 42, None);
+        // SAFETY: see above.
+        unsafe {
+            match old {
+                Some(old) => std::env::set_var("GOGO_HOME", old),
+                None => std::env::remove_var("GOGO_HOME"),
+            }
+        }
+        let (install, support, deps) = roots.unwrap();
+        assert_eq!(install, t.path().join("cache/depot/42"));
+        assert_eq!(support, t.path().join("cache/depot/42/gog-support"));
+        assert_eq!(deps, t.path().join("cache/dependencies"));
     }
 
     #[test]

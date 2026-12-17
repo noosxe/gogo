@@ -719,7 +719,7 @@ pub fn cache_list(gogid: &str, c: &content::Content, tree: Option<&str>) -> Opti
     )
 }
 
-/// [`cache_list`] with the user cache dir `cache_base`.
+/// [`cache_list`] with gogo's cache root `cache_base`.
 pub fn cache_list_in(
     cache_base: Option<&Path>,
     gogid: &str,

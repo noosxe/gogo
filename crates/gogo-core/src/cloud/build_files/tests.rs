@@ -268,7 +268,7 @@ fn bf(l: &crate::cloud::locations::Location, rel: &str) -> bool {
 /// A depot cache under `<base>/cache` for game 5, build `b1`: the record and
 /// `files` (relative to the cache root, tree `G`, overlays included).
 fn depot_cache(b: &Path, record: &str, files: &[&str]) -> PathBuf {
-    let root = b.join("cache/gogo/depot/5");
+    let root = b.join("cache/depot/5");
     for f in files {
         let p = root.join(f);
         fs::create_dir_all(p.parent().unwrap()).unwrap();

@@ -1094,7 +1094,7 @@ tested = [
   - Why `depot` said "macOS only": one gate (design 14 D7) in `depot::run`, nothing
     else. gog-warp's downloader, the free-space preflight and the cache path all work on
     Linux, so the gate and `DepotError::UnsupportedPlatform` are gone and `gogo depot`
-    downloads on Linux into `$XDG_CACHE_HOME/gogo/depot/<id>`.
+    downloads on Linux into `$XDG_CACHE_HOME/gogo/depot/<id>` (`$GOGO_HOME/cache/depot/<id>` when `GOGO_HOME` is set).
   - The code is `gog/materialize.rs` (beside `depot.rs`): `materialize_tree(src, dst,
     Reflink::Try|Never)` and `plan_tree(src, game_dir, tree_bytes)`. The macOS lane keeps
     `bundle::clone_tree` (`cp -c`, clonefile) unchanged; the copy walk is portable unix
@@ -1202,7 +1202,7 @@ game outside the data root. Checked against umu's source; not yet on a real libr
 
 **Copying.** `game/` is a per-file `FICLONE` of the source tree where the filesystem allows,
 else a full copy (APFS clone or `cp` on the Mac). The source is the depot cache
-(`$XDG_CACHE_HOME/gogo/depot/<gogid>`, or `gogo depot --dir`), so a library on another drive
+(`$XDG_CACHE_HOME/gogo/depot/<gogid>`, or `$GOGO_HOME/cache/depot/<gogid>` when `GOGO_HOME` is set, or `gogo depot --dir`), so a library on another drive
 usually means the tree's size again. The plan's `game files:` line says so before anything
 runs, and a build that did copy logs a warning with the bytes. To keep it cheap, keep the tree
 on the same filesystem: `gogo depot --dir <same drive>` and pass that directory to the build.
