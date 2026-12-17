@@ -193,6 +193,27 @@ impl PrivateDir {
 
     /// [`PrivateDir::read_head`] by the user `me`.
     fn read_head_of(&self, name: &str, max: usize, me: u32) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.read_head_dated_of(name, max, me)?.map(|(raw, _)| raw))
+    }
+
+    /// [`PrivateDir::read_head`] with the file's modification time, both from the one
+    /// open file: the date is that of the bytes read, whatever happens to the name.
+    /// (Writers replace a file by renaming a new one over it, never in place, so an
+    /// open file keeps the bytes and the date it had.)
+    pub fn read_head_dated(
+        &self,
+        name: &str,
+        max: usize,
+    ) -> io::Result<Option<(Vec<u8>, std::time::SystemTime)>> {
+        self.read_head_dated_of(name, max, rustix::process::geteuid().as_raw())
+    }
+
+    fn read_head_dated_of(
+        &self,
+        name: &str,
+        max: usize,
+        me: u32,
+    ) -> io::Result<Option<(Vec<u8>, std::time::SystemTime)>> {
         let fd = match rustix::fs::openat(
             &self.fd,
             name,
@@ -214,9 +235,10 @@ impl PrivateDir {
         if !self.takes(meta.uid(), meta.mode() & 0o022 != 0, me) {
             return Ok(None);
         }
+        let modified = meta.modified()?;
         let mut raw = Vec::new();
         file.take(max as u64).read_to_end(&mut raw)?;
-        Ok(Some(raw))
+        Ok(Some((raw, modified)))
     }
 
     /// Replace the file `name` with `bytes`, atomically: see [`write_atomic_in`].
@@ -240,17 +262,40 @@ impl PrivateDir {
     /// handle: a link at `name` is not followed (an error), and so is anything that is
     /// not a regular file. No file is an error of kind `NotFound`.
     pub fn touch(&self, name: &str, mtime: std::time::SystemTime) -> io::Result<()> {
-        let fd = rustix::fs::openat(
-            &self.fd,
-            name,
-            OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        let file = std::fs::File::from(fd);
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other(format!("{name} is not a regular file")));
+        // Setting a time by `futimens` needs the user the file belongs to, not write
+        // access, so a read-only (0400) file opened for reading can be dated. A file
+        // that can't be read (0200) is opened for writing instead, and so is one whose
+        // system wants write access for it. The second open may reach a different file
+        // than the first (a name swapped in between), which is safe: both are `openat`
+        // on the vetted folder's handle with `O_NOFOLLOW`, the time is set only through
+        // the handle that was checked to be a regular file, and an explicit time
+        // requires that the file is the user's own. When both fail, the error of a
+        // refused time (the more specific one) is returned over that of a refused open.
+        let mut last = None;
+        for access in [OFlags::RDONLY, OFlags::WRONLY] {
+            let fd = match rustix::fs::openat(
+                &self.fd,
+                name,
+                access | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(fd) => fd,
+                Err(Errno::ACCESS) => {
+                    last.get_or_insert_with(|| io::Error::from(Errno::ACCESS));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let file = std::fs::File::from(fd);
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other(format!("{name} is not a regular file")));
+            }
+            match file.set_modified(mtime) {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => last = Some(e),
+                done => return done,
+            }
         }
-        file.set_modified(mtime)
+        Err(last.unwrap_or_else(|| io::Error::from(Errno::ACCESS)))
     }
 
     /// Sync the folder itself, so that a file [`write_atomic`](Self::write_atomic)
@@ -380,6 +425,14 @@ impl PrivateDir {
                     shown.display()
                 );
             }
+            Ok(Closed::Linked) if unsaid(&format!("linked: {}", shown.display())) => {
+                tracing::warn!(
+                    "{} can be read by your group or by others, and it has more than one name, \
+                     so gogo did not change its permissions: remove the extra name, or copy \
+                     the tokens to a file of their own",
+                    shown.display()
+                );
+            }
             _ => {}
         }
         if meta.len() > max {
@@ -504,6 +557,9 @@ enum Closed {
     /// They have some, and it could not be removed (not the user's file, a read-only or
     /// foreign mount).
     Left,
+    /// They have some, and the file has another name too (a hard link): its mode is
+    /// the other name's as well, so it was not changed.
+    Linked,
 }
 
 /// Remove the group and other permissions of the open file when it is the user `me`'s,
@@ -521,10 +577,15 @@ fn close_secret(file: &std::fs::File, me: u32) -> io::Result<Closed> {
     }
     // Another name for the file (a hard link someone made in a folder they can write):
     // the mode belongs to whatever else is linked, so it is not changed.
-    if st.st_nlink != 1
-        || st.st_uid != me
-        || rustix::fs::fchmod(file, mode.difference(wide)).is_err()
-    {
+    // Whose file it is comes first: one of someone else's is theirs to close, whatever
+    // names it has.
+    if st.st_uid != me {
+        return Ok(Closed::Left);
+    }
+    if st.st_nlink != 1 {
+        return Ok(Closed::Linked);
+    }
+    if rustix::fs::fchmod(file, mode.difference(wide)).is_err() {
         return Ok(Closed::Left);
     }
     let now = Mode::from_raw_mode(rustix::fs::fstat(file)?.st_mode);
@@ -777,6 +838,71 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
         assert_eq!(std::fs::read(area.path().join("f")).unwrap(), b"new");
         assert!(area.path().join("f.tmp").is_symlink());
+    }
+
+    #[test]
+    fn a_touch_needs_no_write_access() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let later = then + Duration::from_secs(3600);
+        d.write_atomic_with("ro", b"one", then).unwrap();
+        chmod(&area.path().join("ro"), 0o400);
+        d.touch("ro", later).unwrap();
+        let m = std::fs::metadata(area.path().join("ro"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(m, later);
+        // Not even readable: still dated.
+        chmod(&area.path().join("ro"), 0o200);
+        d.touch("ro", then).unwrap();
+        assert_eq!(
+            std::fs::metadata(area.path().join("ro"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            then
+        );
+    }
+
+    #[test]
+    fn a_file_read_with_its_date_is_one_file() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        d.write_atomic_with("f", b"body", then).unwrap();
+        let (raw, at) = d.read_head_dated("f", 100).unwrap().unwrap();
+        assert_eq!((raw.as_slice(), at), (b"body".as_slice(), then));
+        assert!(d.read_head_dated("none", 100).unwrap().is_none());
+        let victim = area.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        std::os::unix::fs::symlink(&victim, area.path().join("link")).unwrap();
+        assert!(d.read_head_dated("link", 100).is_err());
+    }
+
+    #[test]
+    fn a_secret_with_another_name_is_left_alone_and_said_apart() {
+        let area = private_tmp();
+        let f = area.path().join("f");
+        std::fs::write(&f, "s").unwrap();
+        chmod(&f, 0o644);
+        let me = rustix::process::geteuid().as_raw();
+        let file = std::fs::File::open(&f).unwrap();
+        // One name: closed.
+        assert_eq!(close_secret(&file, me).unwrap(), Closed::Done);
+        chmod(&f, 0o644);
+        std::fs::hard_link(&f, area.path().join("g")).unwrap();
+        assert_eq!(close_secret(&file, me).unwrap(), Closed::Linked);
+        assert_eq!(
+            mode_of(&f),
+            0o644,
+            "the mode of a file with two names is left"
+        );
+        // Someone else's file can't be closed, with another name or without: `Left`.
+        assert_eq!(close_secret(&file, me + 1).unwrap(), Closed::Left);
+        std::fs::remove_file(area.path().join("g")).unwrap();
+        assert_eq!(close_secret(&file, me + 1).unwrap(), Closed::Left);
     }
 
     #[test]
