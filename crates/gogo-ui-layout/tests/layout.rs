@@ -854,3 +854,400 @@ fn a_lifted_subtree_is_hit_before_the_page_drawn_after_it() {
     assert_eq!(l.hit(5.0, 5.0), Some(label));
     assert_eq!(l.hit(30.0, 30.0), Some(control));
 }
+
+// --- fit columns (design 27 §5.4) ---
+
+fn fit_cell(t: &mut Tree, row: NodeId, key: &str, s: &str, fit: bool) -> (NodeId, NodeId) {
+    let mut st = LayoutStyle::row();
+    st.padding = Sides::symmetric(0.0, 4.0);
+    st.shrink = 0.0;
+    st.fit_col = fit;
+    let mut cell = boxed(st);
+    cell.a11y.role = gogo_ui_ir::Role::Cell;
+    let cell = add(t, row, key, cell);
+    let mut leaf = text(s, 14.0);
+    if let Kind::Text { style, .. } = &mut leaf.kind {
+        style.wrap = false;
+        style.max_lines = 1;
+    }
+    leaf.layout.min_width = Dim::Px(0.0);
+    let leaf = add(t, cell, &format!("{key}/text"), leaf);
+    (cell, leaf)
+}
+
+/// A table `room` px wide: a fit column, a column that shares the rest, a fixed one of 50.
+/// Returns the cells of the fit column and of the grow column, header first.
+fn fit_table(room: f32, names: &[&str]) -> (Tree, Vec<NodeId>, Vec<NodeId>) {
+    let mut root = LayoutStyle::column();
+    root.align_items = Some(Align::Start);
+    let mut t = Tree::new("root", boxed(root));
+    let mut st = LayoutStyle::column();
+    st.width = Dim::Px(room);
+    let mut table = boxed(st);
+    table.a11y.role = gogo_ui_ir::Role::Table;
+    let table = add_root(&mut t, "table", table);
+    let (mut fits, mut grows) = (vec![], vec![]);
+    for (i, name) in std::iter::once(&"Build").chain(names.iter()).enumerate() {
+        let mut st = LayoutStyle::row();
+        st.column_gap = 0.0;
+        let mut row = boxed(st);
+        row.a11y.role = gogo_ui_ir::Role::Row;
+        let row = add(&mut t, table, &format!("row{i}"), row);
+        let (f, _) = fit_cell(&mut t, row, &format!("row{i}/a"), name, true);
+        fits.push(f);
+        let (g, gl) = fit_cell(&mut t, row, &format!("row{i}/b"), "Title of the row", false);
+        t.node_mut(g).expect("cell").layout.shrink = 1.0;
+        t.node_mut(g).expect("cell").layout.grow = 1.0;
+        t.node_mut(g).expect("cell").layout.width = Dim::Px(0.0);
+        grows.push(g);
+        let _ = gl;
+        let mut fixed = LayoutStyle::row();
+        fixed.width = Dim::Px(50.0);
+        fixed.shrink = 0.0;
+        let mut c = boxed(fixed);
+        c.a11y.role = gogo_ui_ir::Role::Cell;
+        add(&mut t, row, &format!("row{i}/c"), c);
+    }
+    (t, fits, grows)
+}
+
+#[test]
+fn a_fit_column_is_as_wide_as_its_widest_cell_in_every_row() {
+    let (t, fits, grows) = fit_table(600.0, &["2.51", "2.5_RedModFix"]);
+    let l = lay(&t, 800.0, 400.0);
+    let widths: Vec<f64> = fits.iter().map(|&c| rect(&l, c).2).collect();
+    assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
+    // The widest name decides, not the header or the short name.
+    let wide = rect(&l, fits[2]).2;
+    assert!(wide > 60.0, "{wide}");
+    // The cells of the next column start in one place, and the grow column takes the rest.
+    let xs: Vec<f64> = grows.iter().map(|&c| rect(&l, c).0).collect();
+    assert!(xs.windows(2).all(|w| w[0] == w[1]), "{xs:?}");
+    assert!((rect(&l, grows[0]).0 - wide).abs() < 1.0);
+    for &g in &grows {
+        assert!(!l.text(t.children(g)[0]).expect("text").is_truncated());
+    }
+}
+
+#[test]
+fn a_fit_column_gives_way_in_a_narrow_table_and_cuts_its_text() {
+    let (t, fits, grows) = fit_table(220.0, &["2.51", "2.5_RedModFix_and_a_much_longer_name"]);
+    let l = lay(&t, 800.0, 400.0);
+    for &c in &fits {
+        let r = rect(&l, c);
+        let next = rect(&l, grows[0]);
+        assert!(r.0 + r.2 <= next.0 + 0.5, "{r:?} {next:?}");
+    }
+    // Row, fixed 50: nothing sticks out of the table.
+    for &g in &grows {
+        let r = rect(&l, g);
+        assert!(r.0 + r.2 + 50.0 <= 220.5, "{r:?}");
+    }
+    let long = t.children(fits[2])[0];
+    assert!(l.text(long).expect("text").is_truncated());
+    // The string itself is whole.
+    let Kind::Text { text, .. } = &t.get(long).expect("node").kind else {
+        panic!("text")
+    };
+    assert_eq!(text, "2.5_RedModFix_and_a_much_longer_name");
+}
+
+#[test]
+fn a_table_without_a_fit_column_lays_out_as_before() {
+    let (mut t, fits, _) = fit_table(600.0, &["2.51"]);
+    for &c in &fits {
+        let n = t.node_mut(c).expect("cell");
+        n.layout.fit_col = false;
+        n.layout.width = Dim::Px(100.0);
+    }
+    let l = lay(&t, 800.0, 400.0);
+    assert!(fits.iter().all(|&c| rect(&l, c).2 == 100.0));
+}
+
+// --- fit columns: more shapes of table ---
+
+#[derive(Clone, Copy)]
+enum C {
+    /// `w=fit`.
+    Fit,
+    /// Shares the rest; its text ends in an ellipsis.
+    Cut,
+    /// Shares the rest; its text wraps and is never cut.
+    Wrap,
+    /// A fixed width.
+    Fixed(f32),
+    /// Shares the rest; holds a box of 60 px, not text.
+    Badge,
+}
+
+struct Tab {
+    tree: Tree,
+    /// Cells by row (the header first) and column.
+    cells: Vec<Vec<NodeId>>,
+    table: NodeId,
+}
+
+fn tab(parent_start: bool, room: Option<f32>, body: bool, cols: &[C], rows: &[&[&str]]) -> Tab {
+    let mut root = LayoutStyle::column();
+    if parent_start {
+        root.align_items = Some(Align::Start);
+    }
+    let mut t = Tree::new("root", boxed(root));
+    let mut st = LayoutStyle::column();
+    if let Some(w) = room {
+        st.width = Dim::Px(w);
+    }
+    let mut table = boxed(st);
+    table.a11y.role = gogo_ui_ir::Role::Table;
+    let table = add_root(&mut t, "table", table);
+    let holder = if body && rows.len() > 1 {
+        // The header, then a box that holds the drawn rows, as a virtualised table does.
+        None
+    } else {
+        Some(table)
+    };
+    let mut cells = Vec::new();
+    let mut body_id = None;
+    for (i, texts) in rows.iter().enumerate() {
+        let mut st = LayoutStyle::row();
+        st.column_gap = 4.0;
+        let mut row = boxed(st);
+        row.a11y.role = gogo_ui_ir::Role::Row;
+        let parent = match holder {
+            Some(p) => p,
+            None if i == 0 => table,
+            None => *body_id
+                .get_or_insert_with(|| add(&mut t, table, "body", boxed(LayoutStyle::column()))),
+        };
+        let row = add(&mut t, parent, &format!("row{i}"), row);
+        let mut line = Vec::new();
+        for (j, c) in cols.iter().enumerate() {
+            let s = texts.get(j).copied().unwrap_or("");
+            let key = format!("row{i}/{j}");
+            let mut st = LayoutStyle::row();
+            st.padding = Sides::symmetric(0.0, 4.0);
+            let cell = |t: &mut Tree, st: LayoutStyle, fit: bool| {
+                let mut st = st;
+                st.fit_col = fit;
+                let mut n = boxed(st);
+                n.a11y.role = gogo_ui_ir::Role::Cell;
+                add(t, row, &key, n)
+            };
+            let leaf = |wrap: bool, cut: bool| {
+                let mut leaf = text(s, 14.0);
+                if let Kind::Text { style, .. } = &mut leaf.kind {
+                    style.wrap = wrap;
+                    style.max_lines = u16::from(cut);
+                }
+                leaf.layout.min_width = Dim::Px(0.0);
+                leaf
+            };
+            let id = match c {
+                C::Fit => {
+                    st.shrink = 0.0;
+                    let id = cell(&mut t, st, true);
+                    add(&mut t, id, &format!("{key}/t"), leaf(false, true));
+                    id
+                }
+                C::Cut | C::Wrap => {
+                    st.grow = 1.0;
+                    st.width = Dim::Px(0.0);
+                    let id = cell(&mut t, st, false);
+                    add(
+                        &mut t,
+                        id,
+                        &format!("{key}/t"),
+                        leaf(matches!(c, C::Wrap), matches!(c, C::Cut)),
+                    );
+                    id
+                }
+                C::Fixed(w) => {
+                    st.width = Dim::Px(*w);
+                    st.shrink = 0.0;
+                    let id = cell(&mut t, st, false);
+                    add(&mut t, id, &format!("{key}/t"), leaf(false, true));
+                    id
+                }
+                C::Badge => {
+                    st.grow = 1.0;
+                    st.width = Dim::Px(0.0);
+                    let id = cell(&mut t, st, false);
+                    if i > 0 {
+                        add(&mut t, id, &format!("{key}/b"), boxed(px(60.0, 16.0)));
+                    }
+                    id
+                }
+            };
+            line.push(id);
+        }
+        cells.push(line);
+    }
+    Tab {
+        tree: t,
+        cells,
+        table,
+    }
+}
+
+fn xs(l: &gogo_ui_layout::Laid, cells: &[Vec<NodeId>], col: usize) -> Vec<(f64, f64)> {
+    cells
+        .iter()
+        .map(|r| (rect(l, r[col]).0, rect(l, r[col]).2))
+        .collect()
+}
+
+fn same(v: &[(f64, f64)]) -> bool {
+    v.windows(2).all(|w| w[0] == w[1])
+}
+
+const NAMES: [&[&str]; 3] = [
+    &["Build", "Date"],
+    &["2.51", "now"],
+    &["2.5_RedModFix", "then"],
+];
+
+#[test]
+fn two_fit_columns_both_fit_and_both_give_way() {
+    let rows: &[&[&str]] = &[
+        &["A", "B", "T"],
+        &["x", "yy", "t"],
+        &["a_much_longer_value", "another_long_value", "t"],
+    ];
+    let cols = [C::Fit, C::Fit, C::Cut];
+    let wide = tab(false, Some(700.0), false, &cols, rows);
+    let l = lay(&wide.tree, 800.0, 400.0);
+    for j in 0..2 {
+        assert!(same(&xs(&l, &wide.cells, j)), "column {j} lines up");
+    }
+    assert!(
+        !l.text(wide.tree.children(wide.cells[2][0])[0])
+            .expect("text")
+            .is_truncated()
+    );
+    let narrow = tab(false, Some(200.0), false, &cols, rows);
+    let l = lay(&narrow.tree, 800.0, 400.0);
+    let right = |c: NodeId| rect(&l, c).0 + rect(&l, c).2;
+    for r in &narrow.cells {
+        assert!(
+            right(r[1]) <= rect(&l, r[2]).0 + 0.5,
+            "{:?}",
+            xs(&l, &narrow.cells, 1)
+        );
+        assert!(right(r[2]) <= 200.5);
+    }
+    assert!(
+        l.text(narrow.tree.children(narrow.cells[2][1])[0])
+            .expect("text")
+            .is_truncated()
+    );
+}
+
+#[test]
+fn a_table_with_only_a_header_or_no_rows_lays_out() {
+    let head = tab(
+        false,
+        Some(300.0),
+        false,
+        &[C::Fit, C::Cut],
+        &[&["Build", "Date"]],
+    );
+    let l = lay(&head.tree, 800.0, 400.0);
+    assert!(rect(&l, head.cells[0][0]).2 > 20.0);
+    let empty = tab(false, Some(300.0), false, &[C::Fit, C::Cut], &[]);
+    let l = lay(&empty.tree, 800.0, 400.0);
+    assert!(rect(&l, empty.table).2 > 0.0);
+}
+
+#[test]
+fn a_table_narrower_than_its_titles_shrinks_the_fit_columns_together() {
+    let cols = [C::Fit, C::Fit, C::Fixed(50.0)];
+    let rows: &[&[&str]] = &[
+        &["Build title", "Date title", "S"],
+        &["2.5_RedModFix", "2023-11-13", "1"],
+    ];
+    let t = tab(false, Some(90.0), false, &cols, rows);
+    let l = lay(&t.tree, 800.0, 400.0);
+    for r in &t.cells {
+        let end = rect(&l, r[2]).0 + rect(&l, r[2]).2;
+        assert!(end <= 90.5, "{end}");
+        assert!(rect(&l, r[0]).2 >= 0.0 && rect(&l, r[1]).2 >= 0.0);
+        assert!(rect(&l, r[0]).0 + rect(&l, r[0]).2 <= rect(&l, r[1]).0 + 0.5);
+    }
+    // The header is cut like the rest.
+    assert!(
+        l.text(t.tree.children(t.cells[0][0])[0])
+            .expect("text")
+            .is_truncated()
+    );
+}
+
+#[test]
+fn rows_in_a_body_box_line_up_like_rows_of_the_table() {
+    let cols = [C::Fit, C::Cut];
+    let t = tab(false, Some(400.0), true, &cols, &NAMES);
+    let l = lay(&t.tree, 800.0, 400.0);
+    assert!(same(&xs(&l, &t.cells, 0)), "{:?}", xs(&l, &t.cells, 0));
+    assert!(rect(&l, t.cells[2][0]).2 > rect(&l, t.cells[1][0]).2 - 0.5);
+}
+
+#[test]
+fn a_badge_column_keeps_its_content_and_nothing_sticks_out_of_the_table() {
+    let cols = [C::Fit, C::Badge];
+    let rows: &[&[&str]] = &[
+        &["Build", ""],
+        &["2.5_RedModFix_and_a_name_that_is_far_too_long", ""],
+    ];
+    let t = tab(false, Some(180.0), false, &cols, rows);
+    let l = lay(&t.tree, 800.0, 400.0);
+    for r in &t.cells[1..] {
+        let b = t.tree.children(r[1])[0];
+        let (cell, boxed) = (rect(&l, r[1]), rect(&l, b));
+        assert!(boxed.0 + boxed.2 <= 180.5, "{boxed:?}");
+        assert!(
+            boxed.0 + boxed.2 <= cell.0 + cell.2 + 0.5,
+            "{boxed:?} in {cell:?}"
+        );
+        assert!(boxed.2 >= 59.5);
+    }
+}
+
+#[test]
+fn a_sharing_column_with_wrapping_text_keeps_its_whole_text() {
+    let cols = [C::Fit, C::Wrap];
+    let rows: &[&[&str]] = &[
+        &["Build", "Note"],
+        &[
+            "2.5_RedModFix_and_a_name_that_is_far_too_long",
+            "short note",
+        ],
+    ];
+    let t = tab(false, Some(260.0), false, &cols, rows);
+    let l = lay(&t.tree, 800.0, 400.0);
+    let note = t.tree.children(t.cells[1][1])[0];
+    let tl = l.text(note).expect("text");
+    assert!(!tl.is_truncated());
+    assert!(
+        f64::from(tl.width()) <= rect(&l, t.cells[1][1]).2,
+        "the note fits its cell"
+    );
+    assert!(
+        l.text(t.tree.children(t.cells[1][0])[0])
+            .expect("text")
+            .is_truncated()
+    );
+}
+
+#[test]
+fn a_table_in_a_shrink_to_fit_parent_is_not_made_wider_by_a_fit_column() {
+    let cols = [C::Fit, C::Fixed(80.0)];
+    let rows: &[&[&str]] = &[
+        &["Build", "Size"],
+        &["2.5_RedModFix_and_a_name_that_is_far_too_long", "1 GB"],
+    ];
+    let t = tab(true, None, false, &cols, rows);
+    let l = lay(&t.tree, 800.0, 400.0);
+    assert!(rect(&l, t.table).2 < 200.0, "{:?}", rect(&l, t.table));
+    for r in &t.cells {
+        assert!(rect(&l, r[0]).0 + rect(&l, r[0]).2 <= rect(&l, r[1]).0 + 0.5);
+    }
+}

@@ -25,6 +25,13 @@
 //!   content: the longest word; max content: no limit), rounded up to whole px, then
 //!   broken again at the final content width (design 24 §3 on text). A node whose text
 //!   style has `max_lines` ends its last line in an ellipsis.
+//! - **Fit columns.** A tree with a table (role `Table`) whose header cell has `fit_col` is
+//!   solved twice, the whole tree each time: the first pass leaves those columns no room
+//!   and measures the cells that cannot be cut, and gives each table its room; the second
+//!   gives every cell of a fit column the width of the widest, less what the room cannot
+//!   hold. The text of a cell that still does not fit ends in an ellipsis. Only the cells
+//!   in the tree count and each is read a few times, so the cost follows the size of the
+//!   tables. A tree without one is solved once.
 //! - **Scroll offsets are an input** ([`Scroll`]). A node with a scroll spec is a scroll
 //!   container: it takes the room it is given however long its content is, layout
 //!   clamps its offset and reports the extent ([`ScrollBox`]). The offsets themselves

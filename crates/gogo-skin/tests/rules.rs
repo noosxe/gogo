@@ -2099,6 +2099,19 @@ fn cases() -> Vec<Case> {
         ),
         case(
             "§5.4",
+            "w=fit on a col with children",
+            |f| {
+                game_insert(
+                    f,
+                    "data-table label=\"B\" rows=\"{game.builds($id)}\" { col \"A\" w=fit { text \"x\" } }",
+                )
+            },
+            PropertyValue,
+            Route("game"),
+            None,
+        ),
+        case(
+            "§5.4",
             "data-table with no col",
             |f| game_insert(f, "data-table label=\"B\" rows=\"{game.builds($id)}\""),
             ElementChildren,
