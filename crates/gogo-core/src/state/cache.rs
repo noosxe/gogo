@@ -167,15 +167,71 @@ pub fn checksums() -> impl Iterator<Item = (String, String)> {
     // A write's temp file starts with a dot.
     names.retain(|n| n.ends_with(".xml") && !n.starts_with('.'));
     names.into_iter().filter_map(move |name| {
-        let xml = read_in(dir.as_ref()?, &name).ok()??;
-        Some((name, String::from_utf8(xml).ok()?))
+        let xml = String::from_utf8(read_in(dir.as_ref()?, &name).ok()??).ok()?;
+        // Only a document that says it was saved under this name: one without the
+        // note (saved by an earlier gogo) or with another name's can't be tied to
+        // its ids, so it is a miss.
+        (stamped_for(&xml) == name.strip_suffix(".xml")).then_some((name, xml))
     })
+}
+
+/// The first bytes of a cached document that say which name it was saved under:
+/// `<!--gogo-cache <name without .xml>-->`, after the XML declaration if there is one.
+const STAMP_OPEN: &str = "<!--gogo-cache ";
+const STAMP_CLOSE: &str = "-->";
+/// The most a name in the note can be: ids are numbers and a short file id.
+const STAMP_MAX: usize = 256;
+
+/// Where the note goes: after a byte-order mark, and after the XML declaration when
+/// the document starts with one (nothing may come before it).
+fn stamp_at(xml: &str) -> usize {
+    let bom = if xml.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let rest = &xml[bom..];
+    let lead = rest.len() - rest.trim_start_matches([' ', '\t', '\r', '\n']).len();
+    if rest[lead..].starts_with("<?xml")
+        && let Some(end) = rest[lead..].find("?>")
+    {
+        return bom + lead + end + 2;
+    }
+    bom
+}
+
+/// `xml` with the note for `name` (without `.xml`) in it.
+fn stamped(xml: &str, stem: &str) -> String {
+    let at = stamp_at(xml);
+    format!(
+        "{}{STAMP_OPEN}{stem}{STAMP_CLOSE}{}",
+        &xml[..at],
+        &xml[at..]
+    )
+}
+
+/// The name in the note of `xml`, exactly as [`stamped`] writes it; `None` when there
+/// is no note, or it is not that exact shape.
+fn stamped_for(xml: &str) -> Option<&str> {
+    let rest = xml[stamp_at(xml)..].strip_prefix(STAMP_OPEN)?.as_bytes();
+    let window = &rest[..rest.len().min(STAMP_MAX + STAMP_CLOSE.len())];
+    let end = window
+        .windows(STAMP_CLOSE.len())
+        .position(|w| w == STAMP_CLOSE.as_bytes())?;
+    let stem = std::str::from_utf8(&rest[..end]).ok()?;
+    (!stem.is_empty() && !stem.contains("--") && stem.len() <= STAMP_MAX).then_some(stem)
 }
 
 /// Read the cached checksum XML (raw), if any — parsed by `gog::checksum::parse`.
 pub fn load_checksum(product_id: u64, dlc_id: Option<u64>, file_id: &str) -> Option<String> {
-    let xml = read(VERIFY, &checksum_name(product_id, dlc_id, file_id)).ok()??;
-    String::from_utf8(xml).ok()
+    let name = checksum_name(product_id, dlc_id, file_id);
+    let xml = String::from_utf8(read(VERIFY, &name).ok()??).ok()?;
+    // One saved by an earlier gogo has no note and is still used (its caller checks the
+    // file name in it); one that says it was saved under another name is not.
+    match stamped_for(&xml) {
+        Some(stem) if name.strip_suffix(".xml") != Some(stem) => None,
+        _ => Some(xml),
+    }
 }
 
 /// Store the last checksum XML so `gogo verify` works offline (06 §3).
@@ -185,7 +241,25 @@ pub fn save_checksum(
     file_id: &str,
     xml: &str,
 ) -> anyhow::Result<()> {
-    write(VERIFY, &checksum_name(product_id, dlc_id, file_id), xml)
+    let name = checksum_name(product_id, dlc_id, file_id);
+    let stem = name.strip_suffix(".xml").unwrap_or(&name);
+    // The name goes into a comment: nothing in it may end the comment or be odd.
+    anyhow::ensure!(
+        stem.len() <= STAMP_MAX
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && !stem.contains("--")
+            && !stem.ends_with('-'),
+        "{name:?} is not a name the checksum cache keeps"
+    );
+    write(VERIFY, &name, &stamped(xml, stem))
+}
+
+/// The cached document `xml` carries the note of [`save_checksum`] (one saved by an
+/// earlier gogo does not).
+pub fn is_stamped(xml: &str) -> bool {
+    stamped_for(xml).is_some()
 }
 
 /// Replace the file `name` of the cache's `folder`, atomically
@@ -278,15 +352,110 @@ mod tests {
             save_checksum(7, Some(8), "en1installer0", "<file/>").unwrap();
             assert_eq!(
                 load_checksum(7, Some(8), "en1installer0").as_deref(),
-                Some("<file/>")
+                Some("<!--gogo-cache 7-8-en1installer0--><file/>")
             );
             assert_eq!(load_checksum(7, None, "en1installer0"), None);
             std::fs::write(dlc.with_file_name(".7-8-x.xml.1-0.tmp"), "").unwrap();
             let all: Vec<_> = checksums().collect();
             assert_eq!(
                 all,
-                [("7-8-en1installer0.xml".to_string(), "<file/>".to_string())]
+                [(
+                    "7-8-en1installer0.xml".to_string(),
+                    "<!--gogo-cache 7-8-en1installer0--><file/>".to_string()
+                )]
             );
+        });
+    }
+
+    const DOC: &str = r#"<file name="a.bin" available="1" md5="d41d8cd98f00b204e9800998ecf8427e" total_size="0" timestamp="1"/>"#;
+
+    #[test]
+    fn the_note_goes_after_an_xml_declaration_and_the_document_still_parses() {
+        let decl = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n{DOC}");
+        for xml in [DOC.to_string(), decl.clone(), format!("\u{feff}{decl}")] {
+            let s = stamped(&xml, "7-base-f");
+            assert_eq!(stamped_for(&s), Some("7-base-f"), "{s}");
+            assert_eq!(
+                crate::gog::checksum::parse(&s).unwrap().name,
+                "a.bin",
+                "{s}"
+            );
+        }
+        let s = stamped(&decl, "7-base-f");
+        assert!(s.starts_with("<?xml") && s.contains("?><!--gogo-cache 7-base-f-->"));
+        assert_eq!(stamped_for(&decl), None);
+    }
+
+    #[test]
+    fn a_file_id_that_could_end_the_note_is_not_cached() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            for bad in [
+                "a-",
+                "a--b",
+                "a b",
+                "a>b",
+                "a\u{e9}",
+                "../x",
+                &"a".repeat(STAMP_MAX),
+            ] {
+                assert!(save_checksum(7, None, bad, DOC).is_err(), "{bad}");
+            }
+            assert_eq!(checksums().count(), 0);
+            save_checksum(7, None, "en1installer0.x_y", DOC).unwrap();
+            assert_eq!(checksums().count(), 1);
+        });
+    }
+
+    #[test]
+    fn a_note_after_a_bom_and_a_declaration_is_read_back_by_the_index() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            let xml = format!("\u{feff}<?xml version=\"1.0\"?>\n{DOC}");
+            save_checksum(7, None, "a", &xml).unwrap();
+            let all: Vec<_> = checksums().collect();
+            assert_eq!(all.len(), 1);
+            assert!(crate::gog::checksum::parse(&all[0].1).is_ok());
+        });
+    }
+
+    #[test]
+    fn a_malformed_note_is_none() {
+        for bad in [
+            "<!--gogo-cache -->x",
+            "<!--gogo-cache a--b-->x",
+            "<!--gogo-cache 7-base-f",
+            " <!--gogo-cache 7-base-f-->x",
+            "<!-- gogo-cache 7-base-f-->x",
+        ] {
+            assert_eq!(stamped_for(bad), None, "{bad}");
+        }
+        let long = format!("<!--gogo-cache {}-->", "a".repeat(STAMP_MAX + 1));
+        assert_eq!(stamped_for(&long), None);
+        // An unterminated note does not scan the rest of a big document.
+        let open = format!("<!--gogo-cache {}", "a".repeat(10_000));
+        assert_eq!(stamped_for(&open), None);
+    }
+
+    #[test]
+    fn documents_swapped_between_names_or_saved_without_a_note_are_not_indexed() {
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            save_checksum(7, None, "one", DOC).unwrap();
+            save_checksum(7, None, "two", DOC).unwrap();
+            assert_eq!(checksums().count(), 2);
+            let (one, two) = (checksum_path(7, None, "one"), checksum_path(7, None, "two"));
+            let tmp = one.with_file_name("swap");
+            std::fs::rename(&one, &tmp).unwrap();
+            std::fs::rename(&two, &one).unwrap();
+            std::fs::rename(&tmp, &two).unwrap();
+            assert_eq!(checksums().count(), 0);
+            assert_eq!(load_checksum(7, None, "one"), None);
+            assert_eq!(load_checksum(7, None, "two"), None);
+            // An entry from before the note: not indexed, still read by name.
+            std::fs::write(&one, DOC).unwrap();
+            assert_eq!(checksums().count(), 0);
+            assert_eq!(load_checksum(7, None, "one").as_deref(), Some(DOC));
         });
     }
 
