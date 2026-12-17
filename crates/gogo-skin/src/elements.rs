@@ -387,11 +387,20 @@ impl Walk<'_, '_> {
                 n.span,
                 "a `col` has a cell template or children, not both",
             );
+        } else if !two
+            && n.prop("w")
+                .is_some_and(|p| p.arg.val.plain() == Some("fit"))
+        {
+            self.col.error(
+                Code::PropertyValue,
+                n.span,
+                "`w=fit` needs a cell template to measure: `col \"Title\" \"{row.x}\" w=fit`",
+            );
         } else if !two && n.prop("lines").is_some() {
             self.col.error(
                 Code::PropertyValue,
                 n.span,
-                "`lines=1` cuts a cell template's text; a `col` with children has none",
+                "`lines=1` needs a cell template to cut: `col \"Title\" \"{row.x}\" lines=1`",
             );
         } else if !two && n.children.is_empty() {
             self.col.error(
@@ -699,6 +708,9 @@ impl Walk<'_, '_> {
                     );
                 }
             }
+            // `col w=fit` sizes the column from its content (design 27 §5.4); `col_shape`
+            // holds it to a column with a cell template.
+            "w" if a.val.plain() == Some("fit") => {}
             "w" => {
                 // `col w=100`: a length like any other.
                 let ctx = Ctx {

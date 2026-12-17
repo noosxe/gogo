@@ -598,6 +598,29 @@ impl<'a> Binder<'a> {
         n
     }
 
+    /// A text of one line, cut with `…` at its cell. It may shrink below its own width, so a
+    /// long value never runs into the next column. It keeps the whole string.
+    fn cut_child(
+        &mut self,
+        parent: NodeId,
+        key: &str,
+        text: &str,
+        ctx: &TextCtx,
+        at: Span,
+    ) -> R<NodeId> {
+        let mut one_line = ctx.clone();
+        one_line.wrap = false;
+        one_line.max_lines = 1;
+        let mut node = Node::new(Kind::Text {
+            text: one_line.shown(text),
+            style: one_line.run(),
+        });
+        node.a11y.role = Role::Label;
+        node.layout.min_width = Dim::Px(0.0);
+        node.layout.shrink = 1.0;
+        self.add(parent, key, node, at)
+    }
+
     fn text_child(
         &mut self,
         parent: NodeId,
@@ -1506,7 +1529,15 @@ impl<'a> Binder<'a> {
             let mut cell = Self::node_of(&cc);
             cell.a11y.role = Role::Cell;
             let cid = self.add(hid, &ckey, cell, col.span)?;
-            self.text_child(cid, &format!("{ckey}/text"), &title, &cc.text, col.span)?;
+            // The title of a fit column is cut like its cells when the room is short.
+            if col
+                .prop("w")
+                .is_some_and(|p| p.arg.val.plain() == Some("fit"))
+            {
+                self.cut_child(cid, &format!("{ckey}/text"), &title, &cc.text, col.span)?;
+            } else {
+                self.text_child(cid, &format!("{ckey}/text"), &title, &cc.text, col.span)?;
+            }
         }
 
         let body = match (virtual_h, rows.window.clone()) {
@@ -1603,20 +1634,11 @@ impl<'a> Binder<'a> {
             if let Some(a) = col.args.get(1) {
                 let t = self.val(&a.val, a.span)?.display();
                 let text_key = format!("{ckey}/text");
-                if col.prop("lines").is_some() {
-                    // `lines=1`: one line, cut with `…` at its cell. It may shrink below its
-                    // own width, so a long value never runs into the next column.
-                    let mut one_line = cc.text.clone();
-                    one_line.wrap = false;
-                    one_line.max_lines = 1;
-                    let mut node = Node::new(Kind::Text {
-                        text: one_line.shown(&t),
-                        style: one_line.run(),
-                    });
-                    node.a11y.role = Role::Label;
-                    node.layout.min_width = Dim::Px(0.0);
-                    node.layout.shrink = 1.0;
-                    self.add(cid, &text_key, node, col.span)?;
+                let fit = col
+                    .prop("w")
+                    .is_some_and(|p| p.arg.val.plain() == Some("fit"));
+                if fit || col.prop("lines").is_some() {
+                    self.cut_child(cid, &text_key, &t, &cc.text, col.span)?;
                 } else {
                     self.text_child(cid, &text_key, &t, &cc.text, col.span)?;
                 }
@@ -1634,6 +1656,12 @@ impl<'a> Binder<'a> {
     /// A column's `w`: fixed, or a share of what is left.
     fn col_width(&self, col: &'a AstNode, c: &mut Computed) -> R<()> {
         match col.prop("w") {
+            // `w=fit`: as wide as its widest cell, as far as the table's room allows; the
+            // layout sets the width (gogo-ui-layout), and its text is cut at the cell.
+            Some(p) if p.arg.val.plain() == Some("fit") => {
+                c.layout.fit_col = true;
+                c.layout.shrink = 0.0;
+            }
             Some(p) => {
                 let v = self.val(&p.arg.val, p.arg.span)?;
                 let mut scratch = Computed::default();

@@ -192,6 +192,10 @@ pub struct LayoutStyle {
     /// placement. A `layer` is a one-cell grid whose children all have `Some((1, 1))`
     /// (design 27 §5.1).
     pub cell: Option<(u16, u16)>,
+    /// A table cell whose column is as wide as its widest cell, as far as the table's room
+    /// allows (design 27 §5.4). Layout reads it on the header cell of a column, and sets the
+    /// width of every cell of that column. Default `false`.
+    pub fit_col: bool,
 }
 
 impl Default for LayoutStyle {
@@ -222,6 +226,7 @@ impl Default for LayoutStyle {
             inset: Sides::all(Dim::Auto),
             aspect: None,
             cell: None,
+            fit_col: false,
         }
     }
 }

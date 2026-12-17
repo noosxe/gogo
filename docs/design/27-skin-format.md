@@ -399,7 +399,7 @@ structure, row virtualisation and keyboard handling.
 
 ```kdl
 data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.this_machine}" {
-    col "Build" "{row.version}" mono=#true w=100      // title, cell template
+    col "Build" "{row.version}" mono=#true w=fit      // title, cell template
     col "" { badge "Newest" tone="warn" when="{row.newest}" }   // or a cell body
 }
 ```
@@ -407,6 +407,22 @@ data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.thi
 - Each row is bound to `row`.
 - `highlight=` puts a row in its `:on` state.
 - Columns without `w=` share the remaining width.
+- `w=fit` makes a column as wide as its widest cell (its title and every row drawn), as far
+  as the table's room allows. The room is what the table's parent gives it, less what comes
+  first: the fixed columns, the gaps, and what the other columns must keep. A column that
+  shares the rest keeps its title and the whole of any cell that cannot be cut (a body's
+  badges and buttons, text that wraps), and, where a cell's text is cut by `lines=1`, only
+  its padding. When the room holds every `fit` column, each gets its widest cell. When it
+  doesn't, the `fit` columns give up what is over their title's width, in proportion, and
+  below that shrink together. Their text, title included, is cut with `…` at the cell, as
+  `lines=1` does, and never runs into the next column; the node keeps the whole text, and
+  so does the cell's accessible name. There is no other limit: the table's width is the cap.
+  It is for a column with a cell template (a `col` with children is an error at load) and
+  measures only the rows drawn, so a virtualised table costs what its window does. A fixed
+  `w=` stays fixed. Limits: a `fit` column takes no room in the first pass, so a table that
+  takes its width from its content (in a container that shrinks to fit) is not made wider
+  by it and its `fit` columns get what the other columns leave; and a table nested in a
+  cell takes its room from the first pass, so it can be wider than a cell that then shrank.
 - It holds only `col` children, at least one, and `use "data-table"` is an error.
 - A `col` has a title and either a cell template or a body, not both; `w=`, `mono=` and
   `lines=1` are its properties.
