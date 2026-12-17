@@ -59,7 +59,7 @@ route "game" {
                             }
                         }
                     }
-                    row wrap=#true gap=@space.3 id="tiles" {
+                    row wrap=#true gap=@space.3 align="start" id="tiles" {
                         let saves="{game.saves($id)}" dlc="{game.dlc($id)}" doc="{game.doctor($id)}" missing="{dlc | where installed == false | first}"
                         let differ="{saves.files | where action != 'record' | where action != 'forget' | len}"
                         let addable="{dlc | where owned == true and installed == false and in_this_build == true}"
