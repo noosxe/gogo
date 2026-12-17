@@ -124,9 +124,12 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   never the overflow uid) and closed to others (or sticky, or the user's own with a per-user group that
   writes it, with the user's file), else
   it is refused. Their writes are a temp file
-  `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, never through a link; a taken name is skipped, never
+  `.<name>.<pid>-<n>-<random>.tmp` (the random part keeps another user from guessing every name in a shared folder; new, `0600`, `O_EXCL`, never through a link; a taken name is skipped, never
   removed, so another process's live temp is safe), fsync, rename through the handle, and a removal
   of the temp file when the write fails.
+  A `tokens.json` of the user's that group or others can read is closed (`fchmod` on the open file, never by path,
+  and not when the file has another name, a hard link) when it is read, and said once; where that can't be done it is said once and the file is still read. A folder
+  at its name is refused with one message by every operation.
 - **The remote config, the umu id and the Comet user name.** The same: `<cache>/remote-config/<id>.json`
   and `<cache>/umu-database.csv` (with its `.etag`) are read, written (a temp file and a rename, the
   copy dated by `write_atomic_with`, a 304 by `touch`) and removed by name in the checked cache folder, and
@@ -162,7 +165,7 @@ For state.json the procedure has four more rules, all under the exclusive lock:
     with a `/` in it) is refused.
   - A refused folder is reported once per process, for reads and for writes. The sign-out
     purge gives the reason without a path, as for its other failures.
-  - A write is the temp file `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, `O_NOFOLLOW`; a
+  - A write is the temp file `.<name>.<pid>-<n>-<random>.tmp` (new, `0600`, `O_EXCL`, `O_NOFOLLOW`; a
     taken name is skipped, never removed; a failed write removes it), fsync and a rename
     through the folder's handle. Temp files of killed writes are not swept; sign-out's purge
     takes them with the rest.

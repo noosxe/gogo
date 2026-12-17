@@ -171,8 +171,20 @@ impl FileStore {
         Ok(Some((lock, dir)))
     }
 
+    /// A folder at the file's name is refused with one clear message, by every operation.
+    fn not_a_folder(&self, dir: &PrivateDir) -> Result<(), AuthError> {
+        if dir.is_folder_following(&self.name()) {
+            return Err(AuthError::Store(format!(
+                "{} is a folder, not a file: move or remove it and run again",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+
     /// The blob in `dir`, `None` when there is none.
     fn read(&self, dir: &PrivateDir) -> Result<Option<String>, AuthError> {
+        self.not_a_folder(dir)?;
         let raw = dir
             .read_linked(&self.name(), MAX_TOKENS_BYTES)
             .map_err(|e| AuthError::Store(format!("tokens file read: {e}")))?;
@@ -185,6 +197,7 @@ impl FileStore {
 
     /// [`TokenStore::save`] by whoever holds the lock.
     fn write(&self, dir: &PrivateDir, blob: &str) -> Result<(), AuthError> {
+        self.not_a_folder(dir)?;
         let wider = dir
             .write_linked(&self.name(), blob.as_bytes())
             .map_err(|e| AuthError::Store(format!("tokens write: {e}")))?;
@@ -244,6 +257,7 @@ impl TokenStore for FileStore {
             return Ok(());
         };
         let name = self.name();
+        self.not_a_folder(&dir)?;
         if dir.is_link(&name) {
             tracing::warn!("{name} is a link: the link is removed, the file it points to is left");
         }
@@ -710,6 +724,129 @@ mod tests {
             let e = e.to_string();
             assert!(e.contains("remove the link or create the file"), "{e}");
         }
+    }
+
+    #[test]
+    fn guessable_temp_names_planted_in_the_folder_do_not_fail_a_save() {
+        let area = private_tmp();
+        let path = area.path().join("tokens.json");
+        let pid = std::process::id();
+        // Every name an older version, or a guess at the pid and counter, would try.
+        for n in 0..64 {
+            for name in [
+                format!(".tokens.json.{pid}-{n}.tmp"),
+                format!(".tokens.json.{pid}-{n}-0000000000000000.tmp"),
+                "tokens.json.tmp".to_string(),
+            ] {
+                std::fs::write(area.path().join(name), "planted").unwrap();
+            }
+        }
+        let before = names_in(area.path());
+        let store = FileStore::at(&path);
+        for _ in 0..3 {
+            store.save(&tokens("5")).unwrap();
+        }
+        assert_eq!(store.load().unwrap().as_deref(), Some(tokens("5").as_str()));
+        for name in &before {
+            if name != "tokens.json" {
+                assert_eq!(
+                    std::fs::read_to_string(area.path().join(name)).unwrap(),
+                    "planted",
+                    "{name}"
+                );
+            }
+        }
+        // The saves left no temp file of their own.
+        let new: Vec<_> = names_in(area.path())
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        assert_eq!(new, ["tokens.json", "tokens.json.lock"]);
+    }
+
+    #[test]
+    fn a_wide_tokens_file_is_closed_on_load_through_the_handle_and_its_content_is_kept() {
+        let dir = private_tmp();
+        let path = dir.path().join("tokens.json");
+        let store = FileStore::at(&path);
+        for wide in [0o644, 0o640, 0o604, 0o755, 0o666] {
+            std::fs::write(&path, tokens("5")).unwrap();
+            chmod(&path, wide);
+            assert_eq!(store.load().unwrap().as_deref(), Some(tokens("5").as_str()));
+            assert_eq!(mode_of(&path) & 0o077, 0, "{wide:o}");
+            // The user's bits stay.
+            assert_eq!(mode_of(&path) & 0o700, wide & 0o700, "{wide:o}");
+        }
+        // A private one is left as it is, a missing one is no error.
+        chmod(&path, 0o400);
+        store.load().unwrap();
+        assert_eq!(mode_of(&path), 0o400);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(store.load().unwrap(), None);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_trusted_link_s_target_is_closed_on_load_too() {
+        let area = private_tmp();
+        let (real, home) = (area.path().join("real"), area.path().join("home"));
+        for d in [&real, &home] {
+            std::fs::create_dir(d).unwrap();
+            chmod(d, 0o700);
+        }
+        std::fs::write(real.join("tokens.json"), tokens("5")).unwrap();
+        chmod(&real.join("tokens.json"), 0o644);
+        std::os::unix::fs::symlink(real.join("tokens.json"), home.join("tokens.json")).unwrap();
+        let store = FileStore::at(home.join("tokens.json"));
+        assert_eq!(store.load().unwrap().as_deref(), Some(tokens("5").as_str()));
+        assert_eq!(mode_of(&real.join("tokens.json")), 0o600);
+        assert!(home.join("tokens.json").is_symlink());
+    }
+
+    #[test]
+    fn a_folder_at_tokens_json_has_one_clear_message_and_nothing_in_it_is_touched() {
+        let area = private_tmp();
+        let path = area.path().join("tokens.json");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inner"), "keep").unwrap();
+        let store = FileStore::at(&path);
+        let said = |e: AuthError| e.to_string();
+        for e in [
+            store.load().map(|_| ()).unwrap_err(),
+            store.save(&tokens("5")).unwrap_err(),
+            store
+                .replace_for_user(&tokens("5"), "5")
+                .map(|_| ())
+                .unwrap_err(),
+            store.clear().unwrap_err(),
+        ] {
+            let m = said(e);
+            assert!(m.contains("is a folder, not a file"), "{m}");
+            assert!(m.contains("move or remove it"), "{m}");
+            assert!(!m.contains("EISDIR") && !m.contains("os error"), "{m}");
+        }
+        assert_eq!(std::fs::read_to_string(path.join("inner")).unwrap(), "keep");
+        assert_eq!(names_in(&path), ["inner"]);
+    }
+
+    #[test]
+    fn a_trusted_link_to_a_folder_at_tokens_json_has_the_same_message() {
+        let area = private_tmp();
+        let real = area.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        chmod(&real, 0o700);
+        let path = area.path().join("tokens.json");
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        let store = FileStore::at(&path);
+        for e in [
+            store.load().map(|_| ()).unwrap_err(),
+            store.save(&tokens("5")).unwrap_err(),
+            store.clear().unwrap_err(),
+        ] {
+            let m = e.to_string();
+            assert!(m.contains("is a folder, not a file"), "{m}");
+        }
+        assert!(path.is_symlink() && names_in(&real).is_empty());
     }
 
     fn names_in(dir: &Path) -> Vec<String> {
