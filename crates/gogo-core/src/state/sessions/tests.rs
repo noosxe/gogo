@@ -19,7 +19,7 @@ struct Fixture {
 
 /// Games 7 and 8 set up, with install id `a`.
 fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_util::private_tmp();
     let logs = dir.path().join("logs");
     let games = dir.path().join("games");
     let sessions = Sessions::at(dir.path().join("state").join(STORE), &logs, &games);
@@ -758,7 +758,7 @@ fn two_ingests_at_once_add_each_session_once() {
 
 #[test]
 fn no_logs_ingests_nothing_and_makes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_util::private_tmp();
     let state = dir.path().join("state");
     let sessions = Sessions::at(state.join(STORE), dir.path().join("logs"), dir.path());
     assert_eq!(
@@ -783,7 +783,7 @@ fn the_store_is_private() {
 #[test]
 fn the_account_note_is_the_user_id_alone_and_private() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_util::private_tmp();
     let state = dir.path().join("state");
     forget_account_in(&state).unwrap();
     note_account_in(&state, 42).unwrap();
@@ -799,7 +799,7 @@ fn the_account_note_is_the_user_id_alone_and_private() {
 
 #[test]
 fn an_install_id_is_written_once() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_util::private_tmp();
     ensure_install_id(dir.path()).unwrap();
     let id = std::fs::read_to_string(dir.path().join(INSTALL_ID)).unwrap();
     assert!(valid_install_id(id.trim()), "{id}");
@@ -813,7 +813,7 @@ fn an_install_id_is_written_once() {
 
 #[test]
 fn a_broken_install_id_is_replaced_and_a_planted_tmp_link_is_not_followed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_util::private_tmp();
     std::fs::write(dir.path().join(INSTALL_ID), "not-an-id\n").unwrap();
     let target = dir.path().join("target");
     std::fs::write(&target, "keep").unwrap();

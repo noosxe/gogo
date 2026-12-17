@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn reads_a_cache_record() {
-        let t = tempfile::tempdir().unwrap();
+        let t = crate::test_util::private_tmp();
         assert_eq!(read_cache(t.path()), None);
         std::fs::write(
             t.path().join(crate::gog::depot::RECORD),

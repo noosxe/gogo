@@ -190,7 +190,7 @@ mod tests {
     use super::*;
 
     fn store() -> (tempfile::TempDir, PlaytimeStore) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_util::private_tmp();
         let store = PlaytimeStore::at(dir.path().join("state").join(NAME));
         (dir, store)
     }
