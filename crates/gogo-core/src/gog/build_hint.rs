@@ -308,8 +308,8 @@ impl BuildHint {
     }
 }
 
-/// The hint for `content`, from the caches under `cache_base` (the platform
-/// cache dir) and the catalog cache `catalog`. `None` when `content.toml`
+/// The hint for `content`, from the listing cache under `cache_base` (gogo's cache
+/// root, [`crate::state::cache::cache_dir`]) and the catalog cache `catalog`. `None` when `content.toml`
 /// names no build or version to compare.
 pub fn for_content(
     content: &Content,
@@ -361,7 +361,7 @@ fn catalog_installer_version(p: &Product, language: Option<&str>) -> Option<Stri
     by_lang.or_else(|| win().next())?.version.clone()
 }
 
-/// The real thing: reads the platform cache dir, the catalog cache and
+/// The real thing: reads gogo's cache dir, the catalog cache and
 /// `catalog_ttl_hours`. No network.
 pub fn for_game(content: &Content, gogid: &str) -> Option<BuildHint> {
     let ttl = crate::config::Config::load().map_or(24, |l| l.config.state.catalog_ttl_hours);
@@ -375,7 +375,7 @@ pub fn for_game(content: &Content, gogid: &str) -> Option<BuildHint> {
     for_content(
         content,
         gogid,
-        dirs::cache_dir().as_deref(),
+        Some(crate::state::cache::cache_dir().as_path()),
         product.as_ref(),
         at,
         ttl,
@@ -550,5 +550,42 @@ mod tests {
         let mut none = c.clone();
         none.build_id = None;
         assert!(for_content(&none, "42", Some(dir.path()), None, None, 24, now()).is_none());
+    }
+
+    #[test]
+    fn for_game_reads_the_listing_a_fetch_keeps_under_gogo_home() {
+        let dir = crate::test_util::private_tmp();
+        let _guard = crate::test_util::env_lock();
+        let old = std::env::var_os("GOGO_HOME");
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+        let listing = cp();
+        // The root `fetch_listing` writes to.
+        builds::write_cache(
+            &crate::state::cache::cache_dir(),
+            Platform::Windows,
+            42,
+            &listing.clone().into_listing(),
+            listing.checked,
+        )
+        .unwrap();
+        let c = Content {
+            schema: 1,
+            lane: Lane::Depot,
+            build_id: Some("2".into()),
+            version: Some("2.31a".into()),
+            branch: None,
+            language: None,
+            dlc: vec![],
+        };
+        let hint = for_game(&c, "42");
+        // SAFETY: see above.
+        unsafe {
+            match old {
+                Some(old) => std::env::set_var("GOGO_HOME", old),
+                None => std::env::remove_var("GOGO_HOME"),
+            }
+        }
+        assert_eq!(hint.unwrap().state, State::Newer);
     }
 }

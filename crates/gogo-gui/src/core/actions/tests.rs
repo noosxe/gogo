@@ -214,7 +214,7 @@ impl Pipelines for Stub {
             newest: "B2".to_string(),
         };
         let handle = tokio::runtime::Handle::current();
-        let base = gogo::gog::depot::default_cache_dir().ok_or(DepotError::NoCacheDir)?;
+        let base = gogo::state::cache::cache_dir();
         handle.block_on(source.keep_listing(&base))?;
         handle.block_on(update_fetch::check(&source, game))
     }
@@ -2905,9 +2905,8 @@ fn what_a_check_found_matches_a_build_with_no_version_name() {
     run(async {
         let mut app = Driven::new().await;
         checked(&mut app, |r| matches!(field(r, "size"), Value::Num(_))).await;
-        let list = gogo::gog::depot::default_cache_dir()
-            .expect("a cache dir")
-            .join("gogo/builds/windows")
+        let list = gogo::state::cache::cache_dir()
+            .join("builds/windows")
             .join(format!("{ID}.json"));
         let text = std::fs::read_to_string(&list).expect("the list");
         assert!(text.contains("\"1.1\""), "{text}");
