@@ -88,9 +88,7 @@ impl Purged {
             Purged::ProductCache => remove_cache_folder("products"),
             Purged::VerifyCache => remove_cache_folder("verify-cache"),
             // With what a killed write of it left behind.
-            Purged::CometUsername => remove_files(&comet_dir(), |name| {
-                name == "username" || name.starts_with(".username.")
-            }),
+            Purged::CometUsername => remove_comet_username(&comet_dir()),
             Purged::Covers => remove_covers(&path),
         }
     }
@@ -178,33 +176,24 @@ fn is_cover(name: &str) -> bool {
         && parts.next().is_some()
 }
 
-/// Remove the plain files in `dir` that `ours` names. Nothing is done where `dir` is
-/// not a real folder, and nothing below it is entered.
-fn remove_files(dir: &Path, ours: impl Fn(&str) -> bool) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Ok(()),
-        Err(e) => return gone(Err(e)),
-    }
-    let mut failed = Ok(());
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        // Of the entry itself: a link is not what it points at.
-        if entry.file_type()?.is_file()
-            && entry.file_name().to_str().is_some_and(&ours)
-            && let Err(e) = gone(std::fs::remove_file(entry.path()))
-        {
-            failed = Err(e);
-        }
-    }
-    failed
-}
-
-fn gone(done: std::io::Result<()>) -> std::io::Result<()> {
-    match done {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
+/// Delete the user name kept for Comet in the folder `dir`, with what a killed write of it
+/// left behind. By name through the checked folder: a link at `username` is removed
+/// itself, never its target; a folder that can't be trusted (a link anyone else could have
+/// put there, one open to group or others) is left and reported; nothing there is nothing
+/// to do.
+fn remove_comet_username(dir: &Path) -> std::io::Result<()> {
+    // The folder is walked like the state dir: a link to it is followed only when it can be
+    // trusted (the user's own, to a folder that passes the vet); one that can't is reported.
+    let Some(comet) = PrivateDir::open(dir, false).map_err(pathless)? else {
+        return Ok(());
+    };
+    // A folder named `username` is not ours to remove.
+    let first = if comet.is_folder("username") {
+        Ok(())
+    } else {
+        comet.remove_file("username")
+    };
+    first.and(comet.remove_own_files(|name| name.starts_with(".username.")))
 }
 
 #[cfg(test)]
@@ -345,7 +334,7 @@ mod tests {
             let theirs = [
                 "products/1.json",
                 "covers/1-cover-00ff.jpg",
-                "comet/username",
+                "comet/other",
                 "record",
             ];
             for name in theirs {
@@ -429,6 +418,77 @@ mod tests {
             std::fs::set_permissions(&shared, mode(0o700)).unwrap();
             assert!(purge().is_empty());
             assert!(!theirs.join("products").exists());
+        });
+    }
+
+    #[test]
+    fn a_link_at_the_comet_username_is_unlinked_and_its_target_is_left() {
+        use std::os::unix::fs::symlink;
+        at_home(|home| {
+            let outside = private_tmp();
+            let victim = outside.path().join("precious");
+            std::fs::write(&victim, "mine").unwrap();
+            folders(&home.join("comet"));
+            symlink(&victim, home.join("comet/username")).unwrap();
+            symlink(&victim, home.join("comet/.username.42")).unwrap();
+            // A folder of that name, and a file that is not ours, stay.
+            put(&home.join("comet/.usernames-other"));
+            assert!(purge().is_empty());
+            assert!(home.join("comet/username").symlink_metadata().is_err());
+            // A link among the leftovers is not removed: the purge removes plain files only.
+            assert!(home.join("comet/.username.42").is_symlink());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine");
+            assert!(home.join("comet/.usernames-other").is_file());
+            folders(&home.join("comet/username"));
+            put(&home.join("comet/username/inner"));
+            assert!(purge().is_empty());
+            assert!(home.join("comet/username/inner").is_file());
+        });
+    }
+
+    #[test]
+    fn a_trusted_link_to_the_comet_folder_is_followed_and_an_untrusted_one_is_reported() {
+        use std::os::unix::fs::symlink;
+        at_home(|home| {
+            // The user's own link (a bigger disk's folder): the name there is removed.
+            let disk = private_tmp();
+            put(&disk.path().join("comet/username"));
+            put(&disk.path().join("comet/data/other"));
+            symlink(disk.path().join("comet"), home.join("comet")).unwrap();
+            assert!(purge().is_empty());
+            assert!(!disk.path().join("comet/username").exists());
+            assert!(disk.path().join("comet/data/other").is_file());
+            std::fs::remove_file(home.join("comet")).unwrap();
+
+            // A link in a folder others can change: anyone could have put it there.
+            let outside = private_tmp();
+            put(&outside.path().join("theirs/username"));
+            let shared = outside.path().join("shared");
+            folders(&shared);
+            symlink(outside.path().join("theirs"), shared.join("c")).unwrap();
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+            symlink(shared.join("c"), home.join("comet")).unwrap();
+            let failed = purge();
+            let what: Vec<_> = failed.iter().map(|(what, _)| *what).collect();
+            assert_eq!(what, [Purged::CometUsername]);
+            let said = failed[0].1.to_string();
+            assert!(said.contains("someone else could redirect"), "{said}");
+            assert!(outside.path().join("theirs/username").is_file());
+        });
+    }
+
+    #[test]
+    fn a_comet_folder_that_others_can_change_is_not_touched_and_is_reported() {
+        at_home(|home| {
+            put(&home.join("comet/username"));
+            let comet = home.join("comet");
+            std::fs::set_permissions(&comet, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let failed = purge();
+            let what: Vec<_> = failed.iter().map(|(what, _)| *what).collect();
+            assert_eq!(what, [Purged::CometUsername]);
+            let said = failed[0].1.to_string();
+            assert!(!said.contains(home.to_str().unwrap()), "{said}");
+            assert!(comet.join("username").is_file());
         });
     }
 }

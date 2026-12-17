@@ -907,3 +907,69 @@ fn the_doctor_makes_nothing_in_the_runtime_dir() {
     let _ = port_holder_above(Some(run.as_os_str()), 1, Some(&above));
     assert!(!run.join(RUNTIME_SUBDIR).exists());
 }
+
+#[test]
+fn the_cached_name_is_never_read_or_written_through_a_link() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let area = tempfile::tempdir().unwrap();
+    let comet = area.path().join("comet");
+    std::fs::create_dir(&comet).unwrap();
+    std::fs::set_permissions(&comet, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let victim = area.path().join("victim");
+    std::fs::write(&victim, "Someone Else\n").unwrap();
+    symlink(&victim, comet.join(USERNAME_CACHE)).unwrap();
+    // A link at the name gives no name, and a write replaces the link, not its target.
+    assert_eq!(cached_username(&comet), None);
+    cache_username(&comet, "Player One").unwrap();
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "Someone Else\n");
+    assert!(!comet.join(USERNAME_CACHE).is_symlink());
+    assert_eq!(cached_username(&comet).as_deref(), Some("Player One"));
+    // The same name again writes nothing; another replaces it, with no temp file left.
+    cache_username(&comet, "Player One").unwrap();
+    cache_username(&comet, "Player Two").unwrap();
+    assert_eq!(cached_username(&comet).as_deref(), Some("Player Two"));
+    assert_eq!(std::fs::read_dir(&comet).unwrap().count(), 1);
+}
+
+#[test]
+fn a_trusted_link_to_the_comet_folder_works_and_an_untrusted_one_keeps_no_name() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let area = tempfile::tempdir().unwrap();
+    let mode = |p: &std::path::Path, m| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
+    };
+    // The user's own link, to a folder that passes the vet (a bigger disk's): read, write.
+    let real = area.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    mode(&real, 0o700);
+    std::fs::write(real.join(USERNAME_CACHE), "Theirs\n").unwrap();
+    symlink(&real, area.path().join("comet")).unwrap();
+    let comet = area.path().join("comet");
+    assert_eq!(cached_username(&comet).as_deref(), Some("Theirs"));
+    cache_username(&comet, "Player One").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(real.join(USERNAME_CACHE)).unwrap(),
+        "Player One\n"
+    );
+    assert!(comet.is_symlink());
+    // A link in a folder others can write is not followed.
+    let shared = area.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    symlink(&real, shared.join("c")).unwrap();
+    mode(&shared, 0o777);
+    assert_eq!(cached_username(&shared.join("c")), None);
+    assert!(cache_username(&shared.join("c"), "Mallory").is_err());
+    assert_eq!(
+        std::fs::read_to_string(real.join(USERNAME_CACHE)).unwrap(),
+        "Player One\n"
+    );
+    // A folder others can write is refused as well.
+    let wide = area.path().join("wide");
+    std::fs::create_dir(&wide).unwrap();
+    mode(&wide, 0o777);
+    assert!(cache_username(&wide, "Player One").is_err());
+    assert!(!wide.join(USERNAME_CACHE).exists());
+    // Nothing is made to look for a name.
+    assert_eq!(cached_username(&area.path().join("none")), None);
+    assert!(!area.path().join("none").exists());
+}
