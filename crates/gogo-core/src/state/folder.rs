@@ -446,6 +446,75 @@ impl PrivateDir {
         Ok(Some(raw))
     }
 
+    /// Empty the file `name`, which may be a link followed only when it can be trusted
+    /// (the rules of [`PrivateDir::read_linked`]): the file's contents are cut to nothing
+    /// through the open handle, and only when it is a regular file of the user's with no
+    /// other name. Nothing else is touched; the link itself stays for the caller to
+    /// remove. A link that can't be trusted is an error and nothing is opened.
+    pub(crate) fn empty_linked(&self, name: &str, max: u64) -> anyhow::Result<Emptied> {
+        self.empty_linked_of(name, max, rustix::process::geteuid().as_raw())
+    }
+
+    /// Where the link `name` points, as written in it (not followed); `None` when `name`
+    /// is not a link. For a message: nothing is read or written through the answer.
+    pub(crate) fn link_target(&self, name: &str) -> Option<PathBuf> {
+        let target = rustix::fs::readlinkat(&self.fd, name, Vec::new()).ok()?;
+        let target = PathBuf::from(OsString::from_vec(target.into_bytes()));
+        Some(self.shown.join(target))
+    }
+
+    /// [`PrivateDir::empty_linked`] by the user `me`.
+    fn empty_linked_of(&self, name: &str, max: u64, me: u32) -> anyhow::Result<Emptied> {
+        let shown = self.shown.join(name);
+        let mut tries = 0;
+        let file = loop {
+            let store = self.resolve(name)?;
+            if !store.exists {
+                return Ok(Emptied::Missing);
+            }
+            match store.open_write_raw() {
+                Ok(Some(file)) => break file,
+                Ok(None) => return Ok(Emptied::Missing),
+                Err(Errno::STALE) if tries == 0 => tries += 1,
+                // A FIFO nobody reads, or a device with nothing behind it: not a file.
+                Err(Errno::NXIO) => return Ok(Emptied::NotTheirs),
+                // Not writable to the user (a read-only file or mount): left as it is.
+                Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => return Ok(Emptied::Left),
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "{} could not be opened ({})",
+                        shown.display(),
+                        io::Error::from(e)
+                    ));
+                }
+            }
+        };
+        let st = rustix::fs::fstat(&file)?;
+        if !rustix::fs::FileType::from_raw_mode(st.st_mode).is_file() || st.st_uid != me {
+            return Ok(Emptied::NotTheirs);
+        }
+        if st.st_nlink != 1 {
+            return Ok(Emptied::MoreNames);
+        }
+        // Something much bigger than what gogo keeps there is not its file.
+        if u64::try_from(st.st_size).is_ok_and(|n| n > max) {
+            return Ok(Emptied::TooBig);
+        }
+        match rustix::fs::ftruncate(&file, 0) {
+            Ok(()) => {
+                // On disk before the caller removes the link (best effort).
+                let _ = rustix::fs::fsync(&file);
+                Ok(Emptied::Done)
+            }
+            Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(Emptied::Left),
+            Err(e) => Err(anyhow::anyhow!(
+                "{} could not be emptied ({})",
+                shown.display(),
+                io::Error::from(e)
+            )),
+        }
+    }
+
     /// Replace the file `name` with `bytes`, atomically ([`write_atomic_in`]): when
     /// `name` is a link that can be trusted it stays one and its target gets the write.
     /// The new file is 0600 whatever the old one was; `true` when the old one was open
@@ -545,6 +614,24 @@ fn remove_below(parent: &OwnedFd, name: &CStr, dev: Option<u64>, depth: usize) -
         failed = failed.and(done);
     }
     failed.and(unlink(AtFlags::REMOVEDIR))
+}
+
+/// What [`PrivateDir::empty_linked`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Emptied {
+    /// The file is empty now.
+    Done,
+    /// There was no file (a link to nothing).
+    Missing,
+    /// Not a regular file of the user's: left as it is.
+    NotTheirs,
+    /// The file has another name too (a hard link), which would be emptied with it:
+    /// left as it is.
+    MoreNames,
+    /// The user may not write it (read-only file or mount): left as it is.
+    Left,
+    /// Larger than the most gogo keeps there: left as it is.
+    TooBig,
 }
 
 /// What [`close_secret`] found.
@@ -982,6 +1069,46 @@ mod tests {
         std::fs::remove_file(area.path().join("other-name")).unwrap();
         d.read_linked_of("s", 100, me).unwrap();
         assert_eq!(mode_of(&f), 0o600);
+    }
+
+    #[test]
+    fn a_file_is_emptied_only_when_it_is_the_users_with_one_name() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let f = area.path().join("s");
+        let me = rustix::process::geteuid().as_raw();
+        assert_eq!(d.empty_linked_of("s", 100, me).unwrap(), Emptied::Missing);
+        std::fs::write(&f, "secret").unwrap();
+        // Not the user's (as far as the handle can tell): left.
+        assert_eq!(
+            d.empty_linked_of("s", 100, me + 1).unwrap(),
+            Emptied::NotTheirs
+        );
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "secret");
+        // Another name: left.
+        std::fs::hard_link(&f, area.path().join("other-name")).unwrap();
+        assert_eq!(d.empty_linked_of("s", 100, me).unwrap(), Emptied::MoreNames);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "secret");
+        std::fs::remove_file(area.path().join("other-name")).unwrap();
+        // Alone and the user's: emptied, and it is still the same file.
+        assert_eq!(d.empty_linked_of("s", 100, me).unwrap(), Emptied::Done);
+        assert_eq!(std::fs::metadata(&f).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_read_only_file_is_left() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let f = area.path().join("s");
+        std::fs::write(&f, "secret").unwrap();
+        chmod(&f, 0o400);
+        let me = rustix::process::geteuid().as_raw();
+        let got = d.empty_linked_of("s", 100, me).unwrap();
+        // Root can write anything; everyone else is refused and the file is left.
+        if got != Emptied::Done {
+            assert_eq!(got, Emptied::Left);
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), "secret");
+        }
     }
 
     #[test]

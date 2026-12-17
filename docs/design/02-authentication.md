@@ -100,7 +100,11 @@ Backends, selected by `auth.token_store`:
   is replaced by a `0600` one, with a warning. The login flow checks the folder and a linked
   tokens.json (`probe`) before the browser opens, refusing what a save would refuse (including a
   missing folder that a save could not make), and makes, reads and writes nothing. Sign-out
-  removes the link itself and leaves its target file (and says so), and removes the user's own
+  of a link empties its target through the checked handle, then removes the link: only when the link
+  can be trusted (as above) and the target is a regular file of the user's with no other name.
+  Otherwise the target is left, the link is still removed, and a warning says the tokens are still
+  in the target (named in the warning). The emptying is a truncation, not an overwrite: a filesystem
+  snapshot or a backup may still hold the old tokens. Sign-out also removes the user's own
   `.tokens.json.*.tmp` files a killed write left in the tokens folder (a killed save through a
   link leaves its temp file beside the target, which sign-out does not sweep).
 

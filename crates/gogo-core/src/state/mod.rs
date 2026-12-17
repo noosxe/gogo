@@ -13,6 +13,7 @@ pub mod records;
 pub mod sessions;
 mod store;
 
+pub(crate) use folder::Emptied;
 pub use folder::PrivateDir;
 pub(crate) use store::FolderError;
 

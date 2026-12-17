@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::state::PrivateDir;
+use crate::state::{Emptied, PrivateDir};
 
 use crate::gog::error::AuthError;
 
@@ -171,6 +171,34 @@ impl FileStore {
         Ok(Some((lock, dir)))
     }
 
+    /// `name` is a link: empty the file it points to, when that can be done the way a
+    /// read of it is (a link that can be trusted, to a regular file of the user's with
+    /// no other name, of a size gogo would have written), and say what became of the
+    /// tokens. Never fails: the link is removed after this either way. A file left is
+    /// named (the link is gone afterwards); nothing is ever said of its contents.
+    fn empty_target(&self, dir: &PrivateDir, name: &str) {
+        let target = dir
+            .link_target(name)
+            .map_or_else(|| "its target".to_string(), |p| p.display().to_string());
+        let left = |why: &str| {
+            tracing::warn!(
+                "{name} is a link and {why}: the link was removed, but the tokens are still in \
+                 {target}: empty or remove that file yourself"
+            );
+        };
+        match dir.empty_linked(name, MAX_TOKENS_BYTES) {
+            Ok(Emptied::Done) => {
+                tracing::warn!("{name} is a link: {target} was emptied, then the link removed")
+            }
+            Ok(Emptied::Missing) => {}
+            Ok(Emptied::NotTheirs) => left("its target is not a regular file of yours"),
+            Ok(Emptied::MoreNames) => left("its target has more than one name"),
+            Ok(Emptied::Left) => left("gogo can't write its target"),
+            Ok(Emptied::TooBig) => left("its target is larger than a tokens file"),
+            Err(e) => left(&format!("its target could not be emptied ({e})")),
+        }
+    }
+
     /// A folder at the file's name is refused with one clear message, by every operation.
     fn not_a_folder(&self, dir: &PrivateDir) -> Result<(), AuthError> {
         if dir.is_folder_following(&self.name()) {
@@ -263,7 +291,7 @@ impl TokenStore for FileStore {
             self.not_a_folder(&dir)?;
         }
         if dir.is_link(&name) {
-            tracing::warn!("{name} is a link: the link is removed, the file it points to is left");
+            self.empty_target(&dir, &name);
         }
         // By name in the folder: a link there is removed itself, never followed.
         dir.remove_file(&name)
@@ -593,10 +621,90 @@ mod tests {
             tokens("6")
         );
         assert_eq!(mode_of(&real.join("tokens.json")), 0o600);
-        // Clearing removes the link itself and leaves its target.
+        // Clearing empties the target, then removes the link.
         store.clear().unwrap();
         assert!(!home.join("tokens.json").exists() && real.join("tokens.json").exists());
+        assert_eq!(
+            std::fs::metadata(real.join("tokens.json")).unwrap().len(),
+            0
+        );
         assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn signing_out_through_a_link_to_a_file_that_is_not_emptied_leaves_it_and_removes_the_link() {
+        let area = private_tmp();
+        let (home, real) = (area.path().join("home"), area.path().join("real"));
+        for d in [&home, &real] {
+            std::fs::create_dir(d).unwrap();
+            chmod(d, 0o700);
+        }
+        let (link, target) = (home.join("tokens.json"), real.join("tokens.json"));
+        std::fs::write(&target, tokens("5")).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let store = FileStore::at(&link);
+        // A target folder others can change: the link is not trusted, nothing is opened.
+        chmod(&real, 0o777);
+        store.clear().unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), tokens("5"));
+        chmod(&real, 0o700);
+        // A target with another name: left.
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        std::fs::hard_link(&target, real.join("other")).unwrap();
+        store.clear().unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), tokens("5"));
+        std::fs::remove_file(real.join("other")).unwrap();
+        // A link to nothing: just removed.
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        store.clear().unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_target_that_is_left_is_named_and_the_link_is_removed() {
+        let area = private_tmp();
+        let (home, real) = (area.path().join("home"), area.path().join("real"));
+        for d in [&home, &real] {
+            std::fs::create_dir(d).unwrap();
+            chmod(d, 0o700);
+        }
+        let (link, target) = (home.join("tokens.json"), real.join("tokens.json"));
+        let store = FileStore::at(&link);
+        use std::os::unix::fs::FileTypeExt as _;
+        let log = crate::test_util::Captured::default();
+        // Larger than a tokens file: left.
+        let big = std::fs::File::create(&target).unwrap();
+        big.set_len(MAX_TOKENS_BYTES + 1).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        log.during(|| store.clear().unwrap());
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().len(),
+            MAX_TOKENS_BYTES + 1
+        );
+        // Not a regular file (a FIFO): never opened, left.
+        std::fs::remove_file(&target).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        log.during(|| store.clear().unwrap());
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(
+            std::fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+        let text = log.text();
+        assert_eq!(text.matches("the tokens are still in").count(), 2, "{text}");
+        assert_eq!(text.matches(target.to_str().unwrap()).count(), 2, "{text}");
     }
 
     #[test]

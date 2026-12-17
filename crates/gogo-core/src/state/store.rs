@@ -929,10 +929,20 @@ impl Store {
     /// [`Store::open`] with the errno left to the caller (a file that isn't state.json
     /// words its own errors).
     pub(super) fn open_raw(&self) -> Result<Option<std::fs::File>, Errno> {
+        self.open_with(OFlags::RDONLY)
+    }
+
+    /// [`Store::open_raw`] for writing, to empty the file through the handle. Opening
+    /// changes nothing: the caller checks what was opened before it writes.
+    pub(super) fn open_write_raw(&self) -> Result<Option<std::fs::File>, Errno> {
+        self.open_with(OFlags::WRONLY)
+    }
+
+    fn open_with(&self, access: OFlags) -> Result<Option<std::fs::File>, Errno> {
         match rustix::fs::openat(
             &self.dir,
             self.name.as_os_str(),
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            access | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
             Ok(fd) => {
