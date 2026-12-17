@@ -208,6 +208,11 @@ impl World {
         for d in [&home, &user_home, &bin] {
             std::fs::create_dir_all(d).unwrap();
         }
+        // The cache base is under these: walked and vetted, so private whatever the umask.
+        for d in [root.parent().unwrap(), &root, &user_home] {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         std::fs::write(home.join("config.toml"), "[linux]\numu = \"system\"\n").unwrap();
         let umu = bin.join("umu-run");
         std::fs::write(&umu, FAKE_UMU).unwrap();

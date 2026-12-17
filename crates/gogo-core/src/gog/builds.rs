@@ -462,17 +462,30 @@ impl CachedListing {
 }
 
 /// `<cache>/gogo/builds/<os>/<gogid>.json`, beside `depot/` and `dependencies/`.
+/// For messages and tests: the cache is read and written by name in the checked
+/// folder, never through this path.
 pub fn cache_path(cache_base: &Path, os: Platform, product_id: u64) -> PathBuf {
-    cache_base
-        .join("gogo")
-        .join("builds")
+    builds_folder(cache_base)
         .join(os.to_string())
-        .join(format!("{product_id}.json"))
+        .join(cache_name(product_id))
 }
 
-/// Keep `listing`, fetched at `checked`: a temp file, then a rename. Never
-/// expires. A listing fetched with a password is not kept (the hint must never
-/// show a protected build): `Ok(false)` then.
+fn builds_folder(cache_base: &Path) -> PathBuf {
+    cache_base.join("gogo").join("builds")
+}
+
+fn cache_name(product_id: u64) -> String {
+    format!("{product_id}.json")
+}
+
+/// The most read of one cached listing: a few hundred KiB at most.
+const MAX_CACHED: usize = 4 * 1024 * 1024;
+
+/// Keep `listing`, fetched at `checked`, through the checked cache folder: a temp
+/// file, then a rename (a link at the name is replaced, never written through).
+/// Never expires. A listing fetched with a password is not kept (the hint must
+/// never show a protected build): `Ok(false)` then. A folder that can't be trusted
+/// is an error that says how to put it right.
 pub fn write_cache(
     cache_base: &Path,
     os: Platform,
@@ -483,9 +496,6 @@ pub fn write_cache(
     if listing.with_password {
         return Ok(false);
     }
-    let path = cache_path(cache_base, os, product_id);
-    let dir = path.parent().expect("cache path has a parent");
-    std::fs::create_dir_all(dir)?;
     let text = serde_json::to_string(&CachedListing {
         schema: CACHE_SCHEMA,
         checked,
@@ -493,19 +503,30 @@ pub fn write_cache(
         items: listing.builds.clone(),
     })
     .map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("{product_id}.json.tmp"));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
+    let dir = crate::state::cache::open_folder(&builds_folder(cache_base), true)
+        .and_then(|d| match d {
+            Some(d) => d.sub(&os.to_string(), true),
+            None => Ok(None),
+        })
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))?
+        .ok_or_else(|| std::io::Error::other("there is no cache folder to write in"))?;
+    dir.write_atomic(&cache_name(product_id), text.as_bytes())?;
     Ok(true)
 }
 
 /// The cached listing, or `None` when there is none, or it isn't one this gogo
-/// can read (the cache is disposable: the next fetch rewrites it).
+/// can read: a link or another kind of file at the name, one someone else could
+/// have written, one over the cap, a folder that can't be trusted (the cache is
+/// disposable: the next fetch rewrites it).
 pub fn read_cache(cache_base: &Path, os: Platform, product_id: u64) -> Option<CachedListing> {
-    let text = std::fs::read_to_string(cache_path(cache_base, os, product_id)).ok()?;
-    let c: CachedListing = serde_json::from_str(&text).ok()?;
+    let dir = crate::state::cache::subfolder_to_read(&builds_folder(cache_base), &os.to_string())?;
+    let raw = dir
+        .read_head(&cache_name(product_id), MAX_CACHED + 1)
+        .ok()??;
+    if raw.len() > MAX_CACHED {
+        return None;
+    }
+    let c: CachedListing = serde_json::from_slice(&raw).ok()?;
     (c.schema == CACHE_SCHEMA).then_some(c)
 }
 
@@ -526,8 +547,11 @@ pub async fn fetch_listing(
         builds: resp.items().to_vec(),
         with_password,
     };
-    if let Some(base) = dirs::cache_dir() {
-        let _ = write_cache(&base, os, product_id, &listing, Timestamp::now());
+    if let Some(base) = dirs::cache_dir()
+        && let Err(e) = write_cache(&base, os, product_id, &listing, Timestamp::now())
+        && crate::state::cache::first_report(&anyhow::anyhow!("{e}"))
+    {
+        tracing::warn!("builds listing cache not written: {e}");
     }
     Ok(listing)
 }
@@ -840,7 +864,7 @@ mod tests {
 
     #[test]
     fn the_cache_round_trips_builds_and_the_fetch_date() {
-        let t = tempfile::tempdir().unwrap();
+        let t = crate::test_util::private_tmp();
         assert!(read_cache(t.path(), Platform::Windows, 1423049311).is_none());
         let l = cyberpunk();
         let when = at("2026-11-12T09:14:03Z");
@@ -863,7 +887,7 @@ mod tests {
 
     #[test]
     fn a_newer_fetch_replaces_the_old_one_and_nothing_expires() {
-        let t = tempfile::tempdir().unwrap();
+        let t = crate::test_util::private_tmp();
         let old = listing(vec![b("a", "1", "2020-01-01T00:00:00Z", None, true)], 1);
         write_cache(
             t.path(),
@@ -891,26 +915,187 @@ mod tests {
 
     #[test]
     fn a_password_listing_is_not_cached() {
-        let t = tempfile::tempdir().unwrap();
+        let t = crate::test_util::private_tmp();
         let mut l = cyberpunk();
         l.with_password = true;
         assert!(!write_cache(t.path(), Platform::Windows, 7, &l, Timestamp::now()).unwrap());
         assert!(read_cache(t.path(), Platform::Windows, 7).is_none());
     }
 
+    /// A file of the user's at `p` (0600, in folders made 0700), as the cache keeps them.
+    fn plant(p: &Path, bytes: &[u8]) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::set_permissions(p.parent().unwrap(), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     #[test]
     fn an_unreadable_or_foreign_cache_reads_as_none() {
-        let t = tempfile::tempdir().unwrap();
+        let t = crate::test_util::private_tmp();
         let p = cache_path(t.path(), Platform::Windows, 7);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, "not json").unwrap();
+        plant(&p, b"not json");
         assert!(read_cache(t.path(), Platform::Windows, 7).is_none());
-        std::fs::write(
+        plant(
             &p,
-            r#"{"schema":99,"checked":"2026-01-01T00:00:00Z","totalCount":0,"items":[]}"#,
+            br#"{"schema":99,"checked":"2026-01-01T00:00:00Z","totalCount":0,"items":[]}"#,
+        );
+        assert!(read_cache(t.path(), Platform::Windows, 7).is_none());
+    }
+
+    #[test]
+    fn a_link_at_the_file_is_never_read_and_a_write_replaces_it() {
+        let t = crate::test_util::private_tmp();
+        let p = cache_path(t.path(), Platform::Windows, 7);
+        // A valid listing elsewhere: a followed link would make it a hit.
+        write_cache(
+            t.path(),
+            Platform::Windows,
+            8,
+            &cyberpunk(),
+            Timestamp::now(),
         )
         .unwrap();
+        let other = cache_path(t.path(), Platform::Windows, 8);
+        let victim = t.path().join("victim.json");
+        std::fs::copy(&other, &victim).unwrap();
+        std::fs::remove_file(&other).unwrap();
+        std::os::unix::fs::symlink(&victim, &p).unwrap();
         assert!(read_cache(t.path(), Platform::Windows, 7).is_none());
+        let before = std::fs::read(&victim).unwrap();
+        assert!(
+            write_cache(
+                t.path(),
+                Platform::Windows,
+                7,
+                &listing(vec![], 0),
+                at("2026-01-01T00:00:00Z")
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            before,
+            "the target is untouched"
+        );
+        assert!(!p.is_symlink());
+        assert!(read_cache(t.path(), Platform::Windows, 7).is_some());
+    }
+
+    #[test]
+    fn a_link_at_a_folder_of_the_cache_is_not_followed() {
+        let t = crate::test_util::private_tmp();
+        let victim = t.path().join("victim");
+        let good = cache_path(t.path(), Platform::Windows, 7);
+        write_cache(
+            t.path(),
+            Platform::Windows,
+            7,
+            &cyberpunk(),
+            Timestamp::now(),
+        )
+        .unwrap();
+        // The OS folder, then `builds` itself, become links to a folder that has the file.
+        for link in [
+            good.parent().unwrap().to_path_buf(),
+            builds_folder(t.path()),
+        ] {
+            std::fs::remove_dir_all(&victim).ok();
+            std::fs::rename(&link, &victim).unwrap();
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            assert!(
+                read_cache(t.path(), Platform::Windows, 7).is_none(),
+                "{link:?}"
+            );
+            assert!(
+                write_cache(
+                    t.path(),
+                    Platform::Windows,
+                    9,
+                    &cyberpunk(),
+                    Timestamp::now()
+                )
+                .is_err()
+            );
+            assert!(
+                !victim.join("9.json").exists() && !victim.join("windows").join("9.json").exists()
+            );
+            std::fs::remove_file(&link).unwrap();
+            std::fs::rename(&victim, &link).unwrap();
+        }
+        assert!(read_cache(t.path(), Platform::Windows, 7).is_some());
+    }
+
+    #[test]
+    fn a_file_others_could_have_written_or_one_over_the_cap_is_a_miss() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let t = crate::test_util::private_tmp();
+        write_cache(
+            t.path(),
+            Platform::Windows,
+            7,
+            &cyberpunk(),
+            Timestamp::now(),
+        )
+        .unwrap();
+        let p = cache_path(t.path(), Platform::Windows, 7);
+        let good = std::fs::read(&p).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(read_cache(t.path(), Platform::Windows, 7).is_none());
+        // The next write puts a new, closed file in its place.
+        write_cache(
+            t.path(),
+            Platform::Windows,
+            7,
+            &cyberpunk(),
+            Timestamp::now(),
+        )
+        .unwrap();
+        assert!(read_cache(t.path(), Platform::Windows, 7).is_some());
+        let mut big = good;
+        big.resize(MAX_CACHED + 1, b' ');
+        plant(&p, &big);
+        assert!(read_cache(t.path(), Platform::Windows, 7).is_none());
+    }
+
+    #[test]
+    fn a_fifo_at_the_file_does_not_hang_and_is_a_miss() {
+        let t = crate::test_util::private_tmp();
+        write_cache(
+            t.path(),
+            Platform::Windows,
+            7,
+            &cyberpunk(),
+            Timestamp::now(),
+        )
+        .unwrap();
+        let p = cache_path(t.path(), Platform::Windows, 7);
+        std::fs::remove_file(&p).unwrap();
+        // `mkfifo` the command: `mknodat` is not in rustix on every platform.
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&p)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo"
+        );
+        assert!(read_cache(t.path(), Platform::Windows, 7).is_none());
+    }
+
+    #[test]
+    fn a_cache_folder_others_can_change_is_not_used() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let t = crate::test_util::private_tmp();
+        // The folder above the cache: others could swap `gogo` for one of their own.
+        let base = t.path().join("shared");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(write_cache(&base, Platform::Windows, 7, &cyberpunk(), Timestamp::now()).is_err());
+        assert!(!base.join("gogo").exists());
+        assert!(read_cache(&base, Platform::Windows, 7).is_none());
     }
 
     // ---- what a run does with the build (design 21 §3.4, D9) ----

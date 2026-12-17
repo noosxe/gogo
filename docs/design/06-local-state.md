@@ -138,7 +138,7 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   others, is refused, and sign-out reports it). A link at a file's name is never read or written through: a write replaces the
   link itself and sign-out unlinks it, its target is left. A folder that can't be trusted is no cache and no
   place to write: the lookup goes on without it (the umu id falls back as for a failed download).
-- **Caches** (the product cache `products/`, `verify-cache/`, the desktop app's covers). No
+- **Caches** (the product cache `products/`, `verify-cache/`, the builds listings `builds/<os>/`, the desktop app's covers). No
   I/O goes by pathname.
   - The cache dir (`GOGO_HOME/cache`, or `XDG_CACHE_HOME`/gogo, or the default; for covers
     under `GOGO_HOME`, `GOGO_HOME` itself) is walked from `/` by the state dir's rules: same
