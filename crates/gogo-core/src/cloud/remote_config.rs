@@ -230,8 +230,8 @@ fn folder_to_read(cache: &Path) -> Option<PrivateDir> {
 /// The cached answer in `dir` and how old it is, `None` without a usable one (a link,
 /// or a file another user could have written, is none).
 fn read_cache(dir: &PrivateDir, name: &str) -> Option<(RemoteConfig, Duration)> {
-    let modified = dir.modified(name)?;
-    let raw = dir.read_head(name, MAX_CACHED + 1).ok()??;
+    // One open file gives the bytes and their date.
+    let (raw, modified) = dir.read_head_dated(name, MAX_CACHED + 1).ok()??;
     if raw.len() > MAX_CACHED {
         return None;
     }

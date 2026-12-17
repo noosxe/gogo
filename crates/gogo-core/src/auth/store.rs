@@ -257,7 +257,11 @@ impl TokenStore for FileStore {
             return Ok(());
         };
         let name = self.name();
-        self.not_a_folder(&dir)?;
+        // A real folder is refused; a link to one is unlinked below (signing out must
+        // not stop early), and its target is never touched.
+        if dir.is_folder(&name) {
+            self.not_a_folder(&dir)?;
+        }
         if dir.is_link(&name) {
             tracing::warn!("{name} is a link: the link is removed, the file it points to is left");
         }
@@ -830,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trusted_link_to_a_folder_at_tokens_json_has_the_same_message() {
+    fn a_trusted_link_to_a_folder_at_tokens_json_has_the_folder_message_for_load_and_save() {
         let area = private_tmp();
         let real = area.path().join("real");
         std::fs::create_dir(&real).unwrap();
@@ -841,12 +845,26 @@ mod tests {
         for e in [
             store.load().map(|_| ()).unwrap_err(),
             store.save(&tokens("5")).unwrap_err(),
-            store.clear().unwrap_err(),
         ] {
             let m = e.to_string();
             assert!(m.contains("is a folder, not a file"), "{m}");
         }
         assert!(path.is_symlink() && names_in(&real).is_empty());
+    }
+
+    #[test]
+    fn signing_out_unlinks_a_trusted_link_to_a_folder_and_never_touches_the_target() {
+        let area = private_tmp();
+        let real = area.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        chmod(&real, 0o700);
+        std::fs::write(real.join("inner"), "keep").unwrap();
+        let path = area.path().join("tokens.json");
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        FileStore::at(&path).clear().unwrap();
+        assert!(!path.is_symlink() && !path.exists());
+        assert_eq!(std::fs::read_to_string(real.join("inner")).unwrap(), "keep");
+        assert_eq!(names_in(&real), ["inner"]);
     }
 
     fn names_in(dir: &Path) -> Vec<String> {

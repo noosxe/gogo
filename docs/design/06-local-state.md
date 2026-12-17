@@ -129,7 +129,7 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   of the temp file when the write fails.
   A `tokens.json` of the user's that group or others can read is closed (`fchmod` on the open file, never by path,
   and not when the file has another name, a hard link) when it is read, and said once; where that can't be done it is said once and the file is still read. A folder
-  at its name is refused with one message by every operation.
+  at its name is refused with one message by load and save; sign-out unlinks a link to a folder (the target is never touched) and refuses only a real folder.
 - **The remote config, the umu id and the Comet user name.** The same: `<cache>/remote-config/<id>.json`
   and `<cache>/umu-database.csv` (with its `.etag`) are read, written (a temp file and a rename, the
   copy dated by `write_atomic_with`, a 304 by `touch`) and removed by name in the checked cache folder, and
