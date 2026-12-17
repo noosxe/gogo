@@ -241,7 +241,12 @@ is bounded, so a huge file can't fill memory or hold the lock).
   primary change evidence is the checksum `timestamp` (`checksum_ts`).
 - `verify-cache/{product_id}-{dlc_id|base}-{file_id}.xml` keeps the last checksum doc so
   `gogo verify` works offline; keyed like records — dlc id included (review A5);
-  re-resolved from the API when missing.
+  re-resolved from the API when missing. A saved doc starts with a note, `<!--gogo-cache
+  {product_id}-{dlc_id|base}-{file_id}-->` (after the XML declaration when there is one), that
+  ties it to the name it was saved under. The index behind `verify --rebuild` and `verify --path`
+  takes only docs whose note is exactly their file name's: one without it (saved by an earlier
+  gogo) or with another name's is a miss. `verify` of one record still reads a doc without the note,
+  since it compares the doc's file name with the record's; a note with another name is a miss there too.
 
 ### `playtime.json`
 
