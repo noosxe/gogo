@@ -1584,6 +1584,58 @@ fn a_backup_takes_the_plain_card_and_writes_only_its_folder() {
     });
 }
 
+/// A card is planned again when it is confirmed, and runs only if it is what was shown:
+/// the clock must not be in it (#861, #1103). The sleep passes a whole second, the
+/// resolution of every time the runs put in a folder name.
+const CLOCK_TICK: Duration = Duration::from_millis(2100);
+
+#[test]
+fn a_pull_goes_on_when_the_clock_ticked_since_its_card() {
+    if !isolated("a_pull_goes_on_when_the_clock_ticked_since_its_card") {
+        return;
+    }
+    let saves = newer_in_the_cloud();
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/slot.sav", b"newer")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.pull", &[]);
+        let (shown, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Destructive, "{shown}");
+        tokio::time::sleep(CLOCK_TICK).await;
+        app.confirm().await;
+        hold(&mut app).await;
+        // A card that differed would be shown again and nothing would run.
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(
+            std::fs::read(saves.join("slot.sav")).expect("there"),
+            b"newer"
+        );
+    });
+}
+
+#[test]
+fn a_backup_goes_on_when_the_clock_ticked_since_its_card() {
+    if !isolated("a_backup_goes_on_when_the_clock_ticked_since_its_card") {
+        return;
+    }
+    let _saves = game();
+    run(async {
+        let cloud = MockCloud::new().await;
+        cloud.serve(&[("saves/theirs.sav", b"only there")]).await;
+        let mut app = app(&cloud).await;
+        app.invoke("saves.backup", &[]);
+        let (_, tier) = card(&mut app).await;
+        assert_eq!(tier, Tier::Confirm);
+        tokio::time::sleep(CLOCK_TICK).await;
+        app.confirm().await;
+        let (state, said) = job(&mut app, 1).await;
+        assert_eq!(state, JobState::Done, "{said}");
+        assert_eq!(full_backups().len(), 1);
+    });
+}
+
 #[test]
 fn a_backup_runs_beside_the_game_but_not_beside_another_job() {
     if !isolated("a_backup_runs_beside_the_game_but_not_beside_another_job") {
