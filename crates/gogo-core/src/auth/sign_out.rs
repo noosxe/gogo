@@ -150,19 +150,26 @@ fn remove_covers(dir: &Path) -> std::io::Result<()> {
 }
 
 /// A name the app gives a picture: `{id}-{cover|background}-{hash}.jpg`, or its temp
-/// file before it is written: `.<picture>.<pid>-<n>.tmp`, and `{stem}.tmp` from
+/// file before it is written: `.<picture>.<pid>-<n>[-<random>].tmp`, and `{stem}.tmp` from
 /// earlier versions.
 fn is_cover(name: &str) -> bool {
     if let Some(temp) = name.strip_prefix('.') {
         let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        let hex = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit());
         return temp
             .strip_suffix(".tmp")
             .and_then(|t| t.rsplit_once('.'))
             .is_some_and(|(picture, tag)| {
-                tag.split_once('-')
-                    .is_some_and(|(pid, n)| number(pid) && number(n))
-                    && picture.ends_with(".jpg")
-                    && is_cover(picture)
+                // `<pid>-<n>`, or `<pid>-<n>-<random>` as the writes make it now.
+                let mut parts = tag.splitn(3, '-');
+                let shape = match (parts.next(), parts.next(), parts.next()) {
+                    (Some(pid), Some(n), None) => number(pid) && number(n),
+                    (Some(pid), Some(n), Some(random)) => {
+                        number(pid) && number(n) && random.len() == 16 && hex(random)
+                    }
+                    _ => false,
+                };
+                shape && picture.ends_with(".jpg") && is_cover(picture)
             });
     }
     let Some((stem, "jpg" | "tmp")) = name.rsplit_once('.') else {
@@ -296,6 +303,7 @@ mod tests {
                 "gui-cache/1-cover-00ff.jpg",
                 "gui-cache/1-background-00ff.tmp",
                 "gui-cache/.1-cover-00ff.jpg.42-0.tmp",
+                "gui-cache/.1-cover-00ff.jpg.42-0-0123456789abcdef.tmp",
             ];
             let kept = [
                 "config.toml",
@@ -307,6 +315,11 @@ mod tests {
                 "gui-cache/x-cover-1.jpg",
                 "gui-cache/.1-cover-00ff.jpg.mine.tmp",
                 "gui-cache/.notes.42-0.tmp",
+                "gui-cache/.1-cover-00ff.jpg.42-0-xyz.tmp",
+                "gui-cache/.1-cover-00ff.jpg.42-0-0123456789abcdef-1.tmp",
+                "gui-cache/.1-cover-00ff.jpg.42-x-0123456789abcdef.tmp",
+                "gui-cache/.1-cover-00ff.jpg.42-0-0123456789abcde.tmp",
+                "gui-cache/.1-cover-00ff.jpg.42-0-0123456789abcdef0.tmp",
                 "gui-cache/nested/1-cover-00ff.jpg",
                 "cache/umu-id.json",
             ];

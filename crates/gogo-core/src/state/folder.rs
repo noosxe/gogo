@@ -21,7 +21,7 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::store::{
-    Kind, Store, folder_error, open_folder, open_folder_as, open_folder_of, vet_folder,
+    Kind, Store, folder_error, open_folder, open_folder_as, open_folder_of, unsaid, vet_folder,
 };
 
 /// How many names a write tries for its temp file before it gives up.
@@ -274,6 +274,13 @@ impl PrivateDir {
             .is_ok_and(|st| rustix::fs::FileType::from_raw_mode(st.st_mode).is_symlink())
     }
 
+    /// `name` is a folder, or a link to one (to choose a message: nothing is read or
+    /// written through the answer).
+    pub fn is_folder_following(&self, name: &str) -> bool {
+        rustix::fs::statat(&self.fd, name, AtFlags::empty())
+            .is_ok_and(|st| rustix::fs::FileType::from_raw_mode(st.st_mode).is_dir())
+    }
+
     /// `name` is a folder (not a link to one).
     pub fn is_folder(&self, name: &str) -> bool {
         rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -321,7 +328,16 @@ impl PrivateDir {
     /// when it can be trusted (the rules of state.json). `None` when there is no file;
     /// one larger than `max`, or that is not a regular file, is an error. Its
     /// failures are plain errors that name the file.
+    ///
+    /// The file is a secret: one of the user's that group or others can read is closed to
+    /// them through the open handle, never by path ([`close_secret`]), and said once;
+    /// where that can't be done it is said once and the file is still read.
     pub(crate) fn read_linked(&self, name: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
+        self.read_linked_of(name, max, rustix::process::geteuid().as_raw())
+    }
+
+    /// [`PrivateDir::read_linked`] by the user `me`.
+    fn read_linked_of(&self, name: &str, max: u64, me: u32) -> anyhow::Result<Option<Vec<u8>>> {
         let shown = self.shown.join(name);
         // A save in another process may rename a new file in between the walk and the
         // open (the read takes no lock): the file is then not the one looked at. Look
@@ -349,6 +365,23 @@ impl PrivateDir {
         let too_big = || anyhow::anyhow!("{} is larger than {max} bytes", shown.display());
         let meta = file.metadata()?;
         anyhow::ensure!(meta.is_file(), "{} is not a regular file", shown.display());
+        match close_secret(&file, me) {
+            Ok(Closed::Done) if unsaid(&format!("closed: {}", shown.display())) => {
+                tracing::warn!(
+                    "{} could be read by your group or by others; gogo has removed that \
+                     permission",
+                    shown.display()
+                );
+            }
+            Ok(Closed::Left) if unsaid(&format!("open: {}", shown.display())) => {
+                tracing::warn!(
+                    "{} can be read by your group or by others, and gogo can't change that: \
+                     run `chmod 600` on it",
+                    shown.display()
+                );
+            }
+            _ => {}
+        }
         if meta.len() > max {
             return Err(too_big());
         }
@@ -461,6 +494,47 @@ fn remove_below(parent: &OwnedFd, name: &CStr, dev: Option<u64>, depth: usize) -
     failed.and(unlink(AtFlags::REMOVEDIR))
 }
 
+/// What [`close_secret`] found.
+#[derive(Debug, PartialEq, Eq)]
+enum Closed {
+    /// Group and others had no access.
+    Already,
+    /// They had some, and it was removed.
+    Done,
+    /// They have some, and it could not be removed (not the user's file, a read-only or
+    /// foreign mount).
+    Left,
+}
+
+/// Remove the group and other permissions of the open file when it is the user `me`'s,
+/// through the handle (`fchmod`): nothing is looked up by path, so a swap of the name
+/// meanwhile can't send the change elsewhere. What the file now says is what counts
+/// (some mounts take a chmod and change nothing). A file with more than one name is left:
+/// someone who can make names in a shared folder could otherwise hard-link a file of the
+/// user's to the secret's place and have gogo change its mode.
+fn close_secret(file: &std::fs::File, me: u32) -> io::Result<Closed> {
+    let wide = Mode::RWXG | Mode::RWXO;
+    let st = rustix::fs::fstat(file)?;
+    let mode = Mode::from_raw_mode(st.st_mode);
+    if !mode.intersects(wide) {
+        return Ok(Closed::Already);
+    }
+    // Another name for the file (a hard link someone made in a folder they can write):
+    // the mode belongs to whatever else is linked, so it is not changed.
+    if st.st_nlink != 1
+        || st.st_uid != me
+        || rustix::fs::fchmod(file, mode.difference(wide)).is_err()
+    {
+        return Ok(Closed::Left);
+    }
+    let now = Mode::from_raw_mode(rustix::fs::fstat(file)?.st_mode);
+    Ok(if now.intersects(wide) {
+        Closed::Left
+    } else {
+        Closed::Done
+    })
+}
+
 /// A bare file name has the working directory for a parent: `""` is `.`.
 fn folder_path(path: &Path) -> &Path {
     if path.as_os_str().is_empty() {
@@ -470,16 +544,20 @@ fn folder_path(path: &Path) -> &Path {
     }
 }
 
-/// A name for the temp file of a write of `name`: `.name.<pid>-<n>.tmp`, one nothing
-/// else makes twice (the counter is per process, the pid tells processes apart).
+/// A name for the temp file of a write of `name`: `.name.<pid>-<n>-<random>.tmp`. The
+/// counter is per process and the pid tells processes apart, so no two writes of gogo
+/// make the same name; the random part (62 random bits from the system's random source,
+/// through `uuid`'s v4: the low half, less its two fixed variant bits) keeps another user from creating every name a write would try in a folder
+/// they can write in (a `tokens.json` linked into `/tmp`), which would fail the save.
 fn temp_name(name: &OsStr) -> OsString {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut tmp = Vec::with_capacity(name.len() + 32);
+    let random = uuid::Uuid::new_v4().as_u128() as u64;
+    let mut tmp = Vec::with_capacity(name.len() + 48);
     tmp.push(b'.');
     tmp.extend_from_slice(name.as_bytes());
     tmp.extend_from_slice(
         format!(
-            ".{}-{}.tmp",
+            ".{}-{}-{random:016x}.tmp",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         )
@@ -743,6 +821,71 @@ mod tests {
         assert!(!area.path().join("link").is_symlink());
         assert_eq!(std::fs::read(area.path().join("link")).unwrap(), b"new");
         assert_eq!(names(area.path()), ["dir", "f", "link", "victim"]);
+    }
+
+    #[test]
+    fn a_secret_of_another_user_is_read_and_left_as_it_is() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let f = area.path().join("s");
+        std::fs::write(&f, "secret").unwrap();
+        chmod(&f, 0o644);
+        let me = rustix::process::geteuid().as_raw();
+        // Not the user's file (as far as the handle can tell): nothing is changed.
+        let got = d.read_linked_of("s", 100, me + 1).unwrap();
+        assert_eq!(got.as_deref(), Some(&b"secret"[..]));
+        assert_eq!(mode_of(&f), 0o644);
+        // The user's own is closed.
+        d.read_linked_of("s", 100, me).unwrap();
+        assert_eq!(mode_of(&f), 0o600);
+    }
+
+    #[test]
+    fn a_secret_with_another_name_is_not_changed() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let f = area.path().join("s");
+        std::fs::write(&f, "secret").unwrap();
+        chmod(&f, 0o644);
+        std::fs::hard_link(&f, area.path().join("other-name")).unwrap();
+        let me = rustix::process::geteuid().as_raw();
+        let got = d.read_linked_of("s", 100, me).unwrap();
+        assert_eq!(got.as_deref(), Some(&b"secret"[..]));
+        assert_eq!(mode_of(&f), 0o644);
+        // Alone again, it is closed.
+        std::fs::remove_file(area.path().join("other-name")).unwrap();
+        d.read_linked_of("s", 100, me).unwrap();
+        assert_eq!(mode_of(&f), 0o600);
+    }
+
+    #[test]
+    fn temp_names_have_a_random_part_that_differs_between_writes() {
+        let names: std::collections::HashSet<_> = (0..200)
+            .map(|_| {
+                temp_name(OsStr::new("tokens.json"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names.len(), 200);
+        for n in &names {
+            let tag = n
+                .strip_prefix(".tokens.json.")
+                .and_then(|t| t.strip_suffix(".tmp"))
+                .unwrap_or_else(|| panic!("{n}"));
+            let parts: Vec<_> = tag.split('-').collect();
+            assert_eq!(parts.len(), 3, "{n}");
+            assert!(parts[0].bytes().all(|b| b.is_ascii_digit()), "{n}");
+            assert!(parts[1].bytes().all(|b| b.is_ascii_digit()), "{n}");
+            assert_eq!(parts[2].len(), 16, "{n}");
+            assert!(parts[2].bytes().all(|b| b.is_ascii_hexdigit()), "{n}");
+        }
+        // The random parts of names made in a row are not a sequence.
+        let randoms: std::collections::HashSet<_> = names
+            .iter()
+            .map(|n| &n[n.len() - 20..n.len() - 4])
+            .collect();
+        assert_eq!(randoms.len(), 200);
     }
 
     #[test]
