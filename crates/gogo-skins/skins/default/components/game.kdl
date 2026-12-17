@@ -5,10 +5,10 @@ component "game.builds" {
     let here="{game($id)}"
     card title="Builds" {
         data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
-            col "Build" "{row.version}" mono=#true w=100
-            col "Date" "{fmt.date(row.date)}" mono=#true w=157
-            col "Size" "{fmt.bytes(row.size)}" mono=#true w=122
-            col "Generation" "gen {row.generation}{row.legacy ? ' · legacy' : ''}" w=164
+            col "Build" "{row.version}" mono=#true w=fit
+            col "Date" "{fmt.date(row.date)}" mono=#true w=fit
+            col "Size" "{fmt.bytes(row.size)}" mono=#true w=fit
+            col "Generation" "gen {row.generation}{row.legacy ? ' · legacy' : ''}" w=fit
             col "" {
                 badge "Newest" tone="warn" when="{row.newest}"
                 badge "This machine" tone="success" when="{row.this_machine}"
@@ -31,7 +31,7 @@ component "game.dlc" {
             button "Abandon" style="small danger" margin="0 0 0 12" action="dlc.abandon" args="{$id}" label="Abandon the DLC change" when="{g.dlc_abandonable}"
         }
         data-table label="DLC" rows="{rows}" {
-            col "Title" "{row.title}" grow=1
+            col "Title" "{row.title}" grow=1 lines=1
             col "Size" "{fmt.bytes(row.download_size)}" mono=#true w=122
             col "" w=200 {
                 badge "Installed" tone="success" when="{row.installed}"
@@ -58,7 +58,7 @@ component "game.saves" {
         each "note" in="{s.notes}" { text "{note}" style="tile-sub" }
         use "saves-skipped" s="{s}"
         data-table label="Save files" rows="{s.files}" when="{s.files}" {
-            col "File" "{row.display_path}" mono=#true grow=1
+            col "File" "{row.display_path}" mono=#true grow=1 lines=1
             col "Action" "{fmt.label(row.action)}" w=122
             col "" { badge "Conflict" tone="warn" when="{row.conflict}" }
         }
@@ -131,7 +131,7 @@ component "game.files" {
             button "Verify files" action="game.verify" args="{$id}"
         }
         data-table label="Files" rows="{game.files($id)}" {
-            col "Name" "{row.name}" mono=#true grow=1
+            col "Name" "{row.name}" mono=#true grow=1 lines=1
             col "Kind" "{fmt.label(row.kind)}" w=122
             col "Size" "{fmt.bytes(row.size)}" mono=#true w=122
             col "" { badge "Downloaded" tone="success" when="{row.downloaded}" }

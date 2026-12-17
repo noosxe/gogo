@@ -15,7 +15,7 @@ component "game.builds" {
     let g="{game($id)}"
     card title="Builds" id="builds" {
         data-table label="Builds" rows="{game.builds($id)}" highlight="{row.this_machine}" {
-            col "Build" "{row.version}" mono=#true w=100
+            col "Build" "{row.version}" mono=#true w=fit
             col "Date" "{fmt.date(row.date)}" mono=#true w=120
             col "Size" "{fmt.bytes(row.size)}" mono=#true w=100
             // Narrow enough to leave the badges and Switch their room in a 640 px window.
@@ -36,7 +36,7 @@ component "game.overview" {
     column gap=@space.5 id="overview" {
         card title="Latest builds" link="All builds ›" link-action="ui.set" link-args="tab builds" {
             data-table label="Builds" rows="{game.builds($id) | take 4}" highlight="{row.this_machine}" {
-                col "Build" "{row.version}" mono=#true w=100
+                col "Build" "{row.version}" mono=#true w=fit
                 col "Date" "{fmt.date(row.date)}" mono=#true grow=1
                 col "Size" "{fmt.bytes(row.size)}" mono=#true w=100
                 col "" w=190 {
@@ -117,7 +117,7 @@ component "game.dlc" {
             button "Abandon" style="small danger" margin="0 0 0 12" action="dlc.abandon" args="{$id}" label="Abandon the DLC change" when="{g.dlc_abandonable}"
         }
         data-table label="DLC" rows="{rows}" {
-            col "Title" "{row.title}" grow=1
+            col "Title" "{row.title}" grow=1 lines=1
             col "Size" "{fmt.bytes(row.download_size)}" mono=#true w=100
             col "" w=220 {
                 badge "Installed" tone="success" when="{row.installed}"
@@ -146,7 +146,7 @@ component "game.saves" {
         }
         column style="card-body" when="{s.skipped}" { use "saves-skipped" s="{s}"; }
         data-table label="Save files" rows="{s.files}" when="{s.files}" {
-            col "File" "{row.display_path}" mono=#true grow=1
+            col "File" "{row.display_path}" mono=#true grow=1 lines=1
             col "Action" "{fmt.label(row.action)}" w=100
             col "" w=120 { badge "Conflict" tone="warn" when="{row.conflict}" }
         }
@@ -220,7 +220,7 @@ component "game.files" {
             button "Verify files" style="small" action="game.verify" args="{$id}"
         }
         data-table label="Files" rows="{game.files($id)}" {
-            col "Name" "{row.name}" mono=#true grow=1
+            col "Name" "{row.name}" mono=#true grow=1 lines=1
             col "Kind" "{fmt.label(row.kind)}" w=100
             col "Size" "{fmt.bytes(row.size)}" mono=#true w=100
             col "" w=150 { badge "Downloaded" tone="success" when="{row.downloaded}" }

@@ -109,6 +109,22 @@ impl FixtureScope {
         }
     }
 
+    /// Change the answer of a per-game source in place. Does nothing if there is none.
+    pub fn edit_call(&mut self, name: &str, id: &str, change: impl FnOnce(&mut Value)) {
+        if let Some(mut v) = self.data.call(name, id).cloned() {
+            change(&mut v);
+            self.data.set_call(name, id, v);
+        }
+    }
+
+    /// Change a source that takes no argument in place. Does nothing if there is none.
+    pub fn edit_var(&mut self, name: &str, change: impl FnOnce(&mut Value)) {
+        if let Some(mut v) = self.data.var(name).cloned() {
+            change(&mut v);
+            self.data.set_var(name, v);
+        }
+    }
+
     /// The route on screen, and its `id` parameter when it has one.
     pub fn set_route(&mut self, route: &str, id: Option<&str>) {
         self.data.set_route(route, id);
