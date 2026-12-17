@@ -37,6 +37,7 @@ use crate::auth::store::TokenStore;
 use crate::auth::{Session, TokenProvider};
 use crate::cloud::auth::Secret;
 use crate::gog::error::AuthError;
+use crate::state::PrivateDir;
 
 /// Comet's fixed listener, `127.0.0.1:9977` (docs/23 §2.1).
 pub const PORT: u16 = 9977;
@@ -253,7 +254,11 @@ pub async fn credentials_from(
     };
     let username = match fetched {
         Some(name) => {
-            let _ = cache_username(comet_dir, &name);
+            if let Err(e) = cache_username(comet_dir, &name)
+                && crate::state::cache::first_report(&e)
+            {
+                tracing::warn!("the user name could not be kept for Comet: {e:#}");
+            }
             name
         }
         None => cached_username(comet_dir).unwrap_or_else(|| PLACEHOLDER_USER.to_string()),
@@ -275,30 +280,32 @@ fn usable_name(name: &str) -> bool {
         && name.chars().all(|c| !c.is_control())
 }
 
+/// The user name kept for Comet, read through the checked folder (a link to the folder is
+/// followed when it can be trusted, as for the state dir): a link at the name, or a folder
+/// that can't be trusted, gives none.
 fn cached_username(comet_dir: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(comet_dir.join(USERNAME_CACHE)).ok()?;
-    let name = raw.trim().to_string();
+    let dir = PrivateDir::open(comet_dir, false).ok()??;
+    let raw = dir.read_head(USERNAME_CACHE, 4096).ok()??;
+    let name = String::from_utf8_lossy(&raw).trim().to_string();
     usable_name(&name).then_some(name)
 }
 
-fn cache_username(comet_dir: &Path, name: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    private_dir_all(comet_dir)?;
-    let path = comet_dir.join(USERNAME_CACHE);
-    if std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == name) {
+/// Keep `name` for Comet: an atomic write by name in the checked folder (made 0700),
+/// which replaces a link at the name and never writes through it.
+fn cache_username(comet_dir: &Path, name: &str) -> anyhow::Result<()> {
+    let Some(dir) = PrivateDir::open(comet_dir, true)? else {
+        anyhow::bail!("there is no folder to keep the user name in");
+    };
+    if dir
+        .read_head(USERNAME_CACHE, 4096)
+        .ok()
+        .flatten()
+        .is_some_and(|s| String::from_utf8_lossy(&s).trim() == name)
+    {
         return Ok(());
     }
-    let tmp = comet_dir.join(format!(".{USERNAME_CACHE}.{}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(format!("{name}\n").as_bytes())?;
-    drop(f);
-    std::fs::rename(&tmp, &path)
+    dir.write_atomic(USERNAME_CACHE, format!("{name}\n").as_bytes())?;
+    Ok(())
 }
 
 /// `dir` and its missing parents, the ones made here 0700.

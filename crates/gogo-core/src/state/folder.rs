@@ -74,7 +74,10 @@ impl PrivateDir {
     pub fn sub(&self, name: &str, create: bool) -> anyhow::Result<Option<Self>> {
         let shown = self.shown.join(name);
         // Without a path: the name in the folder above is not one.
-        let what = format!("the `{name}` folder of the gogo cache");
+        let what = match self.kind {
+            Kind::Cache => format!("the `{name}` folder of the gogo cache"),
+            Kind::Private => format!("the `{name}` folder of gogo's"),
+        };
         let failed = |e: Errno| {
             let e = io::Error::from(e);
             folder_error(
@@ -219,6 +222,35 @@ impl PrivateDir {
     /// Replace the file `name` with `bytes`, atomically: see [`write_atomic_in`].
     pub fn write_atomic(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         write_atomic_in(&self.fd, OsStr::new(name), bytes)
+    }
+
+    /// [`PrivateDir::write_atomic`] with the file's modification time set to `mtime`
+    /// before it is put in place (a cached copy that dates from a given moment).
+    pub fn write_atomic_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        mtime: std::time::SystemTime,
+    ) -> io::Result<()> {
+        let name = OsStr::new(name);
+        write_atomic_named(&self.fd, name, bytes, Some(mtime), || temp_name(name))
+    }
+
+    /// Set the modification time of the regular file `name` to `mtime`, through this
+    /// handle: a link at `name` is not followed (an error), and so is anything that is
+    /// not a regular file. No file is an error of kind `NotFound`.
+    pub fn touch(&self, name: &str, mtime: std::time::SystemTime) -> io::Result<()> {
+        let fd = rustix::fs::openat(
+            &self.fd,
+            name,
+            OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let file = std::fs::File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other(format!("{name} is not a regular file")));
+        }
+        file.set_modified(mtime)
     }
 
     /// Sync the folder itself, so that a file [`write_atomic`](Self::write_atomic)
@@ -462,7 +494,7 @@ fn temp_name(name: &OsStr) -> OsString {
 /// write), then fsync and a rename through the same handle, and a best-effort fsync of
 /// the folder. A write that fails after the temp file was made removes it.
 pub(super) fn write_atomic_in(dir: &OwnedFd, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
-    write_atomic_named(dir, name, bytes, || temp_name(name))
+    write_atomic_named(dir, name, bytes, None, || temp_name(name))
 }
 
 /// [`write_atomic_in`] with the temp names given (for the tests).
@@ -470,6 +502,7 @@ fn write_atomic_named(
     dir: &OwnedFd,
     name: &OsStr,
     bytes: &[u8],
+    mtime: Option<std::time::SystemTime>,
     mut next_name: impl FnMut() -> OsString,
 ) -> io::Result<()> {
     let shown = Path::new(name).display();
@@ -495,6 +528,7 @@ fn write_atomic_named(
     let mut file = std::fs::File::from(fd);
     let written = file
         .write_all(bytes)
+        .and_then(|()| mtime.map_or(Ok(()), |t| file.set_modified(t)))
         .and_then(|()| file.sync_all())
         .and_then(|()| rustix::fs::renameat(dir, &tmp, dir, name).map_err(io::Error::from));
     if let Err(e) = written {
@@ -668,6 +702,50 @@ mod tests {
     }
 
     #[test]
+    fn a_write_can_date_the_file_and_a_touch_never_follows_a_link() {
+        let area = private_tmp();
+        let d = open(area.path());
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let later = then + Duration::from_secs(3600);
+        let mtime = |n: &str| {
+            std::fs::symlink_metadata(area.path().join(n))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        d.write_atomic_with("f", b"one", then).unwrap();
+        assert_eq!(mtime("f"), then);
+        assert_eq!(std::fs::read(area.path().join("f")).unwrap(), b"one");
+        assert_eq!(mode_of(&area.path().join("f")), 0o600);
+        d.touch("f", later).unwrap();
+        assert_eq!(mtime("f"), later);
+        assert_eq!(std::fs::read(area.path().join("f")).unwrap(), b"one");
+        // Nothing there is `NotFound`; a folder and a link are errors, the link's target is
+        // left as it is.
+        assert_eq!(
+            d.touch("none", later).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        std::fs::create_dir(area.path().join("dir")).unwrap();
+        assert!(d.touch("dir", later).is_err());
+        let victim = area.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        std::os::unix::fs::symlink(&victim, area.path().join("link")).unwrap();
+        let before = std::fs::metadata(&victim).unwrap().modified().unwrap();
+        assert!(d.touch("link", later).is_err());
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().modified().unwrap(),
+            before
+        );
+        // A dated write over a link replaces the link, never its target.
+        d.write_atomic_with("link", b"new", then).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        assert!(!area.path().join("link").is_symlink());
+        assert_eq!(std::fs::read(area.path().join("link")).unwrap(), b"new");
+        assert_eq!(names(area.path()), ["dir", "f", "link", "victim"]);
+    }
+
+    #[test]
     fn writers_in_parallel_never_remove_each_others_temp_files() {
         let area = private_tmp();
         let dir = std::sync::Arc::new(open(area.path()));
@@ -708,7 +786,7 @@ mod tests {
         };
         // Two names are taken: the third is used, and the others are left alone.
         planted(2);
-        write_atomic_named(&d.fd, OsStr::new("f"), b"x", names(0)).unwrap();
+        write_atomic_named(&d.fd, OsStr::new("f"), b"x", None, names(0)).unwrap();
         assert_eq!(std::fs::read(area.path().join("f")).unwrap(), b"x");
         assert_eq!(
             std::fs::read(area.path().join(".f.t0.tmp")).unwrap(),
@@ -720,7 +798,7 @@ mod tests {
         );
         // Every name that is tried is taken: an error, nothing removed, `f` as it was.
         planted(TEMP_TRIES as usize);
-        let e = write_atomic_named(&d.fd, OsStr::new("f"), b"y", names(0)).unwrap_err();
+        let e = write_atomic_named(&d.fd, OsStr::new("f"), b"y", None, names(0)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(area.path().join("f")).unwrap(), b"x");
         for i in 0..TEMP_TRIES {

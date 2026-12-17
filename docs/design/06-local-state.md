@@ -127,6 +127,14 @@ For state.json the procedure has four more rules, all under the exclusive lock:
   `.<name>.<pid>-<n>.tmp` (new, `0600`, `O_EXCL`, never through a link; a taken name is skipped, never
   removed, so another process's live temp is safe), fsync, rename through the handle, and a removal
   of the temp file when the write fails.
+- **The remote config, the umu id and the Comet user name.** The same: `<cache>/remote-config/<id>.json`
+  and `<cache>/umu-database.csv` (with its `.etag`) are read, written (a temp file and a rename, the
+  copy dated by `write_atomic_with`, a 304 by `touch`) and removed by name in the checked cache folder, and
+  `<data root>/comet/username` in the checked `comet` folder (walked like the state dir: a link to it is followed
+  only when it is the user's own and the folder passes the vet; any other link, or a folder open to group or
+  others, is refused, and sign-out reports it). A link at a file's name is never read or written through: a write replaces the
+  link itself and sign-out unlinks it, its target is left. A folder that can't be trusted is no cache and no
+  place to write: the lookup goes on without it (the umu id falls back as for a failed download).
 - **Caches** (the product cache `products/`, `verify-cache/`, the desktop app's covers). No
   I/O goes by pathname.
   - The cache dir (`GOGO_HOME/cache`, or `XDG_CACHE_HOME`/gogo, or the default; for covers

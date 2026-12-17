@@ -6,11 +6,12 @@
 //! (`<cache>/remote-config/<clientId>.json`, no secrets in it) so a later,
 //! offline command can still resolve the locations.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+
+use crate::state::PrivateDir;
 
 /// The `component_version` gogo asks for (design 22 D13). GOG answers per
 /// version, so this is a constant; the ignored live test
@@ -193,11 +194,16 @@ pub fn cache_path(client_id: &str) -> Result<PathBuf, RemoteConfigError> {
     cache_path_in(&crate::state::cache::cache_dir(), client_id)
 }
 
-fn cache_path_in(cache: &Path, client_id: &str) -> Result<PathBuf, RemoteConfigError> {
+/// The cache folder's name under the cache dir.
+const FOLDER: &str = "remote-config";
+
+fn file_name(client_id: &str) -> Result<String, RemoteConfigError> {
     check_client_id(client_id)?;
-    Ok(cache
-        .join("remote-config")
-        .join(format!("{client_id}.json")))
+    Ok(format!("{client_id}.json"))
+}
+
+fn cache_path_in(cache: &Path, client_id: &str) -> Result<PathBuf, RemoteConfigError> {
+    Ok(cache.join(FOLDER).join(file_name(client_id)?))
 }
 
 /// Where an answer came from.
@@ -212,42 +218,48 @@ pub enum Source {
     StaleCache,
 }
 
-fn read_cache(path: &Path) -> Option<(RemoteConfig, Duration)> {
-    let meta = std::fs::metadata(path).ok()?;
-    let raw = std::fs::read(path).ok()?;
+/// The most read of one cached answer: far more than GOG sends.
+const MAX_CACHED: usize = 4 * 1024 * 1024;
+
+/// The cache folder `<cache>/remote-config` as a reader opens it (see
+/// [`crate::state::cache::folder_to_read`]): one that can't be trusted is a miss.
+fn folder_to_read(cache: &Path) -> Option<PrivateDir> {
+    crate::state::cache::folder_to_read(&cache.join(FOLDER))
+}
+
+/// The cached answer in `dir` and how old it is, `None` without a usable one (a link,
+/// or a file another user could have written, is none).
+fn read_cache(dir: &PrivateDir, name: &str) -> Option<(RemoteConfig, Duration)> {
+    let modified = dir.modified(name)?;
+    let raw = dir.read_head(name, MAX_CACHED + 1).ok()??;
+    if raw.len() > MAX_CACHED {
+        return None;
+    }
     let cfg = RemoteConfig::parse(&raw).ok()?;
     // A modification time in the future (a clock that was wrong) is no
     // proof of freshness: the entry counts as expired.
     let age = SystemTime::now()
-        .duration_since(meta.modified().ok()?)
+        .duration_since(modified)
         .unwrap_or(Duration::MAX);
     Some((cfg, age))
 }
 
-/// The cached answer, whatever its age; `None` without one. No network:
+/// The cached answer for `client_id`, whatever its age; `None` without one. No network:
 /// what a rollback offline resolves the save roots from (design 22 §7.2).
 pub fn load_cached(client_id: &str) -> Option<RemoteConfig> {
-    read_cache(&cache_path(client_id).ok()?).map(|(c, _)| c)
+    let cache = crate::state::cache::cache_dir();
+    let name = file_name(client_id).ok()?;
+    read_cache(&folder_to_read(&cache)?, &name).map(|(c, _)| c)
 }
 
-/// Write the answer to the cache atomically (tmp + fsync + rename).
-fn store(path: &Path, raw: &[u8]) -> std::io::Result<()> {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-    let written = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(raw)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+/// Write the answer to the cache atomically, through the checked cache folder (a link at
+/// the name is replaced, never written through).
+fn store(cache: &Path, name: &str, raw: &[u8]) -> anyhow::Result<()> {
+    let Some(dir) = crate::state::cache::open_folder(&cache.join(FOLDER), true)? else {
+        anyhow::bail!("there is no cache folder to write {name} in");
+    };
+    dir.write_atomic(name, raw)
+        .map_err(|e| anyhow::anyhow!("{name} could not be written ({e})"))
 }
 
 /// The remote config for `client_id`: the cache when fresh, else the network
@@ -268,8 +280,8 @@ pub async fn get_in(
     base: &str,
     client_id: &str,
 ) -> Result<(RemoteConfig, Source), RemoteConfigError> {
-    let path = cache_path_in(cache, client_id)?;
-    let cached = read_cache(&path);
+    let name = file_name(client_id)?;
+    let cached = folder_to_read(cache).and_then(|dir| read_cache(&dir, &name));
     if let Some((cfg, age)) = &cached
         && *age < CACHE_TTL
     {
@@ -280,8 +292,11 @@ pub async fn get_in(
         .and_then(|raw| RemoteConfig::parse(&raw).map(|cfg| (cfg, raw)));
     match fetched {
         Ok((cfg, raw)) => {
-            if let Err(e) = store(&path, &raw) {
-                tracing::debug!("remote config cache not written: {e}");
+            if let Err(e) = store(cache, &name, &raw) {
+                // A folder that is refused fails every write the same way: said once.
+                if crate::state::cache::first_report(&e) {
+                    tracing::warn!("remote config cache not written: {e:#}");
+                }
             }
             Ok((cfg, Source::Network))
         }
@@ -383,8 +398,9 @@ mod tests {
         // Fresh cache: no second request (expect(1)).
         let (_, src) = get_in(cache, &http, &server.uri(), "777").await.unwrap();
         assert_eq!(src, Source::Cache);
-        assert!(read_cache(&cache_path_in(cache, "777").unwrap()).is_some());
-        assert!(read_cache(&cache_path_in(cache, "888").unwrap()).is_none());
+        let dir = folder_to_read(cache).unwrap();
+        assert!(read_cache(&dir, "777.json").is_some());
+        assert!(read_cache(&dir, "888.json").is_none());
 
         // Age the cache past the TTL, then fail the network: stale stands in.
         let old = SystemTime::now() - CACHE_TTL - Duration::from_secs(60);
@@ -404,6 +420,90 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    const BODY: &str = CYBERPUNK_LIKE;
+
+    /// A cache dir of the user's, and a victim file outside it.
+    fn cache_and_victim() -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let area = tempfile::tempdir().unwrap();
+        let cache = area.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let victim = area.path().join("victim");
+        std::fs::write(&victim, "precious").unwrap();
+        (area, victim)
+    }
+
+    async fn serve(body: &str) -> MockServer {
+        mock_serving(200, body).await
+    }
+
+    #[tokio::test]
+    async fn a_link_at_the_cached_file_is_not_read_and_not_written_through() {
+        let (area, victim) = cache_and_victim();
+        let cache = area.path().join("cache");
+        std::fs::create_dir(cache.join(FOLDER)).unwrap();
+        // The link points at a valid answer: still never read.
+        std::fs::write(&victim, BODY).unwrap();
+        std::os::unix::fs::symlink(&victim, cache_path_in(&cache, "777").unwrap()).unwrap();
+        assert!(
+            read_cache(&folder_to_read(&cache).unwrap(), "777.json").is_none(),
+            "a link is no cache"
+        );
+        let server = serve(BODY).await;
+        let (_, src) = get_in(&cache, &reqwest::Client::new(), &server.uri(), "777")
+            .await
+            .unwrap();
+        assert_eq!(src, Source::Network);
+        // The link was replaced by a file; the victim is as it was.
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), BODY);
+        let path = cache_path_in(&cache, "777").unwrap();
+        assert!(!path.is_symlink());
+        assert!(read_cache(&folder_to_read(&cache).unwrap(), "777.json").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_link_or_a_file_in_the_place_of_the_folder_means_no_read_and_no_write() {
+        let (area, victim) = cache_and_victim();
+        let cache = area.path().join("cache");
+        let elsewhere = area.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, cache.join(FOLDER)).unwrap();
+        let server = serve(BODY).await;
+        let http = reqwest::Client::new();
+        // The answer is served, nothing is written under the link's target.
+        let (_, src) = get_in(&cache, &http, &server.uri(), "777").await.unwrap();
+        assert_eq!(src, Source::Network);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(folder_to_read(&cache).is_none());
+        // A plain file where the folder goes is the same.
+        std::fs::remove_file(cache.join(FOLDER)).unwrap();
+        std::fs::write(cache.join(FOLDER), "x").unwrap();
+        let (_, src) = get_in(&cache, &http, &server.uri(), "777").await.unwrap();
+        assert_eq!(src, Source::Network);
+        assert_eq!(std::fs::read_to_string(cache.join(FOLDER)).unwrap(), "x");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+    }
+
+    #[tokio::test]
+    async fn a_missing_cache_is_made_private_and_a_file_others_could_write_is_a_miss() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let area = tempfile::tempdir().unwrap();
+        let cache = area.path().join("fresh").join("cache");
+        let server = serve(BODY).await;
+        let http = reqwest::Client::new();
+        assert!(folder_to_read(&cache).is_none(), "a look makes nothing");
+        assert!(!area.path().join("fresh").exists());
+        get_in(&cache, &http, &server.uri(), "777").await.unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&cache.join(FOLDER)), 0o700);
+        assert_eq!(mode(&cache_path_in(&cache, "777").unwrap()), 0o600);
+        // A file in it that others could have written is no cache.
+        let file = cache_path_in(&cache, "777").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(read_cache(&folder_to_read(&cache).unwrap(), "777.json").is_none());
     }
 
     #[tokio::test]
@@ -441,11 +541,7 @@ mod tests {
             assert!(!cache_path_in(cache, "5").unwrap().exists());
         }
         // With a good (stale) cache, that answer falls back to it.
-        store(
-            &cache_path_in(cache, "5").unwrap(),
-            CYBERPUNK_LIKE.as_bytes(),
-        )
-        .unwrap();
+        store(cache, "5.json", CYBERPUNK_LIKE.as_bytes()).unwrap();
         age(cache, "5", CACHE_TTL + Duration::from_secs(60));
         let server = mock_serving(200, "{}").await;
         let (cfg, src) = get_in(cache, &http, &server.uri(), "5").await.unwrap();
@@ -466,12 +562,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let cache = home.path();
         let path = cache_path_in(cache, "6").unwrap();
-        store(&path, CYBERPUNK_LIKE.as_bytes()).unwrap();
+        store(cache, "6.json", CYBERPUNK_LIKE.as_bytes()).unwrap();
         let f = std::fs::File::options().write(true).open(&path).unwrap();
         f.set_modified(SystemTime::now() + Duration::from_secs(30 * 24 * 3600))
             .unwrap();
         drop(f);
-        let (_, age) = read_cache(&path).unwrap();
+        let (_, age) = read_cache(&folder_to_read(cache).unwrap(), "6.json").unwrap();
         assert!(age >= CACHE_TTL);
         // So the network is asked, not the entry trusted.
         let server = mock_serving(200, CYBERPUNK_LIKE).await;
@@ -502,7 +598,7 @@ mod tests {
             let server = mock_serving(200, CYBERPUNK_LIKE).await;
             let (_, src) = get_in(cache, &http, &server.uri(), "7").await.unwrap();
             assert_eq!(src, Source::Network);
-            assert!(read_cache(&path).is_some());
+            assert!(read_cache(&folder_to_read(cache).unwrap(), "7.json").is_some());
         }
     }
 
@@ -510,8 +606,8 @@ mod tests {
     fn stores_leave_no_tmp_files_and_unique_names() {
         let home = tempfile::tempdir().unwrap();
         let path = cache_path_in(home.path(), "8").unwrap();
-        store(&path, b"{\"content\":{}}").unwrap();
-        store(&path, b"{\"content\":{}}").unwrap();
+        store(home.path(), "8.json", b"{\"content\":{}}").unwrap();
+        store(home.path(), "8.json", b"{\"content\":{}}").unwrap();
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .flatten()
@@ -521,7 +617,7 @@ mod tests {
         // A failed write removes its tmp file: the target is a dir.
         let dir_target = home.path().join("remote-config/9.json");
         std::fs::create_dir_all(&dir_target).unwrap();
-        assert!(store(&dir_target, b"x").is_err());
+        assert!(store(home.path(), "9.json", b"x").is_err());
         assert!(
             std::fs::read_dir(home.path().join("remote-config"))
                 .unwrap()
