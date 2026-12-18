@@ -296,7 +296,7 @@ fn nodes_by_index(tree: &Tree) -> Vec<NodeId> {
     v
 }
 
-/// One taffy pass over the tree: its solver and the taffy node of every node. `widths`
+/// One taffy pass over the tree: its solver and the taffy node of every node. `sizes`
 /// overrides a node's width where it is `Some` (the passes of a fit column).
 fn solve(
     tree: &Tree,
@@ -321,6 +321,7 @@ fn solve(
         match sizes[id.index()] {
             Some(Sized::Px(w)) => {
                 st.size.width = taffy::Dimension::length(w);
+                st.flex_grow = 0.0;
                 st.flex_shrink = 0.0;
             }
             Some(Sized::Content) => {
