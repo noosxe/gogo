@@ -634,7 +634,11 @@ shaders.
 ## 7. Expressions
 
 A string with `{…}` inside is interpolated. A property value that is a single `{…}` is an
-expression.
+expression. When an interpolated text is drawn, the app puts each right-to-left value in
+an isolate so it can't reorder the words and digits next to it (design 26 §3.7, item 7);
+a text that is one `{x}` alone, or a value a `let` or a component parameter carries and
+the skin draws bare, is not isolated, and a skin that joins such a value with other text
+should interpolate it there.
 
 | Form | Example | Notes |
 |---|---|---|
@@ -642,7 +646,7 @@ expression.
 | optional | `g.update?.to else "—"` | `else` gives a default when the value is null |
 | compare, logic | `g.status == ready and not g.running` | enum values are bare words |
 | ternary | `s.kind == auto ? "auto" : "manual"` | |
-| list pipes | `game.builds($id) \| sort -date \| take 4` | also `where`, `skip n` (the list without its first n items), `len`, `first`, `upper`, `lower`, `trim n` (at most n characters, an ellipsis last when cut; a bidi isolate the cut leaves open is closed before it, not counted), `before x`, `after x` |
+| list pipes | `game.builds($id) \| sort -date \| take 4` | also `where`, `skip n` (the list without its first n items), `len`, `first`, `upper`, `lower`, `trim n` (at most n drawn characters, an ellipsis last when cut. A drawn character is a character with its combining marks, variation selectors and joined sequence, up to 8 characters of them, so the cut never splits an emoji family or a letter from its accents. Not kept together: skin-tone modifiers, regional-indicator pairs, a virama's conjunct and Hangul jamo. A bidi isolate mark is not counted, and one the cut leaves open is closed before the ellipsis. The result is never longer than 16 × (n + 1) characters), `before x`, `after x` |
 | formatters | `fmt.bytes(x)`, `fmt.ago(t)`, `fmt.count(n, 'file', 'files')` | the fixed list in design 26 §2. `fmt.count` gives the number and the first word when it is 1, else the second |
 | status helpers | `status.word(s)`, `status.tone(s)` | |
 | tokens | `@accent` | |
