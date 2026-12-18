@@ -464,9 +464,10 @@ impl App {
             return;
         };
         // The title is shown in front of the value, so no direction mark or other format
-        // character in it may reorder the line.
+        // character in it may reorder the line. The mono renderer runs no bidi and would
+        // spell an isolate as `\u{..}`, so the line is cleaned and not isolated.
         let answer = answer.map(|found| Revealed {
-            title: crate::plain::isolate(&crate::plain::line(&found.title)),
+            title: crate::plain::line(&found.title),
             ..found
         });
         let titled = |found: &Revealed| {
@@ -1215,6 +1216,33 @@ mod tests {
         press(&mut app, "Library", 2_000);
         masked(&app);
         assert!(!told(&mut app, "The value was hidden again"));
+    }
+
+    #[test]
+    fn a_value_whose_layer_changed_is_away_and_says_nothing() {
+        let mut app = revealed();
+        let screen = app.pending.screen.clone().expect("a screen");
+        let size = app.shown.size;
+        assert_eq!(app.in_sight(&screen, size), Ok(()));
+        // The page the value was asked on is no longer the screen's layer.
+        let held = app.reveal.as_mut().expect("held");
+        held.page = LayerId(held.page.0 + 1);
+        assert_eq!(app.in_sight(&screen, size), Err(Refusal::Away));
+        app.mask();
+        assert!(!told(&mut app, "The value was hidden again"));
+    }
+
+    #[test]
+    fn a_title_with_right_to_left_text_is_shown_without_isolates() {
+        let mut app = fixture_app(None);
+        another_game(&mut app, "1", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+        press(&mut app, REVEAL, 1_000);
+        assert!(shows(&app), "not shown");
+        let said = spelt(
+            &app,
+            &format!("\u{5e9}\u{5dc}\u{5d5}\u{5dd} › EXAMPLE_API_TOKEN = {VALUE}"),
+        );
+        assert_eq!(drawn_glyphs(&app), said);
     }
 
     #[test]
