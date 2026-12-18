@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 
 use gogo_gui_model::{ErrorView, PromptAnswer, PromptSpec, Ticket, Wording};
-use gogo_skin::import::is_hidden;
 use gogo_skin::{Candidate, ImportError};
 
 use super::{App, say};
+use crate::plain;
 
 /// The most characters of a skin's title shown.
 const TITLE: usize = 80;
@@ -118,7 +118,8 @@ impl App {
     fn import_refused(&mut self, error: &ImportError) {
         // The lines can hold names from the source, so they are shown and not logged.
         say(format_args!("gui: skin import refused"));
-        self.import_failed(error.lines().join("\n"));
+        let lines: Vec<String> = error.lines().iter().map(|l| plain::line(l)).collect();
+        self.import_failed(lines.join("\n"));
     }
 
     fn import_failed(&mut self, why: String) {
@@ -145,16 +146,19 @@ fn typed_path(typed: &str) -> Option<PathBuf> {
     })
 }
 
+/// A skin author's title as the offer shows it: the app's own plain text (nothing that
+/// hides or reorders text, no tall stacks of marks), bounded, and with a right-to-left
+/// stretch isolated so it can't reorder the quotes around it.
+fn shown_title(title: &str) -> String {
+    let bounded: String = plain::line(title).chars().take(TITLE).collect();
+    plain::isolate(&bounded)
+}
+
 /// What is about to be installed. The title is the skin author's, so it is bounded,
 /// quoted, kept to one line and shown without what hides or reorders text.
 fn card(candidate: &Candidate, installed: Option<&str>) -> String {
     let manifest = &candidate.manifest;
-    let title: String = manifest
-        .title
-        .chars()
-        .map(|c| if is_hidden(c) { ' ' } else { c })
-        .take(TITLE)
-        .collect();
+    let title = shown_title(&manifest.title);
     let mut card = format!(
         "Skin: {}\nTitle: \u{201c}{title}\u{201d}\nVersion: {}",
         manifest.name, manifest.version
@@ -163,7 +167,7 @@ fn card(candidate: &Candidate, installed: Option<&str>) -> String {
         card += &format!("\nReplaces the installed version {old}.");
     }
     for warning in candidate.warnings.iter().take(WARNINGS) {
-        card += &format!("\nWarning: {warning}");
+        card += &format!("\nWarning: {}", plain::line(warning));
     }
     let more = candidate.warnings.len().saturating_sub(WARNINGS);
     if more > 0 {
@@ -176,6 +180,18 @@ fn card(candidate: &Candidate, installed: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offered_title_is_plain_and_bounded() {
+        let stacked = format!("e{}x", "\u{301}".repeat(40));
+        assert_eq!(shown_title(&stacked), format!("e{}x", "\u{301}".repeat(4)));
+        assert_eq!(shown_title("a\u{202e}b\u{200b}\nc\u{2800}d"), "ab cd");
+        assert_eq!(shown_title(&"x".repeat(500)).chars().count(), TITLE);
+        assert_eq!(
+            shown_title("\u{5d0}\u{5d1} 2"),
+            "\u{2068}\u{5d0}\u{5d1}\u{2069} 2"
+        );
+    }
 
     #[test]
     fn a_typed_path_loses_its_spaces_and_quotes() {

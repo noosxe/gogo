@@ -259,7 +259,7 @@ fn skins_are_imported_and_listed_without_a_window() {
     let run = at_home(&["--import-skin", text(&source), "--replace"]);
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     let run = at_home(&["--list-skins"]);
-    assert_eq!(installed_lines(&run), ["mine\t0.1.0\tGood skin"], "{run:?}");
+    assert_eq!(installed_lines(&run), ["mine\t0.1.0\tGoodskin"], "{run:?}");
 
     std::fs::write(source.join("README.md"), "hello").expect("a write");
     let run = at_home(&["--import-skin", text(&source), "--replace"]);

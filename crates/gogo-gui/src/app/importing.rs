@@ -189,7 +189,7 @@ fn a_title_that_reorders_text_is_shown_without_it() {
     std::fs::write(manifest, text).expect("a write");
     case.import(&source);
     let card = case.asked().expect("what is in it");
-    assert!(card.contains("Good  skin"), "{card:?}");
+    assert!(card.contains("Goodskin"), "{card:?}");
     assert!(!card.contains(['\u{202e}', '\u{200b}']), "{card:?}");
 }
 
