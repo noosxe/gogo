@@ -865,6 +865,34 @@ pub fn unset_env(gogid: &str, keys: &[String]) -> Result<EditOutcome, MacAppErro
     })
 }
 
+/// Takes the user's own setting of `key` away, by its exact stored name, when `key` is a
+/// name [`check_key`] refuses (a look-alike letter, a space, an empty name…). [`unset_env`]
+/// refuses those; a valid name keeps going through it, so this refuses one without
+/// touching the file. Only the user's own layer is edited, through the same atomic save as
+/// [`unset_env`]. Nothing here reads or returns the value.
+pub fn remove_stray_env(gogid: &str, key: &str) -> Result<EditOutcome, MacAppError> {
+    compat::validate_gogid(gogid)?;
+    if check_key(key).is_ok() {
+        return Err(refused(
+            gogid,
+            "a valid name is unset, not removed".to_string(),
+        ));
+    }
+    let changes =
+        compat::edit_user_platform_for(gogid, &[UserEdit::UnsetEnv(key.to_string())], Os::Linux)?;
+    let mut warnings = Vec::new();
+    if changes.is_empty() {
+        warnings.push("the variable wasn't set".to_string());
+    }
+    Ok(EditOutcome {
+        gogid: gogid.to_string(),
+        file: compat::user_path(gogid),
+        changes,
+        warnings,
+        built: built(gogid)?,
+    })
+}
+
 /// `gogo linux-app args <gogid> -- <args…>` (`Some`) or `--clear`
 /// (`None`): L4's `[platforms.linux] extra_args`.
 pub fn set_args(gogid: &str, args: Option<Vec<String>>) -> Result<EditOutcome, MacAppError> {
@@ -964,6 +992,15 @@ mod tests {
         }
         for bad in ["", "1A", "A-B", "A B", "A=B", "Ä", "A.B"] {
             assert!(check_key(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_valid_name_is_not_removed_as_a_stray_one() {
+        // Refused before anything is read or written, so no home is needed.
+        for key in ["DXVK_HUD", "_X", "a1"] {
+            let err = remove_stray_env("1207658969", key).unwrap_err();
+            assert!(format!("{err}").contains("unset, not removed"), "{err}");
         }
     }
 
