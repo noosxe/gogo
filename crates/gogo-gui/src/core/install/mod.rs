@@ -8,6 +8,7 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
+use crate::core::SendChecked;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -390,22 +391,22 @@ impl Installs {
     /// `Backend::plan` for `game.setup` and `game.build`: returns at once.
     pub(crate) fn plan(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         if !self.engine.pipelines().supported() {
-            return reply.send(Err(errors::unavailable()));
+            return reply.send_checked(Err(errors::unavailable()));
         }
         let (id, gogid) = match product(call) {
             Ok(p) => p,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         if self.live(id) {
-            return reply.send(Err(already("This game")));
+            return reply.send_checked(Err(already("This game")));
         }
         if let Err(e) = self.engine.refuse_starting(id) {
-            return reply.send(Err(e));
+            return reply.send_checked(Err(e));
         }
         let build = match call.name() {
             "game.build" => match BuildCall::of(call) {
                 Ok(build) => Some(build),
-                Err(e) => return reply.send(Err(e)),
+                Err(e) => return reply.send_checked(Err(e)),
             },
             _ => None,
         };
@@ -429,13 +430,13 @@ impl Installs {
             }
             match planned {
                 Ok(Planning::Ask(question)) => reply.ask(question),
-                Ok(Planning::Ready(c)) => reply.send(Ok(Planned {
+                Ok(Planning::Ready(c)) => reply.send_checked(Ok(Planned {
                     plan: c.plan.clone(),
                     facts: c.facts(),
                     inputs: c.inputs,
                     handle: PlanHandle::new(*c),
                 })),
-                Err(e) => reply.send(Err(e)),
+                Err(e) => reply.send_checked(Err(e)),
             }
         });
     }

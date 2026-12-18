@@ -822,7 +822,7 @@ fn a_push_of_new_files_takes_the_plain_card_and_conflicts_offer_no_cloud_side() 
         let (text, tier) = card(&mut app).await;
         assert_eq!(tier, Tier::Gated, "{text}");
         assert!(
-            text.contains("To upload: 1 file not in the cloud yet"),
+            text.contains("1 file not in the cloud yet, to upload"),
             "{text}"
         );
         // Nothing in the app takes a cloud write back, an added file included.

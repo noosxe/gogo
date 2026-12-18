@@ -22,6 +22,7 @@ mod snapshots;
 pub(super) mod tests;
 mod update;
 
+use crate::core::SendChecked;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -58,6 +59,8 @@ enum Agreed {
     Snapshot {
         op: snapshots::Op,
         title: String,
+        /// A rollback card's pinned time, forgotten when the plan is dropped.
+        pin: Option<snapshots::PinGuard>,
     },
     Remove {
         targets: Vec<remove::Target>,
@@ -118,7 +121,7 @@ pub(crate) struct Actions {
     /// What each args or wrapper field was last filled from, by game and action.
     filled: Mutex<HashMap<(u64, &'static str), u64>>,
     /// The folder time each game's rollback card named (see [`snapshots::Pins`]).
-    pins: snapshots::Pins,
+    pins: Arc<snapshots::Pins>,
     engine: Arc<Engine>,
     installs: Arc<Installs>,
     downloads: Arc<Downloads>,
@@ -179,7 +182,7 @@ impl Actions {
         });
         Arc::new(Actions {
             filled: Mutex::default(),
-            pins: snapshots::Pins::default(),
+            pins: Arc::default(),
             engine,
             installs,
             downloads,
@@ -336,7 +339,7 @@ impl Actions {
         });
         let (id, edit) = match planned {
             Ok(planned) => planned,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
         let given = reply.answers().to_vec();
@@ -345,8 +348,18 @@ impl Actions {
         let filled_from = lock(&self.filled).get(&(id, action)).copied();
         let answers: Vec<PromptAnswer> = answer.cloned().into_iter().chain(given.clone()).collect();
         if snapshots::ACTIONS.contains(&action) {
-            let stamp = (action == "snapshot.rollback").then(|| self.pins.stamp(id, call));
             let call = call.clone();
+            // The guard of the pinned time this plan takes, if it takes one: only a
+            // rollback pins, and not the one that finishes an interrupted rollback.
+            let pin: Arc<Mutex<Option<snapshots::PinGuard>>> = Arc::default();
+            let stamp = (action == "snapshot.rollback").then(|| {
+                let (pins, call, slot) = (Arc::clone(&self.pins), call.clone(), Arc::clone(&pin));
+                Box::new(move || {
+                    let (stamp, guard) = pins.stamp(id, &call);
+                    *lock(&slot) = Some(guard);
+                    stamp
+                }) as StampFn
+            });
             self.runtime.spawn(async move {
                 let planned = snapshot_plan(&engine, &installs, id, call, answers, stamp).await;
                 // A rollback may have renewed the sign-in to read the build's files.
@@ -354,13 +367,14 @@ impl Actions {
                 if reply.is_abandoned() {
                     return;
                 }
-                reply.send(planned.map(|(planned, title)| gogo_gui_model::Planned {
+                reply.send_checked(planned.map(|(planned, title)| gogo_gui_model::Planned {
                     plan: planned.plan,
                     facts: planned.facts,
                     inputs: planned.inputs,
                     handle: PlanHandle::new(Agreed::Snapshot {
                         op: planned.op,
                         title,
+                        pin: lock(&pin).take(),
                     }),
                 }));
             });
@@ -383,20 +397,20 @@ impl Actions {
             };
             match planned {
                 Ok(Computed::Ask(question)) => reply.ask(question),
-                Ok(Computed::Write(edit)) => reply.send(Ok(nothing(edit))),
-                Ok(Computed::Card { edit, plan, inputs }) => reply.send(Ok(Planned {
+                Ok(Computed::Write(edit)) => reply.send_checked(Ok(nothing(edit))),
+                Ok(Computed::Card { edit, plan, inputs }) => reply.send_checked(Ok(Planned {
                     plan: *plan,
                     facts: PlanFacts::changes(),
                     inputs,
                     handle: PlanHandle::new(Agreed::Write(edit)),
                 })),
-                Ok(Computed::Download(computed)) => reply.send(Ok(Planned {
+                Ok(Computed::Download(computed)) => reply.send_checked(Ok(Planned {
                     plan: computed.plan.clone(),
                     facts: computed.facts(),
                     inputs: computed.inputs,
                     handle: PlanHandle::new(Agreed::Download(computed)),
                 })),
-                Err(e) => reply.send(Err(e)),
+                Err(e) => reply.send_checked(Err(e)),
             }
         });
     }
@@ -404,7 +418,7 @@ impl Actions {
     fn plan_update(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         let id = match self.game(call) {
             Ok(id) => id,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let build = call.text("build").map(str::to_string);
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
@@ -419,7 +433,7 @@ impl Actions {
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(planned.and_then(|computed| match computed {
+            reply.send_checked(planned.and_then(|computed| match computed {
                 // Said: a press that did nothing would look broken.
                 update::Computed::UpToDate => Err(ErrorView::usage(
                     "Already up to date",
@@ -444,7 +458,7 @@ impl Actions {
     /// build. Planned one after another.
     fn plan_updates(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         if !cfg!(target_os = "linux") {
-            return reply.send(Err(errors::unavailable()));
+            return reply.send_checked(Err(errors::unavailable()));
         }
         let ids = match call.arg("ids") {
             Some(Value::List(ids)) => {
@@ -466,7 +480,7 @@ impl Actions {
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(planned);
+            reply.send_checked(planned);
         });
     }
 
@@ -596,7 +610,7 @@ impl Actions {
     fn plan_settle(self: &Arc<Self>, call: &Call, way: Direction, reply: PlanReply) {
         let id = match self.game(call) {
             Ok(id) => id,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
         self.runtime.spawn(async move {
@@ -613,7 +627,7 @@ impl Actions {
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(
+            reply.send_checked(
                 planned.map(|((agreed, plan, facts, inputs), title)| Planned {
                     plan,
                     facts,
@@ -652,9 +666,11 @@ impl Actions {
                 Ok(id)
             }) {
                 Ok(id) => Some(id),
-                Err(e) => return reply.send(Err(e)),
+                Err(e) => return reply.send_checked(Err(e)),
             },
-            _ if !cfg!(target_os = "linux") => return reply.send(Err(errors::unavailable())),
+            _ if !cfg!(target_os = "linux") => {
+                return reply.send_checked(Err(errors::unavailable()));
+            }
             _ => None,
         };
         let this = Arc::clone(self);
@@ -668,7 +684,7 @@ impl Actions {
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(planned.map(|p| Planned {
+            reply.send_checked(planned.map(|p| Planned {
                 plan: p.plan,
                 facts: PlanFacts::changes(),
                 inputs: p.inputs,
@@ -683,7 +699,7 @@ impl Actions {
     fn plan_move(self: &Arc<Self>, call: &Call, answer: Option<&PromptAnswer>, reply: PlanReply) {
         let id = match self.game(call) {
             Ok(id) => id,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let chosen = call.text("target") == Some("chosen");
         let answers: Vec<PromptAnswer> = answer
@@ -728,7 +744,7 @@ impl Actions {
                         inputs,
                     },
                     title,
-                )) => reply.send(Ok(Planned {
+                )) => reply.send_checked(Ok(Planned {
                     plan: *plan,
                     facts,
                     inputs,
@@ -737,7 +753,7 @@ impl Actions {
                         title,
                     }),
                 })),
-                Err(e) => reply.send(Err(e)),
+                Err(e) => reply.send_checked(Err(e)),
             }
         });
     }
@@ -832,10 +848,10 @@ impl Actions {
                     op: snapshots::Op::Auto { on: false, .. },
                     ..
                 }) => Edit::AutoOff,
-                Some(Agreed::Snapshot { op, title }) => {
+                Some(Agreed::Snapshot { op, title, pin }) => {
                     // The card is answered: a later rollback names a current time.
-                    if matches!(op, snapshots::Op::Rollback(_)) {
-                        self.pins.clear(id);
+                    if let Some(pin) = pin {
+                        pin.clear();
                     }
                     return self.queue_job(id, &title, op, jobs);
                 }
@@ -935,6 +951,9 @@ fn refused(why: &str) -> ErrorView {
     ErrorView::usage("This action can't run", why)
 }
 
+/// Takes a rollback card's pinned time, once the plan knows it needs one.
+type StampFn = Box<dyn FnOnce() -> String + Send>;
+
 /// A snapshot action's plan, off the runtime's workers, and the game's title.
 async fn snapshot_plan(
     engine: &Arc<Engine>,
@@ -942,7 +961,7 @@ async fn snapshot_plan(
     id: u64,
     call: Call,
     answers: Vec<PromptAnswer>,
-    stamp: Option<String>,
+    stamp: Option<StampFn>,
 ) -> Result<(snapshots::Planned, String), ErrorView> {
     built(engine, id).await?;
     let title = installs.title(id).await;
@@ -956,7 +975,9 @@ async fn snapshot_plan(
         let (backends, keep_auto) = pipelines.snapshots();
         let gogid = id.to_string();
         if call.name() == "snapshot.rollback" {
-            snapshots::plan_rollback(&gogid, &named, &backends, &call, keep_auto, files, stamp)
+            snapshots::plan_rollback(&gogid, &named, &backends, &call, keep_auto, files, || {
+                stamp.map(|f| f())
+            })
         } else {
             snapshots::plan(&gogid, &named, &backends, &call, &answers)
         }

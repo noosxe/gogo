@@ -1,6 +1,7 @@
 //! `doctor.stop_leftovers` (design 26 §4.9): end the processes a game left in its
 //! prefix. The card names each; only those are signalled.
 
+use crate::core::SendChecked;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -54,14 +55,14 @@ impl Actions {
     pub(super) fn plan_stop(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         // Linux only: elsewhere there are no pipelines to ask.
         if !self.engine.pipelines().supported() {
-            return reply.send(Err(errors::unavailable()));
+            return reply.send_checked(Err(errors::unavailable()));
         }
         let id = match self.game(call).and_then(|id| {
             self.refuse_busy(id)?;
             Ok(id)
         }) {
             Ok(id) => id,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
         self.runtime.spawn(async move {
@@ -87,7 +88,7 @@ impl Actions {
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(planned.map(|(title, left)| {
+            reply.send_checked(planned.map(|(title, left)| {
                 let seen: Vec<_> = left.iter().map(|p| (p.pid, &p.started, &p.name)).collect();
                 Planned {
                     plan: card(&title, &left),

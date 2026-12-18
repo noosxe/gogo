@@ -2,6 +2,7 @@
 //! clears the token store and, with `purge_state`, what gogo recorded and cached
 //! (design 02 §3).
 
+use crate::core::SendChecked;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -101,7 +102,7 @@ impl CoreBackend {
 
     pub(super) fn plan_sign_out(&self, call: &Call, reply: PlanReply) {
         if let Err(e) = self.refuse_sign_out() {
-            return reply.send(Err(e));
+            return reply.send_checked(Err(e));
         }
         let purge = call.bool("purge_state") == Some(true);
         let engine = Arc::clone(&self.shared.engine);
@@ -119,7 +120,7 @@ impl CoreBackend {
             }
             let store = engine.config().auth.token_store;
             let plan = card(store, purge, running, errors::home().as_deref());
-            reply.send(Ok(Planned {
+            reply.send_checked(Ok(Planned {
                 inputs: digest(&(purge, running)),
                 plan,
                 facts: PlanFacts::changes(),
