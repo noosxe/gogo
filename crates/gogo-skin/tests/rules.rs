@@ -3418,6 +3418,28 @@ fn a_helper_called_wrongly_fails_the_route_at_the_call() {
 }
 
 #[test]
+fn a_masked_value_given_to_a_helper_says_it_can_not_be_formatted() {
+    for call in [
+        "fmt.label((game.env($id) | first)?.value)",
+        "status.tone((game.env($id) | first)?.value)",
+        "status.word((game.env($id) | first)?.value)",
+    ] {
+        let mut files = base();
+        game_insert(&mut files, &format!("text \"{{{call}}}\""));
+        let all = findings(load(files));
+        let [f] = all.as_slice() else {
+            panic!("{call}: {all:?}");
+        };
+        assert_eq!(f.code, Code::TypeMismatch, "{call}");
+        assert!(
+            f.message.contains("a masked value can't be formatted"),
+            "{call}: {}",
+            f.message
+        );
+    }
+}
+
+#[test]
 fn a_helper_called_as_it_evaluates_loads() {
     let calls = [
         // Any numeric type, whatever the unit, and a null that may come.
