@@ -4,14 +4,23 @@
 //! The popup look needs only the skin's styles. The `setting-toggle`, the inline
 //! `plan-card` and the inline `env-table` are judged where the routes place them, on the
 //! page around them: each route that places one (itself or through its components) is
-//! bound, in each mode the skin draws in and once per section of the route with every
-//! `section` variable set to it (its tabs), with a stand-in for the app's data
-//! ([`StandIn`]) and a stand-in plan for each card. What a route only shows with other
-//! data, or doesn't bind with this, is not judged here; the app still falls back on its
-//! own data. So a clean report is no guarantee: the guard at bind time decides.
+//! bound, in each mode the skin draws in and, per section of the route, with every
+//! `section` variable set to it (its tabs) and, with two or more such variables, with the
+//! first set to it and the others to the next section (so nested tabs that differ are
+//! seen); a route with optional params is bound once more with them set. The stand-in
+//! for the app's data is [`StandIn`], and each card is bound with a full stand-in plan and
+//! a plain one (no badge, one step). A fragment borrowed from the default skin (`use
+//! default`, its name possibly computed) is not judged: a load has no default skin to bind
+//! it with, so a route that uses one is not judged at all. With three or more `section`
+//! variables only "the first against all the others" is judged, not every pair. What a
+//! route only shows with other data, or doesn't bind with this, is not judged here; the
+//! app still falls back on its own data. So a clean report is no guarantee: the guard at
+//! bind time decides.
 //!
 //! The work is bounded by the routes, their sections (seven at most) and the modes, not
-//! by the skin's variables: each `ui` state is made, used and dropped in turn.
+//! by the skin's variables: each `ui` state is made, used and dropped in turn. Per mode a
+//! route is bound with at most two states per section, plus one for its optional params;
+//! each state binds the route once and once more per plan.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -27,6 +36,10 @@ use crate::expr::{CallError, Scope};
 use crate::manifest::{Mode, UiType};
 use crate::package::SkinPackage;
 use crate::source::Span;
+
+/// A state of the look pass: the section shown, the section the other `section` variables
+/// show (when they differ), and whether the optional route params are set.
+type Variant<'a> = (Option<&'a str>, Option<&'a str>, bool);
 
 /// One warning of the look pass, for the loader to add to its report.
 #[derive(Debug, Clone)]
@@ -49,9 +62,27 @@ impl SkinPackage {
     /// those of the routes in name order. Each fallback is said once per element, part
     /// and mode.
     pub(crate) fn look_warnings(&self) -> Vec<LookWarning> {
+        self.look_pass().0
+    }
+
+    /// How many `ui` states the look pass binds routes with. Not API: a test hook, public
+    /// only because the fixtures that use it are in `tests/`; it re-runs the pass.
+    #[doc(hidden)]
+    pub fn look_pass_states(&self) -> usize {
+        self.look_pass().1
+    }
+
+    /// The warnings and the number of states the routes were bound with.
+    fn look_pass(&self) -> (Vec<LookWarning>, usize) {
         let mut out = Vec::new();
+        let mut states = 0;
         let mut seen = HashSet::new();
-        let tabs = self.manifest.ui.iter().any(|v| v.ty == UiType::Section);
+        let section_vars = self
+            .manifest
+            .ui
+            .iter()
+            .filter(|v| v.ty == UiType::Section)
+            .count();
         let routes: Vec<&str> = self
             .routes
             .values()
@@ -61,19 +92,38 @@ impl SkinPackage {
         for mode in &self.manifest.modes {
             out.extend(self.popup_warning(*mode));
             for route in &routes {
-                let sections = route_spec(route).map(|r| r.sections).unwrap_or_default();
-                let shown: Vec<Option<&str>> = if sections.is_empty() || !tabs {
-                    vec![None]
+                let spec = route_spec(route);
+                let sections = spec.map(|r| r.sections).unwrap_or_default();
+                let optional = spec
+                    .is_some_and(|r| r.params.iter().any(|p| p.optional && p.name != "section"));
+                // Each state is made, used and dropped in turn: one at a time. Per
+                // section: all `section` variables showing it, then (with two or more)
+                // the first showing it and the others the next one, so a layout that
+                // needs two to differ is judged. Then once with the optional params set.
+                let mut variants: Vec<Variant<'_>> = Vec::new();
+                if sections.is_empty() || section_vars == 0 {
+                    variants.push((None, None, false));
                 } else {
-                    sections.iter().map(|s| Some(*s)).collect()
-                };
-                for section in shown {
-                    // Made, used and dropped in turn: one state at a time.
-                    let ui = match section {
-                        Some(s) => UiState::showing(&self.manifest, s),
-                        None => UiState::defaults(&self.manifest),
+                    for (i, s) in sections.iter().enumerate() {
+                        variants.push((Some(*s), None, false));
+                        if section_vars > 1 && sections.len() > 1 {
+                            let next = sections[(i + 1) % sections.len()];
+                            variants.push((Some(*s), Some(next), false));
+                        }
+                    }
+                }
+                if optional {
+                    let first = sections.first().copied().filter(|_| section_vars > 0);
+                    variants.push((first, None, true));
+                }
+                for (section, other, with_optional) in variants {
+                    let ui = match (section, other) {
+                        (Some(s), Some(o)) => UiState::showing_mixed(&self.manifest, s, o),
+                        (Some(s), None) => UiState::showing(&self.manifest, s),
+                        _ => UiState::defaults(&self.manifest),
                     };
-                    let scope = StandIn::new(route, section);
+                    states += 1;
+                    let scope = StandIn::new(route, section, with_optional);
                     let binding = Binding {
                         scope: &scope,
                         ui: &ui,
@@ -88,7 +138,7 @@ impl SkinPackage {
                 }
             }
         }
-        out
+        (out, states)
     }
 
     /// Whether `nodes` place a guarded widget, themselves or in a component they use.
@@ -98,8 +148,8 @@ impl SkinPackage {
             if PLACED.contains(&n.name.as_str()) {
                 return true;
             }
-            // `use "name"`; a name worked out at bind time or borrowed from the default
-            // skin is not followed.
+            // `use "name"`; a fragment borrowed from the default skin is not followed:
+            // a load has no default skin to bind it with.
             let used = match (n.name.as_str(), n.args.as_slice()) {
                 ("use", [a]) => a
                     .val
@@ -122,7 +172,7 @@ impl SkinPackage {
     fn popup_warning(&self, mode: Mode) -> Option<LookWarning> {
         let popup = self.styles.get("popup")?.span;
         let ui = UiState::defaults(&self.manifest);
-        let scope = StandIn::new("popup", None);
+        let scope = StandIn::new("popup", None, false);
         let binding = Binding {
             scope: &scope,
             ui: &ui,
@@ -158,18 +208,22 @@ impl SkinPackage {
             return Vec::new();
         };
         let mut out = bound.look_fallbacks;
+        // Each plan a card can come as: with every part, and with the fewest.
         if !bound.plans.is_empty() {
-            let lists = Lists {
-                height: 100_000.0,
-                plans: bound
-                    .plans
-                    .iter()
-                    .map(|p| (p.key.clone(), stand_in_plan()))
-                    .collect(),
-                ..Lists::default()
-            };
-            if let Ok(bound) = run(self, route, binding, &overrides, false, Some(&lists), false) {
-                out.extend(bound.look_fallbacks);
+            for plan in [stand_in_plan as fn() -> PlanView, plain_plan] {
+                let lists = Lists {
+                    height: 100_000.0,
+                    plans: bound
+                        .plans
+                        .iter()
+                        .map(|p| (p.key.clone(), plan()))
+                        .collect(),
+                    ..Lists::default()
+                };
+                if let Ok(bound) = run(self, route, binding, &overrides, false, Some(&lists), false)
+                {
+                    out.extend(bound.look_fallbacks);
+                }
             }
         }
         out
@@ -216,6 +270,23 @@ fn stand_in_plan() -> PlanView {
     }
 }
 
+/// A plan with the fewest parts: no badge, one step, no totals or warnings, reversible.
+fn plain_plan() -> PlanView {
+    PlanView {
+        title: "Example plan".to_owned(),
+        verb: String::new(),
+        badge: None,
+        steps: vec!["Only step".to_owned()],
+        totals: None,
+        warnings: Vec::new(),
+        reversible: true,
+        destructive: false,
+        subject: String::new(),
+        changed: false,
+        serial: 1,
+    }
+}
+
 /// The app's data as a load-time check sees it: every source blank (an empty list, empty
 /// text, zero, the first word of a choice) on `route`, a game id for its `id`, the
 /// section shown for its `section`, and
@@ -226,7 +297,7 @@ struct StandIn {
 }
 
 impl StandIn {
-    fn new(route: &str, section: Option<&str>) -> Self {
+    fn new(route: &str, section: Option<&str>, optionals: bool) -> Self {
         let mut vars: BTreeMap<&'static str, Value> = SOURCES
             .iter()
             .filter(|s| s.params.is_empty())
@@ -241,8 +312,8 @@ impl StandIn {
             .iter()
             .filter_map(|p| match p.name {
                 "section" => Some((p.name, Value::str(section?))),
-                // A game's id; an optional one the route reads without is left out.
-                _ if !p.optional => Some((p.name, Value::str("1"))),
+                // A game's id; an optional one is set only in the variant that has them.
+                _ if !p.optional || optionals => Some((p.name, Value::str("1"))),
                 _ => None,
             })
             .collect();
