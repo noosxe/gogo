@@ -14,9 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The window a [`Driven`] app is drawn in.
-pub(crate) const WINDOW: (f32, f32) = (1280.0, 800.0);
-
 use async_trait::async_trait;
 use gogo::auth::TokenProvider;
 use gogo::auth::store::TokenStore;
@@ -42,6 +39,9 @@ use crate::core::{
     CoreBackend, Engine, Installed, Local, Machine, Parts, UnreadRecords, Unreadable,
 };
 use crate::data::Data;
+
+/// The window a [`Driven`] app is drawn in.
+pub(crate) const WINDOW: (f32, f32) = (1280.0, 800.0);
 
 const ACCESS: &str = "FAKE-ACCESS-Qm7x1c9e4b2a";
 const REFRESH: &str = "FAKE-REFRESH-Zk3v8n5d1f6h";
