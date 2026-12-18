@@ -59,12 +59,27 @@ impl UiState {
     /// Every variable at its default, except each `section` one, which shows `section`.
     /// One pass over the variables, however many a skin declares.
     pub(crate) fn showing(manifest: &Manifest, section: &str) -> Self {
+        Self::sections_showing(manifest, section, section)
+    }
+
+    /// Like [`showing`](Self::showing), but only the first `section` variable shows
+    /// `section`; the others show `other`, so two of them differ.
+    pub(crate) fn showing_mixed(manifest: &Manifest, section: &str, other: &str) -> Self {
+        Self::sections_showing(manifest, section, other)
+    }
+
+    /// Every variable at its default, except the `section` ones: the first shows `first`,
+    /// the rest `rest`.
+    fn sections_showing(manifest: &Manifest, first: &str, rest: &str) -> Self {
+        let mut is_first = true;
         let values: BTreeMap<String, Value> = manifest
             .ui
             .iter()
             .map(|v| {
-                let value = if v.ty == crate::manifest::UiType::Section {
-                    Value::str(section)
+                let value = if v.ty == UiType::Section {
+                    let shown = if is_first { first } else { rest };
+                    is_first = false;
+                    Value::str(shown)
                 } else {
                     default_value(&v.default)
                 };
