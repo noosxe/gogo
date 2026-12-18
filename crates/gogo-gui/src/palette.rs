@@ -76,6 +76,12 @@ fn command(label: impl Into<String>, name: &str, args: &[(&str, &str)]) -> Optio
     })
 }
 
+/// An entry's label: `verb` and a game's `title`, with a right-to-left title isolated so
+/// it can't reorder the words and digits next to it.
+fn titled(verb: &str, title: &str) -> String {
+    format!("{verb} {}", crate::plain::isolate(title))
+}
+
 fn text_of<'a>(record: &'a Value, field: &str) -> Option<&'a Value> {
     match record {
         Value::Map(map) => map.get(field),
@@ -119,7 +125,7 @@ fn read(data: &Data) -> (Vec<Command>, Vec<SourceKey>) {
         let title = field(Some(&record), "title");
         let id = [("id", id.as_str())];
         out.extend(command(
-            format!("Download files of {title}"),
+            titled("Download files of", &title),
             "game.download",
             &id,
         ));
@@ -127,12 +133,12 @@ fn read(data: &Data) -> (Vec<Command>, Vec<SourceKey>) {
         if os == "linux" {
             if field(Some(&record), "status") == "not_installed" {
                 out.extend(command(
-                    format!("Install {title}"),
+                    titled("Install", &title),
                     "game.build",
                     &[id[0], ("platform", "linux")],
                 ));
             }
-            out.extend(command(format!("Set up {title}"), "game.setup", &id));
+            out.extend(command(titled("Set up", &title), "game.setup", &id));
         }
     }
 
@@ -177,7 +183,7 @@ fn read(data: &Data) -> (Vec<Command>, Vec<SourceKey>) {
             if id.is_empty() || title.is_empty() {
                 continue;
             }
-            let go = command(format!("Go to {title}"), "nav.go", &[("route", "game")]);
+            let go = command(titled("Go to", &title), "nav.go", &[("route", "game")]);
             out.extend(go.map(|mut c| {
                 if let Choice::Command(invocation) = &mut c.choice {
                     *invocation = invocation.clone().route_arg("id", Value::str(id));
@@ -199,7 +205,14 @@ fn matching(commands: Vec<Command>, query: &str) -> Vec<Command> {
     let mut starts = Vec::new();
     let mut holds = Vec::new();
     for command in commands {
-        let label = command.label.to_lowercase();
+        // The isolates around a title are for drawing: a query typed across one still
+        // finds it, and the mark is no word break.
+        let label: String = command
+            .label
+            .to_lowercase()
+            .chars()
+            .filter(|c| !matches!(c, '\u{2066}'..='\u{2069}'))
+            .collect();
         let word = label.match_indices(&query).any(|(at, _)| {
             label[..at]
                 .chars()
@@ -501,6 +514,25 @@ mod tests {
             );
         }
         assert!(labels(&listed).iter().any(|l| l.starts_with("Go to ")));
+    }
+
+    #[test]
+    fn a_right_to_left_title_is_isolated_in_a_label() {
+        assert_eq!(titled("Go to", "Doom 2"), "Go to Doom 2");
+        let label = titled("Install", "\u{5d0}\u{5d1} 2");
+        assert_eq!(label, "Install \u{2068}\u{5d0}\u{5d1}\u{2069} 2");
+        let all = vec![command(label, "library.refresh", &[]).expect("known")];
+        assert_eq!(matching(all.clone(), "\u{5d0}\u{5d1}").len(), 1);
+        // A query across the isolate finds it, as one that stops before it.
+        for query in ["install \u{5d0}", "install \u{5d0}\u{5d1} 2", "\u{5d1} 2"] {
+            assert_eq!(matching(all.clone(), query).len(), 1, "{query:?}");
+        }
+        // And the start of the title is the start of a word, not the middle of one.
+        let all = vec![
+            command(titled("Go to", "x\u{5d0}"), "library.refresh", &[]).expect("known"),
+            command(titled("Go to", "\u{5d0}"), "library.refresh", &[]).expect("known"),
+        ];
+        assert_eq!(matching(all, "\u{5d0}")[0].label, "Go to \u{2068}\u{5d0}\u{2069}");
     }
 
     #[test]

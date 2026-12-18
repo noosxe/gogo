@@ -176,15 +176,22 @@ pub(super) fn shorten(text: &str, home: &str) -> String {
     out
 }
 
-/// A core error as the log may have it. One about a settings file quotes the line
-/// it can't read, which may hold a secret: only its kind and file are kept.
+/// `text` as one line of a log: [`clean`] with no new line, so a hostile file name or
+/// message can't forge a line of its own.
+pub(super) fn log_line(text: &str) -> String {
+    clean(text).replace('\n', " ")
+}
+
+/// A core error as the log may have it: plain text, with no isolates (those are for
+/// what is drawn). One about a settings file quotes the line it can't read, which may hold
+/// a secret: only its kind and file are kept.
 pub(super) fn logged(error: &MacAppError) -> String {
     match error {
         MacAppError::Compat { path: file, .. } => format!(
             "a settings file can't be read or written: {}",
-            path(&file.display().to_string())
+            log_line(&file.display().to_string())
         ),
-        other => path(&other.to_string()),
+        other => log_line(&other.to_string()),
     }
 }
 

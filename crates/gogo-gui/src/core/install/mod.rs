@@ -822,7 +822,7 @@ impl Installs {
 fn failure(title: &str, failed: &Failed) -> ErrorView {
     let text = match failed {
         Failed::Pipeline(e) | Failed::Comet(e) => errors::logged(e),
-        Failed::Files(e) => errors::path(&e.to_string()),
+        Failed::Files(e) => errors::log_line(&e.to_string()),
     };
     tracing::warn!("{title}: {text}");
     let full = |io: &std::io::Error| io.kind() == std::io::ErrorKind::StorageFull;

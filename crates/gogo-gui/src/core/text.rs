@@ -346,6 +346,20 @@ mod tests {
     }
 
     #[test]
+    fn a_log_line_has_no_isolates() {
+        let error = gogo::macapp::MacAppError::Io(std::io::Error::other("/g/\u{5d0}/\u{5d1}"));
+        let logged = crate::core::errors::logged(&error);
+        assert!(logged.contains("/g/\u{5d0}/\u{5d1}"), "{logged}");
+        assert!(!logged.contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']));
+        let plain = crate::core::errors::clean("/g/\u{5d0}");
+        assert_eq!(plain, "/g/\u{5d0}");
+        // And one line: a name with a new line can't forge a line of its own.
+        let forged = gogo::macapp::MacAppError::Io(std::io::Error::other("a\nWARN fake"));
+        assert!(!crate::core::errors::logged(&forged).contains('\n'));
+        assert_eq!(crate::core::errors::log_line("x\ny"), "x y");
+    }
+
+    #[test]
     fn a_users_folder_in_a_prefix_is_hidden() {
         let shown = |v: &str| super::shown(v, None);
         for hidden in [
