@@ -344,7 +344,10 @@ impl Actions {
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
         let given = reply.answers().to_vec();
         let action = call.name();
-        let name = call.text("name").map(str::to_string);
+        let name = call
+            .text("name")
+            .or_else(|| call.text("stored"))
+            .map(str::to_string);
         let filled_from = lock(&self.filled).get(&(id, action)).copied();
         let answers: Vec<PromptAnswer> = answer.cloned().into_iter().chain(given.clone()).collect();
         if snapshots::ACTIONS.contains(&action) {
@@ -1067,7 +1070,10 @@ async fn make(engine: &Engine, hears: &Hears, write: Write) {
         return;
     }
     // The environment is the one thing set before a game is.
-    let allowed = if matches!(edit, Edit::SetEnv { .. } | Edit::UnsetEnv(_)) {
+    let allowed = if matches!(
+        edit,
+        Edit::SetEnv { .. } | Edit::UnsetEnv(_) | Edit::RemoveEnv(_)
+    ) {
         for_linux(engine, id).await
     } else {
         built(engine, id).await

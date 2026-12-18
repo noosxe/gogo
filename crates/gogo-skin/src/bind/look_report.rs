@@ -345,6 +345,8 @@ impl Scope for StandIn {
                     ("beats".to_owned(), Value::List(Vec::new())),
                     ("locked".to_owned(), Value::Bool(false)),
                     ("own".to_owned(), Value::Bool(true)),
+                    ("stray".to_owned(), Value::Bool(false)),
+                    ("stored".to_owned(), Value::str("")),
                 ]))
             };
             return Some(Ok(Value::List(vec![

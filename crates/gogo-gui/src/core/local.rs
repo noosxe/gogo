@@ -206,6 +206,11 @@ pub(crate) struct EnvVar {
     pub locked: bool,
     /// The per-game override sets it, so it can be unset.
     pub own: bool,
+    /// The name is not a valid variable name (shown spelt out) and the user's own layer
+    /// sets it, so it can be removed, by [`stored`](Self::stored).
+    pub stray: bool,
+    /// For a `stray` row, the stored name as `stored_key` writes it; empty otherwise.
+    pub stored: String,
 }
 
 /// A game's compat values and where each comes from.
