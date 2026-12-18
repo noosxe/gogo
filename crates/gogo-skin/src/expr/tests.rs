@@ -528,6 +528,100 @@ fn trim_cuts_text_with_an_ellipsis() {
     ));
 }
 
+fn acute(c: char) -> bool {
+    c == '\u{301}'
+}
+
+#[test]
+fn trim_does_not_count_isolates_or_cut_a_character_from_what_goes_with_it() {
+    let trim = |text: &str, n| eval::trim_text(text, n, acute);
+    // The isolate marks of a title are not characters: all of "abcd" fits in 4.
+    assert_eq!(trim("\u{2068}ab\u{2069}cd", 4), "\u{2068}ab\u{2069}cd");
+    assert_eq!(trim("\u{2068}abcd\u{2069}ef", 3), "\u{2068}ab\u{2069}…");
+    // A base keeps its marks, and its joined neighbours are one.
+    assert_eq!(trim("ae\u{301}\u{301}xy", 3), "ae\u{301}\u{301}…");
+    assert_eq!(trim("abe\u{301}\u{301}x", 3), "ab…");
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    assert_eq!(trim(&format!("a{family}bc"), 3), format!("a{family}…"));
+    assert_eq!(trim(&format!("ab{family}"), 3), format!("ab{family}"));
+    assert_eq!(trim(&format!("ab{family}cd"), 4), format!("ab{family}…"));
+    // A selector, or a keycap, stays with its character.
+    assert_eq!(trim("ab\u{2764}\u{fe0f}c", 4), "ab\u{2764}\u{fe0f}c");
+    assert_eq!(trim("abcd\u{2764}\u{fe0f}", 4), "abc…");
+    // With no marks known, a mark is a character of its own, as before.
+    assert_eq!(eval::trim_text("ae\u{301}x", 3, |_| false), "ae…");
+    assert_eq!(trim("abc", 0), "");
+}
+
+#[test]
+fn trim_has_a_bound_whatever_the_text_holds() {
+    let trim = |text: &str, n| eval::trim_text(text, n, acute);
+    let bound = |n: usize| 2 * eval::CLUSTER_MAX * (n + 1);
+    // A chain of joined characters is several clusters, not one.
+    let chain = "\u{5b57}\u{200d}".repeat(10_000);
+    let out = trim(&chain, 20);
+    assert!(out.chars().count() <= bound(20), "{}", out.chars().count());
+    assert!(out.ends_with('…'));
+    // So is a stack of marks, and a run of selectors.
+    let stack = format!("e{}", "\u{301}".repeat(100_000));
+    let out = trim(&stack, 5);
+    assert!(out.chars().count() <= bound(5));
+    assert!(out.ends_with('…'));
+    let out = trim(&format!("a{}", "\u{fe0f}".repeat(100_000)), 5);
+    assert!(out.chars().count() <= bound(5));
+    // Isolate marks count as nothing, but a flood of them is cut all the same, and every
+    // isolate it opens is closed.
+    for mark in ['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'] {
+        let flood = mark.to_string().repeat(1_000_000);
+        let out = trim(&format!("ab{flood}cdefgh"), 4);
+        assert!(out.chars().count() <= bound(4), "{mark:?}");
+        let (open, close) = out.chars().fold((0_i64, 0_i64), |(o, c), x| match x {
+            '\u{2066}'..='\u{2068}' => (o + 1, c),
+            '\u{2069}' => (o, c + 1),
+            _ => (o, c),
+        });
+        assert!(open <= close || mark == '\u{2069}', "{mark:?}");
+    }
+    // Real text is cut as before: the cap is more than any real cluster needs.
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+    assert_eq!(trim(&format!("{family}xyz"), 2), format!("{family}…"));
+}
+
+#[test]
+fn a_hole_is_isolated_in_drawn_text_and_only_there() {
+    let isolate = |t: &str| format!("<{t}>");
+    let sc = scope();
+    let t = parse_template("Install {g.title} now").unwrap();
+    assert_eq!(
+        t.eval_drawn(&sc, isolate).unwrap(),
+        "Install <Hollow Lantern> now"
+    );
+    // What the same expression computes, and the text read as data, are as they were.
+    assert_eq!(t.eval_text(&sc).unwrap(), "Install Hollow Lantern now");
+    assert_eq!(
+        *t.eval(&sc).unwrap(),
+        Value::str("Install Hollow Lantern now")
+    );
+    let cmp = parse("g.title == 'Hollow Lantern'").unwrap();
+    assert_eq!(*eval(&cmp, &sc).unwrap(), Value::Bool(true));
+    // The same inside a text with holes: the comparison, `where`, `trim` and a list item
+    // see the value without marks, and only the result is isolated.
+    let inside = parse_template(
+        "{g.title == 'Hollow Lantern' ? 'same' : 'differs'} {g.title | trim 6} \
+         {game.builds(7) | where installed | len} {tabs() | after 'a'}",
+    )
+    .unwrap();
+    assert_eq!(
+        inside.eval_drawn(&sc, isolate).unwrap(),
+        "<same> <Hollo…> <2> <b>"
+    );
+    // One hole alone, and plain text, are not wrapped.
+    let one = parse_template("{g.title}").unwrap();
+    assert_eq!(one.eval_drawn(&sc, isolate).unwrap(), "Hollow Lantern");
+    let plain = parse_template("Hollow").unwrap();
+    assert_eq!(plain.eval_drawn(&sc, isolate).unwrap(), "Hollow");
+}
+
 #[test]
 fn comparisons_do_not_chain() {
     assert_eq!(parse_kind("a < b < c"), ParseErrorKind::ChainedComparison);
@@ -652,8 +746,8 @@ fn eval_lends_what_it_does_not_compute() {
 fn close_of_isolates_survives_trim() {
     // A title the app isolated, cut inside the isolate.
     let cut = ev("'ab \u{2068}cd\u{2066}ef\u{2069}g\u{2069} h' | trim 8").unwrap();
-    assert_eq!(cut, Value::str("ab \u{2068}cd\u{2066}\u{2069}\u{2069}…"));
+    assert_eq!(cut, Value::str("ab \u{2068}cd\u{2066}ef\u{2069}\u{2069}…"));
     // One already closed gets no more.
-    let cut = ev("'\u{2068}ab\u{2069} cdef' | trim 7").unwrap();
-    assert_eq!(cut, Value::str("\u{2068}ab\u{2069} c…"));
+    let cut = ev("'\u{2068}ab\u{2069} cdef' | trim 6").unwrap();
+    assert_eq!(cut, Value::str("\u{2068}ab\u{2069} cd…"));
 }

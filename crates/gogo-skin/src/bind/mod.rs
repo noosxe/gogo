@@ -728,6 +728,57 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The text of the node's first argument as it is drawn: each hole of a text with
+    /// holes (`"Install {g.title}"`) goes through the host's [isolator](crate::expr::TextHooks),
+    /// so a right-to-left title can't reorder the words and digits around it. A lone
+    /// `{…}` or a plain text is as it is, and the values the expressions compute are never
+    /// touched: only the finished drawn text has the marks. For a name, which is not
+    /// drawn, use [`arg_text`](Self::arg_text) or [`drawn_and_raw`](Self::drawn_and_raw).
+    pub(crate) fn drawn_text(&self, n: &AstNode) -> R<String> {
+        match n.args.first() {
+            Some(a) => self.drawn_val(&a.val, a.span),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// [`drawn_text`](Self::drawn_text) and the same text without the isolates, for an
+    /// accessible name.
+    pub(crate) fn drawn_and_raw(&self, n: &AstNode) -> R<(String, String)> {
+        let drawn = self.drawn_text(n)?;
+        let isolated = matches!(
+            n.args.first().map(|a| &a.val),
+            Some(Val::Text(Template::Interp(_)))
+        ) && crate::expr::hooks().is_some();
+        let raw = if isolated {
+            self.arg_text(n)?
+        } else {
+            drawn.clone()
+        };
+        Ok((drawn, raw))
+    }
+
+    /// The text of property `name` as it is drawn, as [`drawn_text`](Self::drawn_text).
+    pub(crate) fn drawn_prop(&self, n: &AstNode, name: &str) -> R<Option<String>> {
+        match (n.prop(name), crate::expr::hooks()) {
+            (Some(p), Some(_)) if matches!(&p.arg.val, Val::Text(Template::Interp(_))) => {
+                self.drawn_val(&p.arg.val, p.arg.span).map(Some)
+            }
+            _ => self.prop_text(n, name),
+        }
+    }
+
+    fn drawn_val(&self, v: &Val, at: Span) -> R<String> {
+        match (v, crate::expr::hooks()) {
+            (Val::Text(t @ Template::Interp(_)), Some(hooks)) => {
+                let sc = self.scope();
+                t.eval_drawn(&sc, hooks.isolate)
+                    .map(std::borrow::Cow::into_owned)
+                    .map_err(|e| self.fail(e.into(), Some(at)))
+            }
+            _ => Ok(self.val(v, at)?.display()),
+        }
+    }
+
     pub(crate) fn token(&self, name: &str, at: Span) -> R<Value> {
         self.tokens
             .iter()

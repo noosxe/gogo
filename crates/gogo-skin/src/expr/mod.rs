@@ -51,6 +51,7 @@
 mod error;
 mod eval;
 mod format;
+mod hooks;
 mod lex;
 mod parse;
 mod template;
@@ -65,6 +66,8 @@ pub use error::{
     TemplateErrorKind,
 };
 pub use eval::{Scope, eval};
+pub(crate) use hooks::hooks;
+pub use hooks::{TextHooks, set_text_hooks};
 pub use parse::{BinOp, Expr, NameUse, Stage, parse};
 pub use template::{Seg, Template, parse_template};
 
