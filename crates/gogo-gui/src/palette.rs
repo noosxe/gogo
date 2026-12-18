@@ -532,7 +532,10 @@ mod tests {
             command(titled("Go to", "x\u{5d0}"), "library.refresh", &[]).expect("known"),
             command(titled("Go to", "\u{5d0}"), "library.refresh", &[]).expect("known"),
         ];
-        assert_eq!(matching(all, "\u{5d0}")[0].label, "Go to \u{2068}\u{5d0}\u{2069}");
+        assert_eq!(
+            matching(all, "\u{5d0}")[0].label,
+            "Go to \u{2068}\u{5d0}\u{2069}"
+        );
     }
 
     #[test]

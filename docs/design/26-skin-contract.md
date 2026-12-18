@@ -286,21 +286,34 @@ warnings: [Text], reversible }`.
    questions, errors, menus and notes show it, and before it is copied (a text field's start
    value and a revealed env value stay exact, being what is stored). Removed: control
    characters, every format character (general category Cf: the direction marks,
-   embeddings, overrides and isolates, the soft hyphen, tags; not the few that draw: the
-   Arabic number signs and end of ayah, the Syriac abbreviation mark) and every other
-   Default_Ignorable_Code_Point. Two kinds stay where they spell something: a zero-width
-   joiner or non-joiner between two visible non-ASCII characters (an emoji sequence,
-   Persian, Indic scripts), and a variation selector right after a character that takes
-   one (an emoji, a CJK ideograph). A letter keeps at most 4 combining marks, counted
-   in its canonical decomposition, so a precomposed letter's own marks are among the 4.
+   embeddings, overrides and isolates, the soft hyphen, tags) and every other
+   Default_Ignorable_Code_Point, and three more that draw blank though they are neither:
+   U+2800 (the blank braille pattern; the other patterns stay), U+FFFC and U+1D159.
+   Some stay where they draw or spell something: the Syriac abbreviation mark; the Arabic
+   number signs, the end of ayah (U+0600–0605, U+06DD), U+08E2 and the Kaithi number signs
+   (U+110BD, U+110CD) only right before a decimal digit; a zero-width joiner or non-joiner
+   between two visible non-ASCII characters (an emoji sequence, Persian, Indic scripts); a
+   variation selector right after a character that takes one (an emoji, a CJK ideograph);
+   a Mongolian free variation selector (U+180B–180D, U+180F) right after a Mongolian
+   letter; and an Egyptian hieroglyph format control (U+13430–1343F) between two
+   hieroglyphs. Each of these is dropped anywhere else. A letter keeps at most 4 combining
+   marks, counted in its canonical decomposition, so a precomposed letter's own marks are
+   among the 4.
    The cleaning comes before the checks of 2–5, so an invisible character can't carry an
    address or a secret's name past them.
-7. **Right-to-left text in the app's sentences and paths.** After cleaning, the app puts
-   each stretch of right-to-left text in a sentence of its own, or in a path it shows,
-   in an isolate (FSI…PDI), ending a stretch at a path separator, so a title or a folder
-   can't reorder what is around it. Text without right-to-left characters is unchanged.
-   A confirmation typed back is compared without the isolates, joiners and variation
-   selectors, both sides composed (NFC).
+7. **Right-to-left text in sentences and paths.** After cleaning, the app puts each stretch
+   of right-to-left text in a sentence of its own, or in a path it shows, in an isolate
+   (FSI…PDI), ending a stretch at a path separator, so a title or a folder can't reorder
+   what is around it. Text without right-to-left characters is unchanged. This covers the
+   app's own sentences, the palette's labels, the file names and the game title of a job
+   row, the title in a skin import offer and, in a skin, each `{…}` joined into a text
+   with other words (`"Install {g.title}"`, also a `card`'s `title` and `link`). Not
+   isolated, because the skin computed it first: a text that is one `{x}` alone, a value
+   kept in a `let` or passed as a component parameter and drawn bare, and an `env-table`'s
+   title. The values an expression compares, searches, sorts or trims never have the
+   marks, and neither has an accessible name or a log line (the log gets the cleaned text
+   on one line). A confirmation typed back is compared without the isolates, joiners,
+   variation selectors and the format signs kept above, both sides composed (NFC).
 
 ## 4. Actions
 
