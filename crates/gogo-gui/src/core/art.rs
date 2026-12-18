@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gogo::state::{PrivateDir, cache};
 use gogo_ui_scene::{Image, ImageKey, ImageStore, MemoryStore};
@@ -20,7 +20,7 @@ use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
-use super::engine::Engine;
+use super::engine::{Engine, RETRY_AFTER};
 
 /// The largest picture body read.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -183,11 +183,26 @@ struct Inner {
     order: VecDeque<Key>,
     bytes: usize,
     pending: HashSet<Key>,
-    /// Not asked again until [`ArtStore::forget_failures`].
-    failed: HashSet<Key>,
+    /// When each failed, as the engine's clock says. Not asked again until
+    /// [`ArtStore::forget_failures`] or until [`RETRY_AFTER`] has passed, when it is
+    /// dropped from here and asked once more. At most one entry per picture.
+    failed: HashMap<Key, Instant>,
 }
 
 impl Inner {
+    /// Whether `key` failed and is not due again at `now`. One that is due is dropped.
+    fn failing(&mut self, key: Key, now: Instant) -> bool {
+        let Some(at) = self.failed.get(&key) else {
+            return false;
+        };
+        // A deadline, not a difference: a clock that is early cannot underflow it.
+        if at.checked_add(RETRY_AFTER).is_none_or(|due| due <= now) {
+            self.failed.remove(&key);
+            return false;
+        }
+        true
+    }
+
     /// The picture of `key`, which is now the last to be dropped.
     fn get(&mut self, key: Key) -> Option<Image> {
         let image = self.images.get(&key)?.clone();
@@ -301,9 +316,10 @@ impl ArtStore {
     }
 
     fn request(&self, key: Key) {
+        let now = self.shared.engine.now();
         {
             let mut inner = lock(&self.shared.inner);
-            if inner.failed.contains(&key)
+            if inner.failing(key, now)
                 || inner.pending.len() >= MAX_PENDING
                 || !inner.pending.insert(key)
             {
@@ -323,7 +339,7 @@ impl ArtStore {
                     shared.arrive();
                 }
                 Err(e) => {
-                    inner.failed.insert(key);
+                    inner.failed.insert(key, shared.engine.now());
                     if e != ArtError::None {
                         tracing::debug!("a game's {} is not shown: {e}", key.1.word());
                     }
@@ -683,5 +699,22 @@ pub(crate) mod tests {
                 let _ = decode(&bad, bounds);
             }
         }
+    }
+
+    #[test]
+    fn a_failed_picture_is_asked_for_again_only_when_due_and_is_then_dropped() {
+        let key = (7, Kind::Cover);
+        let mut inner = Inner::default();
+        let start = Instant::now();
+        assert!(!inner.failing(key, start));
+        // Failed after `start`: a clock before the failure is no subtraction.
+        let failed = start + Duration::from_secs(10);
+        inner.failed.insert(key, failed);
+        assert!(inner.failing(key, start));
+        assert!(inner.failing(key, failed));
+        assert!(inner.failing(key, failed + RETRY_AFTER - Duration::from_secs(1)));
+        assert_eq!(inner.failed.len(), 1);
+        assert!(!inner.failing(key, failed + RETRY_AFTER));
+        assert!(inner.failed.is_empty(), "dropped, not only ignored");
     }
 }

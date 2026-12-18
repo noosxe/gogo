@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use gogo::auth::sign_out::{self, Purged};
 use gogo::auth::{Keep, OneRefresh, TokenProvider};
@@ -137,28 +137,72 @@ type InstalledCell = Arc<OnceCell<Arc<Installed>>>;
 /// they take about 10 MiB together.
 pub(super) const PAGES_KEPT: usize = 32;
 
+/// How long a page that could not be read is left alone before it is read again: on the
+/// next request for that page or its pictures at least this long after the failure, and
+/// not otherwise, so nothing retries on its own. A picture's own failure is stamped when
+/// the art store gets the answer, so a retry can take up to about twice this.
+pub(super) const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// A page, or the addresses of its pictures, read once; and when that failed.
+struct Slot<T> {
+    cell: Cell<Option<T>>,
+    failed: OnceLock<Instant>,
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Slot {
+            cell: Arc::default(),
+            failed: OnceLock::new(),
+        }
+    }
+}
+
+impl<T> Slot<T> {
+    /// A failed read that is due again at `now`. Compared as a deadline, so that a
+    /// clock that is early cannot make it underflow.
+    fn due(&self, now: Instant) -> bool {
+        self.failed
+            .get()
+            .is_some_and(|at| at.checked_add(RETRY_AFTER).is_none_or(|due| due <= now))
+    }
+}
+
+type Entry<T> = Arc<Slot<T>>;
+
+/// What [`Engine::links`] reads from: the whole page when that is kept or being read,
+/// else an entry of the pictures' addresses alone.
+enum Source {
+    Page(Entry<Overview>),
+    Links(Entry<Links>),
+}
+
 /// The whole pages of the games last asked for, the oldest first.
 #[derive(Default)]
-struct Pages(VecDeque<(u64, Cell<Option<Overview>>)>);
+struct Pages(VecDeque<(u64, Entry<Overview>)>);
 
 impl Pages {
-    /// The page of `id` if it is kept, or being read. It does not count as a use.
-    fn kept(&self, id: u64) -> Option<Cell<Option<Overview>>> {
-        let (_, cell) = self.0.iter().find(|(kept, _)| *kept == id)?;
-        Some(Arc::clone(cell))
+    /// The page of `id` if it is kept, or being read, and not a failure due again. It
+    /// does not count as a use.
+    fn kept(&self, id: u64, now: Instant) -> Option<Entry<Overview>> {
+        let (_, slot) = self.0.iter().find(|(kept, _)| *kept == id)?;
+        (!slot.due(now)).then(|| Arc::clone(slot))
     }
 
-    /// The cell of `id`, which is now the last used.
-    fn cell(&mut self, id: u64) -> Cell<Option<Overview>> {
+    /// The entry of `id`, which is now the last used. A failure due again is dropped
+    /// for a new one.
+    fn entry(&mut self, id: u64, now: Instant) -> Entry<Overview> {
         let at = self.0.iter().position(|(kept, _)| *kept == id);
-        let cell = at
+        let slot = at
             .and_then(|at| self.0.remove(at))
-            .map_or_else(Arc::default, |(_, cell)| cell);
-        self.0.push_back((id, Arc::clone(&cell)));
+            .map(|(_, slot)| slot)
+            .filter(|slot| !slot.due(now))
+            .unwrap_or_default();
+        self.0.push_back((id, Arc::clone(&slot)));
         if self.0.len() > PAGES_KEPT {
             self.0.pop_front();
         }
-        cell
+        slot
     }
 }
 
@@ -224,7 +268,10 @@ pub(crate) struct Engine {
     /// What the checks of this session found of newer builds, per game.
     pub(super) found: Mutex<HashMap<u64, Found>>,
     overviews: Mutex<Pages>,
-    links: Mutex<HashMap<u64, Cell<Option<Links>>>>,
+    links: Mutex<HashMap<u64, Entry<Links>>>,
+    /// What a test moved the clock on by.
+    #[cfg(test)]
+    skew: Mutex<Duration>,
     /// What GOG last said of each game's DLC.
     dlc_catalog: Mutex<HashMap<u64, DlcCatalog>>,
     /// What the cloud-save checks of this session found.
@@ -303,6 +350,8 @@ impl Engine {
             found: Mutex::default(),
             overviews: Mutex::default(),
             links: Mutex::default(),
+            #[cfg(test)]
+            skew: Mutex::default(),
             dlc_catalog: Mutex::default(),
             saves: Mutex::default(),
             playtimes: Mutex::default(),
@@ -775,27 +824,75 @@ impl Engine {
     /// A product's public page, read once while it is among the [`PAGES_KEPT`] last
     /// asked for. `None` when it could not be read.
     pub(crate) async fn overview(&self, id: u64) -> Arc<Option<Overview>> {
-        let cell = lock(&self.overviews).cell(id);
-        self.page_in(id, &cell).await
+        let slot = lock(&self.overviews).entry(id, self.now());
+        self.page_in(id, &slot).await
+    }
+
+    /// The time, which a test can move on.
+    pub(super) fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            Instant::now() + *lock(&self.skew)
+        }
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+    }
+
+    /// Move the clock on, for the tests of what waits for a time.
+    #[cfg(test)]
+    pub(super) fn advance(&self, by: Duration) {
+        *lock(&self.skew) += by;
     }
 
     /// The picture addresses of a product's page, taken from the whole page when that is
     /// kept; otherwise the page is read and only they are kept. `None` when it could not
     /// be read.
     pub(super) async fn links(&self, id: u64) -> Arc<Option<Links>> {
-        let kept = lock(&self.overviews).kept(id);
-        if let Some(cell) = kept {
-            let page = self.page_in(id, &cell).await;
-            return Arc::new(page.as_ref().as_ref().map(Links::of));
-        }
-        let cell = Arc::clone(lock(&self.links).entry(id).or_default());
-        let read = cell
-            .get_or_init(|| async { Arc::new(self.read_page(id).await.as_ref().map(Links::of)) });
+        let now = self.now();
+        // Looked for and made under both locks, so that a page being made by `overview`
+        // is either seen here or made after this: one read is not made twice between
+        // the look and the making. Only this takes both, always in this order.
+        let source = {
+            let pages = lock(&self.overviews);
+            match pages.kept(id, now) {
+                Some(page) => Source::Page(page),
+                None => {
+                    let mut links = lock(&self.links);
+                    // A failure due again is dropped, not kept beside the new read.
+                    if links.get(&id).is_some_and(|slot| slot.due(now)) {
+                        links.remove(&id);
+                    }
+                    Source::Links(Arc::clone(links.entry(id).or_default()))
+                }
+            }
+        };
+        let slot = match source {
+            Source::Links(slot) => slot,
+            Source::Page(page) => {
+                let page = self.page_in(id, &page).await;
+                return Arc::new(page.as_ref().as_ref().map(Links::of));
+            }
+        };
+        let read = slot.cell.get_or_init(|| async {
+            let links = self.read_page(id).await.as_ref().map(Links::of);
+            if links.is_none() {
+                let _ = slot.failed.set(self.now());
+            }
+            Arc::new(links)
+        });
         Arc::clone(read.await)
     }
 
-    async fn page_in(&self, id: u64, cell: &Cell<Option<Overview>>) -> Arc<Option<Overview>> {
-        let read = cell.get_or_init(|| async { Arc::new(self.read_page(id).await) });
+    async fn page_in(&self, id: u64, slot: &Slot<Overview>) -> Arc<Option<Overview>> {
+        let read = slot.cell.get_or_init(|| async {
+            let page = self.read_page(id).await;
+            if page.is_none() {
+                let _ = slot.failed.set(self.now());
+            }
+            Arc::new(page)
+        });
         Arc::clone(read.await)
     }
 
