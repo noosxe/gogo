@@ -269,7 +269,7 @@ fn list_skins(skins: &skins::Skins) -> ExitCode {
             // A title is the skin author's: one line, with nothing that hides or
             // reorders text.
             Some((title, version)) => {
-                let title = title.replace(gogo_skin::import::is_hidden, " ");
+                let title = plain::line(&title);
                 println!("{name}\t{version}\t{title}");
             }
             None => println!("{name}\t-\t(does not load)"),
