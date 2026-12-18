@@ -22,8 +22,8 @@ use gogo_ui_ir::{
 };
 
 use super::paint_rules::{
-    NOTHING_UNDER, backing, drop_shadow, ground, hold, hold_paint, in_place, lifted_root,
-    plain_paint, readable,
+    LEAST_PINNED_TEXT, MOST_TEXT, NOTHING_UNDER, STRETCH, backing, drop_shadow, ground, hold,
+    hold_paint, in_place, lifted_root, plain_paint, readable,
 };
 use super::setting_toggle::Held;
 use super::style::Computed;
@@ -251,9 +251,9 @@ fn only_paint(widget: &str, name: &str, look: &Computed, cx: &Cx) -> Computed {
     own.paint = plain_paint(own.paint, &look.paint);
     let (text, skin) = (&mut own.text, &look.text);
     text.family = skin.family.clone();
-    text.size = skin.size.clamp(8.0, 24.0);
+    text.size = skin.size.clamp(LEAST_PINNED_TEXT, MOST_TEXT);
     text.weight = skin.weight;
-    text.width = skin.width.clamp(75.0, 125.0);
+    text.width = skin.width.clamp(STRETCH.0, STRETCH.1);
     text.tracking = skin.tracking.clamp(-0.05, 0.3);
     text.color = skin.color;
     text.upper = skin.upper;
@@ -517,9 +517,14 @@ impl<'a> Binder<'a> {
     ) -> R<NodeId> {
         let part = self.part_look(table, "value", cx)?;
         let mut node = Self::node_of(&part.look);
-        let padding = node.layout.padding.top + node.layout.padding.bottom;
+        // The box is border-box: the value's lines sit inside the padding and the border.
+        let border = |side: Option<Stroke>| side.map_or(0.0, |s| s.width);
+        let frame = node.layout.padding.top
+            + node.layout.padding.bottom
+            + border(node.paint.border[0])
+            + border(node.paint.border[2]);
         let line = (SHOWN_SIZE * SHOWN_LINE).ceil();
-        node.layout.height = Dim::Px(f32::from(lines).mul_add(line, padding));
+        node.layout.height = Dim::Px(f32::from(lines).mul_add(line, frame));
         node.drawn_by = DrawnBy::App(AppPart {
             widget: table.id,
             part: Some(part.id),

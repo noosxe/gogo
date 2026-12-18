@@ -4,7 +4,7 @@
 use gogo_contract::Value;
 use gogo_ui_ir::{ActionRef, Color, Effect, Fill, NodeId, Paint, TextStyle};
 
-use super::paint_rules::{LEAST_CONTRAST, LEAST_EDGE, plain_paint};
+use super::paint_rules::{LEAST_CONTRAST, LEAST_EDGE, STRETCH, plain_paint};
 use super::style::{Computed, TextCtx};
 use super::{Binder, R};
 
@@ -63,7 +63,7 @@ fn bounded(text: &TextCtx) -> TextCtx {
     let mut t = text.clone();
     t.size = t.size.clamp(LEAST_TEXT, MOST_TEXT);
     t.tracking = t.tracking.clamp(-0.05, 0.3);
-    t.width = t.width.clamp(75.0, 125.0);
+    t.width = t.width.clamp(STRETCH.0, STRETCH.1);
     t.line_height = t.line_height.map(|h| h.max(1.0));
     t.weight = t.weight.max(300.0);
     t.bloom = None;

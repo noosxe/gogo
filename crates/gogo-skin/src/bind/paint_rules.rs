@@ -95,8 +95,12 @@ const BUTTON_SHADOW: DropShadow = DropShadow {
 };
 /// The least size of a guarded part's text, in px.
 const LEAST_TEXT: f32 = 11.0;
-/// The most size of a guarded part's text, in px.
-const MOST_TEXT: f32 = 24.0;
+/// The least size of a pinned part's text, in px: it is drawn in the app's own look.
+pub(super) const LEAST_PINNED_TEXT: f32 = 8.0;
+/// The most size of a guarded or pinned part's text, in px.
+pub(super) const MOST_TEXT: f32 = 24.0;
+/// The least and the most stretch of a guarded or pinned part's text, in percent.
+pub(super) const STRETCH: (f32, f32) = (75.0, 125.0);
 /// The least weight of a guarded part's text.
 const LEAST_WEIGHT: f32 = 300.0;
 
@@ -134,7 +138,7 @@ pub(super) fn hold(look: &mut Computed, shadow: Option<DropShadow>) {
     // fonts are ever accepted, guarded parts stay on the bundled families.
     text.size = text.size.clamp(LEAST_TEXT, MOST_TEXT);
     text.weight = text.weight.max(LEAST_WEIGHT);
-    text.width = text.width.clamp(75.0, 125.0);
+    text.width = text.width.clamp(STRETCH.0, STRETCH.1);
     text.tracking = text.tracking.clamp(-0.05, 0.3);
     text.line_height = text.line_height.map(|l| l.max(1.0));
 }
