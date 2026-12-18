@@ -2814,6 +2814,39 @@ protonfixes = false
     }
 
     #[test]
+    fn an_unset_takes_exactly_the_stored_name_and_no_look_alike() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("compat/1.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A Cyrillic capital A, a name with a space and an empty name, beside the Latin one.
+        std::fs::write(
+            &path,
+            "[platforms.linux.env]\nAPI_KEY = \"a\"\n\"\u{410}PI_KEY\" = \"b\"\n\
+             \"A B\" = \"c\"\n\"\" = \"d\"\n",
+        )
+        .unwrap();
+        let edit = |k: &str| {
+            edit_user_platform_at(&path, &[UserEdit::UnsetEnv(k.into())], Os::Linux).unwrap()
+        };
+        assert_eq!(edit("\u{410}PI_KEY").len(), 1);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("API_KEY = \"a\"") && !raw.contains('\u{410}'),
+            "{raw}"
+        );
+        assert!(
+            raw.contains("\"A B\"") && raw.contains("\"\" = \"d\""),
+            "{raw}"
+        );
+        // A name that is not stored changes nothing.
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(edit("A  B").is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(edit("").len(), 1);
+        assert_eq!(edit("A B").len(), 1);
+    }
+
+    #[test]
     fn user_env_and_extra_args_edits_keep_the_file_and_report_changes() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("compat/1.toml");
