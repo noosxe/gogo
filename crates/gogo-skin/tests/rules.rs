@@ -3701,10 +3701,20 @@ fn a_card_a_component_places_is_judged_on_the_route_that_uses_it() {
     );
 }
 
-#[test]
-fn thousands_of_section_variables_keep_the_look_pass_small() {
+/// The plan card's Confirm hidden by an inner shadow in its text colour.
+fn break_confirm(f: &mut Files) {
+    rep(
+        f,
+        "styles.kdl",
+        "style \"plan-confirm\" { fill @primary;",
+        "style \"plan-confirm\" { inner-shadow 0 0 60 @on-primary; fill @primary;",
+    );
+}
+
+/// The Default skin with `extra` more `section` variables, and its plan card broken.
+fn with_section_vars(extra: usize) -> Files {
     let mut files = base();
-    let vars: String = (0..4000)
+    let vars: String = (0..extra)
         .map(|i| format!("        var \"v{i}\" type=\"section\" default=\"overview\"\n"))
         .collect();
     rep(
@@ -3713,23 +3723,119 @@ fn thousands_of_section_variables_keep_the_look_pass_small() {
         "        var \"tab\" type=\"section\" default=\"overview\"\n",
         &format!("        var \"tab\" type=\"section\" default=\"overview\"\n{vars}"),
     );
-    rep(
-        &mut files,
-        "styles.kdl",
-        "style \"plan-confirm\" { fill @primary;",
-        "style \"plan-confirm\" { inner-shadow 0 0 60 @on-primary; fill @primary;",
-    );
-    let started = std::time::Instant::now();
-    let all = findings(load(files));
-    let took = started.elapsed();
+    break_confirm(&mut files);
+    files
+}
+
+#[test]
+fn thousands_of_section_variables_keep_the_look_pass_small() {
+    // One mode: the fixture declares dark only.
+    let skin_kdl = &files_text(&with_section_vars(0), "skin.kdl");
+    assert!(skin_kdl.contains("modes \"dark\"") && !skin_kdl.contains("\"light\""));
+    let most_sections = gogo_contract::routes::ROUTES
+        .iter()
+        .map(|r| r.sections.len())
+        .max()
+        .unwrap();
+    assert!(most_sections <= 7, "{most_sections}");
+
+    // Bound by the routes, their sections and the modes, not by the variables: the count
+    // with two section variables is the count with four thousand.
+    let two = load(with_section_vars(1)).expect("loads");
+    let many = load(with_section_vars(4000)).expect("loads");
+    assert_eq!(two.look_pass_states(), many.look_pass_states());
+    // The game route: seven sections, twice each (all equal, then two differing); the
+    // other routes that place a widget bind with one state, plus one for optional params.
+    assert_eq!(many.look_pass_states(), 17, "bound states");
+    let all = many.report().findings().to_vec();
     assert!(
         all.iter().any(|f| f.code == Code::PlanCardLookFallback),
         "still judged: {:?}",
         all.iter().map(|f| f.code).collect::<Vec<_>>()
     );
-    // Bound by the routes, their sections and the modes, not by the variables: about a
-    // second in a debug build, as long as the load itself.
-    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}
+
+fn files_text(f: &Files, path: &str) -> String {
+    let (_, data) = f.iter().find(|(p, _)| p == path).expect("file");
+    String::from_utf8(data.clone()).unwrap()
+}
+
+#[test]
+fn a_look_that_needs_two_section_variables_to_differ_is_judged() {
+    let all = |nested: bool| {
+        let mut files = base();
+        rep(
+            &mut files,
+            "skin.kdl",
+            "        var \"tab\" type=\"section\" default=\"overview\"\n",
+            "        var \"tab\" type=\"section\" default=\"overview\"\n        var \"inner\" type=\"section\" default=\"overview\"\n",
+        );
+        if nested {
+            rep(
+                &mut files,
+                GAME,
+                "id=\"plan\" {",
+                "id=\"plan\" when=\"{ui.tab != ui.inner}\" {",
+            );
+        }
+        break_confirm(&mut files);
+        findings(load(files))
+            .into_iter()
+            .filter(|f| f.code == Code::PlanCardLookFallback)
+            .count()
+    };
+    assert_eq!(all(false), 1);
+    assert_eq!(all(true), 1, "shown only where the two differ");
+}
+
+#[test]
+fn a_look_behind_an_optional_route_param_is_judged() {
+    let mut files = base();
+    rep(
+        &mut files,
+        "routes/settings.kdl",
+        "column style=\"panel\" id=\"play-sessions\" {",
+        "column style=\"panel\" id=\"play-sessions\" when=\"{$group != null}\" {",
+    );
+    style_named(&mut files, "setting-toggle.label", "color \"#ffffff00\"");
+    let toggles = findings(load(files))
+        .into_iter()
+        .filter(|f| f.code == Code::ToggleLookFallback)
+        .count();
+    assert_eq!(toggles, 1);
+}
+
+#[test]
+fn a_fragment_borrowed_from_the_default_skin_is_not_judged_and_does_not_fail() {
+    let mut files = base();
+    rep(
+        &mut files,
+        GAME,
+        "    use \"update-stopped\"",
+        "    use default \"update-stopped\"",
+    );
+    break_confirm(&mut files);
+    // The same look without the borrowed fragment is judged, so the silence is the borrow's.
+    let mut control = base();
+    break_confirm(&mut control);
+    assert!(
+        load(control)
+            .expect("loads")
+            .report()
+            .findings()
+            .iter()
+            .any(|f| f.code == Code::PlanCardLookFallback)
+    );
+    let skin = load(files).expect("loads");
+    // A load has no default skin to bind the fragment with, so the route is not judged:
+    // no warning, and no failure either. The guard at bind time decides.
+    assert!(
+        !skin
+            .report()
+            .findings()
+            .iter()
+            .any(|f| f.code == Code::PlanCardLookFallback),
+    );
 }
 
 /// Components that copy, in every shape a copy can pass through one.
