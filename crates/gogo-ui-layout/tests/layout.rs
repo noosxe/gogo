@@ -1182,6 +1182,22 @@ fn a_table_narrower_than_its_titles_shrinks_the_fit_columns_together() {
 }
 
 #[test]
+fn a_fit_cell_that_grows_keeps_the_width_it_was_given() {
+    let cols = [C::Fit, C::Cut];
+    let rows: &[&[&str]] = &[&["Build", "Date"], &["2.51", "now"]];
+    let plain = tab(false, Some(400.0), false, &cols, rows);
+    let want = rect(&lay(&plain.tree, 800.0, 400.0), plain.cells[1][0]).2;
+    let mut grown = tab(false, Some(400.0), false, &cols, rows);
+    for r in &grown.cells.clone() {
+        grown.tree.node_mut(r[0]).expect("cell").layout.grow = 1.0;
+    }
+    let l = lay(&grown.tree, 800.0, 400.0);
+    for r in &grown.cells {
+        assert_eq!(rect(&l, r[0]).2, want);
+    }
+}
+
+#[test]
 fn rows_in_a_body_box_line_up_like_rows_of_the_table() {
     let cols = [C::Fit, C::Cut];
     let t = tab(false, Some(400.0), true, &cols, &NAMES);
