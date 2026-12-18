@@ -1193,6 +1193,35 @@ fn s9_a_failed_job_shows_its_error() {
 }
 
 #[test]
+fn s9_a_skin_call_of_env_remove_is_refused_and_the_apps_own_is_checked() {
+    let remove = |key: &str| {
+        Invocation::new(actions::action("env.remove").unwrap())
+            .arg("id", Value::str("1"))
+            .arg("stored", Value::str(key))
+    };
+    // As a skin's call it never runs, whatever it carries.
+    let mut app = App::new();
+    let Outcome::Refused(_) = app.invoke(&remove(&actions::stored_key("\u{410}"))) else {
+        panic!("env.remove is not for skins");
+    };
+    assert_eq!(app.runs(), 0);
+    // As the app's own control it is checked like any other: a key that is not one the
+    // contract writes is refused before anything is planned.
+    for bad in ["", "x4", "x4g", "41", "xc3"] {
+        let mut app = App::new();
+        let outcome = {
+            let event = app.input();
+            app.model.invoke_app(&remove(bad), event)
+        };
+        assert!(
+            matches!(outcome, Outcome::Refused(_)),
+            "{bad:?}: {outcome:?}"
+        );
+        assert_eq!(app.runs(), 0);
+    }
+}
+
+#[test]
 fn s9_a_refused_invocation_shows_an_error() {
     let mut app = App::new();
     let Outcome::Refused(e) = app.invoke(&call("env.reveal")) else {

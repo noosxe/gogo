@@ -196,6 +196,8 @@ fn env_rows() -> Value {
             ("beats", list(beats.iter().map(|b| text(b)).collect())),
             ("locked", Value::Bool(locked)),
             ("own", Value::Bool(own)),
+            ("stray", Value::Bool(false)),
+            ("stored", text("")),
         ])
     };
     list(vec![
