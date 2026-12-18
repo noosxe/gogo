@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// The window a [`Driven`] app is drawn in.
+pub(crate) const WINDOW: (f32, f32) = (1280.0, 800.0);
+
 use async_trait::async_trait;
 use gogo::auth::TokenProvider;
 use gogo::auth::store::TokenStore;
@@ -325,7 +328,7 @@ impl Driven {
     pub(crate) fn step(&mut self) -> TreeUpdate {
         self.now += Duration::from_millis(20);
         self.app.wake();
-        let frame = self.app.frame(1280.0, 800.0, 1.0);
+        let frame = self.app.frame(WINDOW.0, WINDOW.1, 1.0);
         // What a renderer does: ask for the pictures.
         for key in &frame.list.images {
             let _ = frame.images.get(key);

@@ -1398,8 +1398,8 @@ fn a_revealed_value_is_on_its_cell_and_nowhere_else() {
         window.until("Reveal MADE_UP_TOKEN").await;
         // The table is low on the page: a row that grows must stay in the window.
         let wheel = gogo_ui_shell::Input::Wheel {
-            x: 900.0,
-            y: 400.0,
+            x: f64::from(crate::s1::WINDOW.0) / 2.0,
+            y: f64::from(crate::s1::WINDOW.1) / 2.0,
             dy: 200.0,
         };
         window.app.input(wheel, window.now);
