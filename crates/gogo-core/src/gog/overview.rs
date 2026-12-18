@@ -30,7 +30,11 @@ const LINK_MAX_BYTES: usize = 2048;
 /// The most names kept of one list.
 const NAMES_MAX: usize = 32;
 
-/// The most entries of one list that are looked at. More than [`NAMES_MAX`], as a name
+/// The most languages kept. More than [`NAMES_MAX`], as a few titles have more than 32
+/// (at [`NAME_MAX_BYTES`] each, 16 KiB at most).
+const LANGUAGES_MAX: usize = 64;
+
+/// The most entries of one list that are looked at. More than [`LANGUAGES_MAX`], as a name
 /// may come more than once: a language is listed for its text and again for its audio.
 const ENTRIES_MAX: usize = 1024;
 
@@ -66,8 +70,8 @@ fn text(v: &Value) -> Option<String> {
 }
 
 /// The texts `name` finds in the entries of a list, without repeats, at most
-/// [`NAMES_MAX`] of them.
-fn names(list: &Value, name: impl Fn(&Value) -> &Value) -> Vec<String> {
+/// `max` of them.
+fn names(list: &Value, max: usize, name: impl Fn(&Value) -> &Value) -> Vec<String> {
     // A set beside the list: looking through the list is quadratic in its length.
     let mut seen = HashSet::new();
     list.as_array()
@@ -75,7 +79,7 @@ fn names(list: &Value, name: impl Fn(&Value) -> &Value) -> Vec<String> {
         .flatten()
         .filter_map(|entry| name(entry).as_str())
         .filter(|s| !s.is_empty() && seen.insert(*s))
-        .take(NAMES_MAX)
+        .take(max)
         .map(str::to_string)
         .collect()
 }
@@ -238,7 +242,7 @@ fn read(page: &Value) -> Overview {
     let href = |name: &str| text(&links[name]["href"]);
     let embedded = &page["_embedded"];
     let product = &embedded["product"];
-    let mut publishers = names(&embedded["publishers"], |p| &p["name"]);
+    let mut publishers = names(&embedded["publishers"], NAMES_MAX, |p| &p["name"]);
     if publishers.is_empty() {
         publishers.extend(text(&embedded["publisher"]["name"]));
     }
@@ -250,14 +254,14 @@ fn read(page: &Value) -> Overview {
         title: text(&product["title"]),
         release_date: text(&product["globalReleaseDate"])
             .or_else(|| text(&product["gogReleaseDate"])),
-        developers: names(&embedded["developers"], |d| &d["name"]),
+        developers: names(&embedded["developers"], NAMES_MAX, |d| &d["name"]),
         publishers,
-        genres: names(&embedded["tags"], |t| &t["name"]),
+        genres: names(&embedded["tags"], NAMES_MAX, |t| &t["name"]),
         description: text(&page["description"]),
-        languages: names(&embedded["localizations"], |l| {
+        languages: names(&embedded["localizations"], LANGUAGES_MAX, |l| {
             &l["_embedded"]["language"]["name"]
         }),
-        systems: names(&embedded["supportedOperatingSystems"], |s| {
+        systems: names(&embedded["supportedOperatingSystems"], NAMES_MAX, |s| {
             &s["operatingSystem"]["name"]
         }),
         slug,
@@ -448,11 +452,14 @@ mod tests {
         let o = overview_at(&http, 7, &server.uri()).await.unwrap();
         assert_eq!(o.description.unwrap().len(), DESCRIPTION_MAX_BYTES);
         assert!(o.title.unwrap().len() <= NAME_MAX_BYTES);
-        for names in [&o.developers, &o.publishers, &o.genres, &o.languages] {
+        for names in [&o.developers, &o.publishers, &o.genres] {
             assert_eq!(names.len(), NAMES_MAX);
             assert!(names.iter().all(|n| n.len() <= NAME_MAX_BYTES));
         }
-        assert_eq!(o.languages[NAMES_MAX - 1], "l31");
+        // 100 languages, each listed twice: the repeats go before the cut.
+        assert_eq!(o.languages.len(), LANGUAGES_MAX);
+        assert_eq!(o.languages[LANGUAGES_MAX - 1], "l63");
+        assert_eq!(o.languages[NAMES_MAX], "l32");
         assert_eq!(o.cover.unwrap().len(), LINK_MAX_BYTES);
         assert_eq!(o.background, None);
     }
