@@ -200,8 +200,19 @@ impl<B: Backend> Model<B> {
 
     /// An action a skin's control invoked, from one real input (S4).
     pub fn invoke(&mut self, invocation: &Invocation, event: InputEvent) -> Outcome {
+        self.invoke_as(invocation, event, false)
+    }
+
+    /// An action one of the app's own controls invoked: as [`invoke`](Self::invoke),
+    /// and also an app-only action of [`APP_CONTROLS`](crate::call::APP_CONTROLS). Never
+    /// for a skin's call.
+    pub fn invoke_app(&mut self, invocation: &Invocation, event: InputEvent) -> Outcome {
+        self.invoke_as(invocation, event, true)
+    }
+
+    fn invoke_as(&mut self, invocation: &Invocation, event: InputEvent, app: bool) -> Outcome {
         let (flow, mut engine) = self.split();
-        let call = match flow.invoke(&mut engine, invocation, event) {
+        let call = match flow.invoke(&mut engine, invocation, event, app) {
             Ok(call) => call,
             Err(outcome) => return outcome,
         };

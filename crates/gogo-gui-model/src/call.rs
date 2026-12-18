@@ -80,6 +80,12 @@ impl Invocation {
     }
 }
 
+/// The app-only actions the app's own controls may invoke through the model, with the
+/// same checks as any call: the env table's Remove. An [`Invocation`] of one must only
+/// ever be built by the app's own control, never from an action name a skin or the data
+/// supplies.
+pub const APP_CONTROLS: &[&str] = &["env.remove"];
+
 /// A checked action call: a skin-bindable action whose arguments fit its parameters.
 /// Values are normalised (ids are text, indices numbers, lists lists).
 #[derive(Debug, Clone, PartialEq)]
@@ -97,9 +103,24 @@ impl Call {
     /// argument; a masked value (S1, S2); or a settings key a skin may not set (S21). The
     /// message never quotes a value.
     pub fn check(invocation: &Invocation) -> Result<Call, ErrorView> {
+        Self::check_as(invocation, false)
+    }
+
+    /// Check an invocation of the app's own control: [`check`](Self::check), and also the
+    /// app-only actions of [`APP_CONTROLS`]. No skin can name one of those (the loader
+    /// refuses it), so only the app's own widgets reach this.
+    ///
+    /// # Errors
+    /// As [`check`](Self::check).
+    pub fn check_app(invocation: &Invocation) -> Result<Call, ErrorView> {
+        Self::check_as(invocation, true)
+    }
+
+    fn check_as(invocation: &Invocation, app: bool) -> Result<Call, ErrorView> {
         let name = invocation.spec.name;
         let refuse = |why: String| ErrorView::usage("This action can't run", why);
         let spec = actions::skin_action(name)
+            .or_else(|| actions::action(name).filter(|_| app && APP_CONTROLS.contains(&name)))
             .ok_or_else(|| refuse(format!("`{name}` is not an action a skin may use")))?;
         let mut args = BTreeMap::new();
         let mut route_args = Vec::new();

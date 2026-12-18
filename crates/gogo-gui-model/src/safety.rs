@@ -759,6 +759,7 @@ impl SafetyFlow {
         engine: &mut Engine<'_, B>,
         invocation: &Invocation,
         event: InputEvent,
+        app: bool,
     ) -> Result<Call, Outcome> {
         if !self.fresh(event) {
             return Err(Outcome::Ignored);
@@ -769,7 +770,12 @@ impl SafetyFlow {
         if self.modal().is_some() && !stops {
             return Err(Outcome::Ignored);
         }
-        let call = Call::check(invocation).map_err(|e| self.refuse(e))?;
+        let checked = if app {
+            Call::check_app(invocation)
+        } else {
+            Call::check(invocation)
+        };
+        let call = checked.map_err(|e| self.refuse(e))?;
         if let Some(gate) = closed_gate(call.spec(), engine.backend.gates()) {
             return Err(self.refuse(gate_error(gate)));
         }
