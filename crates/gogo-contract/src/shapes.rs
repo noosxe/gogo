@@ -167,7 +167,8 @@ impl ParamType {
             | ParamType::BuildId
             | ParamType::Lang
             | ParamType::Monitor
-            | ParamType::EnvName => text,
+            | ParamType::EnvName
+            | ParamType::StoredEnvKey => text,
             ParamType::RouteParams | ParamType::Selection => true,
             ParamType::Route
             | ParamType::UiVar
@@ -569,6 +570,11 @@ pub static ENV_VAR: Shape = shape(
         f("locked", T::Bool),
         // Set by the per-game override, so `env.unset` can take it away.
         f("own", T::Bool),
+        // The name is not a valid variable name, so `name` is only how it is shown
+        // (escaped); `stored` is the hex of the stored name (app-only `env.remove`), set
+        // only when the user's own layer holds it. Empty otherwise.
+        f("stray", T::Bool),
+        f("stored", T::Text),
     ],
 );
 
