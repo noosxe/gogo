@@ -38,7 +38,9 @@ use crate::source::Signal;
 
 /// `text` without what can't be typed: the joiners a name may keep, the isolates the app
 /// puts around one, variation selectors and other characters that draw nothing. Then
-/// composed (NFC), as an input method types it.
+/// composed (NFC), as an input method types it. That includes the format signs the app's
+/// cleaner keeps because they draw (Arabic number signs, Kaithi, Mongolian selectors, …): a
+/// keyboard has no key for them.
 fn typeable(text: &str) -> String {
     let typed: String = text
         .chars()
@@ -46,12 +48,21 @@ fn typeable(text: &str) -> String {
             !matches!(
                 c,
                 '\u{ad}'
+                    | '\u{600}'..='\u{605}'
                     | '\u{61c}'
+                    | '\u{6dd}'
+                    | '\u{70f}'
+                    | '\u{8e2}'
+                    | '\u{180b}'..='\u{180d}'
+                    | '\u{180f}'
                     | '\u{200b}'..='\u{200f}'
                     | '\u{2060}'..='\u{2064}'
                     | '\u{2066}'..='\u{2069}'
                     | '\u{fe00}'..='\u{fe0f}'
                     | '\u{feff}'
+                    | '\u{110bd}'
+                    | '\u{110cd}'
+                    | '\u{13430}'..='\u{1343f}'
                     | '\u{e0100}'..='\u{e01ef}'
             )
         })

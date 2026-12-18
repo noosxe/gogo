@@ -114,11 +114,20 @@ pub struct Step {
 }
 
 impl JobStatus {
-    /// Every sentence the job shows (its steps' names and its error), replaced by what
-    /// `map` makes of it.
+    /// Every sentence the job shows (its steps' names, its files' names, its game's
+    /// title and its error), replaced by what `map` makes of it. The game's other fields
+    /// name things (its id) and stay.
     pub(crate) fn map_text(&mut self, map: fn(&str) -> String) {
         for step in &mut self.steps {
             step.name = map(&step.name);
+        }
+        for file in &mut self.files {
+            file.name = map(&file.name);
+        }
+        if let Some(Value::Map(game)) = &mut self.game
+            && let Some(Value::Str(title)) = game.get_mut("title")
+        {
+            *title = map(title);
         }
         if let Some(error) = &mut self.error {
             error.map_text(map);

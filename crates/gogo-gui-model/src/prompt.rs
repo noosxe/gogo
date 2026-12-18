@@ -240,8 +240,9 @@ impl fmt::Debug for PromptReply {
 mod tests {
     use super::*;
     use crate::error::ErrorView;
-    use crate::jobs::{JobKind, JobStatus, Step, StepState};
+    use crate::jobs::{FileProgress, JobKind, JobStatus, Step, StepState};
     use crate::plan::{Plan, PlanStep, StepKind};
+    use gogo_contract::Value;
 
     fn upper(text: &str) -> String {
         text.to_uppercase()
@@ -259,6 +260,27 @@ mod tests {
         assert!(crate::typed_matches("\u{845b}", "\u{845b}\u{e0100}"));
         // Decomposed in the data, composed as typed.
         assert!(crate::typed_matches("Pok\u{e9}", "Poke\u{301}"));
+        // Format signs the cleaner keeps are not typed.
+        for c in [
+            '\u{600}',
+            '\u{605}',
+            '\u{6dd}',
+            '\u{70f}',
+            '\u{8e2}',
+            '\u{180b}',
+            '\u{180c}',
+            '\u{180d}',
+            '\u{180f}',
+            '\u{110bd}',
+            '\u{110cd}',
+            '\u{13430}',
+            '\u{1343f}',
+        ] {
+            assert!(
+                crate::typed_matches("\u{661}\u{662}", &format!("{c}\u{661}\u{662}")),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]
@@ -276,6 +298,39 @@ mod tests {
             (status.steps[0].name.as_str(), error.message.as_str()),
             ("A", "C")
         );
+    }
+
+    #[test]
+    fn a_jobs_file_names_and_game_title_are_mapped_and_its_id_is_not() {
+        let mut status = JobStatus::queued(JobKind::Update);
+        status.files = vec![FileProgress {
+            name: "f".to_string(),
+            bytes: 0,
+            total: 0,
+            chunks_done: 0,
+            chunks_total: 0,
+            state: "s".to_string(),
+        }];
+        status.game = Some(Value::Map(
+            [
+                ("title".to_string(), Value::Str("t".to_string())),
+                ("id".to_string(), Value::Str("i".to_string())),
+            ]
+            .into(),
+        ));
+        status.map_text(upper);
+        assert_eq!(
+            (
+                status.files[0].name.as_str(),
+                status.files[0].state.as_str()
+            ),
+            ("F", "s")
+        );
+        let Some(Value::Map(game)) = &status.game else {
+            panic!("a record");
+        };
+        assert_eq!(game["title"], Value::Str("T".to_string()));
+        assert_eq!(game["id"], Value::Str("i".to_string()));
     }
 
     #[test]
