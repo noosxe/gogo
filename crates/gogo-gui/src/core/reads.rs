@@ -3,6 +3,7 @@
 //! outside home) is taken out here (design 26 §3.7).
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use gogo::cloud::error::CloudError;
 use gogo::cloud::locations::{self, Game, Lane};
@@ -101,6 +102,11 @@ pub(super) fn runner(id: u64) -> Result<Option<Runner>, Unread> {
 pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
     // Never revealed: a secret's value is not even read into the app.
     let report = envargs::env_report(&id.to_string(), false).map_err(|_| Unread)?;
+    Ok(vars_of(report))
+}
+
+/// The rows of `report`, one per key.
+fn vars_of(report: envargs::EnvReport) -> Vec<EnvVar> {
     // What the user's own layer sets, as the report says: only that can be unset.
     let own: BTreeSet<String> = report.user_lines().map(|l| l.key.clone()).collect();
     let home = errors::home();
@@ -108,8 +114,12 @@ pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
     // By key, the one that applies first, then the ones it beats.
     for entry in report.lines {
         let source = env_source(&entry.source);
+        let (name, odd) = (
+            shown_name(&entry.key),
+            envargs::check_key(&entry.key).is_err(),
+        );
         if let EnvState::Overridden { .. } = entry.state {
-            if let Some(winner) = vars.last_mut().filter(|v| v.name == entry.key)
+            if let Some(winner) = vars.last_mut().filter(|v| v.name == name)
                 && !winner.beats.contains(&source)
                 && winner.source != source
             {
@@ -120,15 +130,32 @@ pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
         let value =
             (!envargs::is_secret(&entry.key)).then(|| text::shown(&entry.value, home.as_deref()));
         vars.push(EnvVar {
-            locked: matches!(envargs::policy(&entry.key), Policy::Refuse(_)),
-            own: own.contains(&entry.key),
-            name: entry.key,
+            // The settings and the reveal refuse a name like that, so they are not offered.
+            locked: odd || matches!(envargs::policy(&entry.key), Policy::Refuse(_)),
+            own: !odd && own.contains(&entry.key),
+            name,
             value,
             source,
             beats: Vec::new(),
         });
     }
-    Ok(vars)
+    vars
+}
+
+/// A variable's name as the table shows it. One that [`envargs::check_key`] accepts is
+/// shown as it is; in any other, each character outside `[A-Za-z0-9_]` is spelt out as
+/// `\u{..}`, so no name reads like another (a Cyrillic `А` for a Latin `A`). Display only:
+/// the stored name and what the game gets are not changed.
+pub(super) fn shown_name(name: &str) -> String {
+    let mut shown = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            shown.push(c);
+        } else {
+            let _ = write!(shown, "\\u{{{:x}}}", u32::from(c));
+        }
+    }
+    shown
 }
 
 /// The contract's word for where an env value comes from.
@@ -281,4 +308,51 @@ fn with_current(options: impl Iterator<Item = String>, current: &str) -> Vec<Str
         options.insert(0, current.to_string());
     }
     options
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::{shown_name, vars_of};
+    use gogo::linuxapp::envargs::{EnvLine, EnvReport, EnvSource, EnvState};
+    use gogo::macapp::compat::Layer;
+
+    #[test]
+    fn a_row_with_an_odd_name_is_spelt_out_locked_and_not_unsettable() {
+        let line = |key: &str| EnvLine {
+            key: key.to_owned(),
+            value: "1".to_owned(),
+            source: EnvSource::Layer { layer: Layer::User },
+            state: EnvState::Applies,
+        };
+        let report = EnvReport {
+            gogid: "1".to_owned(),
+            user_file: std::path::PathBuf::new(),
+            built: true,
+            lines: vec![line("\u{410}PI_KEY"), line("API_KEY")],
+            wrapper: None,
+            display: None,
+            warnings: Vec::new(),
+        };
+        let rows = vars_of(report);
+        assert_eq!(rows.len(), 2, "nothing is dropped");
+        assert_eq!(rows[0].name, "\\u{410}PI_KEY");
+        assert!(rows[0].locked && !rows[0].own);
+        assert_eq!(rows[1].name, "API_KEY");
+        assert!(!rows[1].locked && rows[1].own);
+    }
+
+    #[test]
+    fn a_name_the_settings_accept_is_shown_as_it_is() {
+        assert_eq!(shown_name("DXVK_HUD"), "DXVK_HUD");
+    }
+
+    #[test]
+    fn a_look_alike_is_spelt_out_and_cannot_be_mistaken_for_another() {
+        // A Cyrillic А (U+0410), then a space and a backslash.
+        assert_eq!(shown_name("\u{410}PI_KEY"), "\\u{410}PI_KEY");
+        assert_ne!(shown_name("\u{410}PI_KEY"), shown_name("API_KEY"));
+        assert_eq!(shown_name("A B\\"), "A\\u{20}B\\u{5c}");
+        // A name that already looks like an escape is not the same as the one it spells.
+        assert_ne!(shown_name("\\u{410}"), shown_name("\u{410}"));
+    }
 }

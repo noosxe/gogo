@@ -238,7 +238,11 @@ impl Actions {
         let Ok(id) = id.parse::<u64>() else {
             return reply.send(None);
         };
-        if !cfg!(target_os = "linux") || !envargs::is_secret(name) {
+        // A name the settings refuse is not one to look up.
+        if !cfg!(target_os = "linux")
+            || envargs::check_key(name).is_err()
+            || !envargs::is_secret(name)
+        {
             return reply.send(None);
         }
         let (engine, failed) = (Arc::clone(&self.engine), Arc::clone(&self.failed));
@@ -262,7 +266,7 @@ impl Actions {
             let Some(title) = title else {
                 failed(ErrorView::failed(
                     "The value could not be read",
-                    "The game's title is not known.",
+                    "The game has no title in the library or in its set-up record, so the value can't be shown with whose it is.",
                 ));
                 return reply.send(None);
             };
