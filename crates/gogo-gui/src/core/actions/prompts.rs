@@ -14,6 +14,8 @@ use gogo_gui_model::{
 };
 
 use super::super::{errors, reads, text};
+use gogo_contract::actions::from_stored_key;
+
 use super::refused;
 use super::runner::{Computed, Edit};
 
@@ -22,6 +24,7 @@ pub(super) const ACTIONS: &[&str] = &[
     "runner.edit_wrapper",
     "env.edit",
     "env.unset",
+    "env.remove",
 ];
 
 /// The most a text field takes: a longer line would be cut, and saving would lose
@@ -449,6 +452,24 @@ fn env_edit(
 /// `env.unset`: the card names the variable and what takes its place, never a value.
 fn unset(gogid: &str, title: &str, name: &str) -> Result<Computed, ErrorView> {
     envargs::check_key(name).map_err(|_| unknown_variable())?;
+    unset_card(gogid, title, name, false)
+}
+
+/// `env.remove`: the same card for a row whose name is not a valid variable name, given
+/// as its stored name (`stored`, as `stored_key` writes it). The name is taken byte for
+/// byte; a valid name, or one the user's own layer doesn't set, is refused.
+fn remove(gogid: &str, title: &str, stored: &str) -> Result<Computed, ErrorView> {
+    let name = from_stored_key(stored).ok_or_else(unknown_variable)?;
+    if envargs::check_key(&name).is_ok() {
+        return Err(unknown_variable());
+    }
+    unset_card(gogid, title, &name, true)
+}
+
+/// The card that takes the user's own setting of `name` away, `stray` for a name no
+/// variable can have. Shows the name spelt out, never a value.
+fn unset_card(gogid: &str, title: &str, name: &str, stray: bool) -> Result<Computed, ErrorView> {
+    let shown = reads::shown_name(name);
     let own = overrides(gogid)?;
     let report = envargs::env_report(gogid, false).map_err(|e| {
         tracing::warn!("{}", errors::logged(&e));
@@ -460,7 +481,7 @@ fn unset(gogid: &str, title: &str, name: &str) -> Result<Computed, ErrorView> {
             Some(line) => Err(ErrorView::usage(
                 "Not yours to unset",
                 format!(
-                    "{name} comes from the {}, not from your own settings.",
+                    "{shown} comes from the {}, not from your own settings.",
                     reads::env_source(&line.source)
                 ),
             )),
@@ -472,8 +493,8 @@ fn unset(gogid: &str, title: &str, name: &str) -> Result<Computed, ErrorView> {
         reads::env_source(&l.source) != "override" && matches!(l.state, EnvState::Overridden { .. })
     });
     let then = match next {
-        Some(line) => format!("Then the {} sets {name}", reads::env_source(&line.source)),
-        None => format!("Then {name} is not set"),
+        Some(line) => format!("Then the {} sets {shown}", reads::env_source(&line.source)),
+        None => format!("Then {shown} is not set"),
     };
     let warnings = if envargs::is_secret(name) {
         vec!["Its value is secret and can't be shown again once removed.".to_string()]
@@ -481,14 +502,19 @@ fn unset(gogid: &str, title: &str, name: &str) -> Result<Computed, ErrorView> {
         Vec::new()
     };
     let inputs = digest(&(name, stored, &then));
+    let (verb, edit) = if stray {
+        ("Remove", Edit::RemoveEnv(name.to_string()))
+    } else {
+        ("Unset", Edit::UnsetEnv(name.to_string()))
+    };
     Ok(Computed::Card {
-        edit: Edit::UnsetEnv(name.to_string()),
+        edit,
         plan: Box::new(Plan {
-            verb: "Unset".to_string(),
-            title: format!("Unset {name} for {title}?"),
+            verb: verb.to_string(),
+            title: format!("{verb} {} for {title}?", brief(&shown)),
             subject: title.to_string(),
             steps: vec![
-                step(StepKind::Delete, format!("Your setting of {name}")),
+                step(StepKind::Delete, format!("Your setting of {shown}")),
                 step(StepKind::Info, then),
             ],
             warnings,
@@ -497,6 +523,16 @@ fn unset(gogid: &str, title: &str, name: &str) -> Result<Computed, ErrorView> {
         }),
         inputs,
     })
+}
+
+/// `name` cut for a card's title, so what follows it stays in view.
+fn brief(name: &str) -> String {
+    const MOST: usize = 40;
+    if name.chars().count() <= MOST {
+        return name.to_owned();
+    }
+    let cut: String = name.chars().take(MOST).collect();
+    format!("{cut}…")
 }
 
 /// `Backend::plan`: what the answers come to. Writes nothing.
@@ -511,6 +547,7 @@ pub(super) fn plan(
     let title = errors::path(title);
     match action {
         "env.unset" => unset(gogid, &title, name.ok_or_else(unknown_variable)?),
+        "env.remove" => remove(gogid, &title, name.ok_or_else(unknown_variable)?),
         "env.edit" => env_edit(gogid, &title, name, answers),
         _ => {
             let Some(PromptAnswer::Text(line)) = answers.last() else {

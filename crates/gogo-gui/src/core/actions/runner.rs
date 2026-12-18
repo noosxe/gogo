@@ -51,6 +51,8 @@ pub(super) enum Edit {
         value: Secret,
     },
     UnsetEnv(String),
+    /// Takes the user's setting of a name that is not a valid variable name away.
+    RemoveEnv(String),
     /// Autosnapshot off: a setting like the others, though core keeps it with the
     /// snapshots.
     AutoOff,
@@ -217,7 +219,11 @@ impl Edit {
     pub(super) fn secretive(&self) -> bool {
         matches!(
             self,
-            Edit::Args(_) | Edit::Wrapper(_) | Edit::SetEnv { .. } | Edit::UnsetEnv(_)
+            Edit::Args(_)
+                | Edit::Wrapper(_)
+                | Edit::SetEnv { .. }
+                | Edit::UnsetEnv(_)
+                | Edit::RemoveEnv(_)
         )
     }
 
@@ -283,6 +289,9 @@ impl Edit {
                 done.map(|done| done.warnings).map_err(|_| unwritten())
             }
             Edit::UnsetEnv(name) => envargs::unset_env(gogid, &[name])
+                .map(|done| done.warnings)
+                .map_err(|_| unwritten()),
+            Edit::RemoveEnv(name) => envargs::remove_stray_env(gogid, &name)
                 .map(|done| done.warnings)
                 .map_err(|_| unwritten()),
         }

@@ -330,6 +330,8 @@ fn env_and_compat_hide_secrets_and_say_where_values_come_from() {
         let name = m.get("name").map(Value::display).unwrap_or_default();
         let own = Value::Bool(set.contains(&name.as_str()));
         assert_eq!(m.get("own"), Some(&own), "{name}");
+        assert_eq!(m.get("stray"), Some(&Value::Bool(false)), "{name}");
+        assert_eq!(m.get("stored"), Some(&Value::str("")), "{name}");
     }
     let items = format!("{:?}", field(&compat, "items"));
     assert!(items.contains("env.MADE_UP_TOKEN"), "{items}");

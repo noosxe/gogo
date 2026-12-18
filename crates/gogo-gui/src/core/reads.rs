@@ -21,6 +21,7 @@ use gogo::snapshot::{Kind, Presence, State, Store};
 
 use super::local::{Compat, EnvVar, Exe, Runner, Saves, Snapshot, Snapshots, Unread, is_path};
 use super::{errors, text};
+use gogo_contract::actions::{MAX_STORED_KEY, stored_key};
 
 /// What a runtime or renderer given by its folder is called: the folder is not shown.
 pub(super) const CUSTOM: &str = "custom path";
@@ -133,6 +134,13 @@ fn vars_of(report: envargs::EnvReport) -> Vec<EnvVar> {
             // The settings and the reveal refuse a name like that, so they are not offered.
             locked: odd || matches!(envargs::policy(&entry.key), Policy::Refuse(_)),
             own: !odd && own.contains(&entry.key),
+            stray: odd,
+            // A name `env.remove` can't carry (over its cap) gets no Remove.
+            stored: if odd && own.contains(&entry.key) && entry.key.len() <= MAX_STORED_KEY {
+                stored_key(&entry.key)
+            } else {
+                String::new()
+            },
             name,
             value,
             source,
@@ -339,6 +347,61 @@ mod name_tests {
         assert!(rows[0].locked && !rows[0].own);
         assert_eq!(rows[1].name, "API_KEY");
         assert!(!rows[1].locked && rows[1].own);
+    }
+
+    #[test]
+    fn a_stray_row_the_users_layer_sets_carries_its_stored_name_and_one_from_elsewhere_does_not() {
+        let line = |key: &str, layer: Layer| EnvLine {
+            key: key.to_owned(),
+            value: "1".to_owned(),
+            source: EnvSource::Layer { layer },
+            state: EnvState::Applies,
+        };
+        let report = EnvReport {
+            gogid: "1".to_owned(),
+            user_file: std::path::PathBuf::new(),
+            built: true,
+            lines: vec![
+                line("\u{410}PI_KEY", Layer::User),
+                line("A B", Layer::Default),
+                line("API_KEY", Layer::User),
+            ],
+            wrapper: None,
+            display: None,
+            warnings: Vec::new(),
+        };
+        let rows = vars_of(report);
+        assert!(rows[0].stray && !rows[0].own);
+        assert_eq!(
+            gogo_contract::actions::from_stored_key(&rows[0].stored).as_deref(),
+            Some("\u{410}PI_KEY")
+        );
+        assert!(!rows[1].stray && rows[1].stored.is_empty() && !rows[1].own);
+        assert!(!rows[2].stray && rows[2].stored.is_empty() && rows[2].own);
+    }
+
+    #[test]
+    fn a_stray_name_over_the_removable_size_gets_no_stored_name() {
+        let line = |key: String| EnvLine {
+            key,
+            value: "1".to_owned(),
+            source: EnvSource::Layer { layer: Layer::User },
+            state: EnvState::Applies,
+        };
+        let longest = "\u{410}".repeat(gogo_contract::actions::MAX_STORED_KEY / 2);
+        let report = EnvReport {
+            gogid: "1".to_owned(),
+            user_file: std::path::PathBuf::new(),
+            built: true,
+            lines: vec![line(longest.clone()), line(format!("{longest}\u{410}"))],
+            wrapper: None,
+            display: None,
+            warnings: Vec::new(),
+        };
+        let rows = vars_of(report);
+        assert_eq!(longest.len(), gogo_contract::actions::MAX_STORED_KEY);
+        assert!(rows[0].stray && !rows[0].stored.is_empty());
+        assert!(rows[1].stray && rows[1].stored.is_empty());
     }
 
     #[test]

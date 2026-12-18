@@ -596,7 +596,11 @@ impl Driven {
             invocation = invocation.arg(name, v.clone());
         }
         let event = self.event();
-        self.model.invoke(&invocation, event);
+        if invocation.spec.binding == actions::Binding::AppOnly {
+            self.model.invoke_app(&invocation, event);
+        } else {
+            self.model.invoke(&invocation, event);
+        }
         self.model.pump();
     }
 
@@ -1020,6 +1024,75 @@ fn a_variable_is_set_and_unset_and_a_secret_is_only_pasted() {
         app.answer(text_answer("x")).await;
         let said = app.error().await;
         assert!(said.contains("no such variable"), "{said}");
+    });
+}
+
+#[test]
+fn a_stray_variable_is_removed_by_its_exact_stored_name_and_nothing_else() {
+    if !isolated(
+        "a_stray_variable_is_removed_by_its_exact_stored_name_and_nothing_else",
+        false,
+    ) {
+        return;
+    }
+    build_game();
+    // A Cyrillic capital A beside the Latin one, a name with a space and a tab, and one
+    // with a valid name, all set by the user's own layer.
+    let (cyrillic, spaced) = ("\u{410}PI_KEY", "A B\tC");
+    std::fs::create_dir_all(overrides().parent().expect("a folder")).expect("the folder");
+    rewrite(
+        &overrides(),
+        "[platforms.linux.env]\nAPI_KEY = \"CANARY-latin\"\n\"\u{410}PI_KEY\" = \"CANARY-odd\"\n\
+         \"A B\\tC\" = \"x\"\n",
+    );
+    run(async {
+        let mut app = Driven::new().await;
+        let before = settings();
+        let stored = |name: &str| Value::str(actions::stored_key(name));
+        // Every one of these is refused, and the file is not touched: not hex, an odd
+        // length, too long, no leading x, not text, a valid name, a name nobody set.
+        let too_long = format!("x{}", "41".repeat(actions::MAX_STORED_KEY + 1));
+        let refused_keys = [
+            Value::str("x4g"),
+            Value::str("x414"),
+            Value::str(too_long),
+            Value::str("4150"),
+            Value::str("xc3"),
+            Value::str(""),
+            stored("API_KEY"),
+            stored("\u{410}PI_KEY2"),
+            stored("A  B"),
+        ];
+        for key in refused_keys {
+            app.invoke("env.remove", &[("stored", key.clone())]);
+            let said = app.error().await;
+            assert!(!said.contains("CANARY"), "{said}");
+            app.written().await;
+            assert_eq!(settings(), before, "{key:?}");
+        }
+
+        // The look-alike goes, by its stored name, and the Latin one stays.
+        app.invoke("env.remove", &[("stored", stored(cyrillic))]);
+        let card = app.confirm().await;
+        assert!(card.contains("\\\\u{410}PI_KEY"), "{card}");
+        assert!(
+            !card.contains("CANARY") && !card.contains(cyrillic),
+            "{card}"
+        );
+        app.until("the look-alike gone", |_| !settings().contains('\u{410}'))
+            .await;
+        app.written().await;
+        let after = settings();
+        assert!(after.contains("API_KEY = \"CANARY-latin\""), "{after}");
+        assert!(after.contains("\"A B"), "{after}");
+
+        // So does a name with control characters.
+        app.invoke("env.remove", &[("stored", stored(spaced))]);
+        app.confirm().await;
+        app.until("the spaced name gone", |_| !settings().contains("\"A B"))
+            .await;
+        app.written().await;
+        assert!(settings().contains("API_KEY"), "{}", settings());
     });
 }
 

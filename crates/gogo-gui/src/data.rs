@@ -486,7 +486,14 @@ impl Data {
 
     /// An action a control invoked.
     pub(crate) fn invoke(&mut self, invocation: &Invocation, event: InputEvent) -> Outcome {
-        let outcome = self.model.invoke(invocation, event);
+        // An `Invocation` must never be built from a skin- or data-supplied action name:
+        // an app-only action comes only from the app's own control: the loader refuses a
+        // skin that names one, and the model takes only the few the app has controls for.
+        let outcome = if invocation.spec.binding == gogo_contract::actions::Binding::AppOnly {
+            self.model.invoke_app(invocation, event)
+        } else {
+            self.model.invoke(invocation, event)
+        };
         // What the model answers itself (the route on screen, the jobs) is only current
         // after a pump, and the next bind must not wait for the wake.
         self.take();

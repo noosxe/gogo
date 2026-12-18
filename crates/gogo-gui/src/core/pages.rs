@@ -229,6 +229,8 @@ fn env_value(var: &EnvVar) -> Value {
         ("beats", list(var.beats.iter().map(|&s| str(s)))),
         ("locked", Value::Bool(var.locked)),
         ("own", Value::Bool(var.own)),
+        ("stray", Value::Bool(var.stray)),
+        ("stored", str(var.stored.clone())),
     ])
 }
 
