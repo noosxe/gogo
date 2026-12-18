@@ -406,7 +406,7 @@ pub(super) fn setup(
 
 /// Why there is no source for a build, in the app's own phrases.
 fn no_build(error: &DepotError) -> ErrorView {
-    tracing::warn!("planning failed: {}", errors::path(&error.to_string()));
+    tracing::warn!("planning failed: {}", errors::log_line(&error.to_string()));
     let (class, message) = match error {
         DepotError::NoBuilds(_) => (
             "Error",
