@@ -5,13 +5,25 @@ use gogo_ui_shell::{CLIPBOARD_MAX, Zeroizing};
 use icu_properties::props::{
     BidiClass, DefaultIgnorableCodePoint, Emoji, GeneralCategory, Ideographic,
 };
-use icu_properties::{CodePointMapData, CodePointSetData};
+use icu_properties::{
+    CodePointMapData, CodePointMapDataBorrowed, CodePointSetData, CodePointSetDataBorrowed,
+};
 use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 /// The most combining marks one letter keeps, counted as the letter is decomposed, so a
 /// precomposed letter's own marks count too. Real text needs two or three; a long stack
 /// draws outside its box.
 const MARKS_MAX: usize = 4;
+
+// The property tables are built into the binary: these borrow them at compile time, so a
+// check costs a lookup and no set is made per character or per progress report.
+const DEFAULT_IGNORABLE: CodePointSetDataBorrowed<'static> =
+    CodePointSetData::new::<DefaultIgnorableCodePoint>();
+const IDEOGRAPHIC: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<Ideographic>();
+const EMOJI: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<Emoji>();
+const CATEGORY: CodePointMapDataBorrowed<'static, GeneralCategory> =
+    CodePointMapData::<GeneralCategory>::new();
+const BIDI: CodePointMapDataBorrowed<'static, BidiClass> = CodePointMapData::<BidiClass>::new();
 
 /// Zero-width non-joiner and joiner.
 const JOINERS: [char; 2] = ['\u{200c}', '\u{200d}'];
@@ -20,29 +32,69 @@ const JOINERS: [char; 2] = ['\u{200c}', '\u{200d}'];
 /// direction marks and controls, soft hyphen, tags, …) or one Unicode says to ignore by
 /// default (zero-width and filler characters, variation selectors, …).
 fn hidden(c: char) -> bool {
-    // Format characters that do draw: the Arabic number signs and end of ayah, and the
-    // Syriac abbreviation mark.
-    if matches!(c, '\u{600}'..='\u{605}' | '\u{6dd}' | '\u{70f}') {
+    // Format characters that do draw: the Syriac abbreviation mark. The signs that
+    // stand before a number are [`prepended`] and kept only there.
+    if c == '\u{70f}' {
         return false;
     }
-    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
-        || CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Format
+    // Not Cf, not ignorable, and still blank: the braille blank, the object replacement
+    // character and the musical null notehead. They would hide a gap in an address.
+    if matches!(c, '\u{2800}' | '\u{fffc}' | '\u{1d159}') {
+        return true;
+    }
+    DEFAULT_IGNORABLE.contains(c) || CATEGORY.get(c) == GeneralCategory::Format
+}
+
+/// A format sign written before a number: the Arabic number signs and end of ayah, the
+/// Arabic disputed end of ayah and the Kaithi number signs. It draws, but only joined to
+/// the digits after it; anywhere else a font may draw it as nothing.
+fn prepended(c: char) -> bool {
+    matches!(
+        c,
+        '\u{600}'..='\u{605}' | '\u{6dd}' | '\u{8e2}' | '\u{110bd}' | '\u{110cd}'
+    )
+}
+
+/// A free variation selector of Mongolian script (U+180B–180D, U+180F). It picks a glyph
+/// form of a Mongolian letter and draws nothing on its own.
+fn mongolian_selector(c: char) -> bool {
+    matches!(c, '\u{180b}'..='\u{180d}' | '\u{180f}')
+}
+
+fn mongolian_letter(c: char) -> bool {
+    matches!(c, '\u{1820}'..='\u{1878}' | '\u{1880}'..='\u{18aa}')
+}
+
+/// An Egyptian hieroglyph format control (U+13430–1343F): it shapes a group of signs.
+fn egyptian_control(c: char) -> bool {
+    matches!(c, '\u{13430}'..='\u{1343f}')
+}
+
+fn hieroglyph(c: char) -> bool {
+    // Also the combining signs among them (U+13440, U+13447–13455).
+    matches!(
+        c,
+        '\u{13000}'..='\u{1342f}' | '\u{13440}' | '\u{13447}'..='\u{13455}' | '\u{13460}'..='\u{143ff}'
+    )
 }
 
 /// Whether the variation selector `c` picks a form of `base`: any one of a CJK
 /// ideograph, or the text or emoji form of an emoji. A digit, `#` or `*` takes one only
 /// as the start of a keycap, which `next` says.
 fn selects(base: char, c: char, next: Option<char>) -> bool {
-    if CodePointSetData::new::<Ideographic>().contains(base) {
+    if mongolian_selector(c) {
+        return mongolian_letter(base);
+    }
+    if IDEOGRAPHIC.contains(base) {
         return true;
     }
     matches!(c, '\u{fe0e}' | '\u{fe0f}')
-        && CodePointSetData::new::<Emoji>().contains(base)
+        && EMOJI.contains(base)
         && (!base.is_ascii() || next == Some('\u{20e3}'))
 }
 
 fn selector(c: char) -> bool {
-    matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+    mongolian_selector(c) || matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// `text` without the [`hidden`] characters, and with at most [`MARKS_MAX`] combining
@@ -59,6 +111,21 @@ pub(crate) fn visible(text: &str) -> String {
             kept.chars()
                 .next_back()
                 .is_some_and(|base| selects(base, c, next))
+        } else if prepended(c) {
+            chars
+                .peek()
+                .is_some_and(|&n| CATEGORY.get(n) == GeneralCategory::DecimalNumber)
+        } else if egyptian_control(c) {
+            // Between signs only: next to anything else it would draw nothing. The look
+            // ahead is short, so a long run of controls costs no more than a short one.
+            kept.chars()
+                .next_back()
+                .is_some_and(|b| hieroglyph(b) || egyptian_control(b))
+                && chars
+                    .clone()
+                    .take(4)
+                    .find(|&n| !egyptian_control(n))
+                    .is_some_and(hieroglyph)
         } else {
             JOINERS.contains(&c) || !hidden(c)
         };
@@ -119,7 +186,7 @@ pub(crate) fn line(text: &str) -> String {
 
 fn right_to_left(c: char) -> bool {
     matches!(
-        CodePointMapData::<BidiClass>::new().get(c),
+        BIDI.get(c),
         BidiClass::RightToLeft | BidiClass::ArabicLetter | BidiClass::ArabicNumber
     )
 }
@@ -132,7 +199,7 @@ fn right_to_left(c: char) -> bool {
 pub(crate) fn isolate(text: &str) -> String {
     let ends = |c: char| {
         matches!(c, '/' | '\\' | '\n' | '\u{201c}' | '\u{201d}' | '\u{2192}')
-            || CodePointMapData::<BidiClass>::new().get(c) == BidiClass::LeftToRight
+            || BIDI.get(c) == BidiClass::LeftToRight
     };
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -276,6 +343,85 @@ mod tests {
             let text = format!("{c}\u{661}\u{662}");
             assert_eq!(line(&text), text, "{c:?}");
         }
+    }
+
+    #[test]
+    fn signs_written_before_a_number_stay_only_before_one() {
+        for c in ['\u{600}', '\u{6dd}', '\u{8e2}', '\u{110bd}', '\u{110cd}'] {
+            let text = format!("{c}\u{661}");
+            assert_eq!(line(&text), text, "{c:?}");
+            // Before anything else a font may draw it as nothing: it goes.
+            for (bad, plain) in [
+                (format!("https:{c}//x"), "https://x"),
+                (format!("a{c}b"), "ab"),
+                (format!("a{c}"), "a"),
+                (format!("{c} 1"), " 1"),
+            ] {
+                assert_eq!(line(&bad), plain, "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn blank_characters_that_are_not_format_characters_are_gone() {
+        for c in ['\u{2800}', '\u{fffc}', '\u{1d159}'] {
+            assert_eq!(line(&format!("a{c}b")), "ab", "{c:?}");
+        }
+        // A gap in an address is no gap.
+        assert_eq!(line("https:\u{2800}//x"), "https://x");
+        // Braille that spells something keeps every pattern but the blank one.
+        assert_eq!(
+            line("\u{2801}\u{2803}\u{2800}\u{2809}\u{28ff}"),
+            "\u{2801}\u{2803}\u{2809}\u{28ff}"
+        );
+    }
+
+    #[test]
+    fn a_mongolian_selector_stays_only_on_a_mongolian_letter() {
+        // Two letters of the word "Mongol" with a form picked.
+        let word = "\u{1830}\u{180b}\u{1823}\u{180c}\u{1828}\u{180d}\u{1821}\u{180f}";
+        assert_eq!(line(word), word);
+        for (text, plain) in [
+            ("a\u{180b}b", "ab"),
+            ("\u{180b}\u{1820}", "\u{1820}"),
+            ("\u{1820}\u{180b}\u{180b}", "\u{1820}\u{180b}"),
+            ("\u{4e00}\u{180c}", "\u{4e00}"),
+            ("\u{2764}\u{180f}", "\u{2764}"),
+            ("\u{1800}\u{180d}", "\u{1800}"),
+            ("x \u{180d}", "x "),
+        ] {
+            assert_eq!(line(text), plain, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_egyptian_control_stays_only_between_hieroglyphs() {
+        let (a, b, join) = ('\u{13000}', '\u{13001}', '\u{13430}');
+        let kept = format!("{a}{join}{b}");
+        assert_eq!(line(&kept), kept);
+        let chain = format!("{a}{join}\u{1343f}{b}");
+        assert_eq!(line(&chain), chain);
+        // A combining sign of the script counts like a sign.
+        let marked = format!("{a}\u{13440}{join}{b}");
+        assert_eq!(line(&marked), marked);
+        for (text, plain) in [
+            (format!("x{join}{b}"), format!("x{b}")),
+            (format!("{a}{join}x"), format!("{a}x")),
+            (format!("{join}{a}"), a.to_string()),
+            (format!("{a}{join}"), a.to_string()),
+            (format!("{a}{join}{join}x"), format!("{a}x")),
+        ] {
+            assert_eq!(line(&text), plain, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_controls_costs_a_bounded_look_ahead() {
+        let run = "\u{13430}".repeat(200_000);
+        // Only the last few, those that reach the next sign, stay.
+        let kept = line(&format!("\u{13000}{run}\u{13001}"));
+        assert_eq!(kept.chars().count(), 2 + 4);
+        assert_eq!(line(&format!("\u{13000}{run}x")), "\u{13000}x");
     }
 
     #[test]
