@@ -32,8 +32,8 @@
 #   each (1-start, 2-edited, 3-broken, 4-mended). The application must say it reloaded
 #   (the "gui: skin reloaded" or "reload failed" line) within RELOAD_EVENT_MS of the
 #   file being written, and the change or the error must be on screen within RELOAD_MS
-#   of that line; both times are printed. The first bound is a first guess, to tighten
-#   once CI's numbers are in. Takes run's options.
+#   of that line; both times are printed. Both bounds leave a wide margin over
+#   the worst time CI printed. Takes run's options.
 #
 # input [options] -- GOGO_GUI
 #   the input check: starts GOGO_GUI on fictional data, clicks a tab and a
@@ -187,10 +187,13 @@ HELPER="$REPO/scripts/linux-e2e-helper.py"
 ROOT="$REPO/target/gui-headless"
 RUNTIME_DIR=/run/gui
 # The reload check's bounds. From writing a skin file to the application's own line that
-# it reloaded, at most; a first guess, to tighten once CI's numbers are in.
-RELOAD_EVENT_MS=9000
+# it reloaded, at most. CI runs printed 321-648 ms for it (40 samples, both legs of the
+# check); the bound keeps a wide margin over that, as a flaky check costs more than a
+# slow one.
+RELOAD_EVENT_MS=3000
 # From that line to the screen that shows the skin, at most. The aim is a second (#548);
-# debug builds with software rendering on a shared runner need the room.
+# debug builds with software rendering on a shared runner need the room: CI printed
+# 180-728 ms.
 RELOAD_MS=3000
 # A screen that differs from the empty compositor by this much shows a window.
 SHOWN_PCT=2
@@ -508,15 +511,14 @@ wait_target() { # [options] role name
     target "$@" >/dev/null || { log "no target: $*"; return 1; }
 }
 
-# Scrolls the page down (with --up, up first) until a control by name is in view: a skin
+# Scrolls the page down until a control by name is in view: a skin
 # may lay it out further down than the window shows, and a small window or big screen
 # puts more of the page past its end. When that way does not find it, the other way is
 # tried too, back over the whole page. Bounded to a few screens each way, so that a
 # control that is not there costs about half a minute, not more; leaves the pointer over
 # the page.
-reveal() { # [--up] [options] role name
+reveal() { # [options] role name
     local main notches=6 i
-    [ "${1:-}" != --up ] || { notches=-3; shift; }
     step "reveal: $*"
     target --timeout 1 "$@" >/dev/null 2>&1 && return 0
     main="$(target Region Main)" || { log "no target: Region Main"; return 1; }
@@ -545,7 +547,7 @@ page_top() {
 # `reveal`, then the settled screen as the baseline for the next `shot_changed`: a
 # reveal that scrolled would otherwise let that pass on the scroll alone. When the screen
 # differs from BEFORE it is kept as NAME and BASE names it; otherwise BASE is BEFORE.
-reveal_shot() { # name before [--up] [options] role name
+reveal_shot() { # name before [options] role name
     local name="$1" before="$2"
     shift 2
     BASE="$before"
