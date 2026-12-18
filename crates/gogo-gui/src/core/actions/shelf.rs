@@ -4,6 +4,7 @@
 //! The runtime store takes no lock of its own (#653), so the app has one: an install
 //! or a prune holds it alone, and the jobs that may provision a runtime share it.
 
+use crate::core::SendChecked;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
@@ -123,14 +124,14 @@ impl Actions {
         reply: PlanReply,
     ) {
         if !cfg!(target_os = "linux") {
-            return reply.send(Err(errors::unavailable()));
+            return reply.send_checked(Err(errors::unavailable()));
         }
         let renderer = call.name() == "renderers.install";
         let Some(id) = call.text("id").map(str::to_string) else {
-            return reply.send(Err(super::refused("nothing was named")));
+            return reply.send_checked(Err(super::refused("nothing was named")));
         };
         if self.installing(&id) {
-            return reply.send(Err(ErrorView::usage(
+            return reply.send_checked(Err(ErrorView::usage(
                 "Already in the queue",
                 "It is being installed; see the queue.",
             )));
@@ -173,13 +174,13 @@ impl Actions {
                     plan,
                     facts,
                     inputs,
-                }) => reply.send(Ok(Planned {
+                }) => reply.send_checked(Ok(Planned {
                     plan: *plan,
                     facts,
                     inputs,
                     handle: PlanHandle::new(super::Agreed::Install(agreed)),
                 })),
-                Err(e) => reply.send(Err(e)),
+                Err(e) => reply.send_checked(Err(e)),
             }
         });
     }
@@ -524,7 +525,7 @@ impl Actions {
 
     pub(super) fn plan_prune(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         if !cfg!(target_os = "linux") {
-            return reply.send(Err(errors::unavailable()));
+            return reply.send_checked(Err(errors::unavailable()));
         }
         let shelf = if call.name() == "renderers.prune" {
             Shelf::Renderers
@@ -532,10 +533,10 @@ impl Actions {
             Shelf::Runtimes
         };
         let Some(which) = call.text("which").map(str::to_string) else {
-            return reply.send(Err(super::refused("nothing was named")));
+            return reply.send_checked(Err(super::refused("nothing was named")));
         };
         if let Err(busy) = self.sole_store() {
-            return reply.send(Err(busy));
+            return reply.send_checked(Err(busy));
         }
         let engine = Arc::clone(&self.engine);
         self.runtime.spawn(async move {
@@ -554,7 +555,7 @@ impl Actions {
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(planned.map(|p| Planned {
+            reply.send_checked(planned.map(|p| Planned {
                 plan: p.card,
                 facts: PlanFacts::changes(),
                 inputs: p.inputs,

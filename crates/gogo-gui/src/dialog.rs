@@ -413,7 +413,7 @@ pub(crate) fn size_words(bytes: u64) -> String {
 
 /// Fails a test whose plan has a step that opens by saying its kind again: a card puts
 /// the kind in front of the text ([`step_words`]), so it would read "Delete: Remove …".
-/// A note must not open with an action either. Each clause after a colon counts.
+/// A note must not open with an action either.
 #[cfg(test)]
 pub(crate) fn assert_kind_said_once(plan: &Plan) {
     for step in &plan.steps {
@@ -431,16 +431,16 @@ pub(crate) fn assert_kind_said_once(plan: &Plan) {
                  replace replaces overwrite overwrites stop stops"
             }
         };
-        for clause in step.text.split(": ") {
-            let clause = clause.to_lowercase();
-            let clause = clause.strip_prefix("a ").unwrap_or(&clause);
-            let first = clause.split([' ', ',']).next().unwrap_or_default();
-            assert!(
-                !verbs.split_whitespace().any(|v| v == first),
-                "{}",
-                step_words(step)
-            );
-        }
+        // Only how the step opens: a card puts the kind in front, so a later word (a game
+        // or file name after a colon, say) is not the kind said twice.
+        let text = step.text.to_lowercase();
+        let text = text.strip_prefix("a ").unwrap_or(&text);
+        let first = text.split([' ', ',', ':']).next().unwrap_or_default();
+        assert!(
+            !verbs.split_whitespace().any(|v| v == first),
+            "{}",
+            step_words(step)
+        );
     }
 }
 
@@ -1447,6 +1447,43 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan_of(kind: StepKind, text: &str) -> Plan {
+        Plan {
+            steps: vec![PlanStep {
+                kind,
+                text: text.to_owned(),
+                bytes: None,
+            }],
+            ..Plan::default()
+        }
+    }
+
+    #[test]
+    fn the_kind_guard_looks_at_how_a_step_opens_only() {
+        // A name after a colon may start with a verb.
+        assert_kind_said_once(&plan_of(StepKind::Info, "Saves: Delete Me Quest"));
+        assert_kind_said_once(&plan_of(StepKind::Delete, "Example Quest: Remove"));
+        assert_kind_said_once(&plan_of(
+            StepKind::Info,
+            "2 files not in the cloud yet, to upload",
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn the_kind_guard_still_catches_a_step_that_says_its_kind() {
+        assert_kind_said_once(&plan_of(StepKind::Delete, "Remove the old build"));
+    }
+
+    #[test]
+    #[should_panic]
+    fn the_kind_guard_catches_a_note_that_opens_with_a_colon_word() {
+        assert_kind_said_once(&plan_of(
+            StepKind::Info,
+            "Upload: 2 files not in the cloud yet",
+        ));
+    }
 
     #[test]
     fn debug_output_of_a_screen_holds_no_text() {

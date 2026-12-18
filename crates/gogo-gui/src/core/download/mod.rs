@@ -9,6 +9,7 @@ mod schedule;
 pub(super) mod tests;
 mod verify;
 
+use crate::core::SendChecked;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -306,7 +307,7 @@ impl Downloads {
     pub(crate) fn plan(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         match Request::of(call) {
             Ok(request) => self.plan_request(request, reply),
-            Err(e) => reply.send(Err(e)),
+            Err(e) => reply.send_checked(Err(e)),
         }
     }
 
@@ -326,7 +327,7 @@ impl Downloads {
             if reply.is_abandoned() {
                 return;
             }
-            reply.send(planned.map(|c| Planned {
+            reply.send_checked(planned.map(|c| Planned {
                 plan: c.plan.clone(),
                 facts: c.facts(),
                 inputs: c.inputs,

@@ -3,6 +3,7 @@
 //! again, and the job holds the run to what the card showed: core's last look
 //! ([`Decide::review`]) refuses anything else with nothing changed.
 
+use crate::core::SendChecked;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
@@ -593,7 +594,7 @@ fn card(title: &str, asked: &Asked, report: &PullReport) -> (Plan, PlanFacts) {
     if uploads > 0 {
         steps.push(step(
             StepKind::Info,
-            format!("To upload: {} not in the cloud yet", files(uploads)),
+            format!("{} not in the cloud yet, to upload", files(uploads)),
         ));
     }
     if records > 0 {
@@ -827,7 +828,7 @@ impl Actions {
             .and_then(|id| asked(call, id, &answers, keep_backups));
         let asked = match asked {
             Ok(asked) => asked,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
         let runtime = self.runtime.clone();
@@ -853,13 +854,13 @@ impl Actions {
                     plan,
                     facts,
                     inputs,
-                }) => reply.send(Ok(Planned {
+                }) => reply.send_checked(Ok(Planned {
                     plan: *plan,
                     facts,
                     inputs,
                     handle: PlanHandle::new(Agreed::Saves(run)),
                 })),
-                Err(e) => reply.send(Err(e)),
+                Err(e) => reply.send_checked(Err(e)),
             }
         });
     }

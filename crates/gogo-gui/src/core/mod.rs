@@ -57,6 +57,23 @@ use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
+/// [`PlanReply::send`] that, in a test, first checks the plan's step words
+/// ([`crate::dialog::assert_kind_said_once`]): every plan the core makes is checked, not
+/// only the ones a test waits on.
+pub(crate) trait SendChecked {
+    fn send_checked(self, planned: Result<Planned, ErrorView>);
+}
+
+impl SendChecked for PlanReply {
+    fn send_checked(self, planned: Result<Planned, ErrorView>) {
+        #[cfg(test)]
+        if let Ok(planned) = &planned {
+            crate::dialog::assert_kind_said_once(&planned.plan);
+        }
+        self.send(planned);
+    }
+}
+
 pub(crate) use actions::Actions;
 pub(crate) use download::Downloads;
 pub(crate) use engine::{Engine, Parts};
@@ -806,7 +823,7 @@ impl Backend for CoreBackend {
         // here (design 26 §3.7).
         let reply = reply.map_text(crate::plain::sentence);
         if self.shared.engine.signing_out() {
-            return reply.send(Err(sign_out::going()));
+            return reply.send_checked(Err(sign_out::going()));
         }
         match call.name() {
             "account.sign_out" => return self.plan_sign_out(call, reply),
@@ -815,11 +832,11 @@ impl Backend for CoreBackend {
             "game.setup" | "game.build" => return self.installs.plan(call, reply),
             name if Actions::handles(name) => return self.actions.plan(call, answer, reply),
             "account.sign_in" => {}
-            _ => return reply.send(Err(errors::unavailable())),
+            _ => return reply.send_checked(Err(errors::unavailable())),
         }
         // Nothing to show on a card: facts that report a change would make the model
         // ask for a confirmation, and the user has just given the answer.
-        reply.send(Ok(Planned {
+        reply.send_checked(Ok(Planned {
             plan: Plan {
                 verb: "Sign in".to_string(),
                 title: "Sign in".to_string(),

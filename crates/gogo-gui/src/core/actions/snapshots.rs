@@ -427,7 +427,11 @@ const PIN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// snapshot and the saves is read again, so a real change still shows a new card. A
 /// folder that exists by the time it runs is never used (core picks another name).
 #[derive(Default)]
-pub(super) struct Pins(std::sync::Mutex<std::collections::HashMap<u64, Pin>>);
+pub(super) struct Pins(
+    std::sync::Mutex<std::collections::HashMap<u64, Pin>>,
+    /// The last token handed out: never reused, so a dropped guard can't clear a later pin.
+    std::sync::atomic::AtomicU64,
+);
 
 /// The snapshot and the saves choice a rollback card was asked for.
 type Asked = (Option<u64>, Option<bool>);
@@ -435,13 +439,49 @@ type Asked = (Option<u64>, Option<bool>);
 struct Pin {
     stamp: String,
     asked: Asked,
-    at: std::time::Instant,
+    /// When the pin is forgotten: [`PIN_FOR`] after its last plan, or [`GRACE`] after a
+    /// plan was dropped, whichever is sooner.
+    expires: std::time::Instant,
+    /// Which plan of the card last used the pin: see [`PinGuard`].
+    token: u64,
+}
+
+/// Held by the rollback card's plan. The card is planned again when its name is typed,
+/// and the plan it replaces is dropped just before the new one is made, so a drop does
+/// not forget the time at once: the pin only has [`GRACE`] left, which the new plan
+/// renews. A cancelled card's time is then gone within [`GRACE`], not [`PIN_FOR`]. A
+/// plan that was answered ends it at once ([`PinGuard::clear`]). The guard carries the
+/// token its own plan got, so a plan that has been replaced leaves the pin alone.
+pub(super) struct PinGuard {
+    pins: std::sync::Arc<Pins>,
+    id: u64,
+    token: u64,
+}
+
+/// How long a dropped plan leaves its time for the plan that replaces it.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl PinGuard {
+    /// The card was answered: forget its time now.
+    pub(super) fn clear(self) {
+        let mut pins = self.pins.0.lock().unwrap_or_else(|e| e.into_inner());
+        if pins.get(&self.id).is_some_and(|p| p.token == self.token) {
+            pins.remove(&self.id);
+        }
+    }
+}
+
+impl Drop for PinGuard {
+    fn drop(&mut self) {
+        self.pins
+            .release_at(self.id, self.token, std::time::Instant::now());
+    }
 }
 
 impl Pins {
     /// The time for this plan of `call`'s rollback of game `id`: the one pinned for
-    /// the same ask, else a new one, which is pinned.
-    pub(super) fn stamp(&self, id: u64, call: &Call) -> String {
+    /// the same ask, else a new one, which is pinned; and the guard of this plan.
+    pub(super) fn stamp(self: &std::sync::Arc<Self>, id: u64, call: &Call) -> (String, PinGuard) {
         let asked = (
             match call.arg("n") {
                 Some(Value::Num(n)) => Some(*n as u64),
@@ -449,19 +489,39 @@ impl Pins {
             },
             call.bool("drop_saves"),
         );
-        self.stamp_at(id, asked, std::time::Instant::now())
+        let (stamp, token) = self.pin_at(id, asked, std::time::Instant::now());
+        let guard = PinGuard {
+            pins: std::sync::Arc::clone(self),
+            id,
+            token,
+        };
+        (stamp, guard)
     }
 
-    /// The game's rollback card was answered: forget its time.
-    pub(super) fn clear(&self, id: u64) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    }
-
-    fn stamp_at(&self, id: u64, asked: Asked, now: std::time::Instant) -> String {
+    /// The plan holding `token` was dropped: the pin has only [`GRACE`] left.
+    fn release_at(&self, id: u64, token: u64, now: std::time::Instant) {
         let mut pins = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        pins.retain(|_, p| now.duration_since(p.at) < PIN_FOR);
-        if let Some(pin) = pins.get(&id).filter(|p| p.asked == asked) {
-            return pin.stamp.clone();
+        if let Some(pin) = pins.get_mut(&id).filter(|p| p.token == token) {
+            pin.expires = pin.expires.min(now + GRACE);
+        }
+    }
+
+    /// Whether no time is pinned: an interrupted rollback names no folder, so it pins none.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// The pinned time and the token of this plan.
+    fn pin_at(&self, id: u64, asked: Asked, now: std::time::Instant) -> (String, u64) {
+        let mut pins = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        pins.retain(|_, p| p.expires > now);
+        let token = self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let expires = now + PIN_FOR;
+        if let Some(pin) = pins.get_mut(&id).filter(|p| p.asked == asked) {
+            pin.token = token;
+            pin.expires = expires;
+            return (pin.stamp.clone(), token);
         }
         let stamp = rollback::new_stamp();
         pins.insert(
@@ -469,10 +529,11 @@ impl Pins {
             Pin {
                 stamp: stamp.clone(),
                 asked,
-                at: now,
+                expires,
+                token,
             },
         );
-        stamp
+        (stamp, token)
     }
 }
 
@@ -501,7 +562,7 @@ pub(super) fn plan_rollback(
     call: &Call,
     keep_auto: usize,
     build_files: Option<BuildFiles>,
-    stamp: Option<String>,
+    stamp: impl FnOnce() -> Option<String>,
 ) -> Result<Planned, ErrorView> {
     let title = errors::path(title);
     let card = |verb: &str, question: String, steps, warnings| Plan {
@@ -551,7 +612,7 @@ pub(super) fn plan_rollback(
         drop_saves: call.bool("drop_saves") == Some(true),
         keep_auto,
         build_files,
-        stamp,
+        stamp: stamp(),
         ..RollbackOptions::default()
     };
     let plan =
@@ -599,46 +660,99 @@ pub(super) fn plan_rollback(
 mod tests {
     use super::*;
 
+    const SAME: Asked = (Some(1), Some(false));
+
+    fn set(pins: &Pins, stamp: &str) {
+        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = stamp.to_string();
+    }
+
     #[test]
     fn a_card_keeps_its_time_for_the_same_ask_only_and_for_a_while() {
         use std::time::{Duration, Instant};
         let pins = Pins::default();
         let t0 = Instant::now();
-        let first = pins.stamp_at(10, (Some(1), Some(false)), t0);
+        let (first, _) = pins.pin_at(10, SAME, t0);
         // Same game, same ask: the same time, however often it is planned.
         let later = t0 + Duration::from_secs(5);
-        assert_eq!(pins.stamp_at(10, (Some(1), Some(false)), later), first);
+        assert_eq!(pins.pin_at(10, SAME, later).0, first);
         // Another game has its own: it is pinned apart.
-        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
-        let other = pins.stamp_at(11, (Some(1), Some(false)), later);
+        set(&pins, "A");
+        let other = pins.pin_at(11, SAME, later).0;
         assert_ne!(other, "A");
-        assert_eq!(pins.stamp_at(10, (Some(1), Some(false)), later), "A");
+        assert_eq!(pins.pin_at(10, SAME, later).0, "A");
         // Another snapshot or saves choice is another card: a fresh time.
-        assert_ne!(pins.stamp_at(10, (Some(2), Some(false)), later), "A");
-        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
-        assert_ne!(pins.stamp_at(10, (Some(2), Some(true)), later), "A");
-        // It expires.
-        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
-        let at = pins.0.lock().unwrap()[&10].at;
-        assert_eq!(
-            pins.stamp_at(
-                10,
-                (Some(2), Some(true)),
-                at + PIN_FOR - Duration::from_secs(1)
-            ),
+        assert_ne!(pins.pin_at(10, (Some(2), Some(false)), later).0, "A");
+        set(&pins, "A");
+        assert_ne!(pins.pin_at(10, (Some(2), Some(true)), later).0, "A");
+        // It expires, PIN_FOR after the last plan.
+        set(&pins, "A");
+        let at = later;
+        let almost = at + PIN_FOR - Duration::from_secs(1);
+        assert_eq!(pins.pin_at(10, (Some(2), Some(true)), almost).0, "A");
+        assert_ne!(
+            pins.pin_at(10, (Some(2), Some(true)), almost + PIN_FOR).0,
             "A"
         );
-        assert_ne!(pins.stamp_at(10, (Some(2), Some(true)), at + PIN_FOR), "A");
     }
 
     #[test]
     fn an_answered_card_forgets_its_time() {
+        let pins = std::sync::Arc::new(Pins::default());
+        let t0 = std::time::Instant::now();
+        let (_, token) = pins.pin_at(10, SAME, t0);
+        set(&pins, "A");
+        PinGuard {
+            pins: std::sync::Arc::clone(&pins),
+            id: 10,
+            token,
+        }
+        .clear();
+        assert_ne!(pins.pin_at(10, SAME, t0).0, "A");
+    }
+
+    #[test]
+    fn a_cancelled_card_forgets_its_time_soon() {
+        use std::time::Duration;
         let pins = Pins::default();
         let t0 = std::time::Instant::now();
-        pins.stamp_at(10, (Some(1), Some(false)), t0);
-        pins.0.lock().unwrap().get_mut(&10).unwrap().stamp = "A".to_string();
-        pins.clear(10);
-        assert_ne!(pins.stamp_at(10, (Some(1), Some(false)), t0), "A");
+        let (_, token) = pins.pin_at(10, SAME, t0);
+        set(&pins, "A");
+        pins.release_at(10, token, t0);
+        let in_grace = t0 + GRACE - Duration::from_secs(1);
+        assert_eq!(pins.pin_at(10, SAME, in_grace).0, "A");
+        let (_, token) = pins.pin_at(10, SAME, in_grace);
+        pins.release_at(10, token, in_grace);
+        assert_ne!(pins.pin_at(10, SAME, in_grace + GRACE).0, "A");
+    }
+
+    #[test]
+    fn a_card_planned_again_and_again_keeps_its_time() {
+        use std::time::Duration;
+        let pins = Pins::default();
+        let t0 = std::time::Instant::now();
+        let (_, first) = pins.pin_at(10, SAME, t0);
+        set(&pins, "A");
+        // Typed, the plan is dropped, planned again a second later ...
+        pins.release_at(10, first, t0);
+        let t1 = t0 + Duration::from_secs(1);
+        let (stamp, second) = pins.pin_at(10, SAME, t1);
+        assert_eq!(stamp, "A");
+        // ... typed again 6 s after the first drop, planned again at 7 s.
+        pins.release_at(10, second, t0 + Duration::from_secs(6));
+        let t2 = t0 + Duration::from_secs(7);
+        assert_eq!(pins.pin_at(10, SAME, t2).0, "A");
+    }
+
+    #[test]
+    fn a_replaced_plan_dropping_late_leaves_the_new_plans_pin() {
+        let pins = Pins::default();
+        let t0 = std::time::Instant::now();
+        let (_, old) = pins.pin_at(10, SAME, t0);
+        let (_, new) = pins.pin_at(10, SAME, t0);
+        pins.release_at(10, old, t0);
+        assert_eq!(pins.0.lock().unwrap()[&10].expires, t0 + PIN_FOR);
+        pins.release_at(10, new, t0);
+        assert_eq!(pins.0.lock().unwrap()[&10].expires, t0 + GRACE);
     }
 
     #[test]

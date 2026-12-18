@@ -6,6 +6,7 @@
 //! cached, and can be stopped between two reads. What it found is kept for the session
 //! alone: it is what a repair fetches and what `game.files` says is verified.
 
+use crate::core::SendChecked;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -230,7 +231,7 @@ impl Downloads {
         });
         match request {
             Ok(request) => self.plan_request(request, reply),
-            Err(e) => reply.send(Err(e)),
+            Err(e) => reply.send_checked(Err(e)),
         }
     }
 

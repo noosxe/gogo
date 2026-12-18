@@ -7,6 +7,7 @@
 //! Every word is the app's: core's own name commands and folders, so they go to the
 //! log only.
 
+use crate::core::SendChecked;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -823,7 +824,7 @@ impl Actions {
         let planned = self.game(call).and_then(|id| Ok((id, asked(call)?)));
         let (id, ask) = match planned {
             Ok(planned) => planned,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let answers: Vec<PromptAnswer> = answer
             .cloned()
@@ -844,13 +845,13 @@ impl Actions {
                     plan,
                     facts,
                     inputs,
-                }) => reply.send(Ok(gogo_gui_model::Planned {
+                }) => reply.send_checked(Ok(gogo_gui_model::Planned {
                     plan: *plan,
                     facts,
                     inputs,
                     handle: PlanHandle::new(Agreed::Dlc(agreed)),
                 })),
-                Err(e) => reply.send(Err(e)),
+                Err(e) => reply.send_checked(Err(e)),
             }
         });
     }

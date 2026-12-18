@@ -7,6 +7,7 @@
 //! cloud-writes gate, and a running game doesn't refuse it. Another job or a set-up
 //! of the game does, as for every job on a game.
 
+use crate::core::SendChecked;
 use std::sync::Arc;
 
 use gogo::cloud::error::CloudError;
@@ -272,7 +273,7 @@ impl Actions {
     pub(super) fn plan_backup(self: &Arc<Self>, call: &Call, reply: PlanReply) {
         let id = match self.free_game(call) {
             Ok(id) => id,
-            Err(e) => return reply.send(Err(e)),
+            Err(e) => return reply.send_checked(Err(e)),
         };
         let (engine, installs) = (Arc::clone(&self.engine), Arc::clone(&self.installs));
         let runtime = self.runtime.clone();
@@ -308,13 +309,13 @@ impl Actions {
                 return;
             }
             match planned {
-                Ok((title, plan, facts, said, held)) => reply.send(Ok(Planned {
+                Ok((title, plan, facts, said, held)) => reply.send_checked(Ok(Planned {
                     plan,
                     facts,
                     inputs: snapshots::digest(&said),
                     handle: PlanHandle::new(Agreed::Backup { title, held }),
                 })),
-                Err(e) => reply.send(Err(e)),
+                Err(e) => reply.send_checked(Err(e)),
             }
         });
     }

@@ -1865,6 +1865,8 @@ fn a_rollback_that_stopped_part_way_is_finished_first() {
         );
         let card = app.confirm().await;
         assert!(card.contains("Finish the interrupted rollback"), "{card}");
+        // Finishing a rollback names no folder: no time is pinned for its card.
+        assert!(app.model.backend().actions().pins.is_empty());
         app.until("the typed confirmation", |d| {
             matches!(d.model.modal(), Some(Modal::Strong { .. }))
         })
