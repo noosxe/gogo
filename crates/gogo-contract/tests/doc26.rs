@@ -327,6 +327,7 @@ fn expected(action: &str, p: &DocParam) -> Expect {
         (_, "runtime" | "renderer") => T::CatalogId,
         (_, "lang") => T::Lang,
         (_, "version") => T::Version,
+        ("env.remove", "stored") => T::StoredEnvKey,
         (_, "name") => T::EnvName,
         (_, "monitor") => T::Monitor,
         (_, "dlc") => T::DlcIdsOrAll,

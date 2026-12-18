@@ -310,6 +310,10 @@ fn normalise(param: &Param, v: &Value) -> Option<Value> {
         | T::PaletteScope
         | T::UiVar
         | T::UnusedOrCatalogId => id(v),
+        T::StoredEnvKey => v
+            .as_str()
+            .filter(|s| gogo_contract::actions::from_stored_key(s).is_some())
+            .map(Value::str),
         T::Route => v
             .as_str()
             .filter(|s| routes::route_spec(s).is_some())

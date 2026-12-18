@@ -271,6 +271,9 @@ pub enum ParamType {
     Monitor,
     /// The name of an existing `game.env(id)` row.
     EnvName,
+    /// The stored name of a `game.env(id)` row whose name is not a valid variable name,
+    /// as [`stored_key`] writes it. Only the env table's own Remove carries one.
+    StoredEnvKey,
     /// A key on the skin-settable list (S21).
     SettingKey,
     /// A value for it, validated like `config set`.
@@ -652,6 +655,17 @@ pub const ACTIONS: &[ActionSpec] = &[
         Plan,
         Confirm,
     ),
+    // A row whose name is not a valid variable name can't be named to `env.unset`: this
+    // takes it away by its exact stored name, which the table hands over (`game.env`'s
+    // `stored`). Only the env table's own Remove runs it.
+    ActionSpec {
+        name: "env.remove",
+        params: &[p("id", T::GameId), p("stored", T::StoredEnvKey)],
+        kind: Plan,
+        tier: Confirm,
+        escalation: None,
+        binding: Binding::AppOnly,
+    },
     ActionSpec {
         name: "env.reveal",
         params: &[p("id", T::GameId), p("name", T::EnvName)],
@@ -821,6 +835,44 @@ pub fn skin_action(name: &str) -> Option<&'static ActionSpec> {
     action(name).filter(|a| a.binding == Binding::Skin)
 }
 
+/// The most bytes of a stored env name that [`from_stored_key`] takes.
+pub const MAX_STORED_KEY: usize = 256;
+
+/// `name` as a [`ParamType::StoredEnvKey`]: `x` and the hex of its bytes, in lower case.
+/// It has no control character, and it is never empty (the empty name is `x`).
+#[must_use]
+pub fn stored_key(name: &str) -> String {
+    use std::fmt::Write as _;
+    let mut key = String::with_capacity(1 + 2 * name.len());
+    key.push('x');
+    for b in name.bytes() {
+        let _ = write!(key, "{b:02x}");
+    }
+    key
+}
+
+/// The name `key` stands for, or `None` for anything [`stored_key`] doesn't write: no
+/// leading `x`, an odd length, a character that is not lower-case hex, more than
+/// [`MAX_STORED_KEY`] bytes, or bytes that are not text.
+#[must_use]
+pub fn from_stored_key(key: &str) -> Option<String> {
+    let hex = key.strip_prefix('x')?;
+    if hex.len() % 2 != 0 || hex.len() > 2 * MAX_STORED_KEY {
+        return None;
+    }
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let bytes = hex
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// The input variables bound when a control's action fires: the option a `select` was
 /// set to (`value`) and a `toggle`'s state before the input (`on`). Only those two
 /// elements may use them in `args`.
@@ -875,6 +927,7 @@ mod tests {
     #[test]
     fn app_only_actions_are_not_bindable() {
         assert!(skin_action("env.reveal").is_none());
+        assert!(skin_action("env.remove").is_none());
         assert!(skin_action("settings.set_app").is_none());
         assert!(skin_action("env.edit").is_some());
         assert_eq!(
@@ -882,8 +935,48 @@ mod tests {
                 .iter()
                 .filter(|a| a.binding == Binding::AppOnly)
                 .count(),
-            2
+            3
         );
+    }
+
+    #[test]
+    fn a_stored_key_round_trips_and_nothing_else_is_taken() {
+        for name in [
+            "",
+            "\u{410}PI",
+            "A B",
+            "tab\there",
+            "nul\0",
+            "\u{202e}x",
+            "1A",
+        ] {
+            let key = stored_key(name);
+            assert!(
+                key.starts_with('x') && !key.chars().any(char::is_control),
+                "{key}"
+            );
+            assert_eq!(from_stored_key(&key).as_deref(), Some(name));
+        }
+        let biggest = "a".repeat(MAX_STORED_KEY);
+        assert_eq!(
+            from_stored_key(&stored_key(&biggest)),
+            Some(biggest.clone())
+        );
+        assert_eq!(from_stored_key(&stored_key(&format!("{biggest}a"))), None);
+        for bad in [
+            "",
+            "ab",
+            "x0",
+            "x0g0",
+            "xAB",
+            "x4",
+            "x 41",
+            "x41\n",
+            "xc3",
+            "x\u{ff21}",
+        ] {
+            assert_eq!(from_stored_key(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
