@@ -124,6 +124,11 @@ struct Row<'v> {
     locked: bool,
     /// The per-game override sets it: it can be unset.
     own: bool,
+    /// The name is not a valid variable name: shown spelt out, never edited or revealed.
+    stray: bool,
+    /// The stored name of a `stray` row the user's own layer sets (`env.remove`); empty
+    /// for any other row.
+    stored: String,
 }
 
 impl<'v> Row<'v> {
@@ -142,6 +147,8 @@ impl<'v> Row<'v> {
             word: m.get("source").map(Value::display).unwrap_or_default(),
             locked: matches!(m.get("locked"), Some(Value::Bool(true))),
             own: matches!(m.get("own"), Some(Value::Bool(true))),
+            stray: matches!(m.get("stray"), Some(Value::Bool(true))),
+            stored: m.get("stored").map(Value::display).unwrap_or_default(),
         })
     }
 }
@@ -157,6 +164,19 @@ fn source_of(m: &BTreeMap<String, Value>) -> String {
         text = format!("{text} · replaces {}", beaten.join(", "));
     }
     text
+}
+
+/// Why a row with a name no variable can have offers no Edit and no Reveal, and where to
+/// fix it. The name is not in it, and no value.
+fn why_stray(row: &Row<'_>) -> String {
+    let from = label(&row.word);
+    if row.stored.is_empty() && row.word == "override" {
+        "Not a valid variable name, so it can't be edited or revealed. It is in your own settings but can't be removed here: edit the settings file by hand.".to_owned()
+    } else if row.stored.is_empty() {
+        format!("Not a valid variable name, so it can't be edited or revealed. Set by: {from}.")
+    } else {
+        "Not a valid variable name, so it can't be edited or revealed. Set in your own settings: Remove takes it away.".to_owned()
+    }
 }
 
 /// The app's own layout of a part, before any style.
@@ -449,6 +469,18 @@ impl<'a> Binder<'a> {
             &row.source,
             cx,
         )?;
+        if row.stray {
+            let why = why_stray(row);
+            let key = format!("{key}/why");
+            let node = self.part_text(table, "source", id, &key, &why, cx)?;
+            // A sentence, not a word: the row's whole width, over up to three lines.
+            if let Some(node) = self.tree.node_mut(node) {
+                node.layout.max_width = Dim::Auto;
+                if let gogo_ui_ir::Kind::Text { style, .. } = &mut node.kind {
+                    style.max_lines = 3;
+                }
+            }
+        }
         let bottom = self.line(table, id, &format!("{key}/bottom"))?;
         let value_key = format!("{key}/value");
         let shown = self
@@ -475,7 +507,7 @@ impl<'a> Binder<'a> {
         }
         let controls_key = format!("{key}/controls");
         let controls = self.controls_box(table, bottom, &controls_key)?;
-        if let Some(cell) = secret {
+        if let Some(cell) = secret.filter(|_| !row.stray) {
             let name = row.name;
             let (word, said) = match shown {
                 None => ("Reveal", format!("Reveal {name}")),
@@ -583,7 +615,7 @@ impl<'a> Binder<'a> {
     ) -> R<()> {
         let mut offered = Vec::new();
         let name = row.name;
-        if !row.locked {
+        if !row.locked && !row.stray {
             offered.push(Control {
                 part: "edit",
                 label: "Edit",
@@ -591,7 +623,14 @@ impl<'a> Binder<'a> {
                 action: self.env_call(table, "env.edit", Some(name))?,
             });
         }
-        if row.own {
+        if !row.stored.is_empty() {
+            offered.push(Control {
+                part: "unset",
+                label: "Remove",
+                name: format!("Remove {name}"),
+                action: self.env_remove(table, &row.stored)?,
+            });
+        } else if row.own {
             offered.push(Control {
                 part: "unset",
                 label: "Unset",
@@ -670,6 +709,41 @@ impl<'a> Binder<'a> {
                 let value = match param.name {
                     "id" => table.game.clone(),
                     "name" => Value::str(var?),
+                    _ => return None,
+                };
+                Some(CallArg {
+                    param,
+                    route_param: None,
+                    value: ArgValue::Value(value),
+                    plain_field: None,
+                })
+            })
+            .collect();
+        let location = self.code.sources().location(table.at);
+        self.register(
+            ActionCall {
+                spec,
+                args,
+                location,
+            },
+            table.at,
+        )
+        .map(Some)
+    }
+
+    /// The call of `env.remove` for this table's game: the app's own, entered in the
+    /// action table as `env.unset` is. No skin can bind it.
+    fn env_remove(&mut self, table: &Table<'a>, stored: &str) -> R<Option<ActionRef>> {
+        let Some(spec) = action("env.remove") else {
+            return Ok(None);
+        };
+        let args = spec
+            .params
+            .iter()
+            .filter_map(|param| {
+                let value = match param.name {
+                    "id" => table.game.clone(),
+                    "stored" => Value::str(stored),
                     _ => return None,
                 };
                 Some(CallArg {

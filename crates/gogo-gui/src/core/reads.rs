@@ -376,7 +376,7 @@ mod name_tests {
             gogo_contract::actions::from_stored_key(&rows[0].stored).as_deref(),
             Some("\u{410}PI_KEY")
         );
-        assert!(!rows[1].stray && rows[1].stored.is_empty() && !rows[1].own);
+        assert!(rows[1].stray && rows[1].stored.is_empty() && !rows[1].own);
         assert!(!rows[2].stray && rows[2].stored.is_empty() && rows[2].own);
     }
 
