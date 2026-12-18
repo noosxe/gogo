@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gogo_gui_model::{InputEvent, RevealWait, Revealed, Secret};
+use gogo_gui_model::{ErrorView, InputEvent, RevealWait, Revealed, Secret};
 use gogo_skin::{Mode, RevealSlot, RevealView};
 use gogo_ui_interact::{LayerId, Target};
 use gogo_ui_ir::NodeId;
@@ -181,31 +181,118 @@ fn between(a: Rect, b: Rect) -> f64 {
     (b.y0 - a.y1).max(a.y0 - b.y1).max(0.0)
 }
 
+/// Why a value is not shown, or no longer: said to the user in fixed words, with no text
+/// of the skin's and no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// The table's blocks are not each inside the frame and below the one before.
+    Order,
+    /// The name is cut to fewer than [`LEAST_CUT_CHARS`] characters.
+    NameCut,
+    /// Another row's name is drawn the same.
+    NamesAlike,
+    /// Another row's name is as near the Reveal as its own: the rows touch.
+    Touching,
+    /// Another row's name is nearer the Reveal.
+    NotNearest,
+    /// The name, the cell or the Reveal is not plainly in sight.
+    NotInView,
+    /// The name is over [`LONGEST_LABEL`] characters.
+    LongName,
+    /// The name is not one the settings accept.
+    OddName,
+    /// The table is for another game than the page's.
+    OtherGame,
+    /// The row changed or went while its value showed.
+    RowGone,
+    /// The user went to another page, tab or layer: said to nobody.
+    Away,
+    /// The game has no title to show in front of the value, or one over the limit.
+    NoTitle,
+}
+
+impl Refusal {
+    /// What it says, in the notice.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Order => {
+                "The skin lays the table out so that a row's name and its Reveal can't be told \
+                 from another's."
+            }
+            Self::NameCut => "The name is cut too short to tell which variable it is.",
+            Self::NamesAlike => "Two variables are drawn with the same name.",
+            Self::Touching => {
+                "The skin puts the rows so close that the Reveal can't be told from its neighbour's."
+            }
+            Self::NotNearest => "The Reveal is not the one nearest its own variable's name.",
+            Self::NotInView => {
+                "The name, the value or the Reveal is not fully in view. Scroll the row into \
+                 view, wait for a note over it to go, and try again."
+            }
+            Self::LongName => "The name is over 200 characters.",
+            Self::OddName => {
+                "The name is not a valid variable name, so its value can't be revealed here."
+            }
+            Self::RowGone => "The variable changed or is gone.",
+            Self::Away => "",
+            Self::OtherGame => "The table is not for the game of this page.",
+            Self::NoTitle => {
+                "The game has no title, or one over 200 characters, so the value can't be \
+                 shown with whose it is."
+            }
+        }
+    }
+
+    /// The failure the user sees; shown, never logged.
+    fn view(self, hidden: bool) -> ErrorView {
+        let title = if hidden {
+            "The value was hidden again"
+        } else {
+            "The value is not shown"
+        };
+        ErrorView::failed(title, self.words())
+    }
+}
+
 /// Whether the name of the row of `slot` is the one a user reads as its Reveal's: whole,
 /// or with [`LEAST_CUT_CHARS`] of it drawn; drawn unlike every other row's; and nearer
 /// the Reveal, up and down, than any of them.
-fn named_apart(screen: &Screen, slot: &RevealSlot) -> bool {
+fn named_apart(screen: &Screen, slot: &RevealSlot) -> Result<(), Refusal> {
     let button = screen.laid.get(slot.button).map(|p| p.rect);
     let (Some(button), Some((own, said, cut))) = (button, drawn_name(screen, slot.label)) else {
-        return false;
+        return Err(Refusal::NotInView);
     };
     // The `…` is not a character of the name.
     if cut && said.chars().count() <= LEAST_CUT_CHARS {
-        return false;
+        return Err(Refusal::NameCut);
     }
     let near = between(own, button);
-    screen.tree.children(slot.frame).iter().all(|&block| {
+    for &block in screen.tree.children(slot.frame) {
         let name = screen
             .tree
             .key(block)
             .and_then(|key| screen.tree.by_key(&format!("{key}/name")));
         // The header and a note have no name.
         let Some(name) = name.filter(|name| *name != slot.label) else {
-            return true;
+            continue;
         };
-        drawn_name(screen, name)
-            .is_some_and(|(at, other, _)| other != said && between(at, button) > near + 0.5)
-    })
+        let Some((at, other, _)) = drawn_name(screen, name) else {
+            return Err(Refusal::NotInView);
+        };
+        if other == said {
+            return Err(Refusal::NamesAlike);
+        }
+        let apart = between(at, button);
+        if apart <= near + 0.5 {
+            // As near, within a rounding: no telling whose it is.
+            return Err(if apart >= near - 0.5 {
+                Refusal::Touching
+            } else {
+                Refusal::NotNearest
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Whether the value of `slot` can be asked for, or go on showing: its table in order, its
@@ -216,12 +303,13 @@ fn beside_its_name(
     slot: &RevealSlot,
     size: (f32, f32),
     toast: Option<&toast::Drawn>,
-) -> bool {
-    if !in_order(screen, slot.frame) || !named_apart(screen, slot) {
-        return false;
+) -> Result<(), Refusal> {
+    if !in_order(screen, slot.frame) {
+        return Err(Refusal::Order);
     }
+    named_apart(screen, slot)?;
     let over = Overdraw::of(screen);
-    [slot.label, slot.cell, slot.button]
+    let shown = [slot.label, slot.cell, slot.button]
         .into_iter()
         .all(|node| {
             let noted = toast.is_some_and(|toast| {
@@ -229,7 +317,12 @@ fn beside_its_name(
                 placed.is_some_and(|placed| toast.covers(placed.visible))
             });
             !noted && plainly_shown(screen, node, size) && uncovered(screen, node, &over)
-        })
+        });
+    if shown {
+        Ok(())
+    } else {
+        Err(Refusal::NotInView)
+    }
 }
 
 /// The Reveal control of `screen` that `target` is.
@@ -309,13 +402,23 @@ impl App {
         self.mask();
         // A control the user could not plainly see beside its own name shows nothing.
         let toast = self.shown.toast.as_deref();
-        let long = slot.name.chars().count() > LONGEST_LABEL;
         let game = slot.game.display();
-        if again
-            || long
-            || !self.of_this_page(&game)
-            || !beside_its_name(&screen, slot, self.shown.size, toast)
-        {
+        if again {
+            return;
+        }
+        let refused = if slot.name.chars().count() > LONGEST_LABEL {
+            Some(Refusal::LongName)
+        } else if gogo::linuxapp::envargs::check_key(&slot.name).is_err() {
+            Some(Refusal::OddName)
+        } else if !self.of_this_page(&game) {
+            Some(Refusal::OtherGame)
+        } else {
+            beside_its_name(&screen, slot, self.shown.size, toast).err()
+        };
+        if let Some(why) = refused {
+            self.refuse(why, false);
+            // Not in a frame: the notice may come up now.
+            self.data.pump();
             return;
         }
         let reads = self.data.env_reads(&game);
@@ -340,6 +443,13 @@ impl App {
         self.reveal_changed = true;
     }
 
+    /// Tells the user why a value is not, or no longer, shown.
+    ///
+    /// Only queued: the model takes it at the next pump, never in the middle of a frame.
+    fn refuse(&mut self, why: Refusal, hidden: bool) {
+        self.data.failures().report(why.view(hidden));
+    }
+
     /// Takes the value when it has arrived. One for a row that came to say something
     /// else is dropped.
     pub(super) fn take_revealed(&mut self) {
@@ -353,12 +463,19 @@ impl App {
         let Some(answer) = wait.take() else {
             return;
         };
-        let usable = |found: &Revealed| {
-            found.source == reveal.source
-                && !found.title.trim().is_empty()
-                && found.title.chars().count() <= LONGEST_LABEL
+        // The title is shown in front of the value, so no direction mark or other format
+        // character in it may reorder the line.
+        let answer = answer.map(|found| Revealed {
+            title: crate::plain::isolate(&crate::plain::line(&found.title)),
+            ..found
+        });
+        let titled = |found: &Revealed| {
+            !found.title.trim().is_empty() && found.title.chars().count() <= LONGEST_LABEL
         };
-        match answer.filter(usable) {
+        let untitled = answer
+            .as_ref()
+            .is_some_and(|found| found.source == reveal.source && !titled(found));
+        match answer.filter(|found| found.source == reveal.source && titled(found)) {
             Some(found) => {
                 reveal.state = State::Shown {
                     value: found.value,
@@ -373,7 +490,12 @@ impl App {
                 }
                 self.reveal_changed = true;
             }
-            None => self.mask(),
+            None => {
+                self.mask();
+                if untitled {
+                    self.refuse(Refusal::NoTitle, false);
+                }
+            }
         }
     }
 
@@ -386,9 +508,9 @@ impl App {
 
     /// Whether the cell of the value is still where it was asked for, in sight and beside
     /// its own name on `screen` in a window of `size`.
-    fn in_sight(&self, screen: &Screen, size: (f32, f32)) -> bool {
+    fn in_sight(&self, screen: &Screen, size: (f32, f32)) -> Result<(), Refusal> {
         let Some(reveal) = &self.reveal else {
-            return false;
+            return Err(Refusal::NotInView);
         };
         let slot = screen.reveals.iter().find(|r| {
             screen.tree.key(r.cell) == Some(reveal.cell.as_str())
@@ -397,12 +519,15 @@ impl App {
                 && r.source == reveal.source
         });
         let same_page = screen.layer().id == reveal.page && self.of_this_page(&reveal.game);
-        let Some(slot) = slot.filter(|_| same_page) else {
-            return false;
+        if !same_page {
+            return Err(Refusal::Away);
+        }
+        let Some(slot) = slot else {
+            return Err(Refusal::RowGone);
         };
         // Reading shows nothing yet, so where the cell is doesn't matter.
         if matches!(reveal.state, State::Reading(_)) {
-            return true;
+            return Ok(());
         }
         beside_its_name(screen, slot, size, self.pending.toast.as_deref())
     }
@@ -431,13 +556,17 @@ impl App {
         page: gogo_ui_layout::Viewport,
     ) -> Option<Drawn> {
         self.reveal.as_ref()?;
+        let mut gone = None;
         // The width settles the lines, and the lines move nothing across.
         for _ in 0..3 {
             let screen = self.pending.screen.clone();
-            let Some(screen) = screen.filter(|s| !self.covered(size) && self.in_sight(s, size))
-            else {
+            let Some(screen) = screen.filter(|_| !self.covered(size)) else {
                 break;
             };
+            if let Err(why) = self.in_sight(&screen, size) {
+                gone = Some(why);
+                break;
+            }
             let Some(reveal) = self.reveal.as_mut() else {
                 break;
             };
@@ -501,8 +630,16 @@ impl App {
                 Err(_) => break,
             }
         }
-        // Not to be shown: mask, and bind the mask again.
+        // Not to be shown: mask, and bind the mask again. A value that was on show says why
+        // it went, where the user caused none of it.
+        let was_shown = matches!(
+            self.reveal.as_ref().map(|r| &r.state),
+            Some(State::Shown { .. })
+        );
         self.mask();
+        if let Some(why) = gone.filter(|w| was_shown && *w != Refusal::Away) {
+            self.refuse(why, true);
+        }
         let scrolled = Some(&self.interaction);
         if let Ok(screen) = self
             .page
@@ -867,16 +1004,18 @@ mod tests {
     #[test]
     fn a_value_of_a_game_with_no_title_to_show_is_not_shown() {
         let title = "A Long Title ".repeat(20);
-        for unusable in ["", "  ", &title[..LONGEST_LABEL + 1]] {
+        let over: String = title.chars().take(LONGEST_LABEL + 1).collect();
+        for unusable in ["", "  ", over.as_str()] {
             let mut app = fixture_app(None);
             another_game(&mut app, "1", unusable);
             press(&mut app, REVEAL, 1_000);
             masked(&app);
+            assert!(told(&mut app, "The value is not shown"), "{unusable:?}");
         }
         // As long as may be, it is shown whole.
-        let title = &title[..LONGEST_LABEL];
+        let title: String = title.chars().take(LONGEST_LABEL).collect();
         let mut app = fixture_app(None);
-        another_game(&mut app, "1", title);
+        another_game(&mut app, "1", &title);
         press(&mut app, REVEAL, 1_000);
         assert!(shows(&app), "not shown");
         let said = spelt(&app, &format!("{title} › EXAMPLE_API_TOKEN = {VALUE}"));
@@ -1059,6 +1198,69 @@ mod tests {
         press(&mut app, REVEAL, 1_000);
         assert!(app.reveal.is_none(), "{what}: read");
         assert!(app.secret_from.is_none(), "{what}: drawn");
+    }
+
+    /// Whether the app tells the user `title`, the refusal's, after a press.
+    fn told(app: &mut App, title: &str) -> bool {
+        // What was queued comes up with the next wake.
+        app.wake();
+        app.draw_window(app.shown.size, 1.0);
+        app.show(at(9_000));
+        heard(app, title)
+    }
+
+    #[test]
+    fn going_to_another_page_while_a_value_shows_says_nothing() {
+        let mut app = revealed();
+        press(&mut app, "Library", 2_000);
+        masked(&app);
+        assert!(!told(&mut app, "The value was hidden again"));
+    }
+
+    #[test]
+    fn a_title_with_direction_marks_is_shown_without_them() {
+        let mut app = fixture_app(None);
+        another_game(&mut app, "1", "Sample \u{202e}Racer\u{200b}");
+        press(&mut app, REVEAL, 1_000);
+        assert!(shows(&app), "not shown");
+        let said = spelt(&app, &format!("Sample Racer › EXAMPLE_API_TOKEN = {VALUE}"));
+        assert_eq!(drawn_glyphs(&app), said);
+    }
+
+    #[test]
+    fn a_refused_press_says_why() {
+        // A name cut short.
+        let style = "font-size 24; tracking 0.3; max-w 160";
+        let (_dir, mut app) = table_app(&[("name", style)], None, "", "");
+        assert!(drawn(&app).0 < LEAST_CUT_CHARS);
+        press(&mut app, REVEAL, 1_000);
+        assert!(told(&mut app, "The value is not shown"));
+        assert!(app.reveal.is_none());
+    }
+
+    #[test]
+    fn a_name_the_settings_refuse_is_not_revealed_and_the_user_is_told() {
+        // A Cyrillic capital A, which the table draws as a Latin one.
+        let mut app = fixture_app(None);
+        change_env(&mut app, |row| {
+            rename(row, "EXAMPLE_API_TOKEN", "\u{410}PI_TOKEN", None);
+        });
+        let tree = app.accessibility_tree();
+        let found = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label().is_some_and(|l| l.starts_with("Reveal ")));
+        let (id, _) = found.expect("a Reveal");
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        };
+        app.accessibility_action(request, at(1_000));
+        frame(&mut app, 1_000);
+        assert!(app.reveal.is_none());
+        assert!(told(&mut app, "The value is not shown"));
     }
 
     #[test]
@@ -1392,7 +1594,7 @@ mod tests {
         let mut app = fixture_app(None);
         let screen = app.shown.screen.clone().expect("a screen");
         let slot = &screen.reveals[0];
-        assert!(beside_its_name(&screen, slot, app.shown.size, None));
+        assert_eq!(beside_its_name(&screen, slot, app.shown.size, None), Ok(()));
         let button = screen.laid.rect(slot.button).expect("laid out");
         // A window whose lower right corner, where the note lies, is the Reveal.
         let corner = Viewport::new(button.x1 as f32 + 16.0, button.y1 as f32 + 16.0);
@@ -1403,7 +1605,10 @@ mod tests {
             .draw(&mut app.page.fonts, corner, colors)
             .expect("drawn")
             .expect("a note");
-        assert!(!beside_its_name(&screen, slot, app.shown.size, Some(&note)));
+        assert_eq!(
+            beside_its_name(&screen, slot, app.shown.size, Some(&note)),
+            Err(Refusal::NotInView)
+        );
     }
 
     /// An app whose game has long names, a long title and a long unbroken source.
@@ -1439,7 +1644,7 @@ mod tests {
         slot.set(game);
         app.wake();
         app.draw_window(size, 1.0);
-        app.show(at(20));
+        app.show(at(600));
         app
     }
 
@@ -1617,5 +1822,6 @@ mod tests {
         );
         frame(&mut app, 2_002);
         masked(&app);
+        assert!(told(&mut app, "The value was hidden again"));
     }
 }
