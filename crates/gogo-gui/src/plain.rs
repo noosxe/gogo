@@ -226,6 +226,13 @@ pub(crate) fn sentence(text: &str) -> String {
     isolate(&block(text))
 }
 
+/// What a skin's text needs from this module: [`isolate`] for the values joined into its
+/// drawn text, and the combining marks `trim` keeps with their letter.
+pub(crate) const SKIN_HOOKS: gogo_skin::expr::TextHooks = gogo_skin::expr::TextHooks {
+    isolate,
+    is_mark: is_combining_mark,
+};
+
 /// A name for a label: [`line`], trimmed, and cut with an ellipsis after `max`
 /// characters.
 pub(crate) fn name(text: &str, max: usize) -> String {

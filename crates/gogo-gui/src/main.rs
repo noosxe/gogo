@@ -172,6 +172,7 @@ fn main() -> ExitCode {
         std::io::stderr().is_terminal(),
     )
     .init();
+    gogo_skin::expr::set_text_hooks(plain::SKIN_HOOKS);
 
     if let Some(dir) = &cli.check_skin {
         return if check::run(dir) {

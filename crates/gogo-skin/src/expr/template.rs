@@ -76,6 +76,30 @@ impl Template {
         }
     }
 
+    /// [`eval_text`](Self::eval_text) for text that is drawn: in a text with holes, what
+    /// each hole gives goes through `isolate` before it is joined to the words around it.
+    /// A template with no or one hole is as `eval_text` has it.
+    pub fn eval_drawn<'a>(
+        &'a self,
+        scope: &'a dyn Scope,
+        isolate: fn(&str) -> String,
+    ) -> Result<Cow<'a, str>, EvalError> {
+        let Template::Interp(segs) = self else {
+            return self.eval_text(scope);
+        };
+        let mut out = String::new();
+        for seg in segs {
+            match seg {
+                Seg::Lit(t) => out.push_str(t),
+                Seg::Expr(e) => match &*eval(e, scope)? {
+                    Value::Str(t) => out.push_str(&isolate(t)),
+                    v => out.push_str(&isolate(&v.display())),
+                },
+            }
+        }
+        Ok(Cow::Owned(out))
+    }
+
     /// Every bare name the template's expressions use, in source order (see
     /// [`Expr::names`]).
     pub fn names(&self) -> Vec<&str> {

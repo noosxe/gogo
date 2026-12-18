@@ -316,17 +316,8 @@ fn stage<'a>(v: Cow<'a, Value>, st: &Stage, s: &dyn Scope) -> Result<Cow<'a, Val
         Stage::Trim(n) => {
             let n = count(n, "trim", s)?;
             let text = v.display();
-            if text.chars().count() <= n {
-                Cow::Owned(Value::Str(text))
-            } else {
-                // The ellipsis takes the last of the `n` characters.
-                let mut out: String = text.chars().take(n.saturating_sub(1)).collect();
-                close_isolates(&mut out);
-                if n > 0 {
-                    out.push('…');
-                }
-                Cow::Owned(Value::Str(out))
-            }
+            let is_mark: fn(char) -> bool = super::hooks().map_or(|_| false, |h| h.is_mark);
+            Cow::Owned(Value::Str(trim_text(&text, n, is_mark)))
         }
         Stage::Take(n) => {
             let n = count(n, "take", s)?.min(MAX_LIST);
@@ -516,6 +507,65 @@ fn status_arg(name: &str, args: &[&Value], span: Span) -> Result<Status, EvalErr
             name: v.display(),
             span,
         })
+}
+
+/// The most characters `trim` counts as one: a character and what goes with it (marks, a
+/// selector, a joiner and the next character, …). A longer run is several, so a chain of
+/// joiners or a stack of marks can't make one unbreakable, unbounded unit.
+pub(super) const CLUSTER_MAX: usize = 8;
+
+/// `text` cut to `n` characters, the last of them an ellipsis when something is cut. What
+/// counts is what is drawn as one: a character with the combining marks (`is_mark`) and
+/// variation selectors after it, or joined to the next by a zero-width joiner, is one up
+/// to [`CLUSTER_MAX`] characters, and a bidi isolate mark is none. The cut never splits
+/// one, and ends every isolate it opens. The result has at most `2 * CLUSTER_MAX * (n + 1)`
+/// characters whatever the text holds, isolate marks included.
+pub(super) fn trim_text(text: &str, n: usize, is_mark: fn(char) -> bool) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    let budget = n.saturating_add(1).saturating_mul(CLUSTER_MAX);
+    // Where each of the first `n + 1` clusters starts, and where the budget ran out.
+    let mut starts = Vec::new();
+    let mut ran_out = None;
+    let (mut joined, mut size) = (false, 0);
+    for (seen, (at, c)) in text.char_indices().enumerate() {
+        if starts.len() > n {
+            break;
+        }
+        if seen >= budget {
+            ran_out = Some(at);
+            break;
+        }
+        if matches!(c, '\u{2066}'..='\u{2069}') {
+            continue;
+        }
+        let continues = size < CLUSTER_MAX
+            && !starts.is_empty()
+            && (joined
+                || c == '\u{200d}'
+                || matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}' | '\u{20e3}')
+                || is_mark(c));
+        joined = c == '\u{200d}';
+        if continues {
+            size += 1;
+        } else {
+            starts.push(at);
+            size = 1;
+        }
+    }
+    let cut = if starts.len() > n {
+        // The ellipsis takes the last of the `n` places.
+        starts[n - 1]
+    } else if let Some(at) = ran_out {
+        at
+    } else {
+        return text.to_string();
+    };
+    let mut out = text[..cut].to_string();
+    close_isolates(&mut out);
+    out.push('…');
+    out
 }
 
 /// Ends every bidi isolate (LRI, RLI, FSI) that `text` leaves open, so a cut can't let

@@ -899,7 +899,7 @@ impl<'a> Binder<'a> {
         {
             c.text.set_family(&m);
         }
-        let text = self.arg_text(n)?;
+        let text = self.drawn_text(n)?;
         let shown = c.text.shown(&text);
         let mut node = Node::new(Kind::Text {
             text: shown,
@@ -988,7 +988,7 @@ impl<'a> Binder<'a> {
         {
             c.text.set_family(&m);
         }
-        let text = self.arg_text(n)?;
+        let text = self.drawn_text(n)?;
         let mut node = Self::node_of(&c);
         node.a11y.role = if n.name == "display" {
             Role::Status
@@ -1019,8 +1019,8 @@ impl<'a> Binder<'a> {
         };
         let layers = self.layers("button", Some(n), &[])?;
         let c = self.compute_with(&layers, Some(n), true, &states, &cx.text, init)?;
-        let text = self.arg_text(n)?;
-        let name = self.name_of(n, Some(&text), cx)?;
+        let (text, raw) = self.drawn_and_raw(n)?;
+        let name = self.name_of(n, Some(&raw), cx)?;
         let Some(name) = name else {
             return Err(self.fail(BindErrorKind::NoName("`button`"), Some(n.span)));
         };
@@ -1255,8 +1255,8 @@ impl<'a> Binder<'a> {
         };
         let layers = self.layers("menu", Some(n), &[])?;
         let c = self.compute_with(&layers, Some(n), true, states, &cx.text, init)?;
-        let text = self.arg_text(n)?;
-        let Some(name) = self.name_of(n, Some(&text), cx)? else {
+        let (text, raw) = self.drawn_and_raw(n)?;
+        let Some(name) = self.name_of(n, Some(&raw), cx)? else {
             return Err(self.fail(BindErrorKind::NoName("`menu`"), Some(n.span)));
         };
         let focus = self.focus_paint(&layers, Some(n), states, cx, init)?;
@@ -1296,9 +1296,9 @@ impl<'a> Binder<'a> {
     }
 
     fn menu_entry(&mut self, item: &'a AstNode, cx: &Cx) -> R<MenuEntry> {
-        let label = self.arg_text(item)?;
+        let (label, raw) = self.drawn_and_raw(item)?;
         let action = self.call(item, "action", "args")?;
-        let name = self.name_of(item, Some(&label), cx)?;
+        let name = self.name_of(item, Some(&raw), cx)?;
         if action.is_some() && name.is_none() {
             return Err(self.fail(BindErrorKind::NoName("`item`"), Some(item.span)));
         }
@@ -1324,6 +1324,7 @@ impl<'a> Binder<'a> {
         let kind = n.name.as_str();
         let c = self.compute(kind, Some(n), &[], cx, |_| {})?;
         let title = self.prop_text(n, "title")?;
+        let drawn_title = self.drawn_prop(n, "title")?;
         let mut node = Self::node_of(&c);
         node.a11y.role = Role::Group;
         node.a11y.name = title.clone();
@@ -1332,7 +1333,8 @@ impl<'a> Binder<'a> {
             text: c.text.clone(),
             field: cx.field.clone(),
         };
-        let link = self.prop_text(n, "link")?;
+        let link = self.drawn_prop(n, "link")?;
+        let link_name = self.prop_text(n, "link")?;
         if title.is_some() || link.is_some() {
             let hl = self.layers(&format!("{kind}-header"), None, &[])?;
             let hc = self.compute_with(&hl, None, false, &[], &c.text, |c| {
@@ -1341,7 +1343,7 @@ impl<'a> Binder<'a> {
             })?;
             let hkey = format!("{key}/header");
             let hid = self.add(id, &hkey, Self::node_of(&hc), n.span)?;
-            if let Some(t) = &title {
+            if let Some(t) = &drawn_title {
                 let tl = self.layers(&format!("{kind}-title"), None, &[])?;
                 let tc = self.compute_with(&tl, None, false, &[], &hc.text, |_| {})?;
                 let mut tn = Node::new(Kind::Text {
@@ -1380,7 +1382,7 @@ impl<'a> Binder<'a> {
                 }
                 if let Some(node) = self.tree.node_mut(lid) {
                     node.a11y.role = Role::Button;
-                    node.a11y.name = Some(link);
+                    node.a11y.name = link_name;
                     node.a11y.focusable = action.is_some();
                     node.action = action;
                 }
@@ -1395,7 +1397,7 @@ impl<'a> Binder<'a> {
             c.layout.direction = Direction::Row;
             c.layout.align_items = Some(Align::Center);
         })?;
-        let label = self.arg_text(n)?;
+        let (label, raw) = self.drawn_and_raw(n)?;
         let id = self.add(parent, key, Self::node_of(&c), n.span)?;
         let layers = self.layers("field-label", None, &[])?;
         let lc = self.compute_with(&layers, None, false, &[], &c.text, |_| {})?;
@@ -1409,7 +1411,7 @@ impl<'a> Binder<'a> {
         self.add(id, &format!("{key}/label"), l, n.span)?;
         let cx2 = Cx {
             text: c.text,
-            field: Some(Arc::from(label.as_str())),
+            field: Some(Arc::from(raw.as_str())),
         };
         self.children(&n.children, id, key, &cx2)?;
         Ok(id)
@@ -1521,7 +1523,7 @@ impl<'a> Binder<'a> {
         head.a11y.role = Role::Row;
         let hid = self.add(id, &format!("{key}/head"), head, at)?;
         for &(j, col) in &cols {
-            let title = self.arg_text(col)?;
+            let title = self.drawn_text(col)?;
             let cl = self.layers("table-head-cell", None, &[])?;
             let mut cc = self.compute_with(&cl, None, false, &[], &hc.text, |_| {})?;
             self.col_width(col, &mut cc)?;
