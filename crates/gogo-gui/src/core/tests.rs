@@ -2198,3 +2198,112 @@ async fn the_api_client_stops_a_later_hop_to_another_host() {
     assert_eq!(got.status().as_u16(), 302);
     assert!(other.received_requests().await.expect("kept").is_empty());
 }
+
+/// A server that answers `/v2/games/{id}` with a page after `failing` failures.
+async fn store_failing(server: &MockServer, id: u64, failing: u64) {
+    let route = format!("/v2/games/{id}");
+    Mock::given(path(route.as_str()))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(failing)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(path(route.as_str()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(page(&server.uri()), "application/json"),
+        )
+        .with_priority(2)
+        .mount(server)
+        .await;
+}
+
+async fn page_reads(server: &MockServer, id: u64) -> usize {
+    let route = format!("/v2/games/{id}");
+    server
+        .received_requests()
+        .await
+        .expect("recorded")
+        .iter()
+        .filter(|r| r.url.path() == route)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_failed_is_read_again_only_after_the_cool_down() {
+    let server = gog().await;
+    store_failing(&server, 50, 2).await;
+    let rig = rig(&server, Arc::new(SignedIn(true)));
+    let engine = &rig.engine;
+    let wait = super::engine::RETRY_AFTER;
+
+    // However often it is asked for, a failure is read once.
+    for _ in 0..20 {
+        assert!(engine.links(50).await.is_none());
+    }
+    assert_eq!(page_reads(&server, 50).await, 1);
+    // The whole page has a slot of its own and is left alone just the same.
+    for _ in 0..20 {
+        assert!(engine.overview(50).await.is_none());
+    }
+    assert_eq!(page_reads(&server, 50).await, 2);
+
+    engine.advance(wait - Duration::from_secs(30));
+    assert!(engine.links(50).await.is_none());
+    assert!(engine.overview(50).await.is_none());
+    assert_eq!(page_reads(&server, 50).await, 2, "not yet");
+
+    // Due: read once more, and the server answers now. A success is kept for good.
+    engine.advance(Duration::from_secs(30));
+    assert!(engine.links(50).await.is_some());
+    assert_eq!(page_reads(&server, 50).await, 3);
+    engine.advance(wait * 10);
+    assert!(engine.links(50).await.is_some());
+    assert_eq!(page_reads(&server, 50).await, 3);
+    assert_eq!(rig.engine.pages_kept().1, 1, "one entry, not one per try");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_failure_starts_the_cool_down_again() {
+    let server = gog().await;
+    store_failing(&server, 51, 2).await;
+    let rig = rig(&server, Arc::new(SignedIn(true)));
+    let engine = &rig.engine;
+    let wait = super::engine::RETRY_AFTER;
+    assert!(engine.links(51).await.is_none());
+    engine.advance(wait);
+    assert!(engine.links(51).await.is_none(), "failed again");
+    assert_eq!(page_reads(&server, 51).await, 2);
+    engine.advance(wait - Duration::from_secs(30));
+    assert!(engine.links(51).await.is_none());
+    assert_eq!(page_reads(&server, 51).await, 2, "the window began anew");
+    engine.advance(Duration::from_secs(30));
+    assert!(engine.links(51).await.is_some());
+    assert_eq!(page_reads(&server, 51).await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_being_read_is_shared_with_its_pictures() {
+    let server = gog().await;
+    Mock::given(path("/v2/games/52"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(page(&server.uri()), "application/json")
+                .set_delay(Duration::from_millis(300)),
+        )
+        .mount(&server)
+        .await;
+    let rig = rig(&server, Arc::new(SignedIn(true)));
+    let engine = Arc::clone(&rig.engine);
+    let opened = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        async move { engine.overview(52).await }
+    });
+    // The page is being read; its pictures are asked for now, and ride on that read.
+    while !engine.pages_kept().0.contains(&52) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(engine.links(52).await.is_some());
+    assert!(opened.await.expect("joined").is_some());
+    assert_eq!(page_reads(&server, 52).await, 1);
+    assert_eq!(engine.pages_kept().1, 0, "no second entry made");
+}
