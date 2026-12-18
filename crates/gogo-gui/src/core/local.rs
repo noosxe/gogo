@@ -206,10 +206,10 @@ pub(crate) struct EnvVar {
     pub locked: bool,
     /// The per-game override sets it, so it can be unset.
     pub own: bool,
-    /// The name is not a valid variable name (shown spelt out) and the user's own layer
-    /// sets it, so it can be removed, by [`stored`](Self::stored).
+    /// The name is not a valid variable name (shown spelt out): no Edit, no Reveal.
     pub stray: bool,
-    /// For a `stray` row, the stored name as `stored_key` writes it; empty otherwise.
+    /// For a `stray` row the user's own layer sets, its stored name as `stored_key`
+    /// writes it, so it can be removed; empty otherwise.
     pub stored: String,
 }
 

@@ -2815,6 +2815,14 @@ fn contract_cases() -> Vec<Case> {
             Some("\"settings.set_app\""),
         ),
         case(
+            "§4.5",
+            "env.remove bound by a skin",
+            |f| rep(f, GAME, "action=\"game.verify\"", "action=\"env.remove\""),
+            UnknownAction,
+            Route("game"),
+            Some("\"env.remove\""),
+        ),
+        case(
             "§4.9 S21",
             "a setting-toggle of a key the app has no switch for",
             |f| {

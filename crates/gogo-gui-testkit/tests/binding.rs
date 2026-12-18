@@ -1182,6 +1182,71 @@ fn an_inline_env_table_shows_every_control_and_a_mac_build_has_no_add() {
 }
 
 #[test]
+fn a_row_with_a_name_no_variable_can_have_says_why_and_offers_only_remove() {
+    let stored = gogo_contract::actions::stored_key("\u{410}PI_KEY");
+    let row = |name: &str, own: bool, source: &str, stray: bool, stored: &str, value: Value| {
+        let fields = [
+            ("name", Value::str(name)),
+            ("value", value),
+            ("source", Value::str(source)),
+            ("locked", Value::Bool(stray)),
+            ("own", Value::Bool(own)),
+            ("stray", Value::Bool(stray)),
+            ("stored", Value::str(stored)),
+        ];
+        Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into())
+    };
+    let mut f = base();
+    rep(
+        &mut f,
+        "routes/game.kdl",
+        r#"row-actions="menu" title="Environment""#,
+        r#"row-actions="inline" title="Environment""#,
+    );
+    let pkg = skin("default", f);
+    let mut scope = FixtureScope::new();
+    let rows = Value::List(vec![
+        row(
+            "\\u{410}PI_KEY",
+            false,
+            "override",
+            true,
+            &stored,
+            Value::str("CANARY-value"),
+        ),
+        // A masked value, so a Reveal would be offered on a valid name.
+        row("A\\u{20}B", false, "compat", true, "", Value::Masked),
+        row("API_KEY", true, "override", false, "", Value::str("1")),
+    ]);
+    scope.set_call("game.env", GAME_ID, rows);
+    let b = bind(&pkg, "game", &scope);
+    // Remove, by the stored name, on the one the user's layer sets; nothing at all on
+    // the one another layer sets; Edit and Unset where the name is valid.
+    let controls = table_controls(&b);
+    let named: Vec<&str> = controls.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        named,
+        [
+            "Add a variable",
+            "Remove \\u{410}PI_KEY",
+            "Edit API_KEY",
+            "Unset API_KEY"
+        ]
+    );
+    let remove = controls[1].1.as_ref().expect("a call");
+    assert_eq!(remove, &format!("env.remove {GAME_ID} {stored}"));
+    // The reason, with where the other one comes from, and no value anywhere.
+    let texts = table_texts(&b).join("\n");
+    assert!(texts.contains("Remove takes it away"), "{texts}");
+    assert!(texts.contains("Set by: Compatibility."), "{texts}");
+    assert_eq!(
+        texts.matches("can't be edited or revealed").count(),
+        2,
+        "{texts}"
+    );
+}
+
+#[test]
 fn a_variable_named_like_a_part_of_the_table_has_its_own_row() {
     let row = |name: &str| {
         let fields = [

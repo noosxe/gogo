@@ -571,8 +571,8 @@ pub static ENV_VAR: Shape = shape(
         // Set by the per-game override, so `env.unset` can take it away.
         f("own", T::Bool),
         // The name is not a valid variable name, so `name` is only how it is shown
-        // (escaped); `stored` is the hex of the stored name (app-only `env.remove`), set
-        // only when the user's own layer holds it. Empty otherwise.
+        // (escaped). `stored` is the stored name as `env.remove` takes it (app-only), set
+        // only on a `stray` row the user's own layer holds; empty otherwise.
         f("stray", T::Bool),
         f("stored", T::Text),
     ],

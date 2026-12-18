@@ -557,6 +557,10 @@ skin has, not one trick at a time:
 - **The table is a guarded widget** ("Guarded widgets" above): its frame is lifted and its
   look judged as one, every part opaque and in place, every text readable. A look that
   fails is the app's own for the whole table.
+- A row with a stray name has no Edit, Unset or Reveal. It shows a line, in the `source`
+  part's style, that says why and where it comes from, and Remove (in the `unset` part's
+  place, so a skin's style and the table's guard apply as they do to Unset) when the user's
+  own layer sets it.
 - **Reveal** (`env.reveal`) is on each masked row. A value must never be asked for, or
   shown, beside a name that is not its own, so a press reveals nothing, and a value shown
   is masked, unless:
@@ -1253,6 +1257,15 @@ As built: a game's runner settings (#801, `core/actions/`):
     an empty field keeps what is there. Without a name, the name is asked first.
 - **`env.unset`** shows a card: the variable and what takes its place, no value. A row
   that isn't the user's own is refused.
+- **`env.remove`** is `env.unset` for a row whose name is not a valid variable name
+  (`stray`). The row's `name` is only how it is shown, spelt out as `\u{..}`, so the row also
+  carries `stored`: `x` and the hex of the stored name's bytes, set only when the user's own
+  layer holds it. The backend decodes it (even length, at most 256 bytes, lower-case hex, text),
+  refuses a name `check_key` accepts and one the user's layer doesn't hold, and takes exactly
+  that key through core's `remove_stray_env` and the same atomic save as an unset. The card
+  shows the spelt-out name, never a value. The action is app-only: the loader refuses a skin
+  that binds it, `Model::invoke` refuses it, and only `Model::invoke_app` takes it (for the
+  env table's own Remove).
 - **The environment** can be set for a game that isn't set up yet, as in the CLI; the
   runner settings need a set-up game. Core's errors and warnings about words and values
   may quote them, so the app neither shows nor logs them.
