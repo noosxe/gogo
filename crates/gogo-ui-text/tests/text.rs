@@ -129,17 +129,24 @@ fn ellipsize_ends_the_last_kept_line_in_an_ellipsis_within_the_width() {
 }
 
 #[test]
-fn ellipsize_leaves_text_that_fits_alone() {
-    let st = TextStyle {
-        wrap: true,
-        max_lines: 2,
-        ..style(14.0)
-    };
-    let mut fonts = FontSet::bundled();
-    let mut t = fonts.layout("short", &st);
-    t.ellipsize(&mut fonts, Some(200.0));
-    assert!(!t.is_truncated());
-    assert_eq!(t.text(), "short");
+fn text_that_fits_is_left_alone_by_ellipsize() {
+    for (case, st) in [
+        (
+            "wrapped, two lines",
+            TextStyle {
+                wrap: true,
+                max_lines: 2,
+                ..style(14.0)
+            },
+        ),
+        ("one line", one_line(14.0)),
+    ] {
+        let mut fonts = FontSet::bundled();
+        let mut t = fonts.layout("short", &st);
+        t.ellipsize(&mut fonts, Some(200.0));
+        assert!(!t.is_truncated(), "{case}");
+        assert_eq!(t.text(), "short", "{case}");
+    }
 }
 
 #[test]
@@ -392,15 +399,6 @@ fn one_line_text_wider_than_its_box_is_cut_with_an_ellipsis() {
     t.ellipsize(&mut fonts, Some(2000.0));
     assert!(!t.is_truncated());
     assert_eq!(t.text(), text);
-}
-
-#[test]
-fn one_line_text_that_fits_is_left_alone() {
-    let mut fonts = FontSet::bundled();
-    let mut t = fonts.layout("short", &one_line(14.0));
-    t.ellipsize(&mut fonts, Some(200.0));
-    assert!(!t.is_truncated());
-    assert_eq!(t.text(), "short");
 }
 
 #[test]
