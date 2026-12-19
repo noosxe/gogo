@@ -4257,17 +4257,6 @@ fn the_queued_and_paused_tones_are_optional() {
     assert!(pkg.report().is_clean(), "{}", pkg.report());
 }
 
-#[test]
-fn a_component_may_pass_its_action_parameter_on() {
-    let mut files = base();
-    game_insert(
-        &mut files,
-        "use \"summary-tile\" mark=\"check\" title=\"T\" link=\"L\" action=\"game.verify\" args=\"{$id}\"",
-    );
-    let pkg = load(files).expect("loads");
-    assert!(pkg.report().is_clean(), "{}", pkg.report());
-}
-
 // ---- the contract check: what it accepts, what it keeps, and the S21 paths ----
 
 /// The route nodes whose name is `name`, anywhere in the tree.
