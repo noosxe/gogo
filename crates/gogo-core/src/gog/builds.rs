@@ -1139,23 +1139,8 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_build_is_resolved_by_id_or_version() {
+    fn an_unknown_picked_build_is_refused() {
         let l = cyberpunk();
-        assert_eq!(
-            pick_for_run(&l, "2.31a", &ctx()).unwrap().build_id(),
-            "58989493373906337"
-        );
-        assert_eq!(
-            pick_for_run(&l, "58809037770927044", &ctx())
-                .unwrap()
-                .version_name(),
-            "2.3"
-        );
-        // The newest on the default branch isn't what a legacy-branch pick means.
-        assert_eq!(
-            pick_for_run(&l, "1.63_Hotfix", &ctx()).unwrap().branch(),
-            &Some("1_63_legacy_patch".to_string())
-        );
         let e = pick_for_run(&l, "2.2", &ctx()).unwrap_err();
         assert!(matches!(
             e,

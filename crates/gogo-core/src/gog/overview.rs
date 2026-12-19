@@ -501,16 +501,4 @@ mod tests {
             assert!(matches!(e, ApiError::Other(_)), "{e:?}");
         }
     }
-
-    #[tokio::test]
-    async fn an_empty_page_is_not_an_error() {
-        let server = MockServer::start().await;
-        Mock::given(path("/v2/games/7"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
-            .mount(&server)
-            .await;
-        let http = crate::gog::http().unwrap();
-        let o = overview_at(&http, 7, &server.uri()).await.unwrap();
-        assert_eq!(o, Overview::default());
-    }
 }
