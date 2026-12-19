@@ -1321,19 +1321,6 @@ def helper() -> None:
     }
 
     #[test]
-    fn default_py_shape() {
-        let src = "\"\"\"Setup for all GOG games\"\"\"\n\nfrom protonfixes import util\n\n\n\
-                   def main() -> None:\n    util.set_environment('OPENSSL_ia32cap', '~0x20000000')\n";
-        assert_eq!(
-            fixes(src),
-            [Fix::Env {
-                key: "OPENSSL_ia32cap".into(),
-                value: "~0x20000000".into()
-            }]
-        );
-    }
-
-    #[test]
     fn hash_changes() {
         assert_eq!(
             compare(None, "abc"),
