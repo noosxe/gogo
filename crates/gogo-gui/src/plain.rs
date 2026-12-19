@@ -48,7 +48,7 @@ fn hidden(c: char) -> bool {
 /// A format sign written before a number: the Arabic number signs and end of ayah, the
 /// Arabic disputed end of ayah and the Kaithi number signs. It draws, but only joined to
 /// the digits after it; anywhere else a font may draw it as nothing.
-fn prepended(c: char) -> bool {
+pub(crate) fn prepended(c: char) -> bool {
     matches!(
         c,
         '\u{600}'..='\u{605}' | '\u{6dd}' | '\u{8e2}' | '\u{110bd}' | '\u{110cd}'
@@ -206,10 +206,17 @@ pub(crate) fn isolate(text: &str) -> String {
     while let Some(start) = rest.find(right_to_left) {
         let tail = &rest[start..];
         let stop = tail.find(ends).unwrap_or(tail.len());
-        let end = tail[..stop]
+        let mut end = tail[..stop]
             .char_indices()
             .rfind(|&(_, c)| right_to_left(c) || is_combining_mark(c))
             .map_or(stop, |(at, c)| at + c.len_utf8());
+        // A sign before a number shapes with its digits: an ASCII digit right after it
+        // (the digits of other scripts are right-to-left already) goes in the stretch.
+        if tail[..end].chars().next_back().is_some_and(prepended) {
+            end += tail[end..stop]
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(stop - end);
+        }
         out.push_str(&rest[..start]);
         out.push('\u{2068}');
         out.push_str(&tail[..end]);
@@ -240,7 +247,11 @@ pub(crate) fn name(text: &str, max: usize) -> String {
     let line = line(text);
     let line = line.trim();
     match line.char_indices().nth(max) {
-        Some((cut, _)) => format!("{}\u{2026}", &line[..cut]),
+        // A sign written before a number is not left at the cut without its digit.
+        Some((cut, _)) => format!(
+            "{}\u{2026}",
+            line[..cut].trim_end_matches(prepended).trim_end()
+        ),
         None => line.to_owned(),
     }
 }
@@ -492,6 +503,46 @@ mod tests {
         assert_eq!(isolate("Remove /g/abc?"), "Remove /g/abc?");
         // What the data brings of its own is gone before the app adds its isolates.
         assert_eq!(sentence(&format!("\u{202e}\u{2067}{a}\u{2069}")), inside(a));
+    }
+
+    #[test]
+    fn a_sign_is_isolated_with_its_digits() {
+        let inside = |s: &str| format!("\u{2068}{s}\u{2069}");
+        let sign = "\u{600}";
+        // An ASCII digit that directly follows the sign shapes with it: one stretch.
+        let ascii = format!("\u{5d0}{sign}12");
+        assert_eq!(
+            isolate(&format!("n {ascii} x")),
+            format!("n {} x", inside(&ascii))
+        );
+        // An Arabic-Indic digit is right-to-left already: the same.
+        let indic = format!("\u{5d0}{sign}\u{661}\u{662}");
+        assert_eq!(
+            isolate(&format!("n {indic} x")),
+            format!("n {} x", inside(&indic))
+        );
+        // Only the digits right after it: the rest of the number run is as before.
+        assert_eq!(
+            isolate(&format!("\u{5d0}{sign}1 2")),
+            format!("{} 2", inside(&format!("\u{5d0}{sign}1")))
+        );
+        // A sign at the very end of the text takes nothing.
+        assert_eq!(
+            isolate(&format!("\u{5d0}{sign}")),
+            inside(&format!("\u{5d0}{sign}"))
+        );
+    }
+
+    #[test]
+    fn a_cut_leaves_no_sign_without_its_digit() {
+        let sign = "\u{600}";
+        assert_eq!(name(&format!("ab{sign}12"), 3), "ab\u{2026}");
+        assert_eq!(name(&format!("ab {sign}12"), 4), "ab\u{2026}");
+        assert_eq!(
+            name(&format!("ab{sign}12"), 4),
+            format!("ab{sign}1\u{2026}")
+        );
+        assert_eq!(name(&format!("ab{sign}12"), 6), format!("ab{sign}12"));
     }
 
     #[test]
