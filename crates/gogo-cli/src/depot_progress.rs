@@ -1243,7 +1243,6 @@ mod tests {
         assert!(out.ends_with("copied 1 / 2\n"), "{out:?}");
     }
 
-    /// `--json` / `--quiet` (silent mode) print no notes.
     #[test]
     fn plan_line_marks_a_switch_estimate() {
         const MB: u64 = 1 << 20;
@@ -1298,6 +1297,7 @@ mod tests {
         assert!(out.contains("gogo: cache holds this build"), "{out}");
     }
 
+    /// `--json` / `--quiet` (silent mode) print no notes.
     #[test]
     fn a_silent_renderer_prints_no_notes() {
         let mut r = Renderer::new(Mode::Silent, Vec::new());
