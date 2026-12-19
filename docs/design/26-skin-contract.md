@@ -110,7 +110,8 @@ as `$name` (design 27 §7).
   are false until the user sets one. `high_contrast` has no setting of its own.
 - `app.width` and `app.height` are the size of the page being drawn, in whole logical px:
   the window's size less the safe area, at the app's zoom (design 25 §9), never under
-  640×400. They come from the window alone, not from anything the skin lays out, nor from
+  640×400 (a smaller window is laid out at 640×400 and scaled down to fit, to a zoom of
+  0.25). They come from the window alone, not from anything the skin lays out, nor from
   the dev mode's inspector, so one window size always gives one value. While a safety
   screen is drawn at 1× in big screen (design 25 §9) they say the size of that page, so a
   skin's layout may change under it. There is no other size here: no scale, physical or

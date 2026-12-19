@@ -157,6 +157,9 @@ const MIN_SIZE: (f32, f32) = gogo_gui_model::MIN_SIZE;
 /// How much bigger big screen draws (design 26 §6.3).
 const BIG_SCREEN: f32 = 1.75;
 
+/// The least zoom: a window far under [`MIN_SIZE`] is scaled down no further.
+const LEAST_ZOOM: f32 = 0.25;
+
 /// The share of the window big screen keeps clear at each edge, for a television that
 /// cuts its picture off (design 26 §6.3).
 const SAFE_AREA: f32 = 0.05;
@@ -1419,14 +1422,19 @@ impl App {
 
     /// The app's own zoom for a window of `size` OS logical px with the safe area's
     /// `margins`: 1, or with big screen on up to [`BIG_SCREEN`] while [`MIN_SIZE`] still
-    /// fits inside them.
+    /// fits inside them. A window under [`MIN_SIZE`] in either dimension (a compositor may
+    /// force one) is laid out at [`MIN_SIZE`] and scaled down to fit, to no less than
+    /// [`LEAST_ZOOM`]; a size of 0 (a minimised window) comes to that least.
     fn zoom(&self, size: (f32, f32), margins: (f32, f32)) -> f32 {
-        if !self.prefs.on(GuiFlag::BigScreen) {
-            return 1.0;
-        }
-        ((size.0 - 2.0 * margins.0) / MIN_SIZE.0)
-            .min((size.1 - 2.0 * margins.1) / MIN_SIZE.1)
-            .clamp(1.0, BIG_SCREEN)
+        let fit =
+            ((size.0 - 2.0 * margins.0) / MIN_SIZE.0).min((size.1 - 2.0 * margins.1) / MIN_SIZE.1);
+        let most = if self.prefs.on(GuiFlag::BigScreen) {
+            BIG_SCREEN
+        } else {
+            1.0
+        };
+        // `max` first: a NaN is the least, not a NaN.
+        fit.max(LEAST_ZOOM).min(most)
     }
 
     /// Builds the frame for a window of `size` OS logical px with `scale` device px per
@@ -1440,7 +1448,12 @@ impl App {
             self.pending.zoom = zoom;
         }
         self.pending.safe = (margins.0 / zoom, margins.1 / zoom);
-        self.draw((size.0 / zoom, size.1 / zoom));
+        // Far under the smallest window (past the least zoom) the page is still laid out
+        // at least that big, and the window shows part of it.
+        self.draw((
+            (size.0 / zoom).max(MIN_SIZE.0),
+            (size.1 / zoom).max(MIN_SIZE.1),
+        ));
         // A safety screen that does not fit zoomed is drawn at 1× with no margins: big
         // screen never leaves a question that could be answered without it. Nothing of
         // the zoomed frame is presented.
@@ -1595,8 +1608,9 @@ impl ShellApp for App {
         #[cfg(feature = "fixture")]
         if let Some(targets) = &mut self.targets {
             let layers = self.shown.layers();
-            // Zoom is never under 1; a frame not drawn through a window has none set.
-            let zoom = f64::from(self.shown.zoom.max(1.0));
+            // A frame not drawn through a window has none set (0): 1.
+            let zoom = f64::from(self.shown.zoom);
+            let zoom = if zoom > 0.0 { zoom } else { 1.0 };
             targets.write(&Layers { layers: &layers }, &self.interaction, zoom);
         }
         again

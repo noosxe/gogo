@@ -1743,8 +1743,16 @@ Skins and app widgets lay out in logical px. One number takes them to the displa
   window, so backgrounds and scrims reach the edges, and what is in flow, the popups, the
   palette and the app's panels keep inside. The inspector (dev mode) does not.
 - **Zoom** is 1, or with `gui.big_screen` on `min(1.75, width / 640, height / 400)` of
-  what is inside the safe area, and at least 1. The page is never laid out in less than the
-  smallest window the app asks for, so a small window is left as it is.
+  what is inside the safe area, and at least 1, while the window is 640×400 or more.
+  Under 640×400 in either dimension (the window's minimum size is only a hint, and a
+  tiling compositor may force a smaller one) the zoom is `min(width / 640, height / 400)`
+  of what is inside the safe area, below 1, and at least 0.25: the page is laid out at
+  640×400 at least and the whole frame is scaled down to fit, so a table's cells never
+  overrun. A size of 0 (a minimised window) is the least zoom. Past the least zoom, under
+  160×100, the page is still laid out at 640×400 at least and the window shows part of it.
+  The shell reads the pointer at the frame's scale, so a press lands on what is drawn
+  under it. A safety screen that does not fit is not redrawn at 1× in such a window (that
+  is for undoing a zoom above 1).
 - Pages reflow and text is shaped again at the new size; nothing is stretched. Popups, the
   palette, the inspector and the app's own screens are zoomed with the page. A popup closes
   when the size changes, as for a resize.

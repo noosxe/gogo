@@ -1250,6 +1250,19 @@ fn a_pull_card_that_counts_skipped_locations_fits_the_smallest_window() {
 }
 
 #[test]
+fn a_card_in_a_scaled_down_window_stays_scaled_down_whether_or_not_it_fits() {
+    // The fallback to 1x only undoes a zoom above 1: under 640x400 it would lay the
+    // card out in less than the smallest window.
+    for warnings in [0, 3, 40] {
+        let (_, scale) = card_in((320.0, 200.0), warnings, false);
+        assert_eq!(scale, 0.5, "{warnings} warnings");
+    }
+    let (answerable, scale) = card_in((320.0, 200.0), 40, false);
+    assert!(!answerable, "a card too long for the smallest window");
+    assert_eq!(scale, 0.5);
+}
+
+#[test]
 fn big_screen_never_leaves_a_card_that_could_be_answered_without_it_unanswerable() {
     let sizes = [
         SMALL,
