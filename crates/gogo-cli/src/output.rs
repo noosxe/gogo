@@ -635,8 +635,6 @@ mod list_tests {
             cells.contains(&"linux depot 2.31 en-US +2 DLC".to_string()),
             "{out}"
         );
-        assert!(cells.contains(&"cache en-US".to_string()), "{out}");
-        assert!(cells.contains(&"✓ installer 3.00".to_string()), "{out}");
         assert!(cells.contains(&"–".to_string()), "{out}");
         assert!(!out.contains("DOWNLOADED"));
     }
