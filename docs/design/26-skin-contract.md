@@ -311,8 +311,9 @@ warnings: [Text], reversible }`.
    isolated, because the skin computed it first: a text that is one `{x}` alone, a value
    kept in a `let` or passed as a component parameter and drawn bare, and an `env-table`'s
    title. The values an expression compares, searches, sorts or trims never have the
-   marks, and neither has an accessible name or a log line (the log gets the cleaned text
-   on one line). A confirmation typed back is compared without the isolates, joiners,
+   marks. Nor do the accessible names of a `button`, `chip`, `display`, `menu`, `item`
+   or `field` (each is the text without them), or a log line (the log gets the cleaned
+   text on one line). A confirmation typed back is compared without the isolates, joiners,
    variation selectors and the format signs kept above, both sides composed (NFC).
 
 ## 4. Actions
