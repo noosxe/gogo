@@ -1750,9 +1750,14 @@ Skins and app widgets lay out in logical px. One number takes them to the displa
   640×400 at least and the whole frame is scaled down to fit, so a table's cells never
   overrun. A size of 0 (a minimised window) is the least zoom. Past the least zoom, under
   160×100, the page is still laid out at 640×400 at least and the window shows part of it.
+  The frame is cropped there, and nothing pans it: keyboard focus can land on a control
+  outside the window without the view moving (the control stays in the accessibility
+  tree, so a screen reader still reaches it). The UI is at a quarter of its size by then,
+  and not meant to be used.
   The shell reads the pointer at the frame's scale, so a press lands on what is drawn
   under it. A safety screen that does not fit is not redrawn at 1× in such a window (that
-  is for undoing a zoom above 1).
+  is for undoing a zoom above 1). The 1× fallback is laid out at 640×400 at least too, so
+  a window of 1000×300 is not laid out smaller than that.
 - Pages reflow and text is shaped again at the new size; nothing is stretched. Popups, the
   palette, the inspector and the app's own screens are zoomed with the page. A popup closes
   when the size changes, as for a resize.
