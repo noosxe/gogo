@@ -184,8 +184,7 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
             if (br.y0 - top).abs() > 0.5 {
                 out.push(format!("{}: on a second line", key(b)));
             }
-            if br.y0 < r.y0 - 0.5 || br.y1 > r.y1 + 0.5 || br.x0 < r.x0 - 0.5 || br.x1 > r.x1 + 0.5
-            {
+            if common::past_box(&br, &r) {
                 out.push(format!(
                     "{}: {:.0},{:.0}..{:.0},{:.0} is past its row {:.0},{:.0}..{:.0},{:.0}",
                     key(b),
@@ -208,7 +207,7 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
                     && std::iter::successors(tree.parent(k), |&i| tree.parent(i)).any(|i| i == cell)
             }) {
                 let k = laid.rect(kid).expect("placed");
-                if k.width() > 0.0 && (k.x0 < c.x0 - 0.5 || k.x1 > c.x1 + 0.5) {
+                if k.width() > 0.0 && common::past_x(&k, &c) {
                     out.push(format!(
                         "{}: {:.0}..{:.0} is past its cell's {:.0}..{:.0}",
                         key(kid),
@@ -219,7 +218,7 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
                     ));
                 }
                 if let Some(t) = laid.text(kid)
-                    && t.width() > k.width() as f32 + 1.0
+                    && common::text_wider(t.width(), k.width())
                 {
                     out.push(format!("{}: text wider than its box", key(kid)));
                 }

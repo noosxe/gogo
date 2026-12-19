@@ -110,7 +110,7 @@ fn problems(f: &LibraryFrame, to: &str) -> Vec<String> {
             if k.width() <= 0.0 || !draws(tree, kid) {
                 continue;
             }
-            if k.x0 < c.x0 - 0.5 || k.x1 > c.x1 + 0.5 || k.y0 < c.y0 - 0.5 || k.y1 > c.y1 + 0.5 {
+            if common::past_box(&k, &c) {
                 out.push(format!(
                     "{}: {:.0},{:.0}..{:.0},{:.0} is past its cell {:.0},{:.0}..{:.0},{:.0}",
                     key(kid),
@@ -125,7 +125,7 @@ fn problems(f: &LibraryFrame, to: &str) -> Vec<String> {
                 ));
             }
             let Some(t) = laid.text(kid) else { continue };
-            if t.width() > k.width() as f32 + 1.0 {
+            if common::text_wider(t.width(), k.width()) {
                 out.push(format!("{}: text wider than its box", key(kid)));
             }
             // A skin may capitalise it.

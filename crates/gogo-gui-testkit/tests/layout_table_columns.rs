@@ -115,7 +115,7 @@ fn broken(b: &Bound, l: &Laid) -> Vec<String> {
                 }
                 for &k in b.tree.children(c) {
                     if let Some(t) = l.text(k)
-                        && f64::from(t.width()) > p.content.width() + 1.0
+                        && common::text_wider(t.width(), p.content.width())
                     {
                         out.push(format!(
                             "{tkey} cell {j}: text {:.0} wide in {:.0}",

@@ -108,10 +108,7 @@ fn problems(bound: &Bound, laid: &Laid, transfer: Transfer) -> Vec<String> {
         let kids = bound.tree.children(id);
         nodes.extend_from_slice(kids);
         let rect = laid.rect(id).expect("placed");
-        if id != nav
-            && rect.width() > 0.0
-            && (rect.x1 > content.x1 + 0.5 || rect.x0 < content.x0 - 0.5)
-        {
+        if id != nav && rect.width() > 0.0 && common::past_x(&rect, &content) {
             out.push(format!(
                 "{}: {:.0}..{:.0} is past the bar",
                 key(id),
@@ -123,7 +120,7 @@ fn problems(bound: &Bound, laid: &Laid, transfer: Transfer) -> Vec<String> {
             if text.is_truncated() && !cut.contains(&id) {
                 out.push(format!("{}: text is cut", key(id)));
             }
-            if text.width() > rect.width() as f32 + 1.0 {
+            if common::text_wider(text.width(), rect.width()) {
                 out.push(format!(
                     "{}: text {:.0} wide in a {:.0} box",
                     key(id),
@@ -134,21 +131,12 @@ fn problems(bound: &Bound, laid: &Laid, transfer: Transfer) -> Vec<String> {
         }
         for &kid in kids {
             let r = laid.rect(kid).expect("placed");
-            if r.width() > 0.0 && (r.x1 > rect.x1 + 0.5 || r.x0 < rect.x0 - 0.5) {
+            if r.width() > 0.0 && common::past_x(&r, &rect) {
                 out.push(format!("{} sticks out of {}", key(kid), key(id)));
             }
         }
-        for (i, &a) in kids.iter().enumerate() {
-            for &b in &kids[i + 1..] {
-                let (ra, rb) = (laid.rect(a).expect("placed"), laid.rect(b).expect("placed"));
-                let (dx, dy) = (
-                    ra.x1.min(rb.x1) - ra.x0.max(rb.x0),
-                    ra.y1.min(rb.y1) - ra.y0.max(rb.y0),
-                );
-                if dx > 0.5 && dy > 0.5 {
-                    out.push(format!("{} overlaps {}", key(a), key(b)));
-                }
-            }
+        for (a, b) in common::overlapping(laid, kids) {
+            out.push(format!("{} overlaps {}", key(a), key(b)));
         }
     }
     out

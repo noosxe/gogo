@@ -56,7 +56,7 @@ fn too_wide(bound: &Bound, laid: &Laid) -> Vec<String> {
         .iter()
         .filter_map(|id| {
             let (t, r) = (laid.text(id)?, laid.rect(id)?);
-            (t.width() > r.width() as f32 + 1.0).then(|| {
+            common::text_wider(t.width(), r.width()).then(|| {
                 format!(
                     "{}: text wider than its box",
                     bound.tree.key(id).unwrap_or("?")
