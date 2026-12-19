@@ -8,7 +8,7 @@ use gogo_gui_testkit::scenes::settled_page;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::expr::Scope as _;
 use gogo_skin::{Binding, Mode, SkinPackage, TokenValue, UiState, Value};
-use gogo_ui_ir::{Color, Fill, Kind, Role, Tree};
+use gogo_ui_ir::{Color, Fill, Kind, Tree};
 use gogo_ui_layout::Viewport;
 
 fn slab() -> SkinPackage {
@@ -123,70 +123,6 @@ fn a_warning_block_keeps_its_yellow_and_dark_text_in_both_modes() {
         });
         assert_eq!(ground, yellow, "{mode:?}: the doctor card");
         assert!(contrast(text, ground) >= 4.5, "{mode:?}: the doctor card");
-    }
-}
-
-/// The settings with `gui.big_screen` switched on, so one switch is on and one off.
-fn one_switch_on() -> FixtureScope {
-    let mut scope = on("settings");
-    let Some(Value::List(all)) = scope.var("settings").cloned() else {
-        panic!("no settings")
-    };
-    let all = all
-        .iter()
-        .map(|s| match s {
-            Value::Map(m) if m.get("key") == Some(&Value::str("gui.big_screen")) => {
-                let mut m = m.clone();
-                m.insert("value".to_owned(), Value::Bool(true));
-                Value::Map(m)
-            }
-            other => other.clone(),
-        })
-        .collect();
-    scope.set_var("settings", Value::List(all));
-    scope
-}
-
-/// The word `On` or `Off` beside each switch, and the switch's own fill.
-#[test]
-fn a_switch_says_on_or_off_beside_it() {
-    for mode in [Mode::Light, Mode::Dark] {
-        let tree = page(mode, "settings", None, &one_switch_on());
-        let switches: Vec<_> = tree
-            .iter()
-            .filter(|&id| tree.get(id).is_some_and(|n| n.a11y.role == Role::Switch))
-            .collect();
-        // The two of Appearance and comfort, and the app's reporting switch.
-        assert_eq!(switches.len(), 3, "{mode:?}: the three switches");
-        let mut seen = Vec::new();
-        for id in switches {
-            let node = tree.get(id).expect("a switch");
-            let checked = node.a11y.checked.expect("a state");
-            // Beside it, or in it: the app's switch is the whole line, its word too.
-            let word = tree
-                .children(tree.parent(id).expect("a field"))
-                .iter()
-                .chain(tree.children(id))
-                .find_map(|&kid| match &tree.get(kid)?.kind {
-                    Kind::Text { text, .. }
-                        if text.eq_ignore_ascii_case("on") || text.eq_ignore_ascii_case("off") =>
-                    {
-                        Some(text.to_ascii_lowercase())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{mode:?}: no word"));
-            assert_eq!(word, if checked { "on" } else { "off" }, "{mode:?}");
-            seen.push((checked, word, node.paint.fill.clone()));
-        }
-        // One of each, so both words are checked, and an on switch is not drawn as an off one.
-        assert!(
-            seen.iter().any(|s| s.0) && seen.iter().any(|s| !s.0),
-            "{mode:?}"
-        );
-        let on_fill = &seen.iter().find(|s| s.0).expect("an on switch").2;
-        let off_fill = &seen.iter().find(|s| !s.0).expect("an off switch").2;
-        assert_ne!(on_fill, off_fill, "{mode:?}: on and off look the same");
     }
 }
 

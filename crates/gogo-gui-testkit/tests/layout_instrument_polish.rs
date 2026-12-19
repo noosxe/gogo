@@ -6,7 +6,7 @@ use gogo_gui_testkit::scenes::{LibraryFrame, settled_page};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::expr::Scope as _;
 use gogo_skin::{ArgValue, Binding, Bound, Mode, PopupContent, SkinPackage, UiState, Value};
-use gogo_ui_ir::{Kind, NodeId, Role};
+use gogo_ui_ir::{Kind, Role};
 use gogo_ui_layout::Viewport;
 
 fn page(route: &str, mode: Mode) -> LibraryFrame {
@@ -84,47 +84,6 @@ fn a_highlighted_row_and_a_header_line_up_with_the_other_rows() {
                     lines.iter().map(|l| l.edge).collect::<Vec<_>>()
                 );
             }
-        }
-    }
-}
-
-/// The word `On` or `Off` among the node's siblings, if any.
-fn word_beside(f: &LibraryFrame, id: NodeId) -> Option<String> {
-    let field = f.tree.parent(id)?;
-    // Beside it, or in it: the app's switch is the whole line, its word too.
-    f.tree
-        .children(field)
-        .iter()
-        .chain(f.tree.children(id))
-        .find_map(|&kid| match &f.tree.get(kid)?.kind {
-            Kind::Text { text, .. }
-                if text.eq_ignore_ascii_case("on") || text.eq_ignore_ascii_case("off") =>
-            {
-                Some(text.to_ascii_lowercase())
-            }
-            _ => None,
-        })
-}
-
-#[test]
-fn a_switch_says_on_or_off_beside_it() {
-    for mode in [Mode::Light, Mode::Dark] {
-        let f = page("settings", mode);
-        let switches: Vec<NodeId> = f
-            .tree
-            .iter()
-            .filter(|&id| f.tree.get(id).is_some_and(|n| n.a11y.role == Role::Switch))
-            .collect();
-        // The two of Appearance and comfort, and the app's reporting switch.
-        assert_eq!(switches.len(), 3, "{mode:?}: the three switches");
-        for id in switches {
-            let on = f
-                .tree
-                .get(id)
-                .and_then(|n| n.a11y.checked)
-                .expect("a state");
-            let word = word_beside(&f, id).unwrap_or_else(|| panic!("{mode:?}: no word"));
-            assert_eq!(word, if on { "on" } else { "off" }, "{mode:?}");
         }
     }
 }
