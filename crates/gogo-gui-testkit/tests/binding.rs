@@ -710,40 +710,6 @@ fn actions_are_prepared_with_their_arguments() {
 }
 
 #[test]
-fn a_component_passes_its_args_on_through_two_levels() {
-    let mut f = base();
-    append(
-        &mut f,
-        "components/stock.kdl",
-        "\ncomponent \"outer\" params=\"action args\" {\n    use \"summary-tile\" mark=\"check\" title=\"T\" link=\"L\" action=\"{action}\" args=\"{args}\"\n}\n",
-    );
-    game_insert(
-        &mut f,
-        "use \"outer\" action=\"dlc.add\" args=\"dlc=all id={$id}\"",
-    );
-    let pkg = skin("default", f);
-    let b = bind(&pkg, "game", &FixtureScope::new());
-    let adds: Vec<_> = b
-        .actions
-        .iter()
-        .filter(|(_, c)| c.spec.name == "dlc.add")
-        .map(|(_, c)| c)
-        .collect();
-    assert_eq!(adds.len(), 2);
-    for c in adds {
-        let got: Vec<(&str, String)> = c
-            .args
-            .iter()
-            .map(|a| match &a.value {
-                ArgValue::Value(v) => (a.param.name, v.display()),
-                ArgValue::OnInput(_) => panic!("known now"),
-            })
-            .collect();
-        assert_eq!(got, [("id", "1".to_owned()), ("dlc", "all".to_owned())]);
-    }
-}
-
-#[test]
 fn an_argument_that_reads_the_input_waits_for_it() {
     let pkg = default_skin();
     let scope = FixtureScope::new();
@@ -2326,23 +2292,70 @@ fn an_argument_read_from_the_input_is_checked_when_the_input_comes() {
 }
 
 #[test]
-fn a_forwarded_action_is_the_one_the_use_named_through_three_levels() {
+fn a_component_passes_its_action_and_args_on_through_two_and_three_levels() {
     let mut f = base();
     append(
         &mut f,
         "components/stock.kdl",
-        "\ncomponent \"mid\" params=\"action args\" {\n    use \"summary-tile\" mark=\"check\" title=\"T\" link=\"L\" action=\"{action}\" args=\"{args}\"\n}\ncomponent \"top\" params=\"action args\" {\n    use \"mid\" action=\"{action}\" args=\"{args}\"\n}\n",
+        "\ncomponent \"outer\" params=\"action args\" {\n    use \"summary-tile\" mark=\"check\" title=\"T\" link=\"L\" action=\"{action}\" args=\"{args}\"\n}\ncomponent \"mid\" params=\"action args\" {\n    use \"summary-tile\" mark=\"check\" title=\"T\" link=\"L\" action=\"{action}\" args=\"{args}\"\n}\ncomponent \"top\" params=\"action args\" {\n    use \"mid\" action=\"{action}\" args=\"{args}\"\n}\n",
+    );
+    // Two levels: the tile through `outer`. Three: the tile through `top` and `mid`.
+    game_insert(
+        &mut f,
+        "use \"outer\" action=\"dlc.add\" args=\"dlc=two id={$id}\"",
+    );
+    game_insert(
+        &mut f,
+        "use \"top\" action=\"dlc.add\" args=\"dlc=three id={$id}\"",
     );
     game_insert(&mut f, "use \"top\" action=\"game.verify\" args=\"{$id}\"");
     let pkg = skin("default", f);
     let b = bind(&pkg, "game", &FixtureScope::new());
+    // The fixture's own tile (`dlc=all`), and one through each depth, each with the args
+    // its own use gave.
+    let args_of = |dlc: &str| -> Vec<Vec<(&str, String)>> {
+        b.actions
+            .iter()
+            .filter(|(_, c)| c.spec.name == "dlc.add")
+            .map(|(_, c)| {
+                c.args
+                    .iter()
+                    .map(|a| match &a.value {
+                        ArgValue::Value(v) => (a.param.name, v.display()),
+                        ArgValue::OnInput(_) => panic!("known now"),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|got| got.contains(&("dlc", dlc.to_owned())))
+            .collect()
+    };
+    for (depth, dlc) in [
+        ("the fixture's own tile", "all"),
+        ("two levels", "two"),
+        ("three levels", "three"),
+    ] {
+        assert_eq!(
+            args_of(dlc),
+            [[("id", "1".to_owned()), ("dlc", dlc.to_owned())]],
+            "{depth}"
+        );
+    }
+    let adds = b
+        .actions
+        .iter()
+        .filter(|(_, c)| c.spec.name == "dlc.add")
+        .count();
+    assert_eq!(adds, 3, "one dlc.add per tile");
     // The fixture's own verify button, and the one through three components.
     let verifies = b
         .actions
         .iter()
         .filter(|(_, c)| c.spec.name == "game.verify")
         .count();
-    assert_eq!(verifies, 2);
+    assert_eq!(
+        verifies, 2,
+        "the fixture's own verify and the one through three levels"
+    );
 }
 
 // ---- app widgets (design 26 §5) ----

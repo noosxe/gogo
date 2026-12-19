@@ -8,17 +8,11 @@ mod common;
 
 use common::{game_scope, lay_in, page_at};
 use gogo_gui_testkit::FixtureScope;
+use gogo_gui_testkit::scenes::big_screen;
 use gogo_skin::expr::Scope;
 use gogo_skin::{Bound, Mode, Value};
 use gogo_ui_ir::NodeId;
 use gogo_ui_layout::{Laid, Viewport};
-
-/// Big screen (`gui.big_screen`) in a window: zoomed by `zoom` inside a 5 % safe area, in
-/// the zoomed frame's logical px.
-fn big_screen(window: (f32, f32), zoom: f32) -> Viewport {
-    Viewport::new(window.0 / zoom, window.1 / zoom)
-        .with_safe_area(window.0 * 0.05 / zoom, window.1 * 0.05 / zoom)
-}
 
 /// The viewports to check: big screen at the review's window and at the smallest one that
 /// still zooms (1.35), the normal window and the smallest one.
