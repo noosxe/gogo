@@ -104,7 +104,7 @@ pub fn sticking_out(bound: &Bound, laid: &Laid) -> Vec<String> {
         let Some(r) = laid.rect(id) else { continue };
         let inside =
             std::iter::successors(Some(id), |&i| bound.tree.parent(i)).any(|i| i == outlet);
-        if inside && id != outlet && r.width() > 0.0 && r.x1 > limit + 0.5 {
+        if inside && id != outlet && r.width() > 0.0 && r.x1 > limit + POKE {
             out.push(format!(
                 "{}: {:.0} > {limit:.0}",
                 bound.tree.key(id).unwrap_or("?"),
@@ -127,8 +127,8 @@ pub fn unreadable(bound: &Bound, laid: &Laid, card: gogo_ui_ir::NodeId) -> Vec<S
         let (w, h) = text.size();
         let c = placed.content;
         if text.is_truncated()
-            || f64::from(w) > c.x1 - c.x0 + 0.5
-            || f64::from(h) > c.y1 - c.y0 + 0.5
+            || f64::from(w) > c.x1 - c.x0 + POKE
+            || f64::from(h) > c.y1 - c.y0 + POKE
         {
             out.push(bound.tree.key(node).unwrap_or("?").to_owned());
         }

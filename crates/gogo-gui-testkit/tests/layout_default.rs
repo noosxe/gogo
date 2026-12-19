@@ -57,7 +57,7 @@ fn every_node_of_both_routes_is_placed_with_a_sane_box() {
             );
             if let Some(t) = laid.text(id) {
                 assert!(
-                    t.width() <= r.width() as f32 + 1.0,
+                    !common::text_wider(t.width(), r.width()),
                     "{route} {key}: text wider than box"
                 );
             }
@@ -113,7 +113,7 @@ fn a_long_word_in_an_env_row_is_cut_inside_its_column() {
             if let (Some(t), Some(r)) = (laid.text(id), laid.rect(id))
                 && key.contains("env-table")
             {
-                assert!(t.width() <= r.width() as f32 + 1.0, "{width} {key}");
+                assert!(!common::text_wider(t.width(), r.width()), "{width} {key}");
             }
         }
     }
@@ -144,7 +144,7 @@ fn assert_inside(bound: impl Fn(f32, f32) -> Bound, what: &str) {
         let mut out = sticking_out(bound, &laid);
         for id in bound.tree.iter() {
             if let (Some(t), Some(r)) = (laid.text(id), laid.rect(id))
-                && t.width() > r.width() as f32 + 1.0
+                && common::text_wider(t.width(), r.width())
             {
                 out.push(format!(
                     "{}: text wider than its box",
@@ -214,7 +214,7 @@ fn the_overview_builds_card_shows_every_value_whole() {
                 let c = laid.content(cell).expect("placed");
                 for kid in tree.children(cell) {
                     let k = laid.rect(*kid).expect("placed");
-                    if k.width() > 0.0 && (k.x0 < c.x0 - 0.5 || k.x1 > c.x1 + 0.5) {
+                    if k.width() > 0.0 && common::past_x(&k, &c) {
                         bad.push(format!("{}: past its cell", tree.key(*kid).unwrap_or("?")));
                     }
                 }

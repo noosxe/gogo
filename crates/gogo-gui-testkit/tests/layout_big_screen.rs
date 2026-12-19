@@ -79,7 +79,7 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
         if r.width() <= 0.0 {
             continue;
         }
-        if r.x1 > pane.x1 + 0.5 || r.x0 < pane.x0 - 0.5 {
+        if common::past_x(&r, &pane) {
             out.push(format!(
                 "{}: {:.0}..{:.0} is past the pane",
                 key(id),
@@ -91,7 +91,7 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
             let card_title = matches!(&tree.get(id).expect("a node").kind,
                 gogo_ui_ir::Kind::Text { text, .. } if text == LONG_TITLE)
                 && tree.key(id).is_some_and(|k| k.contains("/i#"));
-            if (t.is_truncated() && !card_title) || t.width() > r.width() as f32 + 1.0 {
+            if (t.is_truncated() && !card_title) || common::text_wider(t.width(), r.width()) {
                 out.push(format!("{}: text is cut", key(id)));
             }
         }
@@ -103,7 +103,7 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
             } else {
                 laid.rect(p)
             }
-            && (r.x1 > pc.x1 + 0.5 || r.x0 < pc.x0 - 0.5)
+            && common::past_x(&r, &pc)
         {
             out.push(format!("{} sticks out of {}", key(id), key(p)));
         }
@@ -115,18 +115,8 @@ fn problems(f: &LibraryFrame) -> Vec<String> {
                 }
             }
         }
-        let kids = tree.children(id);
-        for (i, &a) in kids.iter().enumerate() {
-            for &b in &kids[i + 1..] {
-                let (ra, rb) = (laid.rect(a).expect("placed"), laid.rect(b).expect("placed"));
-                let (dx, dy) = (
-                    ra.x1.min(rb.x1) - ra.x0.max(rb.x0),
-                    ra.y1.min(rb.y1) - ra.y0.max(rb.y0),
-                );
-                if dx > 0.5 && dy > 0.5 {
-                    out.push(format!("{} overlaps {}", key(a), key(b)));
-                }
-            }
+        for (a, b) in common::overlapping(laid, tree.children(id)) {
+            out.push(format!("{} overlaps {}", key(a), key(b)));
         }
     }
     out
