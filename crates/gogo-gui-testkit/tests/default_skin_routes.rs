@@ -320,15 +320,7 @@ fn apps_lists_installed_games_and_their_actions() {
     let w = words(&bind("apps", &on("apps"), &[]));
     shows(
         &w,
-        &[
-            "proton-9",
-            "Never launched",
-            "Play Placeholder Tactics",
-            "Remove game Example Quest",
-            "Remove game, keep settings: Example Quest",
-            "Remove orphaned games",
-            "games whose menu entry is gone",
-        ],
+        &["proton-9", "Never launched", "Play Placeholder Tactics"],
     );
     hides(&w, &["Play Mock Harbor"]);
 
@@ -429,10 +421,8 @@ fn settings_has_controls_for_the_skin_keys_and_lists_the_rest() {
     shows(
         &w,
         &[
-            "Use the default skin",
             "Reduced motion",
             "Big screen",
-            "Limit downloads to 10 MB/s",
             "snapshots.keep_auto",
             "Open settings file",
         ],

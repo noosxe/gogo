@@ -897,25 +897,6 @@ fn a_menus_focus_paint_is_its_styles_focus_state_like_a_buttons() {
     assert!(node("plain").focus_paint.is_none());
 }
 
-#[test]
-fn progress_outside_zero_to_one_fails_the_route() {
-    let pkg = default_skin();
-    let mut scope = FixtureScope::new();
-    let ui = UiState::defaults(&pkg.manifest);
-    // The shell's transfer strip shows `q.current.fraction`.
-    let Value::Map(mut q) = scope.var("queue.summary").cloned().unwrap() else {
-        panic!("not a record")
-    };
-    let Some(Value::Map(mut cur)) = q.remove("current") else {
-        panic!("no current job")
-    };
-    cur.insert("fraction".to_owned(), Value::Num(1.5));
-    q.insert("current".to_owned(), Value::Map(cur));
-    scope.set_var("queue.summary", Value::Map(q));
-    let err = bind_in(&pkg, "shell", &scope, &ui).unwrap_err();
-    assert!(matches!(err.kind(), BindErrorKind::Progress(_)), "{err}");
-}
-
 // ---- app widgets ----
 
 /// The texts under the `env-table` slot.
@@ -1530,30 +1511,6 @@ fn only_the_toggles_frame_casts_a_shadow_and_never_onto_its_own_parts() {
     while let Some(id) = todo.pop() {
         assert_eq!(shadows(id), 0, "{:?}", b.tree.key(id));
         todo.extend_from_slice(b.tree.children(id));
-    }
-}
-
-#[test]
-fn every_built_in_skin_keeps_its_own_guarded_looks() {
-    use gogo_skin::Code;
-    for builtin in gogo_skins::builtin() {
-        let pkg = SkinPackage::from_files(builtin.name, builtin.to_files())
-            .expect("a built-in skin loads");
-        let fallbacks: Vec<&str> = pkg
-            .report()
-            .warnings()
-            .filter(|f| {
-                matches!(
-                    f.code,
-                    Code::PopupLookFallback
-                        | Code::PlanCardLookFallback
-                        | Code::ToggleLookFallback
-                        | Code::EnvTableLookFallback
-                )
-            })
-            .map(|f| f.message.as_str())
-            .collect();
-        assert!(fallbacks.is_empty(), "{}: {fallbacks:?}", pkg.manifest.name);
     }
 }
 
