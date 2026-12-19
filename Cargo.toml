@@ -175,6 +175,15 @@ proptest = "1"
 # session use `CARGO_PROFILE_DEV_DEBUG=full` (AGENTS.md).
 debug = "line-tables-only"
 
+# Dependencies are optimized (opt-level 1), workspace crates stay at 0. The desktop GUI's tests are
+# CPU-bound in dependency code (layout, text shaping, rendering math): the `gui` job's tests run in
+# about 40% of the time (about 120 s instead of 345 s on 4 cores). The cost: a clean build or one
+# after a dependency bump takes about 2.5x the CPU, since dependencies are compiled with
+# optimization (cached otherwise). Editing a workspace crate rebuilds exactly as before. Debugging
+# dependency code is limited (AGENTS.md).
+[profile.dev.package."*"]
+opt-level = 1
+
 [profile.release]
 # The default, written down because it is relied on: the GUI's cover decoder runs inside
 # `catch_unwind`, which catches nothing when panics abort.

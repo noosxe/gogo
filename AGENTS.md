@@ -47,6 +47,12 @@ tools, or binaries from the host system — no exceptions.**
   in a debugger. For a debugging session run with `CARGO_PROFILE_DEV_DEBUG=full` (same env on every
   command). Toggling it changes the profile, so cargo rebuilds everything: give those runs their
   own `CARGO_TARGET_DIR`. CI keeps its own `CARGO_PROFILE_DEV_DEBUG=0`.
+- **Dependency optimization**: the dev profile builds dependencies (not workspace crates) with
+  `opt-level = 1` (`[profile.dev.package."*"]` in `Cargo.toml`; the GUI tests are CPU-bound in
+  dependency code). You can't step through dependency code or read its variables in a debugger.
+  `CARGO_PROFILE_DEV_PACKAGE_<name>_OPT_LEVEL` has no wildcard form: for a debugging session pass
+  `--config 'profile.dev.package."*".opt-level=0'` to every cargo command, with its own
+  `CARGO_TARGET_DIR` (the profile changes, so cargo rebuilds everything).
 - **liblzma**: the dev shell has `xz`, so `lzma-sys` links the Nix liblzma through pkg-config
   instead of compiling its bundled C copy. The release and package builds don't (a signed
   macOS release must not link a `/nix/store` dylib). Binaries built in the shell link the
