@@ -179,3 +179,38 @@ fn the_page_stays_scrolled_across_the_threshold() {
         }
     }
 }
+
+#[test]
+fn focus_reaches_a_control_outside_a_cropped_window_and_nothing_pans() {
+    // Under 160x100 the frame is cropped (design 25 section 9): a control outside the
+    // window takes focus, and the view stays where it is. This pins that limit.
+    let size = (100.0, 50.0);
+    let mut app = app();
+    window(&mut app, size);
+    let before = scrolled(&app);
+    let mut outside = None;
+    for press in 0..60 {
+        tab(&mut app, 100 + 10 * press);
+        window(&mut app, size);
+        let Some(rect) = focus_rect(&app) else {
+            continue;
+        };
+        let zoom = f64::from(LEAST_ZOOM);
+        if rect.x0 >= f64::from(size.0) / zoom || rect.y0 >= f64::from(size.1) / zoom {
+            outside = Some(rect);
+            break;
+        }
+    }
+    assert!(
+        outside.is_some(),
+        "focus reaches a control outside the window"
+    );
+    assert_eq!(scrolled(&app), before, "nothing pans");
+}
+
+/// The focused control's box in the page's logical px.
+fn focus_rect(app: &App) -> Option<gogo_ui_layout::Rect> {
+    let screen = app.shown.screen.as_ref()?;
+    let node = screen.tree.by_key(&app.interaction.focus()?.key)?;
+    screen.laid.rect(node)
+}
