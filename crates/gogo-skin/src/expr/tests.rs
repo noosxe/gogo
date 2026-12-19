@@ -532,9 +532,14 @@ fn acute(c: char) -> bool {
     c == '\u{301}'
 }
 
+/// A stand-in for the host's signs written before a number.
+fn sign(c: char) -> bool {
+    c == '\u{600}'
+}
+
 #[test]
 fn trim_does_not_count_isolates_or_cut_a_character_from_what_goes_with_it() {
-    let trim = |text: &str, n| eval::trim_text(text, n, acute);
+    let trim = |text: &str, n| eval::trim_text(text, n, acute, sign);
     // The isolate marks of a title are not characters: all of "abcd" fits in 4.
     assert_eq!(trim("\u{2068}ab\u{2069}cd", 4), "\u{2068}ab\u{2069}cd");
     assert_eq!(trim("\u{2068}abcd\u{2069}ef", 3), "\u{2068}ab\u{2069}…");
@@ -549,14 +554,35 @@ fn trim_does_not_count_isolates_or_cut_a_character_from_what_goes_with_it() {
     assert_eq!(trim("ab\u{2764}\u{fe0f}c", 4), "ab\u{2764}\u{fe0f}c");
     assert_eq!(trim("abcd\u{2764}\u{fe0f}", 4), "abc…");
     // With no marks known, a mark is a character of its own, as before.
-    assert_eq!(eval::trim_text("ae\u{301}x", 3, |_| false), "ae…");
+    assert_eq!(
+        eval::trim_text("ae\u{301}x", 3, |_| false, |_| false),
+        "ae…"
+    );
     assert_eq!(trim("abc", 0), "");
 }
 
 #[test]
+fn trim_keeps_a_sign_with_its_digit() {
+    let trim = |text: &str, n| eval::trim_text(text, n, acute, sign);
+    // The sign and the digit after it are one: the cut is before both, or after both.
+    assert_eq!(trim("ab\u{600}1cd", 3), "ab…");
+    assert_eq!(trim("ab\u{600}1cd", 4), "ab\u{600}1…");
+    assert_eq!(trim("ab\u{600}1", 4), "ab\u{600}1");
+    // When the budget runs out inside a run of signs, none is left at the end.
+    let signs = "\u{600}".repeat(1_000);
+    let out = trim(&signs, 2);
+    assert!(out.ends_with('…') && !out.trim_end_matches('…').ends_with('\u{600}'));
+    // With no signs known (no hooks), it is a character of its own, as before.
+    assert_eq!(
+        eval::trim_text("ab\u{600}1cd", 4, |_| false, |_| false),
+        "ab\u{600}…"
+    );
+}
+
+#[test]
 fn trim_has_a_bound_whatever_the_text_holds() {
-    let trim = |text: &str, n| eval::trim_text(text, n, acute);
-    let bound = |n: usize| 2 * eval::CLUSTER_MAX * (n + 1);
+    let trim = |text: &str, n| eval::trim_text(text, n, acute, sign);
+    let bound = |n: usize| 2 * eval::CLUSTER_MAX * (n + 1) + 1;
     // A chain of joined characters is several clusters, not one.
     let chain = "\u{5b57}\u{200d}".repeat(10_000);
     let out = trim(&chain, 20);
@@ -580,11 +606,45 @@ fn trim_has_a_bound_whatever_the_text_holds() {
             '\u{2069}' => (o, c + 1),
             _ => (o, c),
         });
-        assert!(open <= close || mark == '\u{2069}', "{mark:?}");
+        if mark == '\u{2069}' {
+            assert_eq!(open, 0, "{mark:?}");
+        } else {
+            assert_eq!(open, close, "{mark:?}");
+        }
+        // The flood ate the budget: the cut came before the fourth visible cluster.
+        let shown = out
+            .chars()
+            .filter(|c| !matches!(c, '\u{2066}'..='\u{2069}'));
+        assert!(shown.count() < 4, "{mark:?}");
     }
+    // A budget that runs out right after a joiner leaves the joiner before the ellipsis
+    // (the isolates the cut opened are closed after it).
+    let text = format!("{}a\u{200d}b", "\u{2066}".repeat(38));
+    let out = trim(&text, 4);
+    assert!(
+        out.contains("a\u{200d}\u{2069}") && out.ends_with('…'),
+        "{out:?}"
+    );
     // Real text is cut as before: the cap is more than any real cluster needs.
     let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
     assert_eq!(trim(&format!("{family}xyz"), 2), format!("{family}…"));
+}
+
+#[test]
+fn a_sign_behind_an_isolate_mark_is_dropped_at_a_cut() {
+    let trim = |text: &str, n| eval::trim_text(text, n, acute, sign);
+    // The budget runs out with the sign last before an isolate mark: no sign stays, and
+    // the isolate marks do (every opened one is closed).
+    let text = format!("{}\u{600}\u{2068}\u{2069}\u{600}b", "\u{2066}".repeat(37));
+    let out = trim(&text, 4);
+    assert!(!out.contains('\u{600}'), "{out:?}");
+    let opens = out
+        .chars()
+        .filter(|c| matches!(c, '\u{2066}'..='\u{2068}'))
+        .count();
+    let closes = out.chars().filter(|&c| c == '\u{2069}').count();
+    assert_eq!(opens, closes, "{out:?}");
+    assert!(out.ends_with('…'));
 }
 
 #[test]

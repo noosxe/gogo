@@ -38,6 +38,7 @@ fn only_a_value_joined_into_drawn_text_is_isolated() {
     set_text_hooks(TextHooks {
         isolate: wrap,
         is_mark: |c| c == '\u{301}',
+        is_prefix: |c| c == '\u{600}',
     });
     let route = "route \"game\" {\n    \
         text \"Open {$id} now\"\n    \

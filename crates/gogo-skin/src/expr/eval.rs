@@ -316,8 +316,10 @@ fn stage<'a>(v: Cow<'a, Value>, st: &Stage, s: &dyn Scope) -> Result<Cow<'a, Val
         Stage::Trim(n) => {
             let n = count(n, "trim", s)?;
             let text = v.display();
-            let is_mark: fn(char) -> bool = super::hooks().map_or(|_| false, |h| h.is_mark);
-            Cow::Owned(Value::Str(trim_text(&text, n, is_mark)))
+            let hooks = super::hooks();
+            let is_mark: fn(char) -> bool = hooks.map_or(|_| false, |h| h.is_mark);
+            let is_prefix: fn(char) -> bool = hooks.map_or(|_| false, |h| h.is_prefix);
+            Cow::Owned(Value::Str(trim_text(&text, n, is_mark, is_prefix)))
         }
         Stage::Take(n) => {
             let n = count(n, "take", s)?.min(MAX_LIST);
@@ -517,10 +519,23 @@ pub(super) const CLUSTER_MAX: usize = 8;
 /// `text` cut to `n` characters, the last of them an ellipsis when something is cut. What
 /// counts is what is drawn as one: a character with the combining marks (`is_mark`) and
 /// variation selectors after it, or joined to the next by a zero-width joiner, is one up
-/// to [`CLUSTER_MAX`] characters, and a bidi isolate mark is none. The cut never splits
-/// one, and ends every isolate it opens. The result has at most `2 * CLUSTER_MAX * (n + 1)`
-/// characters whatever the text holds, isolate marks included.
-pub(super) fn trim_text(text: &str, n: usize, is_mark: fn(char) -> bool) -> String {
+/// to [`CLUSTER_MAX`] characters, a sign written before a number (`is_prefix`) is one with
+/// the character after it, and a bidi isolate mark is none. The cut never splits one, and
+/// ends every isolate it opens. The result has at most `2 * CLUSTER_MAX * (n + 1) + 1`
+/// characters whatever the text holds: the budget of characters read, as many closers
+/// for the isolates they open, and the ellipsis.
+///
+/// Two things follow from the budget. A flood of isolate marks eats it without counting
+/// as a cluster, so the cut can come before `n` visible clusters. And when it runs out,
+/// the cut is where the budget ended, not at a cluster start, so it can leave a zero-width
+/// joiner or a mark before the ellipsis (a sign is dropped, so it never ends without its
+/// digit).
+pub(super) fn trim_text(
+    text: &str,
+    n: usize,
+    is_mark: fn(char) -> bool,
+    is_prefix: fn(char) -> bool,
+) -> String {
     if n == 0 {
         return String::new();
     }
@@ -546,7 +561,7 @@ pub(super) fn trim_text(text: &str, n: usize, is_mark: fn(char) -> bool) -> Stri
                 || c == '\u{200d}'
                 || matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}' | '\u{20e3}')
                 || is_mark(c));
-        joined = c == '\u{200d}';
+        joined = c == '\u{200d}' || is_prefix(c);
         if continues {
             size += 1;
         } else {
@@ -562,9 +577,27 @@ pub(super) fn trim_text(text: &str, n: usize, is_mark: fn(char) -> bool) -> Stri
     } else {
         return text.to_string();
     };
-    let mut out = text[..cut].to_string();
+    let mut out = drop_trailing_signs(&text[..cut], is_prefix);
     close_isolates(&mut out);
     out.push('…');
+    out
+}
+
+/// `text` without the signs written before a number (`is_prefix`) that end it, also when
+/// bidi isolate marks stand between them and the end. The marks are kept, so the isolates
+/// stay balanced.
+fn drop_trailing_signs(text: &str, is_prefix: fn(char) -> bool) -> String {
+    let mut out = text.to_string();
+    let mut marks = Vec::new();
+    while let Some(c) = out.chars().next_back() {
+        if matches!(c, '\u{2066}'..='\u{2069}') {
+            marks.push(c);
+        } else if !is_prefix(c) {
+            break;
+        }
+        out.pop();
+    }
+    out.extend(marks.into_iter().rev());
     out
 }
 

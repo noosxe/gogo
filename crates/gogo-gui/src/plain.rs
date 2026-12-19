@@ -231,6 +231,7 @@ pub(crate) fn sentence(text: &str) -> String {
 pub(crate) const SKIN_HOOKS: gogo_skin::expr::TextHooks = gogo_skin::expr::TextHooks {
     isolate,
     is_mark: is_combining_mark,
+    is_prefix: prepended,
 };
 
 /// A name for a label: [`line`], trimmed, and cut with an ellipsis after `max`
