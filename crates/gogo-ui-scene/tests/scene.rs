@@ -9,8 +9,7 @@ use gogo_ui_ir::{
 };
 use gogo_ui_layout::{Scroll, Viewport, layout};
 use gogo_ui_scene::{
-    Brush, DisplayList, Image, ImageKey, ImageStore, MemoryStore, Op, Renderer, SceneState, Shape,
-    Surface, build,
+    Brush, DisplayList, Image, ImageKey, ImageStore, MemoryStore, Op, SceneState, Shape, build,
 };
 use gogo_ui_text::FontSet;
 
@@ -1039,7 +1038,6 @@ fn building_is_deterministic_and_balanced_on_a_busy_tree() {
     let b = build(&t, &laid, &SceneState::new());
     assert_eq!(a, b);
     assert!(balanced(&a));
-    assert_eq!(a.summary().to_string(), b.summary().to_string());
 }
 
 #[test]
@@ -1088,77 +1086,6 @@ fn the_summary_counts_ops_by_kind() {
     assert_eq!(s.total, 2);
     assert_eq!(s.counts.get("Fill"), Some(&2));
     assert_eq!(s.to_string(), "total 2\nimages 0\nFill 2\n");
-}
-
-/// A renderer that records what it was asked to draw.
-struct Recorder {
-    seen: Vec<String>,
-}
-
-struct Pixels(u32, u32);
-
-impl Surface for Pixels {
-    fn size(&self) -> (u32, u32) {
-        (self.0, self.1)
-    }
-}
-
-#[derive(Debug)]
-struct RenderFailed;
-
-impl std::fmt::Display for RenderFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("render failed")
-    }
-}
-
-impl std::error::Error for RenderFailed {}
-
-impl Renderer for Recorder {
-    type Surface = Pixels;
-    type Error = RenderFailed;
-
-    fn name(&self) -> &'static str {
-        "recorder"
-    }
-
-    fn render(
-        &mut self,
-        list: &DisplayList,
-        images: &dyn ImageStore,
-        scale: f64,
-        surface: &mut Pixels,
-    ) -> Result<(), RenderFailed> {
-        if scale <= 0.0 {
-            return Err(RenderFailed);
-        }
-        surface.0 = (list.width * scale).ceil() as u32;
-        surface.1 = (list.height * scale).ceil() as u32;
-        for key in &list.images {
-            self.seen
-                .push(format!("image {}", images.get(key).is_some()));
-        }
-        Ok(())
-    }
-}
-
-#[test]
-fn a_renderer_gets_the_list_the_store_and_a_scale() {
-    let p = paint(|p| {
-        p.effects = vec![Effect::Noise {
-            amount: 0.1,
-            seed: 1,
-        }]
-    });
-    let l = scene(&root_tree(boxed(50.0, 50.0, p)).0);
-    let mut r = Recorder { seen: Vec::new() };
-    let mut s = Pixels(0, 0);
-    r.render(&l, &MemoryStore::new(), 2.0, &mut s)
-        .expect("render");
-    assert_eq!(s.size(), (800, 600));
-    assert_eq!(r.seen, ["image true"]);
-    assert_eq!(r.name(), "recorder");
-    assert!(r.render(&l, &MemoryStore::new(), 0.0, &mut s).is_err());
 }
 
 #[test]

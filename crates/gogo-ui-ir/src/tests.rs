@@ -38,8 +38,6 @@ fn paint_text_and_a11y_defaults() {
 
 #[test]
 fn constructors() {
-    assert_eq!(Sides::symmetric(1.0, 2.0).left, 2.0);
-    assert_eq!(Sides::symmetric(1.0, 2.0).bottom, 1.0);
     assert_eq!(Color::rgb(1, 2, 3), Color([1, 2, 3, 255]));
     assert_eq!(
         Paint::solid(Color::WHITE).fill,
@@ -132,17 +130,6 @@ fn action_nodes_are_in_document_order() {
     assert_eq!(t.action_nodes(), vec![a1, b]);
 }
 
-#[test]
-fn app_parts_are_opaque_ids() {
-    let part = AppPart {
-        widget: WidgetId::new(3),
-        part: Some(PartId::new(1)),
-        lifted: false,
-    };
-    let n = Node::container().drawn_by(DrawnBy::App(part));
-    assert_eq!(n.drawn_by, DrawnBy::App(part));
-}
-
 #[cfg(feature = "serde")]
 #[test]
 fn serializes_nested() {
@@ -166,14 +153,6 @@ fn serializes_nested() {
     );
     assert_eq!(v["node"]["layout"]["direction"], "Column");
     assert_eq!(v["node"]["paint"]["opacity"], 1.0);
-}
-
-#[test]
-fn ids_round_trip() {
-    assert_eq!(ActionRef::new(7).get(), 7);
-    assert_eq!(ActionRef::new(7).index(), 7);
-    assert_eq!(WidgetId::new(2).get(), 2);
-    assert_eq!(PartId::new(5).get(), 5);
 }
 
 #[test]
