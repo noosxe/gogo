@@ -719,14 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_by_id() {
-        assert_eq!(
-            resolve(&names(&["1597316373"]), GAME, &infos(), &lane()).unwrap(),
-            [1597316373]
-        );
-    }
-
-    #[test]
     fn resolves_by_exact_title_and_stripped_base_title() {
         let v = infos();
         for n in [

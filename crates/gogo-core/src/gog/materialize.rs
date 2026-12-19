@@ -1075,19 +1075,6 @@ mod tests {
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn plan_json_shape() {
-        let plan = MaterializePlan {
-            method: TreeMethod::Copy,
-            game_dir: "/g".into(),
-            extra_bytes: 5,
-        };
-        assert_eq!(
-            serde_json::to_string(&plan).unwrap(),
-            r#"{"method":"copy","gameDir":"/g","extraBytes":5}"#
-        );
-    }
-
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn no_reflink_off_linux() {

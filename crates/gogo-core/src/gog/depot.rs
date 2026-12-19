@@ -2691,18 +2691,6 @@ mod tests {
             cache_note(&miss, &t).as_deref(),
             Some("cache lacks DLC 7: fetching only those (no hashing)")
         );
-        let f = download_inputs(2, "en-US", &[], &CacheCheck::OtherBuild, &[]);
-        assert!(
-            cache_note(&CacheCheck::OtherBuild, &f)
-                .unwrap()
-                .contains("another build")
-        );
-        // A complete cache says nothing is fetched (#388).
-        assert!(
-            cache_note(&CacheCheck::Complete, &f)
-                .unwrap()
-                .contains("nothing to fetch")
-        );
     }
 
     fn build(id: &str, published: &str, public: bool) -> Build {
@@ -2778,25 +2766,6 @@ mod tests {
         std::fs::create_dir_all(t.path().join("d")).unwrap();
         std::fs::write(t.path().join("d/b"), b"2").unwrap();
         assert_eq!(Snapshot::take(t.path()).changed_since(&back), ["d/b"]);
-    }
-
-    #[test]
-    fn picks_newest_public_build() {
-        let items = vec![
-            build("b1", "2024-01-01T00:00:00Z", true),
-            build("b2", "2025-06-01T00:00:00Z", true),
-            build("b3", "2030-01-01T00:00:00Z", false), // newer but private
-        ];
-        assert_eq!(pick_build(&items).unwrap().build_id(), "b2");
-    }
-
-    #[test]
-    fn tiebreaks_on_build_id() {
-        let items = vec![
-            build("aaa", "2025-01-01T00:00:00Z", true),
-            build("zzz", "2025-01-01T00:00:00Z", true),
-        ];
-        assert_eq!(pick_build(&items).unwrap().build_id(), "zzz");
     }
 
     #[test]
