@@ -168,6 +168,13 @@ wiremock = "0.6"
 tempfile = "3"
 proptest = "1"
 
+[profile.dev]
+# File and line tables, no variable info: backtraces, panics and file:line breakpoints work;
+# `print x` in a debugger does not. A clean build uses about 15% less CPU. The test profile inherits
+# this; CI sets its own `CARGO_PROFILE_DEV_DEBUG=0`, which overrides it. For a debugging
+# session use `CARGO_PROFILE_DEV_DEBUG=full` (AGENTS.md).
+debug = "line-tables-only"
+
 [profile.release]
 # The default, written down because it is relied on: the GUI's cover decoder runs inside
 # `catch_unwind`, which catches nothing when panics abort.

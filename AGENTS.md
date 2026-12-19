@@ -42,6 +42,11 @@ tools, or binaries from the host system — no exceptions.**
   jobs use rustup and plain cargo), so this setting is verified by hand, on a Mac. Off switch:
   `env -u CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS` (own `CARGO_TARGET_DIR`, as for wild);
   the same override rules apply.
+- **Debug info**: the dev profile (tests too) builds with `debug = "line-tables-only"`
+  (`Cargo.toml`): panic backtraces and file:line breakpoints work, local variables are not visible
+  in a debugger. For a debugging session run with `CARGO_PROFILE_DEV_DEBUG=full` (same env on every
+  command). Toggling it changes the profile, so cargo rebuilds everything: give those runs their
+  own `CARGO_TARGET_DIR`. CI keeps its own `CARGO_PROFILE_DEV_DEBUG=0`.
 - **liblzma**: the dev shell has `xz`, so `lzma-sys` links the Nix liblzma through pkg-config
   instead of compiling its bundled C copy. The release and package builds don't (a signed
   macOS release must not link a `/nix/store` dylib). Binaries built in the shell link the
