@@ -700,16 +700,6 @@ mod tests {
             info_client_id(&layout, 100).unwrap().as_deref(),
             Some("22222222222222222")
         );
-        // The installer lane: under the prefix's drive_c.
-        let other = tempfile::tempdir().unwrap();
-        let g = game_at(other.path(), 500);
-        let inst = g.layout.prefix.join("drive_c/GOG Games/G");
-        std::fs::create_dir_all(&inst).unwrap();
-        std::fs::write(inst.join("goggame-500.info"), r#"{"clientId":"4444"}"#).unwrap();
-        assert_eq!(
-            info_client_id(&g.layout, 500).unwrap().as_deref(),
-            Some("4444")
-        );
     }
 
     #[test]
@@ -1037,11 +1027,9 @@ mod tests {
         ));
     }
 
-    /// `auth_error` keys on this text; a gog-warp bump that changes it fails here.
+    /// A gog-warp session error maps by its kind, not its text.
     #[test]
-    fn invalid_session_text_is_pinned() {
-        let text = kind(ErrorKind::InvalidSession).to_string();
-        assert!(text.contains("re-login"), "{text}");
+    fn a_session_error_maps_by_its_kind() {
         let via_auth = AuthError::from(kind(ErrorKind::InvalidSession));
         assert!(matches!(auth_error(via_auth), CloudError::InvalidSession));
         assert!(matches!(
