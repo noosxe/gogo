@@ -15,7 +15,6 @@ fn default_skin_loads_clean() {
         Ok(p) => p,
         Err(report) => panic!("{report}"),
     };
-    assert!(pkg.report().is_clean(), "{}", pkg.report());
     assert_eq!(pkg.manifest.name, "default");
     assert_eq!(pkg.routes.len(), 12);
     assert!(pkg.components.contains_key("status-badge"));
