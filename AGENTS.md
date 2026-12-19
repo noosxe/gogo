@@ -28,13 +28,25 @@ tools, or binaries from the host system — no exceptions.**
   default rust-lld, through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS` and
   `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, set in `nix/devshell.nix`. The CI jobs that
   run in the shell (gui-headless, snapshots-btrfs, gui-lavapipe) link with wild; the
-  plain-runner jobs (clippy, test, gui) and the `nix build` packages stay on rust-lld. macOS is
-  unchanged (it links with nixpkgs' ld64 through the clang wrapper). To switch wild off
-  (debugging, a suspected linker bug), run the command with
+  plain-runner jobs (clippy, test, gui) and the `nix build` packages stay on rust-lld. To
+  switch wild off (debugging, a suspected linker bug), run the command with
   `env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS` (aarch64: the `AARCH64` twin).
   That changes the rustflags, so cargo rebuilds everything: give those runs their own
   `CARGO_TARGET_DIR`. `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` set in the environment
   override these variables.
+- **Linker (macOS)**: the dev shell links with rustc's bundled `ld64.lld` (from the pinned
+  toolchain, by absolute store path) instead of nixpkgs' classic ld64, through
+  `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS` in `nix/devshell.nix` (#1159; about 20% faster
+  rebuilds on Apple Silicon). Only the aarch64-darwin shell exists. The `nix build` packages
+  and CI jobs outside the shell keep ld64. No CI job runs the Nix shell on macOS (the macOS
+  jobs use rustup and plain cargo), so this setting is verified by hand, on a Mac. Off switch:
+  `env -u CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS` (own `CARGO_TARGET_DIR`, as for wild);
+  the same override rules apply.
+- **liblzma**: the dev shell has `xz`, so `lzma-sys` links the Nix liblzma through pkg-config
+  instead of compiling its bundled C copy. The release and package builds don't (a signed
+  macOS release must not link a `/nix/store` dylib). Binaries built in the shell link the
+  `/nix/store` liblzma dynamically: they are for local use only, so never copy one to a
+  machine or VM without `/nix/store` (such as the Tart VM).
 - **macOS dev signing**: debug builds are ad-hoc signed per build, so the keychain
   re-prompts after every rebuild. `.cargo/config.toml` installs a `runner` that re-signs
   `cargo run`/`cargo test` binaries with a stable identity (Apple Development cert;

@@ -36,6 +36,7 @@ pkgs.mkShell {
     pkgs.git
     pkgs.just               # task runner (smoke scripts, CI shorthands)
     pkgs.pkg-config
+    pkgs.xz                 # liblzma for pkg-config: lzma-sys links it instead of compiling its bundled C copy
     pkgs.stdenv.cc          # C compiler for ring/asm builds — from nixpkgs, never system
     pkgs.jq                 # scripts/vm-test.sh JSON (tart list, run summary)
     pkgs.shellcheck         # lint for scripts/*.sh
@@ -61,6 +62,15 @@ pkgs.mkShell {
     # this wins over the `-fuse-ld=lld` rustc passes. Off switch: see AGENTS.md.
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=wild";
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=wild";
+  } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+    # Link with rustc's bundled ld64.lld instead of nixpkgs' classic ld64 (about
+    # 20% faster rebuilds on Apple Silicon, #1159). Absolute store path of the
+    # pinned toolchain, so nothing depends on the host. Per-target variable, so
+    # CI jobs and `nix build` packages outside this shell are untouched. The flake
+    # exposes aarch64-darwin only. `-fuse-ld=<path>` stays (not clang's newer
+    # `--ld-path`): it is what was measured on a Mac, rustc passes it as-is.
+    # Off switch: see AGENTS.md.
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS = "-C link-arg=-fuse-ld=${rustToolchain}/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/ld64.lld";
   } // pkgs.lib.optionalAttrs lavapipe {
     VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
     # Or wgpu could pick the host's GL instead.
