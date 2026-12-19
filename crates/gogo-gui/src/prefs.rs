@@ -47,14 +47,20 @@ pub(crate) fn read_setting(state: &std::path::Path, name: &str, max: usize) -> O
     let dir = match gogo::state::PrivateDir::open(state, false) {
         Ok(dir) => dir?,
         Err(e) => {
-            tracing::warn!("the GUI's settings are not read: {e}");
+            tracing::warn!(
+                "the GUI's settings are not read: {}",
+                crate::core::log_line(&e.to_string())
+            );
             return None;
         }
     };
     match dir.read_head(name, max) {
         Ok(raw) => raw,
         Err(e) => {
-            tracing::warn!("the setting {name} is not read ({e})");
+            tracing::warn!(
+                "the setting {name} is not read ({})",
+                crate::core::log_line(&e.to_string())
+            );
             None
         }
     }

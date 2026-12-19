@@ -310,7 +310,7 @@ impl<A: ShellApp> Runner<A> {
             match watch::watch(&dir, changed) {
                 Ok(watch) => self.watch = Some(watch),
                 // The window still works, without reloading.
-                Err(e) => tracing::warn!("not watching {}: {e}", dir.display()),
+                Err(e) => tracing::warn!("not watching {:?}: {:?}", dir, e.to_string()),
             }
         }
         Ok(())

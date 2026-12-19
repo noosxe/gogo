@@ -226,7 +226,7 @@ impl Engine {
                 "game {}: save location {:?} can't be synced: {}",
                 check.id,
                 location_name(&skipped.name).unwrap_or(UNNAMED.into()),
-                errors::clean(&skipped.message)
+                errors::log_line(&skipped.message)
             );
         }
         let mut checks = lock(&self.saves);
@@ -468,7 +468,7 @@ fn utc(text: &str) -> String {
 /// The app's screen for `error`, under `title`. The core's own words name commands and
 /// folders, so they go to the log alone.
 pub(super) fn view(title: &str, error: &CloudError) -> ErrorView {
-    tracing::warn!("{title}: {}", errors::clean(&error.to_string()));
+    tracing::warn!("{title}: {}", errors::log_line(&error.to_string()));
     use CloudError as E;
     let (class, message, hint) = match error {
         E::NotBuilt(_) | E::Game(_) => ("Usage", "The game isn't set up here.", ""),

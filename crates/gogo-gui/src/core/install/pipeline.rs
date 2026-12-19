@@ -457,7 +457,7 @@ impl Pipelines for Core {
             &Gog(core),
             game,
             &wanted,
-            &mut |note| tracing::info!("update: {}", errors::clean(&note)),
+            &mut |note| tracing::info!("update: {}", errors::log_line(&note)),
         ))
     }
 

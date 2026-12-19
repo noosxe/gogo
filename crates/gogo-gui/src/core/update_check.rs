@@ -79,7 +79,7 @@ impl Engine {
                     return Ok::<_, ()>(None);
                 }
                 let newer = pipelines.update_check(session, &game).map_err(|e| {
-                    tracing::warn!("update check: {}", errors::clean(&e.to_string()));
+                    tracing::warn!("update check: {}", errors::log_line(&e.to_string()));
                 })?;
                 Ok(Some(newer))
             })
@@ -97,7 +97,7 @@ impl Engine {
                         Some(Ok(())) => {}
                         Some(Err(why)) => {
                             if let Some(why) = why {
-                                tracing::warn!("update check: {}", errors::clean(&why));
+                                tracing::warn!("update check: {}", errors::log_line(&why));
                             }
                             failed += 1;
                         }
@@ -105,7 +105,7 @@ impl Engine {
                     },
                     other => {
                         if let Err(e) = other {
-                            tracing::warn!("update check: {}", errors::clean(&e.to_string()));
+                            tracing::warn!("update check: {}", errors::log_line(&e.to_string()));
                         }
                         failed += 1;
                     }

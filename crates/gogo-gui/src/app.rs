@@ -1036,7 +1036,10 @@ impl App {
     fn invoke_call(&mut self, call: &ActionCall, input: &gogo_skin::Input, event: InputEvent) {
         match act::invocation(call, &self.data.scope(), input) {
             Ok(invocation) => self.invoke(&invocation, event),
-            Err(e) => tracing::warn!("{}: {e}", call.location),
+            Err(e) => tracing::warn!(
+                "{}",
+                crate::core::log_line(&format!("{}: {e}", call.location))
+            ),
         }
     }
 
@@ -1111,7 +1114,7 @@ impl App {
 
     fn set_ui(&mut self, var: &str, value: Value) {
         if let Err(e) = self.page.set_ui(var, value) {
-            tracing::warn!("ui.set: {e}");
+            tracing::warn!("ui.set: {}", crate::core::log_line(&e.to_string()));
         }
     }
 
@@ -1211,7 +1214,10 @@ impl App {
             match Panel::waiting(&mut self.page.fonts, view, waiting, colors) {
                 Ok(panel) => self.pending.panel = Some(Rc::new(panel)),
                 Err(e) => {
-                    tracing::error!("the loading panel could not be drawn: {e}");
+                    tracing::error!(
+                        "the loading panel could not be drawn: {}",
+                        crate::core::log_line(&e.to_string())
+                    );
                     self.pending.screen = None;
                 }
             }
@@ -1220,7 +1226,10 @@ impl App {
             match Panel::new(&mut self.page.fonts, view, heading, &problems, colors) {
                 Ok(panel) => self.pending.panel = Some(Rc::new(panel)),
                 Err(e) => {
-                    tracing::error!("the error panel could not be drawn: {e}");
+                    tracing::error!(
+                        "the error panel could not be drawn: {}",
+                        crate::core::log_line(&e.to_string())
+                    );
                     // Without it, nothing may be pressed on a screen that is stale.
                     self.pending.screen = None;
                 }
@@ -1310,7 +1319,10 @@ impl App {
         match inspector.draw(&mut self.page.fonts, size, screen, &findings) {
             Ok(drawn) => Some(Rc::new(drawn)),
             Err(e) => {
-                tracing::error!("the inspector could not be drawn: {e}");
+                tracing::error!(
+                    "the inspector could not be drawn: {}",
+                    crate::core::log_line(&e.to_string())
+                );
                 None
             }
         }
@@ -1332,7 +1344,10 @@ impl App {
         match self.toasts.draw(&mut self.page.fonts, page, colors) {
             Ok(drawn) => drawn.map(Rc::new),
             Err(e) => {
-                tracing::error!("the queued note could not be drawn: {e}");
+                tracing::error!(
+                    "the queued note could not be drawn: {}",
+                    crate::core::log_line(&e.to_string())
+                );
                 None
             }
         }
@@ -1382,7 +1397,10 @@ impl App {
                 None
             }
             Err(e) => {
-                tracing::error!("a popup could not be drawn: {e}");
+                tracing::error!(
+                    "a popup could not be drawn: {}",
+                    crate::core::log_line(&e.to_string())
+                );
                 self.popups.clear();
                 None
             }

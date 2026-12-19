@@ -117,7 +117,7 @@ fn attempt(
     let report = report.map_err(|e| failed(&e))?;
     // The core's words go to the log alone.
     for warning in &report.warnings {
-        tracing::warn!("{}", errors::clean(warning));
+        tracing::warn!("{}", errors::log_line(warning));
     }
     if report.no_cloud_saves {
         return Err(no_cloud_saves());
@@ -238,7 +238,7 @@ fn outcome(report: &full::Report) -> Result<Vec<String>, ErrorView> {
     for file in &report.failed {
         tracing::warn!(
             "{}",
-            errors::clean(&format!("{}: {}", file.name, file.reason))
+            errors::log_line(&format!("{}: {}", file.name, file.reason))
         );
     }
     let kept = report.dir.as_deref().map(folder).unwrap_or_default();

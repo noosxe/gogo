@@ -397,7 +397,7 @@ impl Op {
                 let Rollback { n, plan, options } = agreed.as_ref();
                 let done = rollback::rollback(gogid, backends, *n, plan, options)?;
                 for warning in &done.warnings {
-                    tracing::warn!("{}", errors::clean(warning));
+                    tracing::warn!("{}", errors::log_line(warning));
                 }
                 lines.extend(done.recovered.iter().map(|l| said(l)));
                 lines.push(said(&done.last_line()));

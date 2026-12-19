@@ -40,7 +40,7 @@ mod values;
 
 /// The wording of the error screen, for the sources the fictional data fails.
 #[cfg(feature = "fixture")]
-pub(crate) use errors::{Class, of_class};
+pub(crate) use errors::{Class, log_line, of_class};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -225,7 +225,7 @@ fn run_doctor(shared: &Arc<Shared>, only: Option<u64>) {
         // A game whose check no longer runs leaves the list.
         shared.refresh_where(all);
         if let Err(error) = done {
-            tracing::warn!("{}: {}", error.title, error.message);
+            tracing::warn!("{}: {}", error.title, errors::log_line(&error.message));
             shared.report(error);
         }
     });
@@ -583,7 +583,7 @@ impl CoreBackend {
             // The library's chips and counts come from what is read as a whole.
             shared.refresh();
             if let Err(error) = done {
-                tracing::warn!("{}: {}", error.title, error.message);
+                tracing::warn!("{}: {}", error.title, errors::log_line(&error.message));
                 shared.report(error);
             }
         });
@@ -744,7 +744,7 @@ impl CoreBackend {
             match done {
                 Ok(()) => shared.refresh(),
                 Err(error) => {
-                    tracing::warn!("{}: {}", error.title, error.message);
+                    tracing::warn!("{}: {}", error.title, errors::log_line(&error.message));
                     shared.report(error);
                 }
             }

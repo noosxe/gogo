@@ -1094,7 +1094,7 @@ async fn make(engine: &Engine, hears: &Hears, write: Write) {
         }
         Ok(warnings) => {
             for warning in warnings {
-                tracing::warn!("{}", errors::clean(&warning));
+                tracing::warn!("{}", errors::log_line(&warning));
             }
         }
         Err(e) => (hears.failed)(e),

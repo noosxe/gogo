@@ -527,7 +527,10 @@ fn stopped_dlc(root: &Path, gogid: &str) -> Option<StoppedDlc> {
     let pending = match read {
         Ok(pending) => pending?,
         Err(e) => {
-            tracing::warn!("a stopped DLC change could not be read: {e}");
+            tracing::warn!(
+                "a stopped DLC change could not be read: {}",
+                super::errors::log_line(&e.to_string())
+            );
             return None;
         }
     };

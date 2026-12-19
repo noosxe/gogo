@@ -157,7 +157,7 @@ impl CoreBackend {
                         tracing::warn!(
                             "the {} not deleted: {}",
                             what(*purged),
-                            errors::clean(&e.to_string())
+                            errors::log_line(&e.to_string())
                         );
                     }
                     if !left.is_empty() {
@@ -171,7 +171,10 @@ impl CoreBackend {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!("{}", errors::view("Sign-out failed", &e).message);
+                    tracing::warn!(
+                        "{}",
+                        errors::log_line(&errors::view("Sign-out failed", &e).message)
+                    );
                     shared.report(ErrorView::new(
                         "Auth",
                         "Sign-out failed",
