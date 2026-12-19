@@ -550,6 +550,10 @@ fn trim_does_not_count_isolates_or_cut_a_character_from_what_goes_with_it() {
     assert_eq!(trim(&format!("a{family}bc"), 3), format!("a{family}…"));
     assert_eq!(trim(&format!("ab{family}"), 3), format!("ab{family}"));
     assert_eq!(trim(&format!("ab{family}cd"), 4), format!("ab{family}…"));
+    // Four people are a cluster of 7, just under the cap of 8: still one.
+    let family4 = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+    assert_eq!(trim(&format!("a{family4}bc"), 3), format!("a{family4}…"));
+    assert_eq!(trim(&format!("ab{family4}"), 3), format!("ab{family4}"));
     // A selector, or a keycap, stays with its character.
     assert_eq!(trim("ab\u{2764}\u{fe0f}c", 4), "ab\u{2764}\u{fe0f}c");
     assert_eq!(trim("abcd\u{2764}\u{fe0f}", 4), "abc…");
