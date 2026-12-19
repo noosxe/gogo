@@ -1,6 +1,6 @@
 //! The Slab skin's colours and states as drawn (issue #897): the colour of "do this" is not
-//! the colour of "is fine", a warning keeps its yellow in dark mode, a switch says whether
-//! it is on, and the Files tab's download is the main key only while something is left.
+//! the colour of "is fine", a warning keeps its yellow in dark mode, and the Files tab's
+//! download is the main key only while something is left.
 
 mod common;
 

@@ -8,6 +8,7 @@ use gogo_ui_ir::{Kind, Role};
 use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
 
+pub mod apps;
 mod checks;
 #[allow(unused_imports)]
 pub use checks::*;
