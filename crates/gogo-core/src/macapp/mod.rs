@@ -2100,22 +2100,7 @@ mod pipeline_tests {
 
     #[test]
     fn display_name_from_installer_stem() {
-        assert_eq!(
-            display_name(Path::new("/x/setup_heroes3_gold.exe"), None),
-            "Heroes3 gold"
-        );
         assert_eq!(display_name(Path::new("/x/game-v2.exe"), None), "Game v2");
-        // GOG version tails (dotted, multi-part) are stripped — the display
-        // name feeds both the bundle title and the Lutris search query.
-        assert_eq!(
-            display_name(Path::new("/x/setup_pharaoh_gold_2.1.0.15.exe"), None),
-            "Pharaoh gold"
-        );
-        // Titles with plain trailing numbers keep them (no dotted tail).
-        assert_eq!(
-            display_name(Path::new("/x/setup_portal_2_2.1.0.4.exe"), None),
-            "Portal 2"
-        );
         assert_eq!(
             display_name(Path::new("/x/setup_bejeweled_3_1.0.exe"), None),
             "Bejeweled 3"

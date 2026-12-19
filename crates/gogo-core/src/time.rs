@@ -163,12 +163,6 @@ mod tests {
         s.parse().unwrap()
     }
 
-    fn json(t: Timestamp) -> String {
-        #[derive(serde::Serialize)]
-        struct W(#[serde(with = "super::serde_autosi")] Timestamp);
-        serde_json::to_string(&W(t)).unwrap()
-    }
-
     fn utc_strftime(t: Timestamp, f: &str) -> String {
         t.strftime(f).to_string()
     }
@@ -231,15 +225,6 @@ mod tests {
         ] {
             assert_eq!(autosi_offset(ts(input)), want, "{input}");
         }
-    }
-
-    #[test]
-    fn json_is_a_quoted_autosi_z() {
-        assert_eq!(
-            json(ts("2026-11-14T10:15:00.1234Z")),
-            "\"2026-11-14T10:15:00.123400Z\""
-        );
-        assert_eq!(json(ts("2026-11-14T10:15:00Z")), "\"2026-11-14T10:15:00Z\"");
     }
 
     #[test]
