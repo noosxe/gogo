@@ -366,7 +366,7 @@ impl Op {
             .map(|line| said(line))
             .collect();
         for line in &lines {
-            tracing::info!("{line}");
+            tracing::info!("{}", errors::log_line(line));
         }
         let copied = |p: ConvertProgress| match p {
             ConvertProgress::Copying { done, total } if total > 0 => {

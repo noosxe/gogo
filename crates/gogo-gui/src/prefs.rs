@@ -58,7 +58,7 @@ pub(crate) fn read_setting(state: &std::path::Path, name: &str, max: usize) -> O
         Ok(raw) => raw,
         Err(e) => {
             tracing::warn!(
-                "the setting {name} is not read ({})",
+                "the setting {name:?} is not read ({})",
                 crate::core::log_line(&e.to_string())
             );
             None

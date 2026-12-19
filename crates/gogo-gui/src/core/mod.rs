@@ -526,7 +526,10 @@ impl CoreBackend {
         match gogo_ui_shell::watch_file(&path, move || reload_settings(&shared, &downloads, true)) {
             Ok(watch) => self.settings_watch = Some(watch),
             // Library > Refresh still reads it again.
-            Err(e) => tracing::warn!("the settings file is not watched: {e}"),
+            Err(e) => tracing::warn!(
+                "the settings file is not watched: {}",
+                log_line(&e.to_string())
+            ),
         }
     }
 
