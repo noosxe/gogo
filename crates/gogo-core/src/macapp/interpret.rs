@@ -914,47 +914,47 @@ mod tests {
     }
 
     #[test]
-    fn extract_sniffs_extensionless_cache_downloads() {
-        // files: ids land in the cache with no extension (live finding
-        // 2026-10-19): the container must be detected by magic bytes.
-        let tmp = tempfile::tempdir().unwrap();
-        let c = ctx(tmp.path());
-        std::fs::create_dir_all(&c.cache).unwrap();
-        let src_zip = c.cache.join("update"); // bare files: id, no .zip
-        let file = File::create(&src_zip).unwrap();
-        let mut zip = zip::ZipWriter::new(file);
+    fn extract_archive_unpacks_a_zip_by_content() {
         use std::io::Write as _;
-        zip.start_file("enhancepack.exe", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"MZ").unwrap();
-        zip.finish().unwrap();
-        let dst = c.cache.join("out");
-        extract_archive(&src_zip, &dst).unwrap();
-        assert_eq!(std::fs::read(dst.join("enhancepack.exe")).unwrap(), b"MZ");
-    }
-
-    #[test]
-    fn zip_extract_is_scoped_and_complete() {
-        let tmp = tempfile::tempdir().unwrap();
-        let c = ctx(tmp.path());
-        // build a zip with zip crate itself (dev parity with runtime use)
-        let src_zip = c.cache.join("t.zip");
-        std::fs::create_dir_all(&c.cache).unwrap();
-        let file = File::create(&src_zip).unwrap();
-        let mut zip = zip::ZipWriter::new(file);
-        zip.add_directory("sub/", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        use std::io::Write as _;
-        zip.start_file("sub/a.txt", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"hello").unwrap();
-        zip.finish().unwrap();
-        let dst = c.cache.join("out");
-        extract_archive(&src_zip, &dst).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dst.join("sub/a.txt")).unwrap(),
-            "hello"
-        );
+        // (case, source name, directory entry, file entry, file data)
+        let rows: [(&str, &str, Option<&str>, &str, &[u8]); 2] = [
+            // files: ids land in the cache with no extension (live finding
+            // 2026-10-19): the container must be detected by magic bytes.
+            (
+                "extensionless cache download",
+                "update", // bare files: id, no .zip
+                None,
+                "enhancepack.exe",
+                b"MZ",
+            ),
+            (
+                ".zip with a dir entry",
+                "t.zip",
+                Some("sub/"),
+                "sub/a.txt",
+                b"hello",
+            ),
+        ];
+        for (case, name, dir_entry, entry, data) in rows {
+            let tmp = tempfile::tempdir().unwrap();
+            let c = ctx(tmp.path());
+            std::fs::create_dir_all(&c.cache).unwrap();
+            // build a zip with zip crate itself (dev parity with runtime use)
+            let src_zip = c.cache.join(name);
+            let file = File::create(&src_zip).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            if let Some(dir) = dir_entry {
+                zip.add_directory(dir, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+            }
+            zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+            zip.finish().unwrap();
+            let dst = c.cache.join("out");
+            extract_archive(&src_zip, &dst).unwrap();
+            assert_eq!(std::fs::read(dst.join(entry)).unwrap(), data, "{case}");
+        }
     }
 
     #[test]

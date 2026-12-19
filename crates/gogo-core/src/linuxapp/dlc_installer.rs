@@ -785,15 +785,36 @@ mod tests {
 
     #[test]
     fn inno_args_name_the_dir_and_log() {
-        let a = inno_args(
-            r"C:\gogo-setup\setup_x_dlc.exe",
-            r"C:\GOG\x",
-            Path::new("/g/install-logs/dlc-1-inno.log"),
-        );
-        assert_eq!(a[0], r"C:\gogo-setup\setup_x_dlc.exe");
-        assert!(a.contains(&r"/DIR=C:\GOG\x".to_string()));
-        assert!(a.contains(&"/VERYSILENT".to_string()));
-        assert!(a.iter().any(|x| x.starts_with("/LOG=Z:")), "{a:?}");
+        // (case, installer, log, the exact /LOG= argument if asserted, /VERYSILENT asserted)
+        let rows = [
+            (
+                "dlc",
+                r"C:\gogo-setup\setup_x_dlc.exe",
+                "/g/install-logs/dlc-1-inno.log",
+                None,
+                true,
+            ),
+            (
+                "plain installer",
+                "/home/me/Downloads/setup_x.exe",
+                "/home/me/g/install/inno.log",
+                Some(r"/LOG=Z:\home\me\g\install\inno.log"),
+                false,
+            ),
+        ];
+        for (case, exe, log, exact_log, very_silent) in rows {
+            let a = inno_args(exe, r"C:\GOG\x", Path::new(log));
+            assert_eq!(a[0], exe, "{case}");
+            assert!(a.contains(&r"/DIR=C:\GOG\x".to_string()), "{case}: {a:?}");
+            if very_silent {
+                assert!(a.contains(&"/VERYSILENT".to_string()), "{case}: {a:?}");
+            }
+            if let Some(log_arg) = exact_log {
+                assert!(a.contains(&log_arg.to_string()), "{case}: {a:?}");
+            } else {
+                assert!(a.iter().any(|x| x.starts_with("/LOG=Z:")), "{case}: {a:?}");
+            }
+        }
     }
 
     #[test]
