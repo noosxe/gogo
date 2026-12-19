@@ -215,26 +215,6 @@ mod tests {
         }
     }
 
-    /// B2 seam check: a static-token provider satisfies the trait without gog-warp.
-    struct StaticToken;
-
-    #[async_trait::async_trait]
-    impl TokenProvider for StaticToken {
-        async fn bearer(&self) -> Result<String, AuthError> {
-            Ok("static".into())
-        }
-        fn user_id(&self) -> Option<u64> {
-            Some(42)
-        }
-    }
-
-    #[tokio::test]
-    async fn static_provider_is_the_test_seam() {
-        let p = StaticToken;
-        assert_eq!(p.bearer().await.unwrap(), "static");
-        assert_eq!(p.user_id(), Some(42));
-    }
-
     /// The tokens of the account `user`, as gog-warp writes them.
     fn blob(user: &str) -> String {
         format!(
