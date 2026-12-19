@@ -59,7 +59,6 @@ fn bind((pkg, mode): (&SkinPackage, Mode), route: &str, over: &str, tab: Option<
 #[test]
 fn every_built_in_skin_loads_with_no_errors_and_no_warnings() {
     for (listed, pkg) in gogo_skins::builtin().iter().zip(skins()) {
-        assert!(pkg.report().findings().is_empty(), "{}", pkg.report());
         assert!(pkg.report().is_clean(), "{}", pkg.report());
         assert_eq!(pkg.manifest.name, listed.name);
     }

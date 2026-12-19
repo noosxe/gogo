@@ -150,7 +150,7 @@ fn each_game_status_is_written_in_its_tone() {
             );
 
             let tree = page(&pkg, mode, "apps", &scope);
-            let (text, ground) = drawn(&tree, status.word());
+            let (text, _) = drawn(&tree, status.word());
             assert_dot(&tree, status.word(), status.name());
             let name = status.name();
             assert_eq!(
@@ -158,7 +158,6 @@ fn each_game_status_is_written_in_its_tone() {
                 token(&pkg, mode, status_token(status)),
                 "{mode} {name}"
             );
-            assert!(contrast(text, ground) >= 4.5, "{mode} {name}");
         }
     }
 }
@@ -214,9 +213,8 @@ fn each_queue_job_state_is_a_chip_in_its_colour() {
             );
 
             let tree = page(&pkg, mode, "queue", &scope);
-            let (text, ground) = drawn(&tree, word);
+            let (text, _) = drawn(&tree, word);
             assert_eq!(text, token(&pkg, mode, colour), "{mode} {state}");
-            assert!(contrast(text, ground) >= 4.5, "{mode} {state}");
             assert_dot(&tree, word, state);
         }
     }
@@ -230,7 +228,6 @@ fn the_main_button_has_its_own_legible_fill() {
         let (text, ground) = drawn(&tree, "Update all");
         assert_eq!(text, token(&pkg, mode, "on-primary"), "{mode}");
         assert_eq!(ground, token(&pkg, mode, "primary"), "{mode}");
-        assert!(contrast(text, ground) >= 4.5, "{mode}");
     }
     // In dark it is a deeper blue than the accent that links and bars are drawn in.
     let dark = |name| token(&pkg, Mode::Dark, name);

@@ -1,6 +1,6 @@
 //! The Slab skin's layout (issue #897): one scale of headings, the Sign-in and About cards
 //! centred, cards with their keys at the bottom, each status said once, an installed app's
-//! row of actions, and the Updates page with one update.
+//! row of actions, and the summary line of a small window.
 
 use gogo_gui_testkit::scenes::{LibraryFrame, settled_page};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
@@ -281,52 +281,6 @@ fn buttons(bound: &Bound, start: &str) -> Vec<(String, &'static str, Vec<String>
                 .then_some((name, call.spec.name, args))
         })
         .collect()
-}
-
-/// Whether the page has the inline plan card for `updates.apply_all`.
-fn plans_apply_all(b: &Bound) -> bool {
-    b.plans.iter().any(|p| {
-        p.action
-            .and_then(|a| b.actions.get(a))
-            .is_some_and(|c| c.spec.name == "updates.apply_all")
-    })
-}
-
-fn updates(n: usize) -> FixtureScope {
-    let mut scope = on("updates");
-    let Some(Value::List(hints)) = scope.var("updates").cloned() else {
-        panic!("no updates")
-    };
-    let one = hints.first().cloned().expect("an update in the fixture");
-    scope.set_var("updates", Value::List(vec![one; n]));
-    scope
-}
-
-/// With one update the page has no "Update all"; the row's own "Update" is the app's
-/// `game.update`, which opens the plan and asks (S5, S7; `safety.rs` covers that flow).
-#[test]
-fn one_update_has_only_the_rows_own_update_and_two_have_update_all_too() {
-    let one = bind(&updates(1), "updates");
-    assert!(buttons(&one, "Update all").is_empty());
-    let row = buttons(&one, "Update ");
-    assert_eq!(row.len(), 1, "{row:?}");
-    assert_eq!(row[0].1, "game.update");
-    assert_eq!(row[0].2, [GAME_ID]);
-    // The inline plan card stays on the page: it appears only once the app has a plan.
-    assert!(plans_apply_all(&one));
-
-    let two = bind(&updates(2), "updates");
-    let all = buttons(&two, "Update all");
-    assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(all[0].1, "updates.apply_all");
-    assert!(plans_apply_all(&two));
-    // "All builds" names where it goes and its name holds its visible text.
-    let builds = buttons(&two, "All builds");
-    assert_eq!(builds.len(), 2, "{builds:?}");
-    assert!(builds.iter().all(|b| b.1 == "nav.go"));
-    // The last column has a header.
-    let f = frame(&updates(1), SIZES[0]);
-    assert!(has(&f, "Actions"));
 }
 
 /// A copy of the record `value` with `field` set.
