@@ -1,6 +1,7 @@
 //! IR + layout → display list, with the effect lowering of design 28 §2.
 
 use std::collections::HashMap;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use gogo_ui_ir as ir;
@@ -558,14 +559,8 @@ impl Builder<'_> {
             (r.x1 - w[1]).max(r.x0),
             (r.y1 - w[2]).max(r.y0),
         );
-        let inner_radii = RoundedRectRadii::new(
-            (geo.radii.top_left - w[3].max(w[0])).max(0.0),
-            (geo.radii.top_right - w[1].max(w[0])).max(0.0),
-            (geo.radii.bottom_right - w[1].max(w[2])).max(0.0),
-            (geo.radii.bottom_left - w[3].max(w[2])).max(0.0),
-        );
         let mut ring = geo.path_of(r, geo.radii);
-        ring.extend(geo.path_of(inner, inner_radii));
+        ring.extend(geo.inner_path(inner, w));
         let colors: Vec<ir::Color> = paint.border.iter().flatten().map(|s| s.color).collect();
         let uniform =
             paint.border.iter().all(Option::is_some) && colors.windows(2).all(|c| c[0] == c[1]);
@@ -801,6 +796,86 @@ impl Geo {
     fn path_of(&self, rect: Rect, radii: RoundedRectRadii) -> BezPath {
         self.shape_of(rect, radii).to_path().0
     }
+
+    /// The border's inner edge, `inner` being the box less the borders `w` (top, right,
+    /// bottom, left). As in CSS each corner is an ellipse whose radii are the outer
+    /// corner's less the border beside it: across a side that is `w` of that side, so a
+    /// side without a border keeps the outer curve and the ring does not thin out or
+    /// leave a sliver where a pill's or a circle's curve is cut by one missing side.
+    fn inner_path(&self, inner: Rect, w: [f64; 4]) -> BezPath {
+        let outer = |r: f64| {
+            if self.ellipse {
+                (self.rect.width() / 2.0, self.rect.height() / 2.0)
+            } else {
+                (r, r)
+            }
+        };
+        let (tl, tr) = (outer(self.radii.top_left), outer(self.radii.top_right));
+        let (br, bl) = (
+            outer(self.radii.bottom_right),
+            outer(self.radii.bottom_left),
+        );
+        // A corner with no curve left in one direction is square, as in CSS.
+        let cut = |(rx, ry): (f64, f64), wx: f64, wy: f64| {
+            let (rx, ry) = ((rx - wx).max(0.0), (ry - wy).max(0.0));
+            if rx > 0.0 && ry > 0.0 {
+                (rx, ry)
+            } else {
+                (0.0, 0.0)
+            }
+        };
+        let mut c = [
+            cut(tl, w[3], w[0]),
+            cut(tr, w[1], w[0]),
+            cut(br, w[1], w[2]),
+            cut(bl, w[3], w[2]),
+        ];
+        // The curves of one side never run past each other.
+        let fit = |side: f64, sum: f64| {
+            if sum > side && sum > 0.0 {
+                side / sum
+            } else {
+                1.0
+            }
+        };
+        let f = fit(inner.width(), c[0].0 + c[1].0)
+            .min(fit(inner.width(), c[3].0 + c[2].0))
+            .min(fit(inner.height(), c[0].1 + c[3].1))
+            .min(fit(inner.height(), c[1].1 + c[2].1));
+        for (rx, ry) in &mut c {
+            *rx *= f;
+            *ry *= f;
+        }
+        let (x0, y0, x1, y1) = (inner.x0, inner.y0, inner.x1, inner.y1);
+        let mut path = BezPath::new();
+        path.move_to((x0 + c[0].0, y0));
+        // Each corner: the line to where its curve starts, then the curve.
+        let corners = [
+            (
+                (x1 - c[1].0, y0),
+                (x1 - c[1].0, y0 + c[1].1),
+                c[1],
+                -FRAC_PI_2,
+            ),
+            ((x1, y1 - c[2].1), (x1 - c[2].0, y1 - c[2].1), c[2], 0.0),
+            (
+                (x0 + c[3].0, y1),
+                (x0 + c[3].0, y1 - c[3].1),
+                c[3],
+                FRAC_PI_2,
+            ),
+            ((x0, y0 + c[0].1), (x0 + c[0].0, y0 + c[0].1), c[0], PI),
+        ];
+        for (to, center, (rx, ry), start) in corners {
+            path.line_to(to);
+            if rx > 0.0 && ry > 0.0 {
+                let arc = kurbo::Arc::new(center, (rx, ry), start, FRAC_PI_2, 0.0);
+                path.extend(arc.append_iter(0.1));
+            }
+        }
+        path.close_path();
+        path
+    }
 }
 
 fn grow_radii(r: RoundedRectRadii, d: f64) -> RoundedRectRadii {
@@ -912,4 +987,95 @@ fn paint_is_finite(p: &Paint) -> bool {
         && p.offset.1.is_finite()
         && p.border.iter().flatten().all(|s| s.width.is_finite())
         && p.ring.is_none_or(|r| r.width.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn geo(rect: Rect, radius: f64) -> Geo {
+        Geo {
+            rect,
+            radii: RoundedRectRadii::from_single_radius(radius),
+            ellipse: false,
+        }
+    }
+
+    /// The inner edge of `geo`'s border of widths `w` (top, right, bottom, left).
+    fn inner(geo: &Geo, w: [f64; 4]) -> BezPath {
+        let r = geo.rect;
+        let rect = Rect::new(r.x0 + w[3], r.y0 + w[0], r.x1 - w[1], r.y1 - w[2]);
+        geo.inner_path(rect, w)
+    }
+
+    fn inside(path: &BezPath, x: f64, y: f64) -> bool {
+        path.winding(Point::new(x, y)) != 0
+    }
+
+    #[test]
+    fn equal_widths_give_the_outer_curve_less_the_width() {
+        let g = geo(Rect::new(0.0, 0.0, 100.0, 60.0), 12.0);
+        let edge = inner(&g, [3.0; 4]);
+        let want = RoundedRect::from_rect(Rect::new(3.0, 3.0, 97.0, 57.0), 9.0).to_path(0.1);
+        let mut apart = 0;
+        for yi in 0..120 {
+            for xi in 0..200 {
+                let (x, y) = (f64::from(xi) * 0.5 + 0.13, f64::from(yi) * 0.5 + 0.29);
+                apart += usize::from(inside(&edge, x, y) != inside(&want, x, y));
+            }
+        }
+        assert!(apart <= 2, "{apart} sample points differ");
+    }
+
+    #[test]
+    fn a_pill_with_its_left_side_missing_meets_the_outer_edge_at_the_middle() {
+        let g = geo(Rect::new(0.0, 0.0, 100.0, 50.0), 25.0);
+        let outer = g.path_of(g.rect, g.radii);
+        let edge = inner(&g, [3.0, 3.0, 3.0, 0.0]);
+        // Along the middle the ring is only the right border: nothing is left between the
+        // outer edge and the inner one on the left.
+        for x in [0.3, 1.0, 5.0, 40.0, 90.0] {
+            assert!(inside(&outer, x, 25.0) && inside(&edge, x, 25.0), "x={x}");
+        }
+        // Through the curve it follows the outer one down to a gap under a pixel.
+        for y in [20.0, 22.0, 28.0, 30.0] {
+            let x = 25.0 - (25.0f64.powi(2) - (y - 25.0f64).powi(2)).sqrt();
+            assert!(inside(&edge, x + 0.5, y), "y={y}");
+            assert!(!inside(&edge, x - 0.5, y), "y={y}");
+        }
+    }
+
+    #[test]
+    fn opposite_sides_missing_give_elliptical_corners() {
+        let g = geo(Rect::new(0.0, 0.0, 100.0, 60.0), 12.0);
+        let edge = inner(&g, [3.0, 0.0, 3.0, 0.0]);
+        // The top left corner is an ellipse of (12, 9) about (12, 12), not a circle of 9.
+        let at = |k: f64| {
+            let (s, c) = (PI / 4.0).sin_cos();
+            (12.0 - 12.0 * k * c, 12.0 - 9.0 * k * s)
+        };
+        let (x, y) = at(0.97);
+        assert!(inside(&edge, x, y), "inside the ellipse: {x} {y}");
+        let (x, y) = at(1.03);
+        assert!(!inside(&edge, x, y), "outside the ellipse: {x} {y}");
+    }
+
+    #[test]
+    fn a_width_over_the_radius_gives_a_square_corner() {
+        let g = geo(Rect::new(0.0, 0.0, 100.0, 60.0), 5.0);
+        let edge = inner(&g, [8.0; 4]);
+        assert!(inside(&edge, 8.2, 8.2) && inside(&edge, 91.8, 51.8));
+        assert!(!inside(&edge, 7.8, 8.2) && !inside(&edge, 8.2, 7.8));
+    }
+
+    #[test]
+    fn a_point_is_in_the_ring_between_the_edges_and_not_inside_the_inner_one() {
+        let g = geo(Rect::new(0.0, 0.0, 100.0, 60.0), 12.0);
+        let mut ring = g.path_of(g.rect, g.radii);
+        ring.extend(inner(&g, [3.0; 4]));
+        let in_ring = |x, y| ring.winding(Point::new(x, y)) % 2 != 0;
+        assert!(in_ring(50.0, 1.5) && in_ring(1.5, 30.0) && in_ring(98.5, 30.0));
+        assert!(!in_ring(50.0, 30.0) && !in_ring(50.0, 4.0));
+        assert!(!in_ring(-1.0, 30.0));
+    }
 }
