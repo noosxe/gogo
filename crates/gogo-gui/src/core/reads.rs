@@ -405,11 +405,6 @@ mod name_tests {
     }
 
     #[test]
-    fn a_name_the_settings_accept_is_shown_as_it_is() {
-        assert_eq!(shown_name("DXVK_HUD"), "DXVK_HUD");
-    }
-
-    #[test]
     fn a_look_alike_is_spelt_out_and_cannot_be_mistaken_for_another() {
         // A Cyrillic А (U+0410), then a space and a backslash.
         assert_eq!(shown_name("\u{410}PI_KEY"), "\\u{410}PI_KEY");

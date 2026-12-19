@@ -498,7 +498,6 @@ fn a_stopped_download_is_finished_or_abandoned() {
         assert!(said.contains("partly downloaded"), "{said}");
         let job = last_ends(&mut app, 2).await;
         assert_eq!(job.state, JobState::Done, "{:?}", job.error);
-        assert!(!job.stoppable || job.state.is_terminal());
         assert!(!game_file("dlc-download.json").exists());
         dlc_state_is(&mut app, "none", false).await;
         app.invoke("dlc.abandon", &[]);

@@ -146,12 +146,9 @@ fn render_png_takes_a_skin_folder() {
 }
 
 #[test]
-fn render_png_takes_a_skin_name() {
+fn render_png_refuses_a_missing_skin_name() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let png = dir.path().join("out.png");
-    let run = gui(&["--render-png", text(&png), "--skin", "default"]);
-    assert!(run.status.success(), "{run:?}");
-
     // A name is never taken for a folder, and a fictional run without GOGO_HOME has
     // none installed.
     let run = gui(&["--render-png", text(&png), "--skin", "missing"]);

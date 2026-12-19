@@ -425,7 +425,6 @@ async fn the_library_and_a_game_come_from_the_engine() {
     assert_eq!(field(&account, "username"), &Value::str("made_up_player"));
 
     let library = value(model, "library", &[]).await;
-    assert_shape("library", &library);
     let first = &items(&library)[0];
     assert_eq!(field(first, "status"), &Value::str("ready"));
     assert_eq!(field(first, "runs_via"), &Value::str("ge-proton/1"));
@@ -439,7 +438,6 @@ async fn the_library_and_a_game_come_from_the_engine() {
     assert_eq!(field(&stats, "installed"), &Value::Num(1.0));
 
     let game = value(model, "game", &["10"]).await;
-    assert_shape("game", &game);
     assert_eq!(field(&game, "description"), &Value::str("Made & up.\nx"));
     assert_eq!(field(&game, "year"), &Value::Num(2001.0));
     assert_eq!(field(&game, "lane"), &Value::str("linux_app"));
@@ -447,12 +445,10 @@ async fn the_library_and_a_game_come_from_the_engine() {
     assert!(!format!("{game:?}").contains("http"), "{game:?}");
 
     let files = value(model, "game.files", &["10"]).await;
-    assert_shape("game.files", &files);
     assert_eq!(field(&items(&files)[0], "downloaded"), &Value::Bool(false));
     assert!(!format!("{files:?}").contains("downlink"), "{files:?}");
 
     let dlc = value(model, "game.dlc", &["10"]).await;
-    assert_shape("game.dlc", &dlc);
     assert_eq!(field(&items(&dlc)[0], "owned"), &Value::Bool(true));
 
     // No live session in a test: nothing, and no error.

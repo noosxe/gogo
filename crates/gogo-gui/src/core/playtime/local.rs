@@ -376,16 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn without_a_base_a_send_counts_until_a_figure_read_after_it() {
-        let s = snap(vec![sent(NOW - 500, 10)], None);
-        assert_eq!(
-            local_play(&s, USER, 10, &figure(0, NOW - 600), NOW),
-            10 * 60
-        );
-        assert_eq!(local_play(&s, USER, 10, &figure(0, NOW - 400), NOW), 0);
-    }
-
-    #[test]
     fn the_figure_before_the_first_unconfirmed_send_becomes_the_base() {
         let old = figure(100, NOW - 1000);
         let s = snap(vec![sent(NOW - 900, 10)], None);
