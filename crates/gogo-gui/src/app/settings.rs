@@ -230,20 +230,37 @@ fn a_window_under_the_smallest_size_is_laid_out_at_it_and_scaled_down() {
 }
 
 #[test]
-fn a_click_in_a_scaled_down_window_lands_on_the_control_drawn_there() {
-    let mut app = app();
-    window(&mut app, (320.0, 200.0), 1.0);
-    let (x, y) = bounds(&mut app, Role::Button, "Queue");
-    // The root's transform takes the tree to device px: what the shell reads the pointer at.
-    let tree = app.accessibility_tree();
-    let root = &tree.nodes.iter().find(|(id, _)| id.0 == 0);
-    let transform = root.and_then(|(_, n)| n.transform()).expect("a transform");
-    assert_eq!(transform.as_coeffs()[0], 0.5);
-    assert_ne!(app.data.location().route, "queue");
+fn a_click_lands_on_the_control_drawn_there_scaled_down_or_zoomed() {
+    // (case, zoomed layout, window size, button, the root's scale, route reached,
+    // whether the route is checked to differ before the click)
+    for (case, zoomed, size, label, scale, route, check_before) in [
+        (
+            "scaled down",
+            false,
+            (320.0, 200.0),
+            "Queue",
+            0.5,
+            "queue",
+            true,
+        ),
+        ("zoomed", true, SIZE, "Library", 1.75, "library", false),
+    ] {
+        let mut app = if zoomed { big() } else { app() };
+        window(&mut app, size, 1.0);
+        let (x, y) = bounds(&mut app, Role::Button, label);
+        // The root's transform takes the tree to device px: what the shell reads the pointer at.
+        let tree = app.accessibility_tree();
+        let root = &tree.nodes.iter().find(|(id, _)| id.0 == 0);
+        let transform = root.and_then(|(_, n)| n.transform()).expect("a transform");
+        assert_eq!(transform.as_coeffs()[0], scale, "{case}");
+        if check_before {
+            assert_ne!(app.data.location().route, route, "{case}");
+        }
 
-    click_at(&mut app, (x, y), 10);
+        click_at(&mut app, (x, y), 10);
 
-    assert_eq!(app.data.location().route, "queue");
+        assert_eq!(app.data.location().route, route, "{case}");
+    }
 }
 
 #[test]
@@ -280,24 +297,6 @@ fn no_text_overruns_its_box_in_a_window_far_under_the_smallest_size() {
             }
         }
     }
-}
-
-#[test]
-fn a_press_in_the_zoomed_layout_and_the_tree_s_transform_follow_the_zoom() {
-    let mut app = big();
-    window(&mut app, SIZE, 1.0);
-    // Where the layout has it: the zoomed frame's logical px.
-    let (x, y) = bounds(&mut app, Role::Button, "Library");
-    // The root's transform takes the tree to device px: the same place the shell reads
-    // the pointer at.
-    let tree = app.accessibility_tree();
-    let root = &tree.nodes.iter().find(|(id, _)| id.0 == 0);
-    let transform = root.and_then(|(_, n)| n.transform()).expect("a transform");
-    assert_eq!(transform.as_coeffs()[0], 1.75);
-
-    click_at(&mut app, (x, y), 10);
-
-    assert_eq!(app.data.location().route, "library");
 }
 
 #[test]
