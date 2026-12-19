@@ -1456,7 +1456,8 @@ impl App {
         ));
         // A safety screen that does not fit zoomed is drawn at 1× with no margins: big
         // screen never leaves a question that could be answered without it. Nothing of
-        // the zoomed frame is presented.
+        // the zoomed frame is presented. It is laid out at least [`MIN_SIZE`] too: a
+        // window wide but not high enough (1000x300) is not drawn smaller than that.
         let unfit = self
             .pending
             .dialog
@@ -1471,7 +1472,7 @@ impl App {
                 self.pending.zoom = 1.0;
             }
             self.pending.safe = (0.0, 0.0);
-            self.draw(size);
+            self.draw((size.0.max(MIN_SIZE.0), size.1.max(MIN_SIZE.1)));
         }
     }
 
