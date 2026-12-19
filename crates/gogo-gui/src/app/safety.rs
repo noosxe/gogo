@@ -1263,6 +1263,24 @@ fn a_card_in_a_scaled_down_window_stays_scaled_down_whether_or_not_it_fits() {
 }
 
 #[test]
+fn big_screen_in_a_window_wide_but_not_high_enough_lays_the_fallback_out_at_the_least_size() {
+    // 1000x300: margins and zoom < 1 both hold, and the card cannot be answered, so the
+    // frame falls back to 1x. It is laid out at 1000x400, not 1000x300.
+    let mut app = super::tests::app();
+    app.set_flag(GuiFlag::BigScreen, &Value::Bool(true));
+    script(&mut app, "game.update", long_plan(40));
+    invoke_update(&mut app);
+    let scale = app.frame(1000.0, 300.0, 1.0).scale;
+    assert!(!app.pending.dialog.as_ref().expect("a card").answerable());
+    assert_eq!(scale, 1.0, "the fallback is drawn at 1x");
+    assert_eq!(app.pending.safe, (0.0, 0.0));
+    let screen = app.pending.screen.as_ref().expect("a screen");
+    let root = screen.tree.iter().next().expect("a root");
+    let laid = screen.laid.rect(root).expect("a box");
+    assert_eq!((laid.width(), laid.height()), (1000.0, 400.0));
+}
+
+#[test]
 fn big_screen_never_leaves_a_card_that_could_be_answered_without_it_unanswerable() {
     let sizes = [
         SMALL,
