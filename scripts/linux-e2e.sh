@@ -10,6 +10,9 @@
 #                                             TERM, INT, KILL, timeout,
 #                                             the build's display, the null audio
 #                                             sink, a live session
+#   scripts/linux-e2e.sh bench-copy           time copying 20 000 small files in each
+#                                             copy mode this machine has (logged,
+#                                             not checked; not in the self-test)
 #   scripts/linux-e2e.sh cleanup [--prune-installed NAME|all] [--stop-live]
 #                                             remove scratch of dead runs; stop
 #                                             orphaned live sessions (all of them
@@ -2281,7 +2284,7 @@ st_copy_probe() { # self-test dir
     if [ -n "$ST_HAVE_SNAP" ]; then ST_COPY_AUTO=snapshot
     elif [ -n "$ST_HAVE_REFLINK" ]; then ST_COPY_AUTO=reflink
     else ST_COPY_AUTO=copy; fi
-    log "self-test: copies here: auto is $ST_COPY_AUTO (snapshots: ${ST_HAVE_SNAP:-no}, reflinks: ${ST_HAVE_REFLINK:-no})"
+    log "${ST_PROBE_TAG:-self-test}: copies here: auto is $ST_COPY_AUTO (snapshots: ${ST_HAVE_SNAP:-no}, reflinks: ${ST_HAVE_REFLINK:-no})"
 }
 
 # Every copy mode, forced with GOGO_E2E_COPY: a build saves a base, a hit runs
@@ -2342,8 +2345,9 @@ st_copy() { # self-test dir
 
 # Where snapshots pay: a tree of many small files, like a Wine prefix's, timed
 # in each mode this machine has. Logged, not checked: the numbers are the
-# disk's. (Cyberpunk 2077's base is 950 files, all large: every mode is
-# well under a second there, docs/linux-e2e.md.)
+# disk's. Not part of the self-test: `bench-copy` runs it. (Cyberpunk 2077's base
+# is 950 files, all large: every mode is well under a second there,
+# docs/linux-e2e.md.)
 st_copy_bench() { # self-test dir
     local d="$1/copy-bench" n=20 i t0 out="" mode secs
     mkdir -p "$d"
@@ -2366,7 +2370,20 @@ st_copy_bench() { # self-test dir
         rm -rf "$d/dst"
     done
     rm -rf "$d"
-    log "self-test: copying $((n * 1000)) small files:${out%,}"
+    log "bench-copy: copying $((n * 1000)) small files:${out%,}"
+}
+
+cmd_bench_copy() {
+    [ $# -eq 0 ] || usage
+    resolve_tools
+    use_tools
+    local base="$ROOT/bench-copy"
+    chmod -R u+rwX "$base" 2>/dev/null || true
+    rm -rf "$base"
+    mkdir -p "$base"
+    ST_PROBE_TAG=bench-copy st_copy_probe "$base"
+    st_copy_bench "$base"
+    rm -rf "$base"
 }
 
 # A live session's answer, checked: the command passes and jq's test holds.
@@ -3183,7 +3200,6 @@ cmd_self_test() {
     st_copy_probe "$base"
     st_reuse "$base"
     st_copy "$base"
-    st_copy_bench "$base"
 
     # 7b. A live session (#241): start, inputs, a checkpoint, a restore onto the
     #     rolled-back disk, the export (which a fresh run then passes), stop;
@@ -3227,6 +3243,7 @@ __live-serve)
     live_register
     cmd_run "$@" ;;
 self-test) cmd_self_test "$@" ;;
+bench-copy) cmd_bench_copy "$@" ;;
 cleanup) cmd_cleanup "$@" ;;
 -h | --help | help) usage ;;
 *) log "unknown command: $cmd"; usage ;;

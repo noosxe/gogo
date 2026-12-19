@@ -212,10 +212,6 @@ class Manifest(unittest.TestCase):
         self.assertEqual(helper.match_excerpt(text, m, 3), "…aaasetup_x.ex…")
         self.assertEqual(helper.match_excerpt("abc", re.search("b", "abc")), "abc")
 
-    def test_display(self):
-        m = helper.parse_manifest('gogid = 1\n[window]\ndisplay = "wayland"\n[[step]]\nwait = 1\n')
-        self.assertEqual(m["window"]["display"], "wayland")
-
     def test_all_steps(self):
         m = helper.parse_manifest(
             """

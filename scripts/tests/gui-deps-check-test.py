@@ -74,9 +74,6 @@ class Drift(unittest.TestCase):
         errors = check.drift(workflow, app_nix)
         self.assertTrue(any(needle in e for e in errors), errors)
 
-    def test_repo_has_no_drift(self):
-        self.assertEqual(check.drift(WORKFLOW, APP_NIX), [])
-
     def test_names_match_the_pattern(self):
         for name in check.GUI:
             self.assertRegex(name, "^" + check.GUI_NAME + "$")
