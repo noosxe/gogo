@@ -2,13 +2,19 @@
 # runs. Every job lives in ci-jobs.yml; its `CI result` job (check name
 # `CI / CI result`) is the only required check.
 #
-# Pushes to main run everything. Two PRs that are green on their own can
-# still break main together, and the push run is the only one that sees the
-# combined tree. It also keeps the rust-cache entries fresh: PRs can only
-# restore caches saved on the default branch.
+# A push to main runs the jobs the pushed paths need, by the same filters as a
+# PR. The paths that can break everything (`force` in ci-jobs.yml, such as
+# Cargo.lock, the toolchain and the workflows) run everything, which also
+# refreshes the rust-cache entries: they are saved on main only, and their
+# key changes only with those files. A push is the only run on the combined
+# tree of two PRs that were green on their own.
 #
-# The weekly run catches drift no commit causes: runner image, toolchain
-# downloads, vanished sources.
+# The nightly run (Monday to Saturday) runs cargo-deny (an advisory needs no
+# commit) and the jobs that no PR path decides alone (`nightly_heavy` in
+# ci-jobs.yml), the latter only when main has moved since the last successful scheduled
+# run. The Sunday run runs everything: it catches drift no
+# commit causes (runner image, toolchain downloads, vanished sources). A failed
+# scheduled run opens, or comments on, one tracking issue.
 
 name: CI
 
@@ -18,6 +24,8 @@ on:
   push:
     branches: [main]
   schedule:
+    # ci-jobs.yml tells the two apart by this exact string.
+    - cron: "23 4 * * 1-6"
     - cron: "23 4 * * 0"
   workflow_dispatch:
 
@@ -44,5 +52,44 @@ jobs:
       NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
       NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
     permissions:
+      actions: read
       contents: read
       pull-requests: read
+
+  # A failed nightly or weekly run is on no PR: this opens one tracking issue
+  # (label `ci-scheduled-failure`), or comments on it while it is open. The
+  # label is created here on the first failure.
+  alert:
+    name: Alert on a failed scheduled run
+    needs: ci
+    if: ${{ always() && github.event_name == 'schedule' && needs.ci.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SCHEDULE: ${{ github.event.schedule }}
+      RESULT: ${{ needs.ci.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open or update the tracking issue
+        run: |
+          set -euo pipefail
+          label=ci-scheduled-failure
+          body="A scheduled CI run ($SCHEDULE) ended '$RESULT': $RUN_URL"
+          number=$(gh issue list --repo "$REPO" --label "$label" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$REPO" --body "$body"
+          else
+            gh label create "$label" --repo "$REPO" --color d93f0b \
+              --description "A scheduled CI run failed" 2>/dev/null || true
+            fix="Fix main (a revert or a fix), then close this issue. Later failures comment here while it is open."
+            title="Scheduled CI run failed"
+            # A renamed handle or lost access must not lose the alert.
+            gh issue create --repo "$REPO" --label "$label" --assignee noosxe \
+              --title "$title" --body "$body $fix" \
+              || gh issue create --repo "$REPO" --label "$label" \
+                --title "$title" --body "$body $fix"
+          fi

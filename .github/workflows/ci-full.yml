@@ -33,5 +33,6 @@ jobs:
       NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_WRITE_SECRET_ACCESS_KEY }}
       NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
     permissions:
+      actions: read
       contents: read
       pull-requests: read
