@@ -531,7 +531,15 @@ fn brief(name: &str) -> String {
     if name.chars().count() <= MOST {
         return name.to_owned();
     }
-    let cut: String = name.chars().take(MOST).collect();
+    let mut cut: String = name.chars().take(MOST).collect();
+    // `name` is the shown name, where a raw `\` only ever starts a `\u{..}` escape (a
+    // literal backslash is shown as `\u{5c}`). Cut before one the cut would split, at
+    // any point from its `\` on, so no half of one is left.
+    if let Some(open) = cut.rfind('\\')
+        && !cut[open..].contains('}')
+    {
+        cut.truncate(open);
+    }
     format!("{cut}…")
 }
 
@@ -569,6 +577,32 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_title_cuts_a_long_name_and_never_inside_an_escape() {
+        assert_eq!(brief("API_KEY"), "API_KEY");
+        let at_most = "A".repeat(40);
+        assert_eq!(brief(&at_most), at_most);
+        assert_eq!(brief(&"A".repeat(41)), format!("{at_most}…"));
+        // The cut lands after `\`, after `\u`, after `\u{` and inside the digits: each is
+        // cut before its escape, never leaving `\`, `u` or a half escape.
+        for kept in [39, 38, 37, 35] {
+            let split = format!("{}\\u{{410}}B", "A".repeat(kept));
+            assert_eq!(brief(&split), format!("{}…", "A".repeat(kept)), "{kept}");
+        }
+        // One that ends exactly at its `}` stays whole.
+        let whole = format!("{}\\u{{4}}B", "A".repeat(35));
+        assert_eq!(brief(&whole), format!("{}\\u{{4}}…", "A".repeat(35)));
+        // A literal backslash is shown as `\u{5c}`: whole inside the cut, it is no split.
+        let slash = format!("{}\\u{{5c}}{}", "A".repeat(30), "B".repeat(10));
+        assert_eq!(
+            brief(&slash),
+            format!("{}\\u{{5c}}{}…", "A".repeat(30), "B".repeat(4))
+        );
+        // An escape never runs past 40 characters, so a cut first escape needs a name no
+        // shown name is (`\u{` and no `}`): everything goes and only the dots stay.
+        assert_eq!(brief(&format!("\\u{{{}", "x".repeat(50))), "…");
+    }
 
     fn words(w: &[&str]) -> Vec<String> {
         w.iter().map(|s| s.to_string()).collect()
