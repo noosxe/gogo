@@ -372,7 +372,7 @@ impl<A: ShellApp> Runner<A> {
             Ok(Presented::Skipped) => {}
             Err(e) if matches!(output, Output::Cpu(_)) => {
                 // Nothing to fall back to: once more, then wait for the next event.
-                tracing::error!("the frame could not be drawn: {e}");
+                tracing::error!("the frame could not be drawn: {e:?}");
                 if !open.cpu_retried {
                     open.cpu_retried = true;
                     open.window.request_redraw();
@@ -386,7 +386,7 @@ impl<A: ShellApp> Runner<A> {
     fn recover(&mut self, event_loop: &ActiveEventLoop, error: RenderError) {
         let Some(open) = &mut self.open else { return };
         let recovery = output::recover(self.choice, open.remade);
-        tracing::warn!("the GPU renderer failed ({recovery:?}): {error}");
+        tracing::warn!("the GPU renderer failed ({recovery:?}): {error:?}");
         // The old surface must be gone before another is made for the window.
         open.output = None;
         let made = match recovery {
