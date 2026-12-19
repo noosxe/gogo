@@ -22,7 +22,7 @@ pub(crate) fn open<X, G, C>(
         RendererChoice::Auto => match gpu(cx) {
             Ok(g) => Ok(Output::Gpu(g)),
             Err(e) => {
-                tracing::warn!("no GPU renderer, using the CPU: {e}");
+                tracing::warn!("no GPU renderer, using the CPU: {e:?}");
                 cpu(cx).map(Output::Cpu)
             }
         },

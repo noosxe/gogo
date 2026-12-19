@@ -47,7 +47,7 @@ impl Clipboard {
             Clipboard::Wayland(clipboard) => clipboard.store(text),
             Clipboard::Other(clipboard) => {
                 if let Err(e) = clipboard.set_text(text) {
-                    tracing::warn!("the clipboard could not be written: {e}");
+                    tracing::warn!("the clipboard could not be written: {e:?}");
                 }
             }
         }
