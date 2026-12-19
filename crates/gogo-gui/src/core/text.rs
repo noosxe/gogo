@@ -3,7 +3,7 @@
 
 use gogo::gog::overview::DESCRIPTION_MAX_BYTES;
 
-use crate::plain::visible;
+use crate::plain::{prepended, visible};
 
 /// The longest description a skin gets, in characters.
 const DESCRIPTION_MAX: usize = 4000;
@@ -32,7 +32,8 @@ fn bounded(text: &str, max: usize) -> String {
         })
         .collect();
     let cut: String = visible(&flat).chars().take(max).collect();
-    cut.trim().to_string()
+    // A sign written before a number is not left at the cut without its digit.
+    cut.trim_end_matches(prepended).trim().to_string()
 }
 
 /// The words of a command line as a skin may see them: the value of anything named like
@@ -287,6 +288,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_skins_value_in_an_error_can_not_forge_a_log_line() {
+        // `ui.set` and `nav.go` errors quote what the skin passed.
+        let error = gogo_skin::UiStateError::UnknownVar("a\nWARN fake\u{2028}b".into());
+        assert!(error.to_string().contains('\n'));
+        let logged = crate::core::log_line(&error.to_string());
+        assert!(!logged.contains(['\n', '\u{2028}']), "{logged:?}");
+        assert!(logged.contains("a WARN fake b"), "{logged:?}");
+    }
+
+    #[test]
+    fn a_bound_never_cuts_a_sign_from_its_digit() {
+        let text = "ab\u{600}12";
+        assert_eq!(bounded(text, 3), "ab");
+        // The sign goes first, then the space it leaves at the end.
+        assert_eq!(bounded("ab \u{600}12", 4), "ab");
+        assert_eq!(bounded(text, 4), "ab\u{600}1");
+        assert_eq!(bounded(text, 5), text);
+    }
+
+    #[test]
     fn options_are_secret_by_the_same_names_as_env_variables() {
         let words = |w: &[&str]| super::words(&w.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(
@@ -357,6 +378,21 @@ mod tests {
         let forged = gogo::macapp::MacAppError::Io(std::io::Error::other("a\nWARN fake"));
         assert!(!crate::core::errors::logged(&forged).contains('\n'));
         assert_eq!(crate::core::errors::log_line("x\ny"), "x y");
+        // Every other break is a space.
+        for c in ['\r', '\u{2028}', '\u{85}'] {
+            let one = crate::core::errors::log_line(&format!("x{c}y"));
+            assert_eq!(one, "x y", "{c:?}");
+        }
+        // What an error view shows is isolated and may hold several lines: the log gets
+        // neither.
+        let view = crate::core::errors::of_class(
+            crate::core::Class::Other,
+            "Title",
+            "/g/\u{5d0}\u{5d1}\nWARN fake".to_string(),
+        );
+        assert!(view.message.contains('\u{2068}'), "{:?}", view.message);
+        let logged = crate::core::errors::log_line(&view.message);
+        assert_eq!(logged, "/g/\u{5d0}\u{5d1} WARN fake");
     }
 
     #[test]

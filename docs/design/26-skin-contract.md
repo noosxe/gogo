@@ -303,7 +303,7 @@ warnings: [Text], reversible }`.
    address or a secret's name past them.
 7. **Right-to-left text in sentences and paths.** After cleaning, the app puts each stretch
    of right-to-left text in a sentence of its own, or in a path it shows, in an isolate
-   (FSI…PDI), ending a stretch at a path separator, so a title or a folder can't reorder
+   (FSI…PDI), ending a stretch at a path separator (and taking the ASCII digits right after a sign written before a number, so the two shape together), so a title or a folder can't reorder
    what is around it. Text without right-to-left characters is unchanged. This covers the
    app's own sentences, the palette's labels, the file names and the game title of a job
    row, the title in a skin import offer and, in a skin, each `{…}` joined into a text
