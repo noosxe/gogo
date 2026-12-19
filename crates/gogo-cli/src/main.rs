@@ -7636,20 +7636,37 @@ mod completions_tests {
     }
 
     #[test]
-    fn bash_script_registers_the_completions() {
-        let out = script(Shell::Bash);
-        assert!(out.contains("_gogo()"), "missing completion function");
-        assert!(out.contains("complete "), "missing complete registration");
-    }
-
-    #[test]
-    fn zsh_script_starts_with_compdef() {
-        assert!(script(Shell::Zsh).starts_with("#compdef gogo"));
-    }
-
-    #[test]
-    fn fish_script_completes_the_gogo_command() {
-        assert!(script(Shell::Fish).contains("complete -c gogo"));
+    fn every_shell_script_carries_its_marker() {
+        // (shell, marker, must open the script, what is missing otherwise)
+        for (shell, marker, at_start, why) in [
+            (Shell::Bash, "_gogo()", false, "missing completion function"),
+            (
+                Shell::Bash,
+                "complete ",
+                false,
+                "missing complete registration",
+            ),
+            (
+                Shell::Zsh,
+                "#compdef gogo",
+                true,
+                "does not start with compdef",
+            ),
+            (
+                Shell::Fish,
+                "complete -c gogo",
+                false,
+                "does not complete the gogo command",
+            ),
+        ] {
+            let out = script(shell);
+            let ok = if at_start {
+                out.starts_with(marker)
+            } else {
+                out.contains(marker)
+            };
+            assert!(ok, "{shell:?} {marker:?}: {why}");
+        }
     }
 }
 
