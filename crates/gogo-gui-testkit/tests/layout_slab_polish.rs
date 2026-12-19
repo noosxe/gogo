@@ -147,41 +147,6 @@ fn renderers_is_a_heading_under_the_page_title_with_room_above_it() {
 }
 
 #[test]
-fn the_buttons_of_a_row_of_cards_end_on_one_line_at_the_bottom() {
-    for size in SIZES {
-        let f = frame(&on("library"), size);
-        // Each card's cell, and how far above the cell's bottom its last button ends.
-        let cards: Vec<(f64, f64)> = f
-            .tree
-            .iter()
-            .filter(|&id| f.tree.get(id).is_some_and(|n| n.item.is_some()))
-            .filter_map(|cell| {
-                let c = f.laid.rect(cell)?;
-                let lowest = f
-                    .tree
-                    .iter()
-                    .filter(|&id| {
-                        f.tree.get(id).is_some_and(|n| n.a11y.role == Role::Button)
-                            && std::iter::successors(f.tree.parent(id), |&i| f.tree.parent(i))
-                                .any(|i| i == cell)
-                    })
-                    .filter_map(|id| f.laid.rect(id))
-                    .inspect(|r| assert!(r.x1 <= c.x1, "{size:?}: a key runs past its card"))
-                    .map(|r| r.y1)
-                    .reduce(f64::max)?;
-                (c.height() > 0.0).then_some((c.y0, c.y1 - lowest))
-            })
-            .collect();
-        assert!(cards.len() >= 3, "{size:?}: {} cards", cards.len());
-        let (least, most) = cards
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(a, b), &(_, d)| (a.min(d), b.max(d)));
-        assert!(least >= 0.0, "{size:?}: a key outside its card");
-        assert!(most - least < 1.0, "{size:?}: {cards:?}");
-    }
-}
-
-#[test]
 fn a_downloading_card_offers_view_queue_and_its_readout_is_the_percent_only() {
     let f = frame(&on("library"), SIZES[0]);
     let names: Vec<String> = f

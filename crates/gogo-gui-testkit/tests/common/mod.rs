@@ -197,3 +197,53 @@ pub fn with_update_state(scope: &FixtureScope, state: &str) -> FixtureScope {
     scope.set_in_call("game", GAME_ID, "update_state", Value::str(state));
     scope
 }
+
+/// The `route` page of a built-in skin in a light window of `(w, h)`, as the app draws
+/// it, settled.
+pub fn library_frame(
+    skin: gogo_skins::BuiltinSkin,
+    route: &str,
+    (w, h): (f32, f32),
+) -> gogo_gui_testkit::scenes::LibraryFrame {
+    let mut scope = FixtureScope::new();
+    scope.set_route(route, (route == "game").then_some(GAME_ID));
+    gogo_gui_testkit::scenes::settled_page(skin, Mode::Light, &scope, Viewport::new(w, h))
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A card of a row of cards: where its cell starts, how far above the cell's bottom its
+/// lowest button ends, and whether a button runs past the cell's right edge.
+pub struct CardBottom {
+    pub top: f64,
+    pub gap: f64,
+    pub key_past_right: bool,
+}
+
+/// Every card of the page with a button in it, as [`CardBottom`].
+pub fn card_bottoms(f: &gogo_gui_testkit::scenes::LibraryFrame) -> Vec<CardBottom> {
+    f.tree
+        .iter()
+        .filter(|&id| f.tree.get(id).is_some_and(|n| n.item.is_some()))
+        .filter_map(|cell| {
+            let c = f.laid.rect(cell)?;
+            let mut past_right = false;
+            let lowest = f
+                .tree
+                .iter()
+                .filter(|&id| {
+                    f.tree.get(id).is_some_and(|n| n.a11y.role == Role::Button)
+                        && std::iter::successors(f.tree.parent(id), |&i| f.tree.parent(i))
+                            .any(|i| i == cell)
+                })
+                .filter_map(|id| f.laid.rect(id))
+                .inspect(|r| past_right |= r.x1 > c.x1)
+                .map(|r| r.y1)
+                .reduce(f64::max)?;
+            (c.height() > 0.0).then_some(CardBottom {
+                top: c.y0,
+                gap: c.y1 - lowest,
+                key_past_right: past_right,
+            })
+        })
+        .collect()
+}
