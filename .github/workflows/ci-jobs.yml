@@ -267,7 +267,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
+      # Saved on main only (PRs restore main's entry): the repository's cache
+      # quota is full, and a PR-scoped entry can't be used by any other ref, yet
+      # it evicts main's. Trade-off: a PR that changes Cargo.lock restores main's
+      # entry by prefix and rebuilds only the new or changed crates, on every push.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # -D warnings: warnings are failures, same as locally. The GUI crates
       # are linted by the `gui` job, on both OSes.
       - run: |
@@ -290,7 +296,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
+      # Saved on main only, see the clippy job's rust-cache step.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # nextest is the canonical runner (docs/design/08); the .cargo/config.toml
       # dev-signing runner degrades to plain exec here (no codesigning identity
       # on CI runners) and never signs test binaries (every binary except one in the profile directory).
@@ -501,7 +510,10 @@ jobs:
         run: |
           python3 -I scripts/tests/gui-deps-check-test.py
           python3 -I scripts/gui-deps-check.py
+      # Saved on main only, see the clippy job's rust-cache step.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         id: nextest
         continue-on-error: true
