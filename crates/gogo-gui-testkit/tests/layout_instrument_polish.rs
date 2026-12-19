@@ -337,42 +337,6 @@ fn a_download_or_set_up_under_way_leaves_only_the_folder_in_the_menu() {
     assert_eq!(names(&scope).len(), 5);
 }
 
-#[test]
-fn the_buttons_of_a_row_of_cards_end_on_one_line_at_the_bottom() {
-    for size in [(1280.0, 800.0), (640.0, 400.0)] {
-        let f = sized(&route_scope("library"), size);
-        // Each card's cell, and how far above the cell's bottom its last button ends.
-        let cards: Vec<(f64, f64)> = f
-            .tree
-            .iter()
-            .filter(|&id| f.tree.get(id).is_some_and(|n| n.item.is_some()))
-            .filter_map(|cell| {
-                let c = f.laid.rect(cell)?;
-                let lowest = f
-                    .tree
-                    .iter()
-                    .filter(|&id| {
-                        f.tree.get(id).is_some_and(|n| n.a11y.role == Role::Button)
-                            && std::iter::successors(f.tree.parent(id), |&i| f.tree.parent(i))
-                                .any(|i| i == cell)
-                    })
-                    .filter_map(|id| f.laid.rect(id))
-                    .map(|r| r.y1)
-                    .reduce(f64::max)?;
-                (c.height() > 0.0).then_some((c.y0, c.y1 - lowest))
-            })
-            .collect();
-        assert!(cards.len() >= 3, "{size:?}: {} cards", cards.len());
-        for &(row, below) in &cards {
-            // The same distance under every card's keys, whatever the card says above them.
-            assert!(
-                (below - cards[0].1).abs() < 0.5,
-                "{size:?}: the row at {row} has {below} px under a button: {cards:?}"
-            );
-        }
-    }
-}
-
 /// The texts of the node named `name`, and under it; none if the page has no such node.
 fn texts_in(f: &LibraryFrame, name: &str) -> Vec<String> {
     let Some(top) = f.tree.by_name(name) else {

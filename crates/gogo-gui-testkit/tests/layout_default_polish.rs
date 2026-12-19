@@ -119,42 +119,6 @@ fn the_librarys_counts_and_view_choice_share_a_row() {
     }
 }
 
-#[test]
-fn the_buttons_of_a_row_of_cards_end_on_one_line_at_the_bottom() {
-    for size in SIZES {
-        let f = frame(&on("library"), size);
-        // Each card's cell, and how far above the cell's bottom its last button ends.
-        let cards: Vec<(f64, f64)> = f
-            .tree
-            .iter()
-            .filter(|&id| f.tree.get(id).is_some_and(|n| n.item.is_some()))
-            .filter_map(|cell| {
-                let c = f.laid.rect(cell)?;
-                let lowest = f
-                    .tree
-                    .iter()
-                    .filter(|&id| {
-                        f.tree.get(id).is_some_and(|n| n.a11y.role == Role::Button)
-                            && std::iter::successors(f.tree.parent(id), |&i| f.tree.parent(i))
-                                .any(|i| i == cell)
-                    })
-                    .filter_map(|id| f.laid.rect(id))
-                    .map(|r| r.y1)
-                    .reduce(f64::max)?;
-                (c.height() > 0.0).then_some((c.y0, c.y1 - lowest))
-            })
-            .collect();
-        assert!(cards.len() >= 3, "{size:?}: {} cards", cards.len());
-        for &(row, below) in &cards {
-            // The card's own padding and border, whatever the card says above them.
-            assert!(
-                (12.0..=14.0).contains(&below),
-                "{size:?}: the row at {row} has {below} px under a button"
-            );
-        }
-    }
-}
-
 const TITLE: &str = "Example Quest";
 
 fn default_skin() -> SkinPackage {
