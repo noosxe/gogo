@@ -42,6 +42,12 @@ scripts/linux-e2e.sh live start 1423049311 --installer ~/backups/cyberpunk/setup
 scripts/linux-e2e.sh self-test
 ```
 ```bash
+scripts/linux-e2e.sh bench-copy
+```
+`bench-copy` times copying 20 000 small files, only in the copy modes this machine has
+(`copy`, and `reflink` and `snapshot` where the disk allows them), and logs the times.
+
+```bash
 scripts/linux-e2e.sh cleanup
 ```
 ```bash
@@ -372,8 +378,8 @@ made one of three ways (#255):
 What it buys depends on the tree. On Cyberpunk 2077's base (63 GB, but 950 files, all
 large), copying takes well under a second in either copy-on-write mode. The disk was never
 the slow part of a reused start or a restore (below). The gain is real for trees of many
-small files, such as a Wine prefix: the self-test times `copy`, `reflink` and `snapshot`
-on 20 000 small files and logs it.
+small files, such as a Wine prefix: `scripts/linux-e2e.sh bench-copy` times `copy`, `reflink`
+and `snapshot` on 20 000 small files and logs it (it is not part of the self-test).
 
 Measured on a dev machine (btrfs, zstd, NVMe, kernel 7.2; 2026-11-08). The times
 are for the copy alone, then for deleting it (`rm -rf`), which a restore leaves to
@@ -386,7 +392,7 @@ teardown in snapshot mode:
 | Cyberpunk 2077's base, 950 files (63 GB) | — | 0.05 s | 0.02 s | 0.02 s |
 
 On btrfs, `cp -a` reflinks through `copy_file_range` anyway, so `copy` costs what
-`reflink` does there. The self-test's own line (20 000 files of a few bytes) read
+`reflink` does there. `bench-copy`'s own line (20 000 files of a few bytes) read
 copy 0.23 s, reflink 0.23 s, snapshot 0.05 s.
 
 Cyberpunk 2077 with `--reuse-install`, a short live session, before (main, `reflink`) and
