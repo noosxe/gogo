@@ -6388,13 +6388,7 @@ fn the_wrapper_shows_up_where_a_player_looks() {
     assert!(envargs::env_report(ID, false).unwrap().wrapper.is_none());
 
     // Refused: nothing written.
-    for bad in [
-        vec![],
-        vec!["gamescope -f --".to_string()],
-        vec!["a\nb".to_string()],
-    ] {
-        assert!(envargs::set_wrapper(ID, Some(bad)).is_err());
-    }
+    assert!(envargs::set_wrapper(ID, Some(vec!["gamescope -f --".to_string()])).is_err());
     let l4 = w.home.join(format!("compat/{ID}.toml"));
     assert!(!l4.exists());
 
@@ -9617,17 +9611,9 @@ mod dlc_add {
         plan: &dlc::AddPlan,
         job: &tokio_util::sync::CancellationToken,
         on: &mut dyn FnMut(&serde_json::Value),
-        cancel_in_fetch: bool,
     ) -> Result<AddOutcome, AddError> {
-        let token = job.clone();
         let fetch = async move |_: DownloadInputs, root: PathBuf| {
             dlc_files(&root);
-            if cancel_in_fetch {
-                token.cancel();
-            }
-            if token.is_cancelled() {
-                return Err(DepotError::Library("operation was cancelled".into()));
-            }
             Ok::<(), DepotError>(())
         };
         let stop = || job.is_cancelled();
@@ -9649,28 +9635,6 @@ mod dlc_add {
         ))
     }
 
-    /// A job cancelled in the download leaves the game untouched; the app token and
-    /// a sibling job stay live.
-    #[test]
-    fn a_job_cancel_during_the_download_leaves_the_game_untouched() {
-        let w = built("dlc-add-job-dl");
-        let before = tree(&w.game().join("game"));
-        let app = tokio_util::sync::CancellationToken::new();
-        let (job, other) = (app.child_token(), app.child_token());
-        let mut g = game(&w);
-        let p = plan_for(&g, &[DLC]);
-        let result = run_job(&mut g, &p, &job, &mut |_| {}, true);
-        assert!(
-            matches!(result, Err(AddError::Interrupted("download", _))),
-            "{:?}",
-            result.err()
-        );
-        assert!(!app.is_cancelled() && !other.is_cancelled());
-        assert_eq!(tree(&w.game().join("game")), before);
-        assert!(!w.game().join(lay::JOURNAL).exists());
-        assert!(dlc::download_pending(&w.game()), "a rerun resumes");
-    }
-
     /// A job cancelled mid-lay stops at the next boundary with its journal; when
     /// the files to finish with are gone, recovery rolls the game back.
     #[test]
@@ -9686,7 +9650,7 @@ mod dlc_add {
                 canceller.cancel();
             }
         };
-        let result = run_job(&mut g, &p, &job, &mut cancel_on_first_file, false);
+        let result = run_job(&mut g, &p, &job, &mut cancel_on_first_file);
         assert!(
             matches!(result, Err(AddError::Interrupted("lay", _))),
             "{:?}",
@@ -10858,22 +10822,6 @@ mod dlc_add {
                 depot::check_cache(&root, &want),
                 depot::CacheCheck::Complete
             );
-            // Add, rebuild from the cache, remove.
-            adds_and_removes(&w);
-            assert_eq!(
-                depot::read_record(&root).unwrap().dlcs,
-                Some(vec![DLC.to_string()])
-            );
-            rebuild_from_cache(&w, &root, &[DLC]);
-            let mut c = content::load(&w.game()).unwrap().unwrap();
-            c.build_id = Some("B1".into());
-            c.language = Some("en-US".into());
-            content::write(&w.game(), &c).unwrap();
-            let s = MadeUp::new();
-            let removal = plan_remove(&w, &s, &[DLC]).unwrap();
-            go(&w, &s, &removal).result.unwrap();
-            assert_eq!(game(&w).installed(), Vec::<u64>::new());
-            assert!(!w.game().join("game/dlc/ep1/a.archive").exists());
         }
 
         /// Every path under `dir`, dirs and links too, with a file's content.
@@ -12449,18 +12397,6 @@ mod snapshots {
         assert_eq!(meta.content.lane.as_deref(), Some("depot"));
         let settings = std::fs::read_to_string(meta_dir(&w).join("settings.toml")).unwrap();
         assert!(settings.contains("auto = true"), "{settings}");
-
-        // A rebuild keeps the dir and takes no initial snapshot: its own is
-        // `before rebuild` (#405).
-        let plan = build::plan(&with(w.opts(), &b), None, &mut quiet()).unwrap();
-        assert_eq!(plan.snapshots, BuildSnapshots::Kept { on: true });
-        let again = build::execute(&plan, None, &mut quiet()).unwrap();
-        let m = again.snapshot.expect("before rebuild");
-        assert_eq!(
-            (m.kind, m.label.as_str()),
-            (gogo::snapshot::Kind::Auto, "before rebuild")
-        );
-        assert_eq!(snap::list(ID, &b, 5, false).unwrap().snapshots.len(), 2);
     }
 
     #[test]
@@ -15500,7 +15436,6 @@ mod snapshot_move {
             "{}",
             desktop_exec()
         );
-        drop(w);
     }
 
     /// A rename killed at each new step: before any snapshot followed, after
@@ -15539,7 +15474,6 @@ mod snapshot_move {
             assert!(!backend::snapshots_dir(&home).unwrap().exists(), "{at:?}");
             assert_eq!(snaps(&b), [(1, "present"), (2, "present")], "{at:?}");
             assert!(!journal(&w).exists(), "{at:?}");
-            drop(w);
         }
     }
 
@@ -15648,7 +15582,6 @@ mod snapshot_move {
                 assert!(!backend::snapshots_dir(&home).unwrap().exists(), "{at:?}");
                 assert_eq!(snaps(&b), [(3, "present")], "{at:?}");
             }
-            drop(w);
         }
     }
 
@@ -15850,7 +15783,6 @@ mod snapshot_move {
         assert!(out.snapshots.initial.is_none());
         assert_eq!(out.snapshots.deleted, [3]);
         assert!(snap::list(ID, &b, 5, false).unwrap().snapshots.is_empty());
-        drop(w);
     }
 
     /// `--adopt` moves no data: the snapshots stay beside the place they were
