@@ -215,7 +215,7 @@ fn stopped(game: &Game) -> Result<Option<Pending>, ErrorView> {
 }
 
 fn unread(e: &std::io::Error) -> ErrorView {
-    tracing::warn!("{CANT}: {}", errors::clean(&e.to_string()));
+    tracing::warn!("{CANT}: {}", errors::log_line(&e.to_string()));
     if e.kind() == std::io::ErrorKind::InvalidData {
         cant("The record of the stopped change can't be read.")
     } else {
@@ -225,7 +225,7 @@ fn unread(e: &std::io::Error) -> ErrorView {
 
 /// Core's refusal in the app's words.
 fn refusal(r: &Refusal) -> ErrorView {
-    tracing::info!("{CANT}: {}", errors::clean(&r.to_string()));
+    tracing::info!("{CANT}: {}", errors::log_line(&r.to_string()));
     match r {
         Refusal::Pending(_) => usage(
             "A DLC change stopped part way",
@@ -269,7 +269,7 @@ fn refusal(r: &Refusal) -> ErrorView {
              apart. Set the game up again.",
         ),
         Refusal::CannotUninstall { detail } => {
-            tracing::info!("{CANT}: {}", errors::clean(detail));
+            tracing::info!("{CANT}: {}", errors::log_line(detail));
             cant("The DLC has no uninstaller that can be used. Set the game up again without it.")
         }
         Refusal::NoUmuChoice => {
@@ -292,7 +292,7 @@ fn plan_failed(e: PlanError) -> ErrorView {
     match &e {
         PlanError::Refused(r) => return refusal(r),
         PlanError::Game(e) => tracing::warn!("{CANT}: {}", errors::logged(e)),
-        other => tracing::warn!("{CANT}: {}", errors::clean(&other.to_string())),
+        other => tracing::warn!("{CANT}: {}", errors::log_line(&other.to_string())),
     }
     match e {
         PlanError::Auth(_) | PlanError::Api(ApiError::Unauthorized) => sign_in(),
@@ -1131,7 +1131,7 @@ impl Run<'_> {
                     files.insert(*id, *file_bytes);
                 }
                 ProgressEvent::Warn { message } => {
-                    tracing::info!("dlc: {}", errors::clean(message));
+                    tracing::info!("dlc: {}", errors::log_line(message));
                 }
                 _ => return,
             }
@@ -1203,7 +1203,7 @@ impl Run<'_> {
         let title = self.dlc.failure();
         match e {
             AbandonError::Game(e) => tracing::warn!("{title}: {}", errors::logged(e)),
-            other => tracing::warn!("{title}: {}", errors::clean(&other.to_string())),
+            other => tracing::warn!("{title}: {}", errors::log_line(&other.to_string())),
         }
         match e {
             AbandonError::Kept(keep) => {
@@ -1222,7 +1222,7 @@ impl Run<'_> {
 
     fn not_downloaded(&self, e: &InstallersError) -> ErrorView {
         let title = self.dlc.failure();
-        tracing::warn!("{title}: {}", errors::clean(&e.to_string()));
+        tracing::warn!("{title}: {}", errors::log_line(&e.to_string()));
         let (class, message, code) = match e {
             InstallersError::Space => ("Disk", "There isn't enough free space.", "6"),
             InstallersError::Missing(_) => (
@@ -1243,7 +1243,7 @@ impl Run<'_> {
         let title = self.dlc.failure();
         match e {
             AddError::Game(e) => tracing::warn!("{title}: {}", errors::logged(e)),
-            other => tracing::warn!("{title}: {}", errors::clean(&other.to_string())),
+            other => tracing::warn!("{title}: {}", errors::log_line(&other.to_string())),
         }
         let (class, message, code) = match e {
             AddError::Depot(DepotError::Space { .. }) => {
@@ -1286,7 +1286,7 @@ impl Run<'_> {
             Change::Remove => format!("Removed {named}"),
         }];
         for warning in warnings {
-            tracing::warn!("dlc: {}", errors::clean(warning));
+            tracing::warn!("dlc: {}", errors::log_line(warning));
         }
         if warnings
             .iter()

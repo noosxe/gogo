@@ -255,7 +255,7 @@ pub(super) fn run(
     match moved {
         Ok(done) => {
             for warning in &done.warnings {
-                tracing::warn!("{}", errors::clean(warning));
+                tracing::warn!("{}", errors::log_line(warning));
             }
             let mut lines: Vec<String> = done.recovered.iter().map(|l| job_line(l)).collect();
             lines.extend(done.warnings.iter().map(|l| job_line(l)));

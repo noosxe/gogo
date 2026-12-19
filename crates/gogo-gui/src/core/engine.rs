@@ -783,7 +783,10 @@ impl Engine {
         match saved {
             Ok(()) => *told = None,
             Err(e) => {
-                tracing::warn!("{}", errors::view("The sign-in was not kept", &e).message);
+                tracing::warn!(
+                    "{}",
+                    errors::log_line(&errors::view("The sign-in was not kept", &e).message)
+                );
                 // Every later save tries again: the user is told once, until one works.
                 // Checked again here, so that it doesn't slip in as a sign-out starts.
                 if *told != Some(account) && current() && self.report(unsaved(&e)) {
@@ -901,7 +904,7 @@ impl Engine {
         if let Err(e) = &read {
             tracing::warn!(
                 "{}",
-                errors::view("A game's page could not be read", e).message
+                errors::log_line(&errors::view("A game's page could not be read", e).message)
             );
         }
         read.ok()
@@ -969,7 +972,7 @@ impl Engine {
                 // The name is a nicety: no screen for it.
                 Err(e) => tracing::warn!(
                     "{}",
-                    errors::view("The user name could not be read", &e).message
+                    errors::log_line(&errors::view("The user name could not be read", &e).message)
                 ),
             }
         }
@@ -1278,7 +1281,10 @@ impl Engine {
         let (infos, fresh) = match (asked, before) {
             (Ok(infos), _) => (infos, true),
             (Err(e), Some(before)) => {
-                tracing::warn!("{title} again: {}", errors::view(title, &e).message);
+                tracing::warn!(
+                    "{title} again: {}",
+                    errors::log_line(&errors::view(title, &e).message)
+                );
                 (before.infos, false)
             }
             (Err(e), None) => return Err(errors::view(title, &e)),
@@ -1421,7 +1427,7 @@ fn or_nothing(source: &str, title: &str, read: Result<Value, ErrorView>) -> Read
     match read {
         Ok(value) => (value, Vec::new()),
         Err(error) => {
-            tracing::warn!("{title}: {}", error.message);
+            tracing::warn!("{title}: {}", errors::log_line(&error.message));
             (values::nothing(source), vec![error])
         }
     }

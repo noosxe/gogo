@@ -339,7 +339,10 @@ impl Engine {
             "play sessions sent"
         );
         if let Some(why) = &reported.failed {
-            tracing::warn!("the play sessions could not all be sent: {why}");
+            tracing::warn!(
+                "the play sessions could not all be sent: {}",
+                errors::log_line(why)
+            );
         }
         self.read_seen().await;
         let mut sent = reported.sent;
@@ -364,7 +367,10 @@ impl Engine {
                 Ok(Ok(_)) => return,
                 Ok(Err(e)) if e.is::<Busy>() => tokio::time::sleep(GIVE_UP_PAUSE).await,
                 Ok(Err(e)) => {
-                    tracing::warn!("a cut-off play session stays claimed: {e:#}");
+                    tracing::warn!(
+                        "a cut-off play session stays claimed: {}",
+                        errors::log_line(&format!("{e:#}"))
+                    );
                     return;
                 }
                 Err(_) => break,
@@ -423,7 +429,10 @@ impl Engine {
                         entry.1 = true;
                     }
                 }
-                Ok(Err(e)) => tracing::warn!("the playtime base could not be kept: {e:#}"),
+                Ok(Err(e)) => tracing::warn!(
+                    "the playtime base could not be kept: {}",
+                    errors::log_line(&format!("{e:#}"))
+                ),
                 Err(_) => tracing::warn!("the playtime base could not be kept"),
             }
         }
@@ -469,7 +478,10 @@ impl Engine {
                 passed = found.passed,
                 "play sessions read"
             ),
-            Ok(Err(e)) => tracing::warn!("the play sessions could not be read: {e:#}"),
+            Ok(Err(e)) => tracing::warn!(
+                "the play sessions could not be read: {}",
+                errors::log_line(&format!("{e:#}"))
+            ),
             Err(_) => tracing::warn!("reading the play sessions did not finish"),
         }
         self.read_seen().await;
@@ -523,7 +535,7 @@ impl Engine {
             Ok(known) => known,
             Err(e) => {
                 let view = errors::view("A game's playtime could not be read", &e);
-                tracing::warn!("{}", view.message);
+                tracing::warn!("{}", crate::core::errors::log_line(&view.message));
                 let mut kept = lock(&self.playtimes);
                 // Of an account no longer signed in: the next one asks at once.
                 if self.account_epoch() == epoch && *lock(&self.playtime_turn) == turn {
@@ -565,7 +577,10 @@ impl Engine {
         })
         .await;
         if let Ok(Err(e)) = kept {
-            tracing::warn!("the playtime could not be kept: {e:#}");
+            tracing::warn!(
+                "the playtime could not be kept: {}",
+                errors::log_line(&format!("{e:#}"))
+            );
         }
     }
 
@@ -599,7 +614,10 @@ impl Engine {
         .await;
         *lock(&self.playtimes) = Playtimes::default();
         if let Ok(Err(e)) = deleted {
-            tracing::warn!("the playtime file could not be deleted: {e:#}");
+            tracing::warn!(
+                "the playtime file could not be deleted: {}",
+                errors::log_line(&format!("{e:#}"))
+            );
         }
     }
 }

@@ -94,7 +94,10 @@ impl App {
         match skins.folder.install(candidate, replace) {
             Ok(None) => {}
             Ok(Some(e)) => {
-                tracing::warn!("the skin is installed, but its folder was not synced: {e}");
+                tracing::warn!(
+                    "the skin is installed, but its folder was not synced: {}",
+                    crate::core::log_line(&e.to_string())
+                );
             }
             Err(e) => {
                 self.import_refused(&e);

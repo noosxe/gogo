@@ -63,7 +63,7 @@ impl Engine {
     /// What to say about `source` of the game `id` not reading: one screen a game, however
     /// many of its sources fail and however often the page is opened.
     fn unread(&self, source: &'static str, id: u64, message: &str) -> Vec<ErrorView> {
-        tracing::warn!("{source}: {message}");
+        tracing::warn!("{source}: {}", super::errors::log_line(message));
         let mut unread = lock(&self.unread);
         let said = unread.iter().any(|&(game, _)| game == id);
         unread.insert((id, source));

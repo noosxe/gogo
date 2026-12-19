@@ -178,7 +178,7 @@ pub(super) fn shorten(text: &str, home: &str) -> String {
 
 /// `text` as one line of a log: [`clean`] with no new line, so a hostile file name or
 /// message can't forge a line of its own.
-pub(super) fn log_line(text: &str) -> String {
+pub(crate) fn log_line(text: &str) -> String {
     clean(text).replace('\n', " ")
 }
 

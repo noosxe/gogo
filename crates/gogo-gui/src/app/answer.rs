@@ -365,7 +365,10 @@ impl App {
             // It stays pending: nothing unseen is answered or cancelled. The user is told
             // and may cancel it.
             Err(e) => {
-                tracing::error!("a dialog could not be drawn: {e}");
+                tracing::error!(
+                    "a dialog could not be drawn: {}",
+                    crate::core::log_line(&e.to_string())
+                );
                 self.pending.stuck = Some(ticket);
                 let lines = ["Press Esc to cancel it.".to_owned()];
                 let heading = "A question could not be shown";
@@ -384,7 +387,10 @@ impl App {
                     // A blank window with one layer, built at startup, so that there is
                     // still something for Esc to reach.
                     Err(e) => {
-                        tracing::error!("the panel for it could not be drawn either: {e}");
+                        tracing::error!(
+                            "the panel for it could not be drawn either: {}",
+                            crate::core::log_line(&e.to_string())
+                        );
                         self.pending.screen = None;
                         self.pending.panel = Some(Rc::clone(&self.fallback));
                         self.list = DisplayList::blank(f64::from(size.0), f64::from(size.1));

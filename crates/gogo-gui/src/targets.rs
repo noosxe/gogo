@@ -79,7 +79,10 @@ impl Targets {
             .and_then(|()| std::fs::rename(&tmp, &self.path));
         match written {
             Ok(()) => self.last = body,
-            Err(e) => tracing::warn!("could not write the targets file: {e}"),
+            Err(e) => tracing::warn!(
+                "could not write the targets file: {}",
+                crate::core::log_line(&e.to_string())
+            ),
         }
     }
 }

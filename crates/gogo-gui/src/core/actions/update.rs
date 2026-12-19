@@ -67,7 +67,7 @@ fn again(message: &str) -> ErrorView {
 
 /// Core's refusal in the app's words: its own name commands and folders.
 pub(super) fn refusal(r: &Refusal) -> ErrorView {
-    tracing::info!("{CANT}: {}", errors::clean(&r.message));
+    tracing::info!("{CANT}: {}", errors::log_line(&r.message));
     const KEEPS: &str = "Setting it up again updates it and keeps the prefix and saves.";
     let rebuild = |why: &str| again(&format!("{why} {KEEPS}"));
     match r.kind {
@@ -106,7 +106,7 @@ pub(super) fn refusal(r: &Refusal) -> ErrorView {
 }
 
 fn unreached(e: &dyn std::fmt::Display) -> ErrorView {
-    tracing::warn!("{CANT}: {}", errors::clean(&e.to_string()));
+    tracing::warn!("{CANT}: {}", errors::log_line(&e.to_string()));
     ErrorView::new(
         "Network",
         "Updates could not be checked",
@@ -241,7 +241,7 @@ fn dlc_stopped() -> ErrorView {
 fn stopped(id: u64) -> Result<(Game, HalfLaid), ErrorView> {
     let game = at_rest(id)?;
     let unread = |e: &AddError| {
-        tracing::warn!("{CANT}: {}", errors::clean(&e.to_string()));
+        tracing::warn!("{CANT}: {}", errors::log_line(&e.to_string()));
         usage(CANT, "The stopped update's record could not be read.")
     };
     match update::half_laid(&game).map_err(|e| unread(&e))? {
@@ -347,7 +347,7 @@ pub(super) fn run_settle(id: u64, agreed: &Settle) -> Ended {
         Reflink::Try,
         &mut |event| {
             if let ProgressEvent::Warn { message } = event {
-                tracing::info!("update: {}", errors::clean(message));
+                tracing::info!("update: {}", errors::log_line(message));
             }
         },
     );
@@ -501,7 +501,7 @@ fn card(p: &UpdatePlan, title: &str) -> Plan {
         );
     }
     for note in &p.notes {
-        tracing::info!("update: {}", errors::clean(note));
+        tracing::info!("update: {}", errors::log_line(note));
     }
     Plan {
         verb: "Update".to_string(),
@@ -614,7 +614,7 @@ fn failure(e: &AddError) -> ErrorView {
     };
     match e {
         AddError::Game(e) => tracing::warn!("{TITLE}: {}", errors::logged(e)),
-        other => tracing::warn!("{TITLE}: {}", errors::clean(&other.to_string())),
+        other => tracing::warn!("{TITLE}: {}", errors::log_line(&other.to_string())),
     }
     ErrorView::new(class, TITLE, message, "", code)
 }
@@ -627,7 +627,7 @@ fn said(done: &UpdateOutcome) -> Vec<String> {
         lines.push(format!("DLC removed: {removed}"));
     }
     for warning in &done.warnings {
-        tracing::warn!("update: {}", errors::clean(warning));
+        tracing::warn!("update: {}", errors::log_line(warning));
     }
     if done
         .warnings

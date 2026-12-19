@@ -341,7 +341,11 @@ impl ArtStore {
                 Err(e) => {
                     inner.failed.insert(key, shared.engine.now());
                     if e != ArtError::None {
-                        tracing::debug!("a game's {} is not shown: {e}", key.1.word());
+                        tracing::debug!(
+                            "a game's {} is not shown: {}",
+                            key.1.word(),
+                            super::errors::log_line(&e.to_string())
+                        );
                     }
                 }
             }
@@ -506,7 +510,10 @@ fn keep(dir: &Path, name: &str, prefix: &str, image: &DynamicImage) {
         Ok(Some(dir)) => dir,
         Ok(None) => return,
         Err(e) => {
-            tracing::debug!("a picture could not be kept in the cache: {e:#}");
+            tracing::debug!(
+                "a picture could not be kept in the cache: {}",
+                super::errors::log_line(&format!("{e:#}"))
+            );
             return;
         }
     };
