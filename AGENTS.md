@@ -24,6 +24,17 @@ tools, or binaries from the host system — no exceptions.**
   are wrong. If a tool is missing, add it to the flake (pinned), not via ad-hoc installs.
 - Toolchain/input bumps are deliberate commits: update the hash/version in `flake.nix`,
   re-run `nix flake lock`, verify, commit both files together.
+- **Linker (Linux)**: the dev shell links with wild (pinned in the flake) instead of rustc's
+  default rust-lld, through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS` and
+  `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, set in `nix/devshell.nix`. The CI jobs that
+  run in the shell (gui-headless, snapshots-btrfs, gui-lavapipe) link with wild; the
+  plain-runner jobs (clippy, test, gui) and the `nix build` packages stay on rust-lld. macOS is
+  unchanged (it links with nixpkgs' ld64 through the clang wrapper). To switch wild off
+  (debugging, a suspected linker bug), run the command with
+  `env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS` (aarch64: the `AARCH64` twin).
+  That changes the rustflags, so cargo rebuilds everything: give those runs their own
+  `CARGO_TARGET_DIR`. `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` set in the environment
+  override these variables.
 - **macOS dev signing**: debug builds are ad-hoc signed per build, so the keychain
   re-prompts after every rebuild. `.cargo/config.toml` installs a `runner` that re-signs
   `cargo run`/`cargo test` binaries with a stable identity (Apple Development cert;
