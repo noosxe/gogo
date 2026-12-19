@@ -47,10 +47,20 @@ pkgs.mkShell {
     pkgs.btrfs-progs        # mkfs.btrfs for the snapshots-btrfs CI job's image (design 20 §10.3)
     pkgs.openssl            # gog-warp's reqwest keeps default native-tls → openssl-sys on Linux
     pkgs.rustPlatform.bindgenHook # libclang for gog-warp's xdelta3 bindgen (macOS finds Xcode's)
+    pkgs.wild               # the linker (ld.wild on PATH), see `env` below
   ];
 
   env = {
     RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
+  } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    # Link with wild instead of rustc's default rust-lld (about 20% faster
+    # incremental rebuilds on this workspace, #1094). Per-target variables, so
+    # macOS (it keeps its own linker) and CI jobs outside this shell are
+    # untouched. Without `--target`, they also apply to build scripts and
+    # proc-macros, which link with wild too. gcc takes the last `-fuse-ld`, so
+    # this wins over the `-fuse-ld=lld` rustc passes. Off switch: see AGENTS.md.
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=wild";
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=wild";
   } // pkgs.lib.optionalAttrs lavapipe {
     VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
     # Or wgpu could pick the host's GL instead.
