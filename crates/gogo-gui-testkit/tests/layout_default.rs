@@ -5,7 +5,7 @@
 mod common;
 
 use common::{game_scope, lay, page_at, sticking_out, unreadable};
-use gogo_gui_testkit::{FixtureScope, GAME_ID, scenes};
+use gogo_gui_testkit::{FixtureScope, GAME_ID};
 use gogo_skin::{Binding, Bound, Mode, SkinPackage, UiState, Value};
 use gogo_ui_layout::{Laid, Viewport};
 
@@ -171,21 +171,9 @@ fn the_default_game_overview_stays_inside_the_window_at_narrow_widths() {
 #[test]
 fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
     for mode in [Mode::Dark, Mode::Light] {
-        let plan = |w, h| {
-            scenes::plan_page(gogo_skins::default(), mode, Viewport::new(w, h))
-                .unwrap_or_else(|e| panic!("{e}"))
-        };
-        // The card alone: the table above it is the Updates page's own affair.
         for (w, h) in SIZES {
-            let (bound, card) = plan(w, h);
-            let laid = lay(&bound, w, h);
-            let key = bound.tree.key(card).expect("a key");
-            let mut bad: Vec<_> = sticking_out(&bound, &laid)
-                .into_iter()
-                .filter(|line| line.starts_with(key))
-                .collect();
-            bad.extend(unreadable(&bound, &laid, card));
-            assert!(bad.is_empty(), "{mode:?} {w}: {}", bad.join("; "));
+            let bad = common::plan_card_problems(gogo_skins::default(), mode, Viewport::new(w, h));
+            assert!(bad.is_empty(), "default {mode:?} {w}: {}", bad.join("; "));
         }
     }
 }

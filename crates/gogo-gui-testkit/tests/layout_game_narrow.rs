@@ -133,15 +133,7 @@ fn the_inline_plan_card_fits_and_reads_at_narrow_widths() {
     for skin in SKINS {
         for mode in [Mode::Dark, Mode::Light] {
             for (size, v, _) in viewports() {
-                let (bound, card) =
-                    scenes::plan_page(skin, mode, v).unwrap_or_else(|e| panic!("{e}"));
-                let laid = lay_in(&bound, v);
-                // The card alone: the table above it is the Updates page's own affair.
-                let mut bad: Vec<_> = sticking_out(&bound, &laid)
-                    .into_iter()
-                    .filter(|line| line.starts_with(bound.tree.key(card).expect("a key")))
-                    .collect();
-                bad.extend(unreadable(&bound, &laid, card));
+                let bad = common::plan_card_problems(skin, mode, v);
                 assert!(
                     bad.is_empty(),
                     "{} {mode:?} {size}: {}",

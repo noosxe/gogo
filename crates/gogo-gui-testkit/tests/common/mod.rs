@@ -247,3 +247,23 @@ pub fn card_bottoms(f: &gogo_gui_testkit::scenes::LibraryFrame) -> Vec<CardBotto
         })
         .collect()
 }
+
+/// What is wrong with the inline plan card (the card alone, the table above it is the
+/// Updates page's own affair) in a built-in skin's page in a window: what sticks out
+/// of the pane, and what it cannot show whole.
+pub fn plan_card_problems(
+    skin: gogo_skins::BuiltinSkin,
+    mode: Mode,
+    viewport: Viewport,
+) -> Vec<String> {
+    let (bound, card) =
+        gogo_gui_testkit::scenes::plan_page(skin, mode, viewport).unwrap_or_else(|e| panic!("{e}"));
+    let laid = lay_in(&bound, viewport);
+    let key = bound.tree.key(card).expect("a key");
+    let mut bad: Vec<_> = sticking_out(&bound, &laid)
+        .into_iter()
+        .filter(|line| line.starts_with(key))
+        .collect();
+    bad.extend(unreadable(&bound, &laid, card));
+    bad
+}
