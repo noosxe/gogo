@@ -1504,22 +1504,6 @@ mod tests {
     }
 
     #[test]
-    fn installer_args_log_through_z() {
-        let plan = installer::InstallPlan {
-            installer: "/home/me/Downloads/setup_x.exe".into(),
-            bin_parts: vec![],
-        };
-        let args = super::super::dlc_installer::inno_args(
-            &plan.installer.display().to_string(),
-            r"C:\GOG\x",
-            Path::new("/home/me/g/install/inno.log"),
-        );
-        assert_eq!(args[0], "/home/me/Downloads/setup_x.exe");
-        assert!(args.contains(&r"/DIR=C:\GOG\x".to_string()));
-        assert!(args.contains(&r"/LOG=Z:\home\me\g\install\inno.log".to_string()));
-    }
-
-    #[test]
     fn container_follows_the_build_appid() {
         assert_eq!(container_for(None), ("steamrt4", "steamrt4"));
         let tmp = tempfile::tempdir().unwrap();

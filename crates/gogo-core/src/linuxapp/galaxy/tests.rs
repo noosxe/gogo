@@ -748,24 +748,25 @@ fn below(top: &tempfile::TempDir, run: &std::path::Path) -> Option<String> {
 }
 
 #[test]
-fn a_runtime_dir_under_a_private_parent_is_accepted() {
-    let (top, run) = run_under(0o755);
-    assert_eq!(below(&top, &run), None);
-}
-
-#[test]
-fn a_runtime_dir_under_a_writable_parent_without_sticky_is_refused() {
-    for mode in [0o775, 0o757, 0o777] {
+fn a_runtime_dir_is_checked_by_its_parents_mode() {
+    // (parent mode, refused): private and sticky-writable parents are accepted, a
+    // writable parent without sticky is refused.
+    for (mode, refused) in [
+        (0o755, false),
+        (0o775, true),
+        (0o757, true),
+        (0o777, true),
+        (0o1777, false),
+    ] {
         let (top, run) = run_under(mode);
-        let e = below(&top, &run).unwrap();
-        assert!(e.contains("parent"), "{e}");
+        let got = below(&top, &run);
+        if refused {
+            let e = got.unwrap_or_else(|| panic!("{mode:o}: accepted"));
+            assert!(e.contains("parent"), "{mode:o}: {e}");
+        } else {
+            assert_eq!(got, None, "{mode:o}");
+        }
     }
-}
-
-#[test]
-fn a_runtime_dir_under_a_sticky_writable_parent_is_accepted() {
-    let (top, run) = run_under(0o1777);
-    assert_eq!(below(&top, &run), None);
 }
 
 #[test]

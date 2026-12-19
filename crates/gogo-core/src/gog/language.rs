@@ -443,70 +443,111 @@ mod tests {
         .unwrap()
     }
 
-    fn sw(m: &Manifest, have: &str, want: &str, dlcs: &[&str]) -> Option<u64> {
-        let d: Vec<String> = dlcs.iter().map(|s| s.to_string()).collect();
-        switch_download(m, have, &d, want, &d)
-    }
-
     #[test]
-    fn switch_counts_only_the_differing_depots() {
-        let m = v2h(&[
-            ("1", &["*"], "a", 100),
-            ("1", &["en-US", "pt-BR"], "b", 50),
-            ("1", &["en-US"], "c", 7),
-            ("1", &["pt-BR"], "d", 11),
-            ("1", &["pt-BR"], "e", 13),
-        ]);
-        assert_eq!(sw(&m, "en-US", "pt-BR", &[]), Some(24));
-    }
-
-    #[test]
-    fn switch_counts_a_shared_manifest_once_or_not_at_all() {
-        let m = v2h(&[
-            ("1", &["en-US"], "same", 40),
-            ("1", &["pt-BR"], "same", 40),
-            ("1", &["pt-BR"], "new", 9),
-            ("1", &["de-DE", "pt-BR"], "new", 9),
-        ]);
-        assert_eq!(sw(&m, "en-US", "pt-BR", &[]), Some(9));
-    }
-
-    #[test]
-    fn switch_counts_a_depot_whose_manifest_differs_per_language() {
-        // One depot tagged with both languages in two entries, different hashes.
-        let m = v2h(&[("1", &["en-US"], "x1", 60), ("1", &["pt-BR"], "x2", 65)]);
-        assert_eq!(sw(&m, "en-US", "pt-BR", &[]), Some(65));
-    }
-
-    #[test]
-    fn switch_to_the_same_language_costs_nothing() {
-        let m = v2h(&[("1", &["en-US"], "x1", 60), ("1", &["*"], "y", 5)]);
-        assert_eq!(sw(&m, "en-US", "en-US", &[]), Some(0));
-    }
-
-    #[test]
-    fn switch_counts_wanted_dlc_the_cache_lacks() {
-        let m = v2h(&[
-            ("1", &["*"], "a", 100),
-            ("2", &["*"], "dlc", 30),
-            ("3", &["*"], "other", 99),
-            ("1", &["pt-BR"], "p", 4),
-        ]);
+    fn switching_language_estimates_the_download() {
         let d = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            switch_download(&m, "en-US", &d(&["2"]), "pt-BR", &d(&["2", "3"])),
-            Some(4 + 99)
+        let dlc_manifest = || {
+            v2h(&[
+                ("1", &["*"], "a", 100),
+                ("2", &["*"], "dlc", 30),
+                ("3", &["*"], "other", 99),
+                ("1", &["pt-BR"], "p", 4),
+            ])
+        };
+        // (case, manifest, have, want, dlcs the cache has, dlcs wanted, estimate)
+        type Row<'a> = (
+            &'a str,
+            Manifest,
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            Option<u64>,
         );
-        assert_eq!(
-            switch_download(&m, "en-US", &d(&[]), "pt-BR", &d(&["2"])),
-            Some(34)
-        );
-    }
-
-    #[test]
-    fn switch_has_no_estimate_for_v1() {
-        let m = v1m(&[(&["English"], &["1"])]);
-        assert_eq!(sw(&m, "en-US", "pt-BR", &[]), None);
+        let rows: Vec<Row> = vec![
+            (
+                "counts only the differing depots",
+                v2h(&[
+                    ("1", &["*"], "a", 100),
+                    ("1", &["en-US", "pt-BR"], "b", 50),
+                    ("1", &["en-US"], "c", 7),
+                    ("1", &["pt-BR"], "d", 11),
+                    ("1", &["pt-BR"], "e", 13),
+                ]),
+                "en-US",
+                "pt-BR",
+                &[],
+                &[],
+                Some(24),
+            ),
+            (
+                "counts a shared manifest once or not at all",
+                v2h(&[
+                    ("1", &["en-US"], "same", 40),
+                    ("1", &["pt-BR"], "same", 40),
+                    ("1", &["pt-BR"], "new", 9),
+                    ("1", &["de-DE", "pt-BR"], "new", 9),
+                ]),
+                "en-US",
+                "pt-BR",
+                &[],
+                &[],
+                Some(9),
+            ),
+            (
+                // One depot tagged with both languages in two entries, different hashes.
+                "counts a depot whose manifest differs per language",
+                v2h(&[("1", &["en-US"], "x1", 60), ("1", &["pt-BR"], "x2", 65)]),
+                "en-US",
+                "pt-BR",
+                &[],
+                &[],
+                Some(65),
+            ),
+            (
+                "the same language costs nothing",
+                v2h(&[("1", &["en-US"], "x1", 60), ("1", &["*"], "y", 5)]),
+                "en-US",
+                "en-US",
+                &[],
+                &[],
+                Some(0),
+            ),
+            (
+                "counts wanted dlc the cache lacks (one cached, two wanted)",
+                dlc_manifest(),
+                "en-US",
+                "pt-BR",
+                &["2"],
+                &["2", "3"],
+                Some(4 + 99),
+            ),
+            (
+                "counts wanted dlc the cache lacks (none cached)",
+                dlc_manifest(),
+                "en-US",
+                "pt-BR",
+                &[],
+                &["2"],
+                Some(34),
+            ),
+            (
+                "has no estimate for v1",
+                v1m(&[(&["English"], &["1"])]),
+                "en-US",
+                "pt-BR",
+                &[],
+                &[],
+                None,
+            ),
+        ];
+        for (case, m, have, want, have_dlcs, want_dlcs, expect) in rows {
+            assert_eq!(
+                switch_download(&m, have, &d(have_dlcs), want, &d(want_dlcs)),
+                expect,
+                "{case}"
+            );
+        }
     }
 
     fn cyber() -> BuildLanguages {

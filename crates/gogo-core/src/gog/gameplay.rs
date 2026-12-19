@@ -168,21 +168,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_minutes_are_gogs_time_sum() {
-        let server = answering(200, r#"{"time_sum": 12180}"#).await;
-        assert_eq!(ask(&server).await.unwrap(), 12180);
-    }
-
-    #[tokio::test]
-    async fn a_game_never_played_is_zero() {
-        let server = answering(200, r#"{"time_sum": 0}"#).await;
-        assert_eq!(ask(&server).await.unwrap(), 0);
-    }
-
-    #[tokio::test]
-    async fn fields_gog_may_add_are_ignored() {
-        let server = answering(200, r#"{"time_sum": 5, "sessions": []}"#).await;
-        assert_eq!(ask(&server).await.unwrap(), 5);
+    async fn the_sum_is_read_from_gogs_answer() {
+        for (case, body, want) in [
+            (
+                "the minutes are gogs time sum",
+                r#"{"time_sum": 12180}"#,
+                12180,
+            ),
+            ("a game never played is zero", r#"{"time_sum": 0}"#, 0),
+            (
+                "fields gog may add are ignored",
+                r#"{"time_sum": 5, "sessions": []}"#,
+                5,
+            ),
+        ] {
+            let server = answering(200, body).await;
+            assert_eq!(ask(&server).await.unwrap(), want, "{case}");
+        }
     }
 
     #[tokio::test]
