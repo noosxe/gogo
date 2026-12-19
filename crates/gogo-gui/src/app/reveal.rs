@@ -1233,26 +1233,27 @@ mod tests {
     }
 
     #[test]
-    fn a_title_with_right_to_left_text_is_shown_without_isolates() {
-        let mut app = fixture_app(None);
-        another_game(&mut app, "1", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
-        press(&mut app, REVEAL, 1_000);
-        assert!(shows(&app), "not shown");
-        let said = spelt(
-            &app,
-            &format!("\u{5e9}\u{5dc}\u{5d5}\u{5dd} › EXAMPLE_API_TOKEN = {VALUE}"),
-        );
-        assert_eq!(drawn_glyphs(&app), said);
-    }
-
-    #[test]
-    fn a_title_with_direction_marks_is_shown_without_them() {
-        let mut app = fixture_app(None);
-        another_game(&mut app, "1", "Sample \u{202e}Racer\u{200b}");
-        press(&mut app, REVEAL, 1_000);
-        assert!(shows(&app), "not shown");
-        let said = spelt(&app, &format!("Sample Racer › EXAMPLE_API_TOKEN = {VALUE}"));
-        assert_eq!(drawn_glyphs(&app), said);
+    fn a_title_with_right_to_left_text_or_direction_marks_is_shown_without_isolates_or_marks() {
+        // (case, the game's title, the title as it is drawn)
+        for (case, title, shown) in [
+            (
+                "right-to-left text",
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            ),
+            (
+                "direction marks",
+                "Sample \u{202e}Racer\u{200b}",
+                "Sample Racer",
+            ),
+        ] {
+            let mut app = fixture_app(None);
+            another_game(&mut app, "1", title);
+            press(&mut app, REVEAL, 1_000);
+            assert!(shows(&app), "{case}: not shown");
+            let said = spelt(&app, &format!("{shown} › EXAMPLE_API_TOKEN = {VALUE}"));
+            assert_eq!(drawn_glyphs(&app), said, "{case}");
+        }
     }
 
     #[test]
