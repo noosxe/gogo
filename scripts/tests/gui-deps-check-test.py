@@ -113,44 +113,30 @@ class Rules(unittest.TestCase):
     def test_clean_graph_passes(self):
         self.assertEqual(check.check(metadata(CLEAN, {"gogo-gui": ["gogo-gui-testkit"]})), [])
 
-    def test_core_never_depends_on_gui(self):
-        self.assertBroken(with_edge("gogo-core", "gogo-ui-ir"), "gogo-core -> gogo-ui-ir")
+    def test_forbidden_edges(self):
+        for case, src, dep in (
+            ("core never depends on gui", "gogo-core", "gogo-ui-ir"),
+            ("cli never depends on gui", "gogo-cli", "gogo-gui-model"),
+            ("only gogo-gui depends on core", "gogo-gui-model", "gogo-core"),
+            ("renderer never sees the ir", "gogo-render-cpu", "gogo-ui-ir"),
+            ("renderer never sees winit", "gogo-render-gpu", "winit"),
+            ("shell never depends on a renderer", "gogo-ui-shell", "gogo-render-gpu"),
+            ("model stays runtime-free", "gogo-gui-model", "tokio"),
+            ("engine never knows the contract", "gogo-ui-layout", "gogo-contract"),
+            ("format stays free of layout", "gogo-skin", "taffy"),
+            ("shell never sees wgpu", "gogo-ui-shell", "wgpu"),
+        ):
+            with self.subTest(case=case):
+                self.assertBroken(with_edge(src, dep), f"{src} -> {dep}")
 
-    def test_cli_never_depends_on_gui(self):
-        self.assertBroken(with_edge("gogo-cli", "gogo-gui-model"), "gogo-cli -> gogo-gui-model")
-
-    def test_only_gogo_gui_depends_on_core(self):
-        self.assertBroken(with_edge("gogo-gui-model", "gogo-core"), "gogo-gui-model -> gogo-core")
-
-    def test_renderer_never_sees_the_ir(self):
-        self.assertBroken(with_edge("gogo-render-cpu", "gogo-ui-ir"), "gogo-render-cpu -> gogo-ui-ir")
-
-    def test_renderer_never_sees_winit(self):
-        self.assertBroken(with_edge("gogo-render-gpu", "winit"), "gogo-render-gpu -> winit")
-
-    def test_shell_never_depends_on_a_renderer(self):
-        self.assertBroken(with_edge("gogo-ui-shell", "gogo-render-gpu"), "gogo-ui-shell -> gogo-render-gpu")
-
-    def test_model_stays_runtime_free(self):
-        self.assertBroken(with_edge("gogo-gui-model", "tokio"), "gogo-gui-model -> tokio")
-
-    def test_engine_never_knows_the_contract(self):
-        self.assertBroken(with_edge("gogo-ui-layout", "gogo-contract"), "gogo-ui-layout -> gogo-contract")
-
-    def test_format_stays_free_of_layout(self):
-        self.assertBroken(with_edge("gogo-skin", "taffy"), "gogo-skin -> taffy")
-
-    def test_shell_never_sees_wgpu(self):
-        self.assertBroken(with_edge("gogo-ui-shell", "wgpu"), "gogo-ui-shell -> wgpu")
-
-    def test_core_never_dev_depends_on_gui(self):
-        self.assertBroken(CLEAN, "gogo-core -> gogo-gui-testkit (dev)", dev={"gogo-core": ["gogo-gui-testkit"]})
-
-    def test_cli_never_dev_depends_on_gui(self):
-        self.assertBroken(CLEAN, "gogo-cli -> gogo-skin (dev)", dev={"gogo-cli": ["gogo-skin"]})
-
-    def test_only_gogo_gui_dev_depends_on_core(self):
-        self.assertBroken(CLEAN, "gogo-ui-layout -> gogo-core (dev)", dev={"gogo-ui-layout": ["gogo-core"]})
+    def test_forbidden_dev_edges(self):
+        for case, src, dep in (
+            ("core never dev-depends on gui", "gogo-core", "gogo-gui-testkit"),
+            ("cli never dev-depends on gui", "gogo-cli", "gogo-skin"),
+            ("only gogo-gui dev-depends on core", "gogo-ui-layout", "gogo-core"),
+        ):
+            with self.subTest(case=case):
+                self.assertBroken(CLEAN, f"{src} -> {dep} (dev)", dev={src: [dep]})
 
     def test_dev_dependencies_may_use_testkit_and_layer_externals(self):
         dev = {"gogo-gui-model": ["gogo-gui-testkit", "tokio"], "gogo-gui": ["gogo-core"]}
