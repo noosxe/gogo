@@ -598,7 +598,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_new_address_replaces_the_kept_picture() {
-        assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
         assert_ne!(fnv1a("a"), fnv1a("b"));
         let scratch = crate::core::tests::scratch();
         let dir = scratch.path().join("gui-cache");

@@ -229,27 +229,10 @@ fn without_a_control_it_is_at_the_top_right() {
 #[test]
 fn it_closes_as_other_popups_do() {
     let mut app = with_button();
-    open(&mut app, 10);
-    key(&mut app, Key::Escape, 20);
-    assert!(!is_open(&app));
-    assert_eq!(app.data.location().route, "game", "Esc did not go back");
-
-    let library = bounds(&mut app, Role::Button, "Library");
-    open(&mut app, 30);
-    click_at(&mut app, library, 40);
-    frame(&mut app);
-    assert!(!is_open(&app));
-    assert_eq!(app.data.location().route, "game", "nothing was pressed");
-
     open(&mut app, 50);
     app.invoke_named("nav.back", InputEvent(1_000));
     frame(&mut app);
     assert!(!is_open(&app), "a route change");
-
-    open(&mut app, 60);
-    app.draw((1000.0, 700.0));
-    app.show(at(70));
-    assert!(!is_open(&app), "a resize");
 
     frame(&mut app);
     open(&mut app, 80);

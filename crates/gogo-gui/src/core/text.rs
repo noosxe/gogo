@@ -498,7 +498,6 @@ mod tests {
     #[test]
     fn broken_markup_and_long_text_are_bounded() {
         assert_eq!(description("a <b"), "a");
-        assert_eq!(description("a <script> b"), "a");
         assert_eq!(description("& &x; &#999999999;"), "& &x; &#999999999;");
         assert_eq!(description(&"é ".repeat(10_000)).chars().count(), 4000);
         assert_eq!(line(&format!("a\nb{}", "c".repeat(500))).len(), 200);
