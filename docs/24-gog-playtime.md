@@ -259,6 +259,13 @@ figure. Play reported from another machine meanwhile raises GOG's figure too, an
 a send early, so the total shows a little low for a while. A slow GOG update can show a session
 twice, at most until the 24 h TTL.
 
+GOG gives only a total, so the rule can't tell two cases apart:
+
+- A `maybe-sent` send that never reached GOG blocks the confirmation of later sends of that
+  game: its minutes never show up in the figure, so they show twice until their own 24 h expiry.
+- A send made while the game's figure was unknown is confirmed by any later figure. If it was
+  `maybe-sent` and never landed, its minutes drop out of "Played".
+
 ### 8.3 Report
 
 - When reporting is on: oldest first, one POST each, at the start of a gogo command after a
