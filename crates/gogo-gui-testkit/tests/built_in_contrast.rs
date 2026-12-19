@@ -2,6 +2,8 @@
 //! or more on every ground it is drawn on, and the focus ring at 3:1 (design 26 §7, S7
 //! and S13).
 
+mod common;
+
 use gogo_gui_testkit::built_in;
 use gogo_skin::{Mode, Rgba, SkinPackage, TokenValue};
 
@@ -13,21 +15,8 @@ fn colour(pkg: &SkinPackage, mode: Mode, name: &str) -> Rgba {
     }
 }
 
-fn luminance(c: Rgba) -> f64 {
-    let channel = |v: u8| {
-        let v = f64::from(v) / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-}
-
 fn contrast(a: Rgba, b: Rgba) -> f64 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    common::contrast8([a.r, a.g, a.b], [b.r, b.g, b.b])
 }
 
 /// The skins that never write in their accent: Instrument uses it for edges and fills, and

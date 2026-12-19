@@ -2,22 +2,15 @@
 //! each route can invoke every action Default's can, with the same arguments, whatever it
 //! looks like.
 
+mod common;
+
+use common::TABS;
 use std::collections::BTreeSet;
 
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::expr::Scope as _;
 use gogo_skin::{ArgValue, Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
-
-const TABS: [&str; 7] = [
-    "overview",
-    "builds",
-    "dlc",
-    "saves",
-    "snapshots",
-    "setup",
-    "files",
-];
 
 /// What a skin does otherwise on purpose: the skin, the route, what the call starts with,
 /// and why.

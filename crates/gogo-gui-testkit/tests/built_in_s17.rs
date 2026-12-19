@@ -2,22 +2,15 @@
 //! all, covers every route of the contract and binds each one against the fixture scope
 //! without falling back (design 27 §9, §10).
 
+mod common;
+
+use common::TABS;
 use std::collections::BTreeSet;
 
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::ir::Kind;
 use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
-
-const TABS: [&str; 7] = [
-    "overview",
-    "builds",
-    "dlc",
-    "saves",
-    "snapshots",
-    "setup",
-    "files",
-];
 
 fn skins() -> impl Iterator<Item = SkinPackage> {
     gogo_skins::builtin().iter().map(|s| built_in(*s))

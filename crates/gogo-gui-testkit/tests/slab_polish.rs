@@ -2,6 +2,8 @@
 //! the colour of "is fine", a warning keeps its yellow in dark mode, a switch says whether
 //! it is on, and the Files tab's download is the main key only while something is left.
 
+mod common;
+
 use gogo_gui_testkit::scenes::settled_page;
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
 use gogo_skin::expr::Scope as _;
@@ -21,19 +23,7 @@ fn token(pkg: &SkinPackage, mode: Mode, name: &str) -> Color {
 }
 
 fn contrast(a: Color, b: Color) -> f64 {
-    let luminance = |c: Color| {
-        let channel = |v: u8| {
-            let v = f64::from(v) / 255.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(c.0[0]) + 0.7152 * channel(c.0[1]) + 0.0722 * channel(c.0[2])
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    common::contrast8([a.0[0], a.0[1], a.0[2]], [b.0[0], b.0[1], b.0[2]])
 }
 
 fn page(mode: Mode, route: &str, tab: Option<&str>, scope: &FixtureScope) -> Tree {

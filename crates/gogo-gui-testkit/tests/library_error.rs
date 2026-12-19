@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{lay, page_in, sticking_out, unreadable};
+use common::{lay, page_in, sticking_out, unreadable, words};
 use gogo_gui_model::fixture::FixtureState;
 use gogo_gui_testkit::FixtureScope;
 use gogo_skin::ir::Kind;
@@ -27,21 +27,6 @@ fn scope() -> FixtureScope {
         scope.set_var(name, value.clone());
     }
     scope
-}
-
-/// Every text drawn and every accessible name.
-fn words(bound: &Bound) -> Vec<String> {
-    let tree = &bound.tree;
-    let mut out = Vec::new();
-    for node in tree.iter().filter_map(|id| tree.get(id)) {
-        if let Kind::Text { text, .. } = &node.kind {
-            out.push(text.to_string());
-        }
-        if let Some(name) = &node.a11y.name {
-            out.push(name.to_string());
-        }
-    }
-    out
 }
 
 /// The row that says `said`: the parent of its text.
@@ -84,7 +69,7 @@ fn says_with_try_again(scope: &FixtureScope, said_row: &str) {
         for mode in [Mode::Dark, Mode::Light] {
             let at = format!("{} {mode:?}", skin.name);
             let bound = page_in(skin, mode, scope, &[]);
-            let said = words(&bound);
+            let said = words(&bound.tree);
             assert!(said.iter().any(|w| w == said_row), "{at}: {said:?}");
             assert!(said.iter().any(|w| w == "Try again"), "{at}: {said:?}");
             assert!(
@@ -120,7 +105,7 @@ fn an_empty_library_that_was_read_keeps_its_text() {
         gogo_skins::SLAB,
     ] {
         let bound = page_in(skin, Mode::Dark, &scope, &[]);
-        let said = words(&bound);
+        let said = words(&bound.tree);
         assert!(
             said.iter().any(|w| w.starts_with("No games yet")),
             "{}: {said:?}",

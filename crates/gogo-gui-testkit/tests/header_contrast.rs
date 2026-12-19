@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::page_with;
+use common::{contrast, page_with};
 use gogo_gui_testkit::FixtureScope;
 use gogo_skin::{Bound, Mode, Value};
 use gogo_ui_ir::{Color, Fill, Kind, NodeId, Role, Tree};
@@ -14,22 +14,6 @@ use gogo_ui_ir::{Color, Fill, Kind, NodeId, Role, Tree};
 const ROUTES: [&str; 8] = [
     "library", "queue", "updates", "saves", "apps", "runtimes", "doctor", "settings",
 ];
-
-fn luminance([r, g, b]: [f64; 3]) -> f64 {
-    let channel = |v: f64| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
-}
-
-fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
 
 /// `c` drawn over the opaque colour `under`.
 fn over(c: Color, under: [f64; 3]) -> [f64; 3] {

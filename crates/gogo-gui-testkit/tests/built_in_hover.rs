@@ -4,6 +4,8 @@
 //! Hover is not drawn yet, so no bound tree shows it: this applies the styles the way the
 //! binder orders them, the base of each and then the `:hover` of each.
 
+mod common;
+
 use std::collections::BTreeSet;
 
 use gogo_gui_testkit::built_in;
@@ -131,19 +133,8 @@ fn buttons(pkg: &SkinPackage) -> BTreeSet<Layers> {
     out
 }
 
-fn channel(v: u8) -> f64 {
-    let v = f64::from(v) / 255.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 fn contrast(a: Rgba, b: Rgba) -> f64 {
-    let lum = |c: Rgba| 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
-    let (a, b) = (lum(a), lum(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    common::contrast8([a.r, a.g, a.b], [b.r, b.g, b.b])
 }
 
 fn over(top: Rgba, under: Rgba) -> Rgba {

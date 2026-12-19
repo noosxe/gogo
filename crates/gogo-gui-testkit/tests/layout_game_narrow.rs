@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{game_scope, lay_in, page_in, sticking_out, unreadable};
+use common::{TABS, game_scope, lay_in, page_in, sticking_out, unreadable};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, scenes};
 use gogo_skin::{Bound, Mode, Value};
 use gogo_ui_layout::{Laid, Viewport};
@@ -13,16 +13,6 @@ use gogo_ui_layout::{Laid, Viewport};
 const LONG_TITLE: &str = "The Elder Scrolls IV: Oblivion Game of the Year Edition Deluxe";
 
 const SKINS: [gogo_skins::BuiltinSkin; 2] = [gogo_skins::INSTRUMENT, gogo_skins::SLAB];
-
-const TABS: [&str; 7] = [
-    "overview",
-    "builds",
-    "dlc",
-    "saves",
-    "snapshots",
-    "setup",
-    "files",
-];
 
 /// A window size, and whether its pane must be one column (`Some(true)`), two
 /// (`Some(false)`), or is near where the page switches (about 900 px of pane), either as long as it is laid
