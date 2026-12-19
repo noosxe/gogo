@@ -1,8 +1,11 @@
 //! What the Default skin shows on each route beyond the game page, state by state: the
 //! content is there, not only a tree that binds.
 
+mod common;
+
+use common::words;
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
-use gogo_skin::ir::{Kind, Tree};
+use gogo_skin::ir::Tree;
 use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
 
 fn skin() -> SkinPackage {
@@ -40,20 +43,6 @@ fn bind(route: &str, scope: &FixtureScope, ui_values: &[(&str, &str)]) -> Tree {
 
 fn on(route: &str) -> FixtureScope {
     FixtureScope::new().on(route, None)
-}
-
-/// Every text drawn and every accessible name.
-fn words(tree: &Tree) -> Vec<String> {
-    let mut out = Vec::new();
-    for node in tree.iter().filter_map(|id| tree.get(id)) {
-        if let Kind::Text { text, .. } = &node.kind {
-            out.push(text.to_string());
-        }
-        if let Some(name) = &node.a11y.name {
-            out.push(name.to_string());
-        }
-    }
-    out
 }
 
 #[track_caller]

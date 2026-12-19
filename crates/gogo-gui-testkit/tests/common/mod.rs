@@ -8,6 +8,10 @@ use gogo_ui_ir::{Kind, Role};
 use gogo_ui_layout::{Laid, Scroll, Viewport, layout};
 use gogo_ui_text::FontSet;
 
+mod checks;
+#[allow(unused_imports)]
+pub use checks::*;
+
 /// Lay a bound tree out in a window of this size, with no safe area.
 pub fn lay(bound: &Bound, w: f32, h: f32) -> Laid {
     lay_in(bound, Viewport::new(w, h))

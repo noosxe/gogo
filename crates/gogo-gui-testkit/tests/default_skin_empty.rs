@@ -3,21 +3,14 @@
 //! tests of the words themselves are of the Default skin.
 //! A missing part leaves no `null`, no dangling separator and no half-written line.
 
+mod common;
+
+use common::{TABS, words};
 use gogo_contract::routes::ROUTES;
 use gogo_gui_testkit::{FixtureScope, GAME_ID};
 use gogo_skin::expr::Scope;
-use gogo_skin::ir::{Kind, Tree};
+use gogo_skin::ir::Tree;
 use gogo_skin::{Binding, DefaultSkin, Mode, SkinPackage, UiState, Value};
-
-const TABS: [&str; 7] = [
-    "overview",
-    "builds",
-    "dlc",
-    "saves",
-    "snapshots",
-    "setup",
-    "files",
-];
 
 fn skin() -> SkinPackage {
     let d = gogo_skins::default();
@@ -67,20 +60,6 @@ fn bind_in(
         bound.fallbacks
     );
     bound.tree
-}
-
-/// Every text drawn and every accessible name.
-fn words(tree: &Tree) -> Vec<String> {
-    let mut out = Vec::new();
-    for node in tree.iter().filter_map(|id| tree.get(id)) {
-        if let Kind::Text { text, .. } = &node.kind {
-            out.push(text.to_string());
-        }
-        if let Some(name) = &node.a11y.name {
-            out.push(name.to_string());
-        }
-    }
-    out
 }
 
 /// No `null`, and nothing left of a line whose value is missing.

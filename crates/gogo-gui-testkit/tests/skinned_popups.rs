@@ -281,19 +281,7 @@ fn only_bounded_drop_shadows_reach_the_box_and_none_the_chosen_row() {
 #[test]
 fn the_faint_ends_are_not_dimmed_below_what_reads() {
     let ratio = |a: gogo_ui_ir::Color, b: gogo_ui_ir::Color| {
-        let l = |c: gogo_ui_ir::Color| {
-            let ch = |v: u8| {
-                let v = f64::from(v) / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * ch(c.0[0]) + 0.7152 * ch(c.0[1]) + 0.0722 * ch(c.0[2])
-        };
-        let (a, b) = (l(a), l(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        common::contrast8([a.0[0], a.0[1], a.0[2]], [b.0[0], b.0[1], b.0[2]])
     };
     let ground = |look: &PopupLook| match &look.frame.fill {
         Some(gogo_ui_ir::Fill::Solid(c)) => *c,

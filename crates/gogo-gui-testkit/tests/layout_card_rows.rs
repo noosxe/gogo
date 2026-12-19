@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{game_scope, lay_in, page_in};
+use common::{TABS, game_scope, lay_in, page_in};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, scenes};
 use gogo_skin::{Bound, Mode, Value};
 use gogo_ui_ir::{Direction, Display};
@@ -13,16 +13,6 @@ use gogo_ui_layout::{Laid, Viewport};
 const ROUTES: [&str; 10] = [
     "library", "game", "queue", "updates", "settings", "saves", "apps", "runtimes", "doctor",
     "about",
-];
-
-const TABS: [&str; 7] = [
-    "overview",
-    "builds",
-    "dlc",
-    "saves",
-    "snapshots",
-    "setup",
-    "files",
 ];
 
 fn viewports() -> [(&'static str, Viewport); 3] {

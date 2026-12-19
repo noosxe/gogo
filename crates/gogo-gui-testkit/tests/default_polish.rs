@@ -1,6 +1,8 @@
 //! The Default skin's colours as drawn, dark and light (issue #895): each status and job
 //! state in its tone, and legible on what is behind it.
 
+mod common;
+
 use std::collections::BTreeMap;
 
 use gogo_contract::types::Status;
@@ -23,19 +25,7 @@ fn token(pkg: &SkinPackage, mode: Mode, name: &str) -> Color {
 }
 
 fn contrast(a: Color, b: Color) -> f64 {
-    let luminance = |c: Color| {
-        let channel = |v: u8| {
-            let v = f64::from(v) / 255.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(c.0[0]) + 0.7152 * channel(c.0[1]) + 0.0722 * channel(c.0[2])
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    common::contrast8([a.0[0], a.0[1], a.0[2]], [b.0[0], b.0[1], b.0[2]])
 }
 
 fn page(pkg: &SkinPackage, mode: Mode, route: &str, scope: &FixtureScope) -> Tree {
