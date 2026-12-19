@@ -52,9 +52,14 @@ fn the_page_size_follows_the_window_zoom_and_safe_area_only() {
     for (size, big, says) in [
         ((1280.0, 800.0), false, (1280.0, 800.0)),
         ((960.0, 600.0), false, (960.0, 600.0)),
-        // Whole px, and never under the smallest window.
+        // Whole px.
         ((799.6, 499.4), false, (800.0, 499.0)),
-        ((500.0, 300.0), false, (640.0, 400.0)),
+        // A window under the smallest is scaled down to fit it: 640x400 in one
+        // dimension at least, and never under it.
+        ((500.0, 300.0), false, (667.0, 400.0)),
+        ((320.0, 200.0), false, (640.0, 400.0)),
+        ((200.0, 400.0), false, (640.0, 1280.0)),
+        ((500.0, 300.0), true, (667.0, 400.0)),
         // 1280x800 less 5% at each edge, zoomed 1.75 times.
         ((1280.0, 800.0), true, (658.0, 411.0)),
         ((1920.0, 1080.0), true, (987.0, 555.0)),

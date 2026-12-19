@@ -192,7 +192,6 @@ fn big_screen_zooms_on_top_of_the_window_s_scale() {
         ((960.0, 600.0), 1.0, 1.35),
         ((1920.0, 480.0), 1.0, 1.08),
         ((640.0, 400.0), 1.25, 1.0),
-        ((500.0, 300.0), 1.0, 1.0),
     ] {
         let (scale, (w, h)) = window(&mut big(), size, os);
 
@@ -200,6 +199,86 @@ fn big_screen_zooms_on_top_of_the_window_s_scale() {
         assert!((w - f64::from(size.0) / zoom).abs() < 1e-3, "{size:?}: {w}");
         assert!((h - f64::from(size.1) / zoom).abs() < 1e-3, "{size:?}: {h}");
         assert_eq!(window(&mut app(), size, os).0, os, "off");
+    }
+}
+
+#[test]
+fn a_window_under_the_smallest_size_is_laid_out_at_it_and_scaled_down() {
+    // Under 640x400 in either dimension: the layout keeps 640x400 and the frame is
+    // scaled to fit; the least is 0.25 (and a size of 0, a minimised window, is that).
+    for (size, zoom) in [
+        ((640.0, 400.0), 1.0),
+        ((639.0, 400.0), 639.0 / 640.0),
+        ((320.0, 200.0), 0.5),
+        ((200.0, 400.0), 200.0 / 640.0),
+        ((640.0, 100.0), 0.25),
+        ((100.0, 50.0), 0.25),
+        ((0.0, 0.0), 0.25),
+    ] {
+        for (on, os) in [(false, 1.0), (true, 1.0), (false, 2.0)] {
+            let mut app = if on { big() } else { app() };
+            let (scale, (w, h)) = window(&mut app, size, os);
+            let zoom = f64::from(zoom as f32);
+            assert!((scale - os * zoom).abs() < 1e-6, "{size:?} {on}: {scale}");
+            assert!(
+                scale.is_finite() && w.is_finite() && h.is_finite(),
+                "{size:?}"
+            );
+            assert!(w >= 640.0 - 1e-3 && h >= 400.0 - 1e-3, "{size:?}: {w}x{h}");
+        }
+    }
+}
+
+#[test]
+fn a_click_in_a_scaled_down_window_lands_on_the_control_drawn_there() {
+    let mut app = app();
+    window(&mut app, (320.0, 200.0), 1.0);
+    let (x, y) = bounds(&mut app, Role::Button, "Queue");
+    // The root's transform takes the tree to device px: what the shell reads the pointer at.
+    let tree = app.accessibility_tree();
+    let root = &tree.nodes.iter().find(|(id, _)| id.0 == 0);
+    let transform = root.and_then(|(_, n)| n.transform()).expect("a transform");
+    assert_eq!(transform.as_coeffs()[0], 0.5);
+    assert_ne!(app.data.location().route, "queue");
+
+    click_at(&mut app, (x, y), 10);
+
+    assert_eq!(app.data.location().route, "queue");
+}
+
+#[test]
+fn no_text_overruns_its_box_in_a_window_far_under_the_smallest_size() {
+    // The game page's tables (overview, builds and the others) too.
+    let tabs = [
+        "Overview",
+        "Builds",
+        "DLC",
+        "Cloud saves",
+        "Snapshots",
+        "Linux setup",
+        "Files",
+    ];
+    for size in [
+        (200.0, 400.0),
+        (200.0, 120.0),
+        (160.0, 100.0),
+        (100.0, 50.0),
+    ] {
+        let mut app = app();
+        window(&mut app, size, 1.0);
+        for (i, tab) in tabs.into_iter().enumerate() {
+            let point = bounds(&mut app, Role::Tab, tab);
+            click_at(&mut app, point, 10 + 10 * i as u64);
+            window(&mut app, size, 1.0);
+            let screen = app.shown.screen.as_ref().expect("a screen");
+            for id in screen.tree.iter() {
+                assert!(
+                    super::inline::text_fits(screen, id),
+                    "{size:?} {tab}: {:?} overruns",
+                    screen.tree.key(id)
+                );
+            }
+        }
     }
 }
 
