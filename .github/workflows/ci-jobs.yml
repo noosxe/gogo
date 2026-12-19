@@ -520,6 +520,11 @@ jobs:
         run: |
           read -ra gui <<< "$GUI_CRATES"
           cargo clippy "${gui[@]/#/--package=}" --all-targets --all-features -- -D warnings
+      # The build a release ships: no features. Alone and without --all-targets,
+      # because the test targets pull `fixture` in (dev-dependencies unify
+      # features), which would hide code that only builds with it.
+      - name: Clippy without features
+        run: cargo clippy --package=gogo-gui -- -D warnings
       # --no-tests=pass: the skeleton crates have no tests yet (PR B1).
       - name: Test
         run: |
