@@ -32,7 +32,12 @@ impl Send {
         } else {
             second
         };
-        let ended = a.ended_ms.unwrap_or(second.saturating_add(1000));
+        // A claim settled because its holder died has no end. `at` is floored, so the
+        // fallback can land before the claim: never earlier than it. An empty window
+        // (end == claim) is what such a claim gets anyway; no second is invented.
+        let ended = a
+            .ended_ms
+            .unwrap_or_else(|| second.saturating_add(1000).max(claimed));
         Send {
             claimed,
             ended,
@@ -187,6 +192,21 @@ mod tests {
                 status: None,
             }),
         }
+    }
+
+    #[test]
+    fn a_claim_settled_by_a_dead_holder_never_ends_before_it_was_claimed() {
+        // `at` is floored: its fallback end (at*1000+1000) is 400 ms before the claim.
+        let at = NOW;
+        let mut attempt = session(State::Sent, 600, Some((at, 10)))
+            .send
+            .expect("a send");
+        (attempt.claimed_ms, attempt.ended_ms) = (ms(at) + 1400, None);
+        let send = Send::of(&attempt);
+        assert_eq!(send.ended, send.claimed);
+        // A claim before its second still ends at the next second.
+        attempt.claimed_ms = ms(at) - 2000;
+        assert_eq!(Send::of(&attempt).ended, ms(at) + 1000);
     }
 
     fn snap(sessions: Vec<Session>, base: Option<Base>) -> Snapshot {
