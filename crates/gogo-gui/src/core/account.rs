@@ -75,7 +75,10 @@ impl StoredAccount {
             None => gogo::state::sessions::forget_account_in(dir),
         };
         if let Err(e) = noted {
-            tracing::warn!("the account note could not be written: {e:#}");
+            tracing::warn!(
+                "the account note could not be written: {}",
+                super::log_line(&format!("{e:#}"))
+            );
         }
     }
 

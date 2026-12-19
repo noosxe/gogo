@@ -97,7 +97,10 @@ impl Desktop {
                 }
             });
         if let Err(e) = watching {
-            tracing::warn!("the desktop's preferences are not read: {e}");
+            tracing::warn!(
+                "the desktop's preferences are not read: {}",
+                crate::core::log_line(&e.to_string())
+            );
         }
         desktop
     }
@@ -151,7 +154,10 @@ impl FolderChooser for PortalChooser {
                 done(chosen);
             });
         if let Err(e) = asking {
-            tracing::warn!("no folder chooser: {e}");
+            tracing::warn!(
+                "no folder chooser: {}",
+                crate::core::log_line(&e.to_string())
+            );
         }
     }
 }

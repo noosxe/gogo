@@ -724,7 +724,10 @@ impl App {
             return;
         }
         let Some(spec) = actions::action(&retry.action) else {
-            tracing::warn!("{}: no such action to try again", retry.action);
+            tracing::warn!(
+                "{}: no such action to try again",
+                crate::core::log_line(&retry.action)
+            );
             return;
         };
         let invocation = retry
