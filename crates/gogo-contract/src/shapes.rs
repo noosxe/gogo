@@ -909,10 +909,7 @@ mod tests {
     use crate::sources::SOURCES;
 
     #[test]
-    fn every_source_has_a_shape_and_no_shape_is_spare() {
-        for s in SOURCES {
-            assert!(source_shape(s.name).is_some(), "{} has no shape", s.name);
-        }
+    fn a_name_that_is_no_source_has_no_shape() {
         assert!(source_shape("nope").is_none());
     }
 
@@ -950,7 +947,10 @@ mod tests {
         }
         let mut seen = BTreeSet::new();
         for s in SOURCES {
-            walk(&source_shape(s.name).expect("checked above"), &mut seen);
+            walk(
+                &source_shape(s.name).expect("every source has a shape"),
+                &mut seen,
+            );
         }
         let all: BTreeSet<_> = SHAPES.iter().map(|s| s.name).collect();
         assert_eq!(seen, all, "a shape no source reaches");

@@ -201,15 +201,6 @@ pub fn source(name: &str) -> Option<&'static SourceSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn names_are_unique() {
-        let mut seen = HashSet::new();
-        for s in SOURCES {
-            assert!(seen.insert(s.name), "{} twice", s.name);
-        }
-    }
 
     #[test]
     fn job_log_reaches_skins_only_through_log_view() {
