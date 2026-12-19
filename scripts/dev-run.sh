@@ -21,18 +21,32 @@
 set -eu
 BIN="$1"; shift
 
-# What is a test binary? Anything except the binary `cargo run` executes, which
-# sits directly in the profile directory (target/<profile>/<name>, or
-# target/<triple>/<profile>/<name>), the directory that also holds deps/. Test
-# binaries live elsewhere: target/<profile>/deps/ up to Cargo 1.99, and
-# target/<profile>/build/<crate>/<hash>/out/ from Cargo 1.100. Deciding by what
-# the app is, not by where tests used to be, fails closed: a future layout
-# change makes a test binary silent, never loud. The check assumes deps/ shares
-# the profile directory: a user `build.build-dir` setting, or `cargo run
-# --example` (examples/ has no deps/ sibling), gets silenced and, on macOS, not
-# re-signed. That is deliberate: it errs toward silence.
+# What is a test binary? Test binaries live in target/<profile>/deps/ up to
+# Cargo 1.99 and in target/<profile>/build/<crate>/<hash>/out/ from Cargo 1.100;
+# both are matched by path. The binary `cargo run` executes sits directly in
+# the profile directory (target/<profile>/<name>, or
+# target/<triple>/<profile>/<name>), which Cargo marks with its lock file:
+# `.cargo-lock` in every layout, `.cargo-artifact-lock` from Cargo 1.100. Only
+# that binary counts as the app. Cargo 1.100 no longer creates deps/, so the
+# profile directory can't be recognized by a deps/ sibling any more.
+#
+# Anything else is treated as a test binary, so the check fails closed: a future
+# layout change makes a test binary silent, never loud. `cargo run --example`
+# (examples/ has no lock file) is silenced and, on macOS, not re-signed. That is
+# deliberate: it errs toward silence.
 BIN_DIR="$(dirname "$BIN")"
-if [ ! -d "$BIN_DIR/deps" ]; then
+case "$BIN" in
+    # The patterns match the full path: a checkout or CARGO_TARGET_DIR under a
+    # directory named deps or build/<x>/out makes the cargo run binary a test
+    # binary too. That is accepted, because it fails closed.
+    */deps/*|*/build/*/out/*) is_test=1 ;;
+    *)  if [ -e "$BIN_DIR/.cargo-lock" ] || [ -e "$BIN_DIR/.cargo-artifact-lock" ]; then
+            is_test=0
+        else
+            is_test=1
+        fi ;;
+esac
+if [ "$is_test" = 1 ]; then
     # Never re-sign test binaries: cargo-nextest runs ONE process per test,
     # re-invoking this runner each time, and codesigning a file that backs a
     # still-running process makes the kernel SIGKILL that process (found live
