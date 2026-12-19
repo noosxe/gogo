@@ -170,6 +170,11 @@ fn source_of(m: &BTreeMap<String, Value>) -> String {
 /// fix it. The name is not in it, and no value.
 fn why_stray(row: &Row<'_>) -> String {
     let from = label(&row.word);
+    // An empty `stored` with the `override` word reads as "your own settings" because
+    // the only stray row it can be today is a user-layer key over `env.remove`'s size
+    // cap: the flags layer and the display source hold only fixed, valid names, so no
+    // other override source reaches here. If one ever does, the row needs a field that
+    // says the user's layer holds the key.
     if row.stored.is_empty() && row.word == "override" {
         "Not a valid variable name, so it can't be edited or revealed. It is in your own settings but can't be removed here: edit the settings file by hand.".to_owned()
     } else if row.stored.is_empty() {

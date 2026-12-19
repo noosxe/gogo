@@ -1216,6 +1216,15 @@ fn a_row_with_a_name_no_variable_can_have_says_why_and_offers_only_remove() {
         ),
         // A masked value, so a Reveal would be offered on a valid name.
         row("A\\u{20}B", false, "compat", true, "", Value::Masked),
+        // In the user's layer, but a name over the removable size: no stored name.
+        row(
+            "\\u{410}\\u{410}",
+            false,
+            "override",
+            true,
+            "",
+            Value::str("1"),
+        ),
         row("API_KEY", true, "override", false, "", Value::str("1")),
     ]);
     scope.set_call("game.env", GAME_ID, rows);
@@ -1239,9 +1248,13 @@ fn a_row_with_a_name_no_variable_can_have_says_why_and_offers_only_remove() {
     let texts = table_texts(&b).join("\n");
     assert!(texts.contains("Remove takes it away"), "{texts}");
     assert!(texts.contains("Set by: Compatibility."), "{texts}");
+    assert!(
+        texts.contains("can't be removed here: edit the settings file by hand."),
+        "{texts}"
+    );
     assert_eq!(
         texts.matches("can't be edited or revealed").count(),
-        2,
+        3,
         "{texts}"
     );
 }
