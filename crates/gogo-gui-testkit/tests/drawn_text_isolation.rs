@@ -46,7 +46,9 @@ fn only_a_value_joined_into_drawn_text_is_isolated() {
         text \"{$id == '12345678' ? 'x' : 'y'}!\"\n    \
         text \"{$id | trim 4}!\"\n    \
         text \"{$id | trim 5}?\"\n    \
-        button \"Open {$id}\"\n}\n";
+        button \"Open {$id}\"\n    \
+        chip \"Id {$id}\"\n    \
+        display \"Now {$id}\"\n}\n";
     let files: Vec<(String, Vec<u8>)> = gogo_skins::default()
         .to_files()
         .into_iter()
@@ -71,13 +73,22 @@ fn only_a_value_joined_into_drawn_text_is_isolated() {
     ] {
         assert!(drawn.iter().any(|t| t == want), "{want:?} in {drawn:?}");
     }
-    // The button's accessible name is the text without the marks.
+    // The accessible name of a button, a chip and a display is the text without the marks,
+    // and each is drawn with them.
+    for want in [
+        "Id \u{27e6}12345678\u{27e7}",
+        "Now \u{27e6}12345678\u{27e7}",
+    ] {
+        assert!(drawn.iter().any(|t| t == want), "{want:?} in {drawn:?}");
+    }
     let tree = bound(&pkg, &scope);
     let names: Vec<_> = tree
         .iter()
         .filter_map(|id| tree.get(id))
         .filter_map(|n| n.a11y.name.clone())
         .collect();
-    assert!(names.iter().any(|n| n == "Open 12345678"), "{names:?}");
+    for want in ["Open 12345678", "Id 12345678", "Now 12345678"] {
+        assert!(names.iter().any(|n| n == want), "{want:?} in {names:?}");
+    }
     assert!(!names.iter().any(|n| n.contains('\u{27e6}')), "{names:?}");
 }

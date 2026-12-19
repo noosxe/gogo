@@ -988,14 +988,14 @@ impl<'a> Binder<'a> {
         {
             c.text.set_family(&m);
         }
-        let text = self.drawn_text(n)?;
+        let (text, raw) = self.drawn_and_raw(n)?;
         let mut node = Self::node_of(&c);
         node.a11y.role = if n.name == "display" {
             Role::Status
         } else {
             Role::Label
         };
-        node.a11y.name = Some(text.clone());
+        node.a11y.name = Some(raw);
         node.a11y.hidden = self.a11y_hidden(n)?;
         let id = self.add(parent, key, node, n.span)?;
         if let Some(icon) = self.prop_text(n, "icon")? {
