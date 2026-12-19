@@ -494,17 +494,14 @@ fn rounded_borders_of_different_sides_paint_their_corners() {
         [None, None, None, side(3.0, b)],
         [side(1.0, a), None, side(6.0, b), None],
         [side(6.0, a), side(1.0, b), None, side(2.0, b)],
+        // Two adjacent sides missing, and one, on a pill (radius 25 of 50) and a circle.
+        [side(3.0, a), side(3.0, b), None, None],
+        [side(3.0, a), side(3.0, a), side(3.0, a), None],
     ];
     for border in borders {
         for radius in [2.0, 12.0, 20.0, 25.0] {
             for (w, h) in [(120.0, 50.0), (50.0, 90.0)] {
                 for shape in [IrShape::Rect, IrShape::Circle] {
-                    // With a side absent and the radius half the box, the ring thins out
-                    // past the middle of the neighbouring sides: not a case of corners.
-                    let round = shape == IrShape::Circle || radius * 2.0 >= f32::min(w, h);
-                    if round && border.iter().any(Option::is_none) {
-                        continue;
-                    }
                     let p = paint(|p| {
                         p.border = border;
                         p.radius = [radius; 4];
