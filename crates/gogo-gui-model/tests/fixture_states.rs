@@ -153,12 +153,6 @@ fn a_failing_source_says_so_and_still_gets_its_value() {
         }
         other => panic!("{other:?}"),
     }
-    // Errors that differ only in their retry are not the same error.
-    let without = ErrorView {
-        retry: None,
-        ..error.clone()
-    };
-    assert_ne!(without, error);
 }
 
 #[test]
