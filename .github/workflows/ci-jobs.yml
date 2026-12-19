@@ -5,12 +5,14 @@ name: CI jobs
 #
 # `changes` decides which jobs a run needs: a PR and a push to main get the
 # jobs their changed paths need, the Sunday run, a manual run and `ci:full`
-# get everything, and the nightly run gets cargo-deny plus, when main moved
-# since the last successful scheduled run, the heavy nightly jobs. `ci-result` is the
-# only required check (`CI / CI result`) and passes only if every needed job
-# ran and succeeded. Every other job must appear in three places: an output of
-# `changes` (plus its `needed` line), ci-result's `needs`, and the job list
-# in ci-result's loop. A job missing from them is not enforced.
+# get everything, and the nightly run gets fmt and cargo-deny plus, when main
+# moved since the last successful scheduled run, the heavy nightly jobs.
+# `ci-result` is the only required check (`CI / CI result`) and passes only
+# if every needed job ran and succeeded. On a draft PR's cheap set it is named
+# `CI result (draft)` instead, so a draft commit never has the required check.
+# Every other job must appear in three places: an output of `changes` (plus its
+# `needed` line), ci-result's `needs`, and the job list in ci-result's loop. A
+# job missing from them is not enforced.
 #
 # The canonical checks are in AGENTS.md. The Rust jobs use rustup, not nix:
 # the toolchain comes from rust-toolchain.toml (the same 1.100.1 as the
@@ -67,16 +69,19 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      rustfmt: ${{ steps.decide.outputs.rustfmt }}
       clippy: ${{ steps.decide.outputs.clippy }}
       test: ${{ steps.decide.outputs.test }}
-      deny: ${{ steps.decide.outputs.deny }}
       snapshots_btrfs: ${{ steps.decide.outputs.snapshots_btrfs }}
       shellcheck: ${{ steps.decide.outputs.shellcheck }}
       host_pass_fake: ${{ steps.decide.outputs.host_pass_fake }}
       linux_e2e_helper: ${{ steps.decide.outputs.linux_e2e_helper }}
       linux_e2e_self_test: ${{ steps.decide.outputs.linux_e2e_self_test }}
       gui: ${{ steps.decide.outputs.gui }}
+      # The OSes of the `test` and `gui` matrices: Linux only on a draft PR.
+      os_list: ${{ steps.decide.outputs.os_list }}
+      # True only when the draft rule applied: a PR that is a draft, without `ci:full`.
+      draft: ${{ steps.decide.outputs.draft }}
+      clippy_step: ${{ steps.decide.outputs.clippy_step }}
       gui_gpu: ${{ steps.decide.outputs.gui_gpu }}
       gui_headless: ${{ steps.decide.outputs.gui_headless }}
       gui_package: ${{ steps.decide.outputs.gui_package }}
@@ -258,6 +263,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FULL: "${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}"
+          DRAFT: ${{ github.event.pull_request.draft }}
           BEFORE: ${{ github.event.before }}
           SCHEDULE: ${{ github.event.schedule }}
           REPO: ${{ github.repository }}
@@ -296,7 +302,18 @@ jobs:
               fi
               ;;
           esac
-          echo "Event '$EVENT', full '$FULL': $CHANGES"
+          # A draft PR (without `ci:full`) gets the cheap set only: lint, test
+          # and gui on Linux. Marking it ready starts the full run, and a push to
+          # a ready PR runs the filtered set.
+          draft=false
+          os='["ubuntu-latest","macos-latest"]'
+          if [ "$EVENT" = pull_request ] && [ "$FULL" != true ] && [ "$DRAFT" = true ]; then
+            draft=true
+            os='["ubuntu-latest"]'
+          fi
+          echo "os_list=$os" | tee -a "$GITHUB_OUTPUT"
+          echo "draft=$draft" | tee -a "$GITHUB_OUTPUT"
+          echo "Event '$EVENT', full '$FULL', draft '$draft': $CHANGES"
           # Fail closed: no decision without a usable answer.
           if ! jq -e 'type == "array"' <<<"$CHANGES" >/dev/null 2>&1; then
             echo "::error::No usable output from the path filter: '$CHANGES'"
@@ -306,6 +323,11 @@ jobs:
           needed() {
             local job=$1 value=false
             shift
+            # Not in the cheap set: not needed on a draft.
+            if [ "$draft" = true ] && [[ " clippy clippy_step test gui " != *" $job "* ]]; then
+              echo "$job=false" | tee -a "$GITHUB_OUTPUT"
+              return
+            fi
             for filter in force "$@"; do
               if jq -e --arg f "$filter" 'index($f) != null' <<<"$CHANGES" >/dev/null; then
                 value=true
@@ -313,10 +335,10 @@ jobs:
             done
             echo "$job=$value" | tee -a "$GITHUB_OUTPUT"
           }
-          needed rustfmt rust gui
-          needed clippy rust
+          needed clippy rust gui nightly
+          # The lint job's clippy step: fmt and deny keep the union rule above.
+          needed clippy_step rust
           needed test rust
-          needed deny rust gui nightly
           needed snapshots_btrfs snapshots btrfs nightly_heavy
           needed shellcheck scripts
           needed host_pass_fake e2e
@@ -328,24 +350,11 @@ jobs:
           needed gui_package package nix_cache
           needed nix_package cli_package nix_cache
 
-  rustfmt:
-    name: rustfmt
-    needs: changes
-    if: needs.changes.outputs.rustfmt == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # rustup is on every runner image: this installs what rust-toolchain.toml
-      # pins (1.100.1, clippy, rustfmt). Not setup-rust-toolchain, which spends
-      # a minute on `brew install bash` on macOS runners.
-      - run: rustup toolchain install
-      - run: cargo fmt --all --check
-
+  # rustfmt, cargo-deny and clippy in one job: each job pays a runner start
+  # and a toolchain install. The job id stays `clippy`: rust-cache's key takes
+  # it, and a new id would start a cold cache.
   clippy:
-    name: clippy
+    name: lint
     needs: changes
     if: needs.changes.outputs.clippy == 'true'
     runs-on: ubuntu-latest
@@ -354,28 +363,52 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rustup is on every runner image: this installs what rust-toolchain.toml
+      # pins (1.100.1, clippy, rustfmt). Not setup-rust-toolchain, which spends
+      # a minute on `brew install bash` on macOS runners.
       - run: rustup toolchain install
       # Saved on main only (PRs restore main's entry): the repository's cache
       # quota is full, and a PR-scoped entry can't be used by any other ref, yet
       # it evicts main's. Trade-off: a PR that changes Cargo.lock restores main's
       # entry by prefix and rebuilds only the new or changed crates, on every push.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ needs.changes.outputs.clippy_step == 'true' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        id: deny
+        continue-on-error: true
+        with:
+          tool: cargo-deny@0.20.2
+      # GitHub release assets occasionally 504; build the same version from source.
+      - name: Fallback - build cargo-deny from source
+        if: steps.deny.outcome == 'failure'
+        run: |
+          echo "::warning::prebuilt cargo-deny 0.20.2 download failed; building from source"
+          cargo install cargo-deny@0.20.2 --locked
+      # Each step runs even if an earlier one failed, so one run shows every
+      # problem; the job fails if any step did.
+      - run: cargo fmt --all --check
+        if: ${{ !cancelled() }}
+      # Licenses (permissive-only allowlist + gog-warp clarify) and advisories.
+      - run: cargo deny check
+        if: ${{ !cancelled() }}
       # -D warnings: warnings are failures, same as locally. The GUI crates
-      # are linted by the `gui` job, on both OSes.
-      - run: |
+      # are linted by the `gui` job, on both OSes. Only when the non-GUI Rust
+      # code changed (not for a GUI-only PR, and not on the nightly).
+      - if: ${{ !cancelled() && needs.changes.outputs.clippy_step == 'true' }}
+        run: |
           read -ra gui <<< "$GUI_CRATES"
           cargo clippy --workspace "${gui[@]/#/--exclude=}" --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.test == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.test == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os_list) }}
     runs-on: ${{ matrix.os }}
     # A cold macOS build is the slow case.
     timeout-minutes: 45
@@ -407,31 +440,6 @@ jobs:
           read -ra gui <<< "$GUI_CRATES"
           cargo nextest run --workspace "${gui[@]/#/--exclude=}"
 
-  deny:
-    name: cargo-deny
-    needs: changes
-    if: needs.changes.outputs.deny == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
-        id: deny
-        continue-on-error: true
-        with:
-          tool: cargo-deny@0.20.2
-      # GitHub release assets occasionally 504; build the same version from source.
-      - name: Fallback - build cargo-deny from source
-        if: steps.deny.outcome == 'failure'
-        run: |
-          echo "::warning::prebuilt cargo-deny 0.20.2 download failed; building from source"
-          cargo install cargo-deny@0.20.2 --locked
-      # Licenses (permissive-only allowlist + gog-warp clarify) and advisories.
-      - run: cargo deny check
-
   # Real btrfs, unprivileged (design 20 §10.3). No unprivileged btrfs mount
   # exists, so the job mounts loop images with sudo and chowns them to the
   # runner user; the tests themselves run without privileges. Two mounts: one
@@ -439,8 +447,8 @@ jobs:
   # (the SNAP_DESTROY_V2 ioctl). mkfs.btrfs and cargo come from the dev shell.
   snapshots_btrfs:
     name: snapshots-btrfs
-    needs: changes
-    if: needs.changes.outputs.snapshots_btrfs == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.snapshots_btrfs == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -514,8 +522,8 @@ jobs:
 
   linux_e2e_self_test:
     name: linux-e2e self-test
-    needs: changes
-    if: needs.changes.outputs.linux_e2e_self_test == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.linux_e2e_self_test == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     environment: ${{ github.ref == 'refs/heads/main' && 'nix-cache-write' || '' }}
     # scripts/linux-e2e.sh's own test: headless sway on a plain xterm, software
     # rendering, teardown on every signal. No game.
@@ -580,12 +588,12 @@ jobs:
   # only compiles there would show.
   gui:
     name: gui (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.gui == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.gui == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os_list) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -646,8 +654,8 @@ jobs:
   # non-software adapter fails.
   gui_gpu:
     name: gui-lavapipe
-    needs: changes
-    if: needs.changes.outputs.gui_gpu == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.gui_gpu == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -674,8 +682,8 @@ jobs:
   # here; the three shards run side by side.
   gui_headless:
     name: gui-headless (${{ matrix.shard }})
-    needs: changes
-    if: needs.changes.outputs.gui_headless == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.gui_headless == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -728,8 +736,8 @@ jobs:
   # run in the build sandbox.
   nix_package:
     name: nix-package
-    needs: changes
-    if: needs.changes.outputs.nix_package == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.nix_package == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     environment: ${{ github.ref == 'refs/heads/main' && 'nix-cache-write' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -767,8 +775,8 @@ jobs:
   # two builds compete for the cores.
   gui_package:
     name: gui-package (${{ matrix.package }})
-    needs: changes
-    if: needs.changes.outputs.gui_package == 'true'
+    needs: [changes, clippy]
+    if: ${{ !cancelled() && needs.changes.outputs.gui_package == 'true' && (github.event_name == 'schedule' || needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     environment: ${{ github.ref == 'refs/heads/main' && 'nix-cache-write' || '' }}
     strategy:
       fail-fast: false
@@ -811,16 +819,18 @@ jobs:
         run: scripts/ci-nix-cache.sh push "$PACKAGE"
 
   ci-result:
-    name: CI result
+    # A draft PR's cheap set is not the whole run: its result must not satisfy
+    # the required `CI / CI result`, which stays pending until a run of the full
+    # set reports it. `changes` failing leaves the output empty, so the name is
+    # the required one and the job stays red. The job itself never skips.
+    name: ${{ needs.changes.outputs.draft == 'true' && 'CI result (draft)' || 'CI result' }}
     # Never a condition that can skip it: a skipped required check counts
     # as success. always() also turns a cancelled run red.
     if: always()
     needs:
       - changes
-      - rustfmt
       - clippy
       - test
-      - deny
       - snapshots_btrfs
       - shellcheck
       - host_pass_fake
@@ -845,7 +855,7 @@ jobs:
             exit 1
           fi
           failed=0
-          for job in rustfmt clippy test deny snapshots_btrfs shellcheck \
+          for job in clippy test snapshots_btrfs shellcheck \
             host_pass_fake linux_e2e_helper linux_e2e_self_test gui gui_gpu \
             gui_headless gui_package nix_package; do
             wanted=$(jq -r --arg j "$job" '.changes.outputs[$j] // "missing"' <<<"$NEEDS")
@@ -853,6 +863,7 @@ jobs:
             case "$wanted/$result" in
               true/success)  echo "ok    $job" ;;
               false/skipped) echo "skip  $job (not needed)" ;;
+              true/skipped)  echo "::error::$job was needed but skipped (the lint job it waits for failed, or the run was cancelled)"; failed=1 ;;
               true/*)        echo "::error::$job was needed but is '$result'"; failed=1 ;;
               false/*)       echo "::error::$job wasn't needed but is '$result'"; failed=1 ;;
               *)             echo "::error::no decision for $job ('$wanted')"; failed=1 ;;
