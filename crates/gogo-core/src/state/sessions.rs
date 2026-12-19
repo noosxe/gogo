@@ -1035,7 +1035,6 @@ fn unmark(stored: &mut Stored) -> bool {
     changed
 }
 
-/// The wall clock, Unix seconds.
 /// The wall clock, Unix milliseconds.
 pub fn unix_now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -1043,6 +1042,7 @@ pub fn unix_now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// The wall clock, Unix seconds.
 pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
