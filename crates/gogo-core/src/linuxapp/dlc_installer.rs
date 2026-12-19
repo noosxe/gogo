@@ -806,8 +806,6 @@ mod tests {
         let prefix = t.path().join("game/prefix");
         std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
         let link = prefix.join("drive_c").join(SETUP_LINK);
-        std::fs::create_dir_all(&link).ok();
-        std::fs::remove_dir(&link).unwrap();
         std::os::unix::fs::symlink("/nowhere", &link).unwrap();
         {
             let made = setup_link(&prefix, &dl.join("setup_x.exe")).unwrap();
