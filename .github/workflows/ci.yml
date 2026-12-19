@@ -9,18 +9,23 @@
 # key changes only with those files. A push is the only run on the combined
 # tree of two PRs that were green on their own.
 #
-# The nightly run (Monday to Saturday) runs cargo-deny (an advisory needs no
-# commit) and the jobs that no PR path decides alone (`nightly_heavy` in
-# ci-jobs.yml), the latter only when main has moved since the last successful scheduled
-# run. The Sunday run runs everything: it catches drift no
-# commit causes (runner image, toolchain downloads, vanished sources). A failed
-# scheduled run opens, or comments on, one tracking issue.
+# A draft PR gets the cheap set (lint, test and gui on Linux); marking it ready
+# starts the full run, and `ci:full` runs everything on a draft too. The heavy
+# jobs wait for lint, so a push that is superseded or fails lint doesn't start
+# them.
+#
+# The nightly run (Monday to Saturday) runs fmt and cargo-deny (an advisory
+# needs no commit) and the jobs that no PR path decides alone
+# (`nightly_heavy` in ci-jobs.yml), the latter only when main has moved since
+# the last successful scheduled run. The Sunday run runs everything: it
+# catches drift no commit causes (runner image, toolchain downloads, vanished
+# sources). A failed scheduled run opens, or comments on, one tracking issue.
 
 name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
