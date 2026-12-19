@@ -1,11 +1,14 @@
 name: CI jobs
 
-# All of CI, called by ci.yml (PRs, pushes to main, the weekly run, manual
-# runs) and ci-full.yml (the `ci:full` label).
+# All of CI, called by ci.yml (PRs, pushes to main, the nightly and weekly
+# runs, manual runs) and ci-full.yml (the `ci:full` label).
 #
-# `changes` decides which jobs a run needs; `ci-result` is the only required
-# check (`CI / CI result`) and passes only if every needed job ran and
-# succeeded. Every other job must appear in three places: an output of
+# `changes` decides which jobs a run needs: a PR and a push to main get the
+# jobs their changed paths need, the Sunday run, a manual run and `ci:full`
+# get everything, and the nightly run gets cargo-deny plus, when main moved
+# since the last successful scheduled run, the heavy nightly jobs. `ci-result` is the
+# only required check (`CI / CI result`) and passes only if every needed job
+# ran and succeeded. Every other job must appear in three places: an output of
 # `changes` (plus its `needed` line), ci-result's `needs`, and the job list
 # in ci-result's loop. A job missing from them is not enforced.
 #
@@ -60,6 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -79,11 +83,20 @@ jobs:
       nix_package: ${{ steps.decide.outputs.nix_package }}
     steps:
       # On pull_request the action lists the PR's files through the API, so
-      # no checkout. Every other event, and a PR with `ci:full`, runs
-      # everything instead.
-      - name: Filter the PR's changed paths
+      # no checkout. On push it diffs against the commit before the push, which
+      # needs the history (commits only, no file contents). Anything else, and
+      # a PR with `ci:full`, is decided in the next step.
+      - name: Check out the history
+        if: "${{ github.event_name == 'push' }}"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A branch's first push has no `before` commit: no diff, so the decide
+      # step runs everything.
+      - name: Filter the changed paths
         id: filter
-        if: "${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}"
+        if: "${{ (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full')) || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000') }}"
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           predicate-quantifier: some-with-excludes
@@ -133,7 +146,40 @@ jobs:
               - '.cargo/**'
               - 'scripts/gui-deps-check.py'
               - 'scripts/tests/gui-deps-check-test.py'
-            # gui-lavapipe also runs in the dev shell.
+            # What the GUI app and its shell run on in the headless compositor:
+            # the app, its model, the shell, input and accessibility, the skins.
+            # Not the layout, text and render crates: the `gui` job's golden
+            # tests cover those on every PR, and the nightly run covers the rest.
+            headless_paths:
+              - 'crates/gogo-gui/**'
+              - 'crates/gogo-gui-model/**'
+              - 'crates/gogo-ui-shell/**'
+              - 'crates/gogo-ui-interact/**'
+              - 'crates/gogo-ui-a11y/**'
+              - 'crates/gogo-skin/**'
+              - 'crates/gogo-skins/**'
+              - 'crates/gogo-ui-ir/**'
+              - 'crates/gogo-contract/**'
+              - '.cargo/**'
+              - 'scripts/dev-run.sh'
+              - 'scripts/test-audio/**'
+            # What gogo-render-gpu's tests build with (its dependencies and the
+            # test kit's), for the lavapipe job.
+            gpu_paths:
+              - 'crates/gogo-render-*/**'
+              - 'crates/gogo-ui-ir/**'
+              - 'crates/gogo-ui-layout/**'
+              - 'crates/gogo-ui-text/**'
+              - 'crates/gogo-ui-scene/**'
+              - 'crates/gogo-gui-testkit/**'
+              - 'crates/gogo-gui-model/**'
+              - 'crates/gogo-skin/**'
+              - 'crates/gogo-skins/**'
+              - 'crates/gogo-contract/**'
+              - '.cargo/**'
+              - 'scripts/dev-run.sh'
+              - 'scripts/test-audio/**'
+            # gui-lavapipe and gui-headless also run in the dev shell.
             gpu_shell:
               - 'nix/devshell.nix'
               - 'nix/rust-toolchain.nix'
@@ -146,6 +192,16 @@ jobs:
               - 'scripts/linux-e2e-helper.py'
               - 'scripts/linux-e2e-wayland-client.py'
               - 'nix/gui-headless.nix'
+            # The code and tests snapshots-btrfs runs.
+            snapshots:
+              - 'crates/gogo-core/src/snapshot/**'
+              - 'crates/gogo-core/src/linuxapp/**'
+              - 'crates/gogo-core/src/macapp/**'
+              - 'crates/gogo-core/src/gog/materialize*'
+              - 'crates/gogo-core/src/time.rs'
+              - 'crates/gogo-core/tests/fixtures/linuxapp/**'
+              - 'crates/gogo-core/tests/snapshot_btrfs.rs'
+              - 'crates/gogo-core/tests/linuxapp_pipeline.rs'
             # snapshots-btrfs also runs in the dev shell and its own script.
             btrfs:
               - 'scripts/ci-btrfs-tests.sh'
@@ -202,14 +258,46 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FULL: "${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}"
-          CHANGES: ${{ steps.filter.outputs.changes }}
+          BEFORE: ${{ github.event.before }}
+          SCHEDULE: ${{ github.event.schedule }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          FILTERED: ${{ steps.filter.outputs.changes }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" != pull_request ] || [ "$FULL" = true ]; then
-            echo "Event '$EVENT', full '$FULL': everything is needed"
-            CHANGES='["force"]'
-          fi
-          # Fail closed: no decision without the filter's answer.
+          # Fail closed: an event this step doesn't know runs everything.
+          CHANGES='["force"]'
+          case "$EVENT" in
+            pull_request)
+              if [ "$FULL" != true ]; then CHANGES=$FILTERED; fi
+              ;;
+            push)
+              if [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then CHANGES=$FILTERED; fi
+              ;;
+            schedule)
+              # The nightly run (Monday to Saturday) runs cargo-deny (a new
+              # advisory needs no commit) and, when main has moved since the
+              # last scheduled run, the heavy `nightly_heavy` jobs. The Sunday
+              # run, like any other schedule, runs everything.
+              if [ "$SCHEDULE" = '23 4 * * 1-6' ]; then
+                CHANGES='["nightly","nightly_heavy"]'
+                # Main's tip against the commit the last successful scheduled
+                # run (not this one) ran on: a failed, cancelled or running
+                # one proves nothing. Anything missing or failing
+                # keeps the heavy jobs on.
+                tip=$(gh api "repos/$REPO/commits/main" --jq .sha 2>/dev/null) || tip=
+                last=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=schedule&status=success&per_page=10" 2>/dev/null \
+                  | jq -r --arg run "$RUN_ID" '[.workflow_runs[] | select((.id | tostring) != $run)][0].head_sha // empty') || last=
+                if [ -n "$tip" ] && [ "$tip" = "$last" ]; then
+                  echo "Main is still at $tip, the commit of the last scheduled run: no heavy jobs"
+                  CHANGES='["nightly"]'
+                fi
+              fi
+              ;;
+          esac
+          echo "Event '$EVENT', full '$FULL': $CHANGES"
+          # Fail closed: no decision without a usable answer.
           if ! jq -e 'type == "array"' <<<"$CHANGES" >/dev/null 2>&1; then
             echo "::error::No usable output from the path filter: '$CHANGES'"
             exit 1
@@ -228,15 +316,15 @@ jobs:
           needed rustfmt rust gui
           needed clippy rust
           needed test rust
-          needed deny rust gui
-          needed snapshots_btrfs rust btrfs
+          needed deny rust gui nightly
+          needed snapshots_btrfs snapshots btrfs nightly_heavy
           needed shellcheck scripts
           needed host_pass_fake e2e
           needed linux_e2e_helper e2e
           needed linux_e2e_self_test e2e nix_cache
           needed gui gui
-          needed gui_gpu gui gpu_shell
-          needed gui_headless gui gpu_shell headless
+          needed gui_gpu gpu_paths gpu_shell nightly_heavy
+          needed gui_headless headless_paths gpu_shell headless nightly_heavy
           needed gui_package package nix_cache
           needed nix_package cli_package nix_cache
 
