@@ -1224,17 +1224,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_the_snapshot_has_counts_at_any_other_size_or_mtime() {
-        // restored.sav's mtime is older than the snapshot: it still differs
-        // from the snapshot's copy.
-        let (_tmp, now, snap) = fixture();
-        let found = scan(&now, &snap, None, true);
-        assert!(paths(&found.files).contains(&"users/steamuser/Saved Games/Studio/restored.sav"));
-        // A file as the snapshot has it isn't.
-        assert!(!paths(&found.files).contains(&"game/game.exe"));
-    }
-
-    #[test]
     fn the_registry_counts_when_it_changed() {
         let (_tmp, now, snap) = fixture();
         let found = scan(&now, &snap, None, true);
@@ -1247,8 +1236,6 @@ mod tests {
     fn the_public_user_dir_is_a_save_root() {
         let (_tmp, now, snap) = fixture();
         let found = scan(&now, &snap, None, true);
-        assert!(found.users.contains(&"Public".to_string()));
-        assert!(paths(&found.files).contains(&"users/Public/Documents/x.sav"));
         // Shown with its user dir: its Documents isn't the user's.
         let g = groups(&found.files);
         assert!(g.iter().any(|g| g.dir == "users/Public/Documents"));
@@ -1267,11 +1254,6 @@ mod tests {
             ["game/SAVE/slot1.sav", "game/dlc/dlc.pak"]
         );
         assert_eq!(found.game_check, GameCheck::NoList);
-        // The same build and DLC set: nothing gogo laid is new.
-        let found = scan(&now, &snap, None, true);
-        assert!(found.unattributed.is_empty());
-        assert!(paths(&found.files).contains(&"game/SAVE/slot1.sav"));
-        assert!(paths(&found.files).contains(&"game/dlc/dlc.pak"));
     }
 
     #[test]

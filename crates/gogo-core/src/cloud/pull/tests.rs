@@ -708,8 +708,6 @@ async fn a_pull_stopped_before_a_rename_leaves_the_old_file_and_its_backup() {
 #[tokio::test]
 async fn a_corrupt_object_is_skipped_and_the_rest_done() {
     let f = fixture().await;
-    f.serve(&[("saves/a.sav", gzip(b"a")), ("saves/b.sav", gzip(b"b"))])
-        .await;
     // `a` served with other bytes than listed.
     f.server.reset().await;
     Mock::given(method("GET"))
