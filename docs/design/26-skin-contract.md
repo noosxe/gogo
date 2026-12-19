@@ -304,18 +304,20 @@ warnings: [Text], reversible }`.
    address or a secret's name past them.
 7. **Right-to-left text in sentences and paths.** After cleaning, the app puts each stretch
    of right-to-left text in a sentence of its own, or in a path it shows, in an isolate
-   (FSI…PDI), ending a stretch at a path separator (and taking the ASCII digits right after a sign written before a number, so the two shape together), so a title or a folder can't reorder
-   what is around it. Text without right-to-left characters is unchanged. This covers the
-   app's own sentences, the palette's labels, the file names and the game title of a job
-   row, the title in a skin import offer and, in a skin, each `{…}` joined into a text
-   with other words (`"Install {g.title}"`, also a `card`'s `title` and `link`). Not
-   isolated, because the skin computed it first: a text that is one `{x}` alone, a value
-   kept in a `let` or passed as a component parameter and drawn bare, and an `env-table`'s
-   title. The values an expression compares, searches, sorts or trims never have the
-   marks. Nor do the accessible names of a `button`, `chip`, `display`, `menu`, `item`
-   or `field` (each is the text without them), or a log line (the log gets the cleaned
-   text on one line). A confirmation typed back is compared without the isolates, joiners,
-   variation selectors and the format signs kept above, both sides composed (NFC).
+   (FSI…PDI), ending a stretch at a path separator (and taking the ASCII digits right
+   after a sign written before a number, so the two shape together), so a title or a
+   folder can't reorder what is around it. Text without right-to-left characters is
+   unchanged. This covers the app's own sentences, the palette's labels, the file names
+   and the game title of a job row, the title in a skin import offer and, in a skin, each
+   `{…}` joined into a text with other words (`"Install {g.title}"`, also a `card`'s
+   `title` and `link`). Not isolated, because the skin computed it first: a text that is
+   one `{x}` alone, a value kept in a `let` or passed as a component parameter and drawn
+   bare, and an `env-table`'s title. The values an expression compares, searches, sorts or
+   trims never have the marks. Nor do the accessible names of a `button`, `chip`,
+   `display`, `menu`, `item` or `field` (each is the text without them), or a log line (the
+   log gets the cleaned text on one line). A confirmation typed back is compared without
+   the isolates, joiners, variation selectors and the format signs kept above, both sides
+   composed (NFC).
 
 ## 4. Actions
 
