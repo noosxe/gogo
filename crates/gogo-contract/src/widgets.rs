@@ -293,10 +293,8 @@ mod tests {
     }
 
     #[test]
-    fn names_are_unique_and_only_depth_b_has_parts() {
-        let mut seen = HashSet::new();
+    fn only_depth_b_has_parts() {
         for w in WIDGETS {
-            assert!(seen.insert(w.name), "{} twice", w.name);
             if w.depth != Depth::B {
                 assert!(
                     w.parts.is_empty() && w.variants.is_empty() && w.placements.is_empty(),

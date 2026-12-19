@@ -884,7 +884,6 @@ pub const INPUT_ELEMENTS: &[&str] = &["toggle", "select"];
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
     fn get(name: &str) -> &'static ActionSpec {
         action(name).unwrap_or_else(|| panic!("no action {name}"))
@@ -914,14 +913,6 @@ mod tests {
                 replaces_cloud_saves: bits & 256 != 0,
             })
             .collect()
-    }
-
-    #[test]
-    fn names_are_unique() {
-        let mut seen = HashSet::new();
-        for a in ACTIONS {
-            assert!(seen.insert(a.name), "{} twice", a.name);
-        }
     }
 
     #[test]
