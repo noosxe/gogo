@@ -1,11 +1,14 @@
 //! The Slab skin's layout (issue #897): one scale of headings, the Sign-in and About cards
-//! centred, cards with their keys at the bottom, each status said once, an installed app's
-//! row of actions, and the summary line of a small window.
+//! centred, each status said once, an installed app's row of actions, and the summary line
+//! of a small window.
 
+mod common;
+
+use common::apps::{app, items};
+use common::buttons;
 use gogo_gui_testkit::scenes::{LibraryFrame, settled_page};
 use gogo_gui_testkit::{FixtureScope, GAME_ID, built_in};
-use gogo_skin::expr::Scope as _;
-use gogo_skin::{ArgValue, Binding, Bound, Mode, PopupContent, SkinPackage, UiState, Value};
+use gogo_skin::{Binding, Bound, Mode, PopupContent, SkinPackage, UiState, Value};
 use gogo_ui_ir::{Kind, NodeId, Role};
 use gogo_ui_layout::Viewport;
 
@@ -222,74 +225,6 @@ fn each_status_is_said_once() {
         "the footer says the rate limit"
     );
     assert!(!has(&f, " queued"));
-}
-
-/// The names, actions and arguments of the buttons whose name starts with `start`.
-fn buttons(bound: &Bound, start: &str) -> Vec<(String, &'static str, Vec<String>)> {
-    bound
-        .tree
-        .iter()
-        .filter_map(|id| bound.tree.get(id))
-        .filter(|n| n.a11y.role == Role::Button)
-        .filter_map(|n| {
-            let name = n.a11y.name.clone()?.to_string();
-            let call = bound.actions.get(n.action?)?;
-            let args = call
-                .args
-                .iter()
-                .map(|a| match &a.value {
-                    ArgValue::Value(v) => v.display(),
-                    other => panic!("{other:?}"),
-                })
-                .collect();
-            name.starts_with(start)
-                .then_some((name, call.spec.name, args))
-        })
-        .collect()
-}
-
-/// A copy of the record `value` with `field` set.
-fn with(value: &Value, field: &str, to: Value) -> Value {
-    let Value::Map(m) = value else {
-        panic!("not a record")
-    };
-    let mut m = m.clone();
-    m.insert(field.to_owned(), to);
-    Value::Map(m)
-}
-
-fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
-    match value {
-        Value::Map(m) => &m[name],
-        other => panic!("not a record: {other:?}"),
-    }
-}
-
-fn items(scope: &FixtureScope, name: &str) -> Vec<Value> {
-    match scope.var(name) {
-        Some(Value::List(l)) => l.clone(),
-        other => panic!("{name} is {other:?}"),
-    }
-}
-
-/// The `apps` route with one installed game, in `status`, and the queue's jobs for it:
-/// each a kind and a state.
-fn app(status: &str, jobs: &[(&str, &str)]) -> FixtureScope {
-    let mut scope = on("apps");
-    let entry = items(&scope, "apps")[0].clone();
-    let game = with(field(&entry, "game"), "status", Value::str(status));
-    let job = items(&scope, "queue")[0].clone();
-    let jobs = jobs
-        .iter()
-        .map(|&(kind, state)| {
-            let job = with(&job, "game", game.clone());
-            let job = with(&job, "kind", Value::str(kind));
-            with(&job, "state", Value::str(state))
-        })
-        .collect();
-    scope.set_var("apps", Value::List(vec![with(&entry, "game", game)]));
-    scope.set_var("queue", Value::List(jobs));
-    scope
 }
 
 /// The entries of the More menu, found by what it holds, not by its place.
