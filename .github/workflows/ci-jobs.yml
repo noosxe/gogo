@@ -821,12 +821,20 @@ jobs:
   ci-result:
     # A draft PR's cheap set is not the whole run: its result must not satisfy
     # the required `CI / CI result`, which stays pending until a run of the full
-    # set reports it. `changes` failing leaves the output empty, so the name is
-    # the required one and the job stays red. The job itself never skips.
-    name: ${{ needs.changes.outputs.draft == 'true' && 'CI result (draft)' || 'CI result' }}
-    # Never a condition that can skip it: a skipped required check counts
-    # as success. always() also turns a cancelled run red.
-    if: always()
+    # set reports it. The name and the `if:` below use the draft rule of the
+    # `changes` job's decide step, read from the event: a run cancelled before
+    # `changes` finishes has no output, and any job that can be skipped must be
+    # the `(draft)` one. A failed `changes` on a draft run is a red
+    # `CI result (draft)`; the required check stays missing.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && !contains(github.event.pull_request.labels.*.name, 'ci:full') && 'CI result (draft)' || 'CI result' }}
+    # A skipped required check counts as success, so the only run whose result
+    # job doesn't run is a cancelled draft run: marking a draft ready or pushing
+    # to it cancels the run, and the not-required `CI result (draft)` would stay
+    # red beside the new run (GitHub shows the job as cancelled, not red). A
+    # cancelled run that isn't a draft, a failed draft run and a failed
+    # `changes` still run the job and go red. always() keeps the job running on
+    # a cancelled run, and the script then fails.
+    if: ${{ always() && !(cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft == true && !contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     needs:
       - changes
       - clippy
