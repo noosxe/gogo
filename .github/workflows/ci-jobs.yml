@@ -375,7 +375,7 @@ jobs:
         if: ${{ needs.changes.outputs.clippy_step == 'true' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         id: deny
         continue-on-error: true
         with:
@@ -424,7 +424,7 @@ jobs:
       # nextest is the canonical runner (docs/design/08); the .cargo/config.toml
       # dev-signing runner degrades to plain exec here (no codesigning identity
       # on CI runners) and never signs test binaries (every binary except one in the profile directory).
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         id: nextest
         continue-on-error: true
         with:
@@ -484,7 +484,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Same version as the flake's dev shell.
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: shellcheck@0.11.0
       - run: shellcheck scripts/*.sh scripts/tests/*.sh scripts/test-audio/*.sh
@@ -610,7 +610,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         id: nextest
         continue-on-error: true
         with:
