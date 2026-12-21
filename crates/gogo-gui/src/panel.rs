@@ -187,6 +187,7 @@ impl PanelError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gogo_ui_scene::Op;
 
     #[test]
     fn the_panel_is_added_over_what_is_there() {
@@ -212,6 +213,17 @@ mod tests {
         .expect("lays out")
         .draw(&mut list);
         assert!(list.ops.len() > before);
+        let drawn = &list.ops[before..];
+        assert!(
+            matches!(drawn.first(), Some(Op::Fill { .. })),
+            "background first"
+        );
+        // Heading, the lines that fit and the "and 4 more" line.
+        let runs = drawn
+            .iter()
+            .filter(|op| matches!(op, Op::Glyphs { .. }))
+            .count();
+        assert!(runs >= 10, "{runs}");
         // The panel has no images, so no image ids can clash.
         assert!(list.images.is_empty());
     }

@@ -846,6 +846,12 @@ mod tests {
         press(&mut app, REVEAL, 1_000);
         assert!(shows(&app));
         assert!(app.list.ops.len() > before);
+        // Its ground is the cell's own box.
+        let screen = app.shown.screen.clone().expect("a screen");
+        let cell = screen.laid.rect(screen.reveals[0].cell).expect("laid out");
+        let mut ground = gogo_ui_scene::DisplayList::blank(1.0, 1.0);
+        ground.push_box(cell, colors::of(app.page.mode()).card);
+        assert_eq!(app.list.ops[app.secret_from.expect("drawn")], ground.ops[0]);
         assert!(heard(&mut app, "value shown on screen"));
         assert!(heard(&mut app, "Hide EXAMPLE_API_TOKEN"));
         let told = format!("{:?}{}", app.accessibility_tree(), app.dump());

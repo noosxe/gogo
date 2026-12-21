@@ -429,6 +429,8 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use gogo_ui_scene::Op;
+
     use super::*;
 
     /// The built-in skin written out as a folder.
@@ -600,7 +602,10 @@ mod tests {
         let mut page = Page::new().expect("the built-in skin");
         for route in gogo_contract::routes::ROUTE_NAMES {
             let list = page.draw(&mut data, route, (960.0, 600.0)).expect(route);
-            assert!(!list.ops.is_empty(), "{route}");
+            assert!(
+                list.ops.iter().any(|op| matches!(op, Op::Glyphs { .. })),
+                "{route}: no text"
+            );
         }
     }
 }
