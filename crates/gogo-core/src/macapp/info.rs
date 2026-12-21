@@ -398,6 +398,19 @@ mod task_path_tests {
     }
 
     #[test]
+    fn only_file_tasks_to_an_exe_are_runnable() {
+        let task = |kind: &str, path: &str| -> GogTask {
+            serde_json::from_value(serde_json::json!({
+                "type": kind, "category": "game", "path": path, "isPrimary": true
+            }))
+            .unwrap()
+        };
+        assert!(is_runnable_file_task(&task("FileTask", "a.EXE")));
+        assert!(!is_runnable_file_task(&task("FileTask", "game.lnk")));
+        assert!(!is_runnable_file_task(&task("URLTask", "other.exe")));
+    }
+
+    #[test]
     fn game_name_ignores_a_dlcs_info() {
         let d = tempfile::tempdir().unwrap();
         // Named so that a DLC sorts first in any directory order.
@@ -450,10 +463,13 @@ mod info_tests {
             tmp.path(),
             "2",
             r#"{"playTasks":[
-                {"type":"URLTask","link":"https://gog.com","isPrimary":true},
+                {"type":"URLTask","category":"game","path":"other.exe","link":"https://gog.com","isPrimary":true},
                 {"type":"FileTask","category":"game","path":"game.lnk","isPrimary":true}
             ]}"#,
         );
+        // Both targets exist, so only the task kind (URLTask) and the non-`.exe` path skip them.
+        std::fs::write(tmp.path().join("game.lnk"), b"L").unwrap();
+        std::fs::write(tmp.path().join("other.exe"), b"MZ").unwrap();
         let err = find_entry_point(tmp.path()).unwrap_err();
         assert!(matches!(err, MacAppError::EntryPointNotFound { .. }));
     }

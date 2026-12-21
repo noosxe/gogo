@@ -961,16 +961,17 @@ mod tests {
     fn ini_merge_rewrites_and_appends() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("ddraw.ini");
-        std::fs::write(&f, "[ddraw]\nrenderer=opengl\nwidth=640\n[other]\nk=v\n").unwrap();
+        // `[ddraw]` last: a missing key is appended at the end of the file.
+        std::fs::write(&f, "[other]\nk=v\n[ddraw]\nrenderer=opengl\nwidth=640\n").unwrap();
         let mut values = BTreeMap::new();
         values.insert("renderer".into(), "gdi".into());
         values.insert("windowed".into(), "true".into());
         write_ini(&f, "ddraw", &values).unwrap();
         let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.contains("renderer=gdi"));
-        assert!(text.contains("windowed=true"));
-        assert!(text.contains("width=640"));
-        assert!(text.contains("k=v"));
+        assert_eq!(
+            text,
+            "[other]\nk=v\n[ddraw]\nrenderer=gdi\nwidth=640\nwindowed=true\n"
+        );
     }
 
     #[test]
@@ -1005,13 +1006,22 @@ mod tests {
         let game_file = c.install_dir.join("Game.exe");
         std::fs::write(&game_file, b"old-exe").unwrap();
         let plan = RecipePlan {
-            steps: vec![(
-                0,
-                Step::Merge {
-                    src: src.clone(),
-                    dst: game_file.clone(),
-                },
-            )],
+            steps: vec![
+                (
+                    0,
+                    Step::Merge {
+                        src: src.clone(),
+                        dst: game_file.clone(),
+                    },
+                ),
+                (
+                    1,
+                    Step::Registry {
+                        key: "HKCU\\Software\\T".into(),
+                        values: BTreeMap::from([("A".to_string(), "1".to_string())]),
+                    },
+                ),
+            ],
             ..Default::default()
         };
         let mut reg_argv_log: Vec<Vec<String>> = Vec::new();
@@ -1028,6 +1038,20 @@ mod tests {
         .run(&plan)
         .unwrap();
         assert_eq!(std::fs::read(&game_file).unwrap(), b"new-exe");
-        assert!(reg_argv_log.is_empty());
+        let want: Vec<String> = [
+            "reg.exe",
+            "add",
+            "HKCU\\Software\\T",
+            "/v",
+            "A",
+            "/t",
+            "REG_SZ",
+            "/d",
+            "1",
+            "/f",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(reg_argv_log, [want]);
     }
 }

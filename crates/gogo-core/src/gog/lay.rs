@@ -957,10 +957,9 @@ mod tests {
     /// backup by the lay, put back by a rollback, and gone after `finish`.
     #[test]
     fn removed_paths_are_backed_up_and_restored_on_a_rollback() {
-        let removed_after = |f: &Fixture| {
+        let removed_after = || {
             let mut t = after();
             t.remove("base.dat");
-            let _ = f;
             t
         };
         for (at, lose) in [
@@ -968,7 +967,6 @@ mod tests {
             (Step::Backup, false),
             (Step::Rename, false),
             (Step::Journal, true),
-            (Step::Rename, true),
         ] {
             let f = fixture(false);
             let before = tree(&f.root.join("game"));
@@ -1001,11 +999,8 @@ mod tests {
                 let lost = f.src.join("goggame-77.info");
                 let laid = exists(&f.root.join("game/goggame-77.info"))
                     || exists(&new_of(&f.root.join("game"), "goggame-77.info"));
-                if !laid {
-                    fs::remove_file(&lost).unwrap();
-                } else {
-                    continue;
-                }
+                assert!(!laid, "{at:?}");
+                fs::remove_file(&lost).unwrap();
             }
             let (back, dir) = recover(&f.root, Reflink::Never).unwrap().unwrap();
             assert!(back.is_update());
@@ -1015,7 +1010,7 @@ mod tests {
                 assert_eq!(game, before, "{at:?}");
             } else {
                 assert_eq!(dir, Direction::Forward, "{at:?}");
-                assert_eq!(game, removed_after(&f), "{at:?}");
+                assert_eq!(game, removed_after(), "{at:?}");
                 finish(&f.root).unwrap();
                 assert!(!f.root.join(BACKUP).exists());
             }

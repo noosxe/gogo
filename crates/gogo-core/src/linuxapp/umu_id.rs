@@ -1080,7 +1080,12 @@ mod tests {
         .await;
         assert_eq!(got.umu.id, "umu-5000002");
         assert_eq!(got.warnings.len(), 1, "{:?}", got.warnings);
-        assert!(got.warnings[0].contains("UMU_ID") || got.warnings[0].contains("STORE"));
+        let w = &got.warnings[0];
+        assert!(
+            w.contains("the download has no STORE column in its header"),
+            "{w}"
+        );
+        assert!(w.contains("using the cached copy"), "{w}");
     }
 
     #[tokio::test]

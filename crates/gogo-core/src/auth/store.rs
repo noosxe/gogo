@@ -22,6 +22,11 @@ pub trait TokenStore: Send + Sync {
         Ok(())
     }
 
+    /// Which configured kind this store is; `None` for stores that are neither.
+    fn kind(&self) -> Option<crate::config::TokenStoreKind> {
+        None
+    }
+
     fn load(&self) -> Result<Option<String>, AuthError>;
     fn save(&self, blob: &str) -> Result<(), AuthError>;
     fn clear(&self) -> Result<(), AuthError>;
@@ -76,6 +81,10 @@ impl KeyringStore {
 }
 
 impl TokenStore for KeyringStore {
+    fn kind(&self) -> Option<crate::config::TokenStoreKind> {
+        Some(crate::config::TokenStoreKind::Keyring)
+    }
+
     fn probe(&self) -> Result<(), AuthError> {
         // Store initialization result (one-time, includes connecting to the service):
         // the cheapest complete availability check — and the loud A6 failure.
@@ -244,6 +253,10 @@ impl Default for FileStore {
 }
 
 impl TokenStore for FileStore {
+    fn kind(&self) -> Option<crate::config::TokenStoreKind> {
+        Some(crate::config::TokenStoreKind::File)
+    }
+
     /// The folder, and a `tokens.json` that is a link, are checked before the browser
     /// opens, so what gogo would refuse doesn't waste a sign-in. Nothing is made, read or
     /// written: a missing folder or file is fine (a save makes the folder).
@@ -1011,8 +1024,9 @@ mod tests {
     fn open_maps_configured_kind_no_fallback() {
         // Structural: both kinds construct; keyring availability is only probed
         // explicitly (A6), never at open() time.
-        let _ = open(crate::config::TokenStoreKind::Keyring);
-        let _ = open(crate::config::TokenStoreKind::File);
+        use crate::config::TokenStoreKind::{File, Keyring};
+        assert_eq!(open(Keyring).kind(), Some(Keyring));
+        assert_eq!(open(File).kind(), Some(File));
     }
 }
 
