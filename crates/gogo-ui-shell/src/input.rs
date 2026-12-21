@@ -330,8 +330,6 @@ mod tests {
         assert_eq!(wheel(&mut t, touchpad), at(-15.0));
         let sideways = MouseScrollDelta::LineDelta(1.0, 0.0);
         assert_eq!(wheel(&mut t, sideways), None);
-        assert_eq!(map_key(&WinitKey::Named(NamedKey::PageDown)), Key::PageDown);
-        assert_eq!(map_key(&WinitKey::Named(NamedKey::Home)), Key::Home);
     }
 
     #[test]
@@ -349,15 +347,16 @@ mod tests {
         assert_eq!(down("\r", none), None);
         assert_eq!(typed(Some("a"), ElementState::Released, false, none), None);
         assert_eq!(typed(Some("a"), ElementState::Pressed, true, none), None);
-        assert_eq!(
-            map_key(&WinitKey::Named(NamedKey::Backspace)),
-            Key::Backspace
-        );
     }
 
     #[test]
     fn keys_by_meaning() {
-        assert_eq!(map_key(&WinitKey::Named(NamedKey::Tab)), Key::Tab);
+        let named = |k| map_key(&WinitKey::Named(k));
+        assert_eq!(named(NamedKey::Tab), Key::Tab);
+        assert_eq!(named(NamedKey::PageDown), Key::PageDown);
+        assert_eq!(named(NamedKey::Home), Key::Home);
+        assert_eq!(named(NamedKey::Backspace), Key::Backspace);
+        assert_eq!(named(NamedKey::Delete), Key::Delete);
         assert_eq!(map_key(&WinitKey::Named(NamedKey::Shift)), Key::Other);
         assert_eq!(map_key(&WinitKey::Character("K".into())), Key::Char('K'));
         assert_eq!(map_key(&WinitKey::Character("ab".into())), Key::Other);
@@ -445,6 +444,5 @@ mod tests {
         // A layout with Latin letters keeps its own.
         t.modifiers = ModifiersState::CONTROL;
         assert_eq!(t.chord(Key::Char('k'), v, down), Key::Char('k'));
-        assert_eq!(map_key(&WinitKey::Named(NamedKey::Delete)), Key::Delete);
     }
 }

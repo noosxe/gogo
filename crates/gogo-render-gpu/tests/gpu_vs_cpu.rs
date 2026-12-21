@@ -204,8 +204,19 @@ fn a_second_frame_from_the_cached_textures_is_the_same() {
 fn images_the_store_lacks_are_skipped() {
     let Some(mut gpu) = gpu() else { return };
     let scene = scenes::effects_sheet().unwrap_or_else(|e| panic!("{e}"));
-    gpu.render_to_rgba(&scene.list, &MemoryStore::new(), 1.0)
+    // The empty store goes first: the renderer keeps uploaded images, so after a full
+    // render it would still find them.
+    let none = gpu
+        .render_to_rgba(&scene.list, &MemoryStore::new(), 1.0)
         .unwrap_or_else(|e| panic!("{e}"));
+    let full = gpu
+        .render_to_rgba(&scene.list, &scene.images, 1.0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((none.width, none.height), (full.width, full.height));
+    assert_ne!(
+        none, full,
+        "the sheet's images are drawn when the store has them"
+    );
 }
 
 /// vello_gpu's own cap on intermediate textures is 4096 px.
