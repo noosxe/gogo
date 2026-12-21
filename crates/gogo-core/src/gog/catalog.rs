@@ -239,13 +239,14 @@ mod live_capture_tests {
         assert_eq!(bonus[0].files[0].id, "100897");
     }
 
-    /// Parses the real capture from gogo-probe/product.json when present (gitignored;
-    /// skips silently otherwise). This is the exact live detail shape.
+    /// Parses the real capture from gogo-probe/product.json (gitignored). This is
+    /// the exact live detail shape. Ignored by default (CI has no capture): run
+    /// it with `--run-ignored all`; it fails when the file is missing.
     #[test]
+    #[ignore = "needs the gitignored capture gogo-probe/product.json; run with --run-ignored all"]
     fn parses_live_detail_capture() {
-        let Ok(raw) = std::fs::read_to_string("../../gogo-probe/product.json") else {
-            return;
-        };
+        let raw = std::fs::read_to_string("../../gogo-probe/product.json")
+            .expect("gogo-probe/product.json");
         let p: Product = serde_json::from_str(&raw).unwrap();
         let dl = p.downloads.expect("downloads present in capture");
         assert!(!dl.installers.is_empty());
