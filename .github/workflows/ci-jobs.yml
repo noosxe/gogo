@@ -207,6 +207,9 @@ jobs:
               - 'crates/gogo-core/tests/fixtures/linuxapp/**'
               - 'crates/gogo-core/tests/snapshot_btrfs.rs'
               - 'crates/gogo-core/tests/linuxapp_pipeline.rs'
+              - 'crates/gogo-core/tests/materialize.rs'
+              - 'scripts/linux-e2e-helper.py'
+              - 'scripts/tests/linux-e2e-helper-test.py'
             # snapshots-btrfs also runs in the dev shell and its own script.
             btrfs:
               - 'scripts/ci-btrfs-tests.sh'
@@ -445,6 +448,7 @@ jobs:
   # runner user; the tests themselves run without privileges. Two mounts: one
   # without `user_subvol_rm_allowed` (the rmdir delete fallback), one with it
   # (the SNAP_DESTROY_V2 ioctl). mkfs.btrfs and cargo come from the dev shell.
+  # The reflink test and the e2e helper's subvolume test run on both too.
   snapshots_btrfs:
     name: snapshots-btrfs
     needs: [changes, clippy]
@@ -467,7 +471,7 @@ jobs:
       - name: Build tests and mkfs.btrfs
         run: |
           nix develop -c mkfs.btrfs --version
-          nix develop -c cargo nextest run -p gogo-core --test snapshot_btrfs --test linuxapp_pipeline --no-run
+          nix develop -c cargo nextest run -p gogo-core --test snapshot_btrfs --test linuxapp_pipeline --test materialize --no-run
       - name: btrfs without user_subvol_rm_allowed (rmdir fallback)
         run: scripts/ci-btrfs-tests.sh plain
       - name: btrfs with user_subvol_rm_allowed (ioctl delete)

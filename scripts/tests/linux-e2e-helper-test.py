@@ -1312,14 +1312,20 @@ class Subvol(unittest.TestCase):
             helper.subvol_create("/")
 
     def test_round_trip(self):
-        # Under target/, where the harness works: btrfs on a dev box, else skipped.
-        target = os.path.join(REPO, "target")
-        os.makedirs(target, exist_ok=True)
+        # Under GOGO_TEST_BTRFS_DIR (the snapshots-btrfs CI job), else under target/,
+        # where the harness works: btrfs on a dev box, else skipped. With
+        # GOGO_TEST_BTRFS_REQUIRED set, no subvolume is a failure.
+        target = os.environ.get("GOGO_TEST_BTRFS_DIR")
+        if target is None:
+            target = os.path.join(REPO, "target")
+            os.makedirs(target, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=target, prefix="subvol-test-") as d:
             sv, snap = os.path.join(d, "sv"), os.path.join(d, "snap")
             try:
                 helper.subvol_create(sv)
             except OSError as e:
+                if "GOGO_TEST_BTRFS_REQUIRED" in os.environ:
+                    self.fail(f"no btrfs subvolumes in {target}: {e}")
                 self.skipTest(f"no btrfs subvolumes here: {e}")
             self.assertEqual(os.stat(sv).st_ino, 256)
             with open(os.path.join(sv, "f"), "w") as f:
