@@ -163,11 +163,39 @@ fn a_downloading_card_offers_view_queue_and_its_readout_is_the_percent_only() {
         "{names:?}"
     );
     // The key's name holds its visible text.
-    assert!(
-        names
-            .iter()
-            .all(|n| !n.starts_with("View queue") || n.to_lowercase().contains("view queue"))
-    );
+    let keys: Vec<NodeId> = f
+        .tree
+        .iter()
+        .filter(|&id| {
+            f.tree
+                .get(id)
+                .and_then(|n| n.a11y.name.as_ref())
+                .is_some_and(|n| n.starts_with("View queue for "))
+        })
+        .collect();
+    assert!(!keys.is_empty());
+    for key in keys {
+        let name = f
+            .tree
+            .get(key)
+            .unwrap()
+            .a11y
+            .name
+            .as_ref()
+            .unwrap()
+            .to_lowercase();
+        let drawn: Vec<String> = texts(&f)
+            .into_iter()
+            .filter(|(id, ..)| {
+                std::iter::successors(Some(*id), |&i| f.tree.parent(i)).any(|i| i == key)
+            })
+            .map(|(_, t, _)| t)
+            .collect();
+        assert!(
+            !drawn.is_empty() && drawn.iter().all(|t| name.contains(t.as_str())),
+            "{name} / {drawn:?}"
+        );
+    }
     assert!(!has(&f, "% done"));
 }
 

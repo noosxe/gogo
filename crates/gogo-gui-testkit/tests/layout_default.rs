@@ -90,6 +90,13 @@ fn the_same_route_at_two_widths_reflows_without_overlap_in_the_title_row() {
     let (ww, _) = size_of(&bound, &wide, "title");
     let (nw, _) = size_of(&bound, &narrow, "title");
     assert!(nw < ww, "{nw} {ww}");
+    let ids: Vec<_> = ["title", "cover", "play", "verify", "files"]
+        .iter()
+        .map(|n| bound.tree.by_name(n).expect(n))
+        .collect();
+    for laid in [&wide, &narrow] {
+        assert!(common::overlapping(laid, &ids).is_empty());
+    }
     let id = bound.tree.by_name("play").expect("play");
     let r = narrow.rect(id).expect("rect");
     assert_eq!(narrow.hit(r.x0 + 1.0, r.y0 + 1.0), Some(id));
@@ -106,6 +113,7 @@ fn a_long_word_in_an_env_row_is_cut_inside_its_column() {
     let row = Value::Map(row.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     scope.set_call("game.env", GAME_ID, Value::List(vec![row]));
     let bound = bind_with("game", &scope);
+    let mut checked = 0;
     for width in [700.0, 1280.0] {
         let laid = lay(&bound, width, 800.0);
         for id in bound.tree.iter() {
@@ -113,10 +121,12 @@ fn a_long_word_in_an_env_row_is_cut_inside_its_column() {
             if let (Some(t), Some(r)) = (laid.text(id), laid.rect(id))
                 && key.contains("env-table")
             {
+                checked += 1;
                 assert!(!common::text_wider(t.width(), r.width()), "{width} {key}");
             }
         }
     }
+    assert!(checked > 0, "no env-table text was laid out");
 }
 
 /// Window sizes: the wide ones of the review, and the smallest the app allows.

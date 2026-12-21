@@ -2721,15 +2721,28 @@ fn the_setup_tab_offers_the_other_programs_in_every_built_in_skin() {
         let mut ui = UiState::defaults(&pkg.manifest);
         ui.set(&pkg.manifest, "tab", Value::str("setup")).unwrap();
         let bound = bind_in(&pkg, "game", &FixtureScope::new(), &ui).unwrap();
-        let runs: Vec<String> = bound
+        let runs: Vec<Vec<(&str, String)>> = bound
             .actions
             .iter()
             .filter(|(_, c)| c.spec.name == "exe.run")
-            .map(|(_, c)| format!("{:?}", c.args))
+            .map(|(_, c)| {
+                c.args
+                    .iter()
+                    .map(|a| match &a.value {
+                        ArgValue::Value(v) => (a.param.name, v.display()),
+                        ArgValue::OnInput(_) => panic!("the argument is known"),
+                    })
+                    .collect()
+            })
             .collect();
         // One button: the primary program is what Play starts.
         assert_eq!(runs.len(), 1, "{}: {runs:?}", built_in.name);
-        assert!(runs[0].contains("Num(2.0)"), "{}: {runs:?}", built_in.name);
+        assert_eq!(
+            runs[0].iter().find(|(n, _)| *n == "n"),
+            Some(&("n", "2".to_owned())),
+            "{}: {runs:?}",
+            built_in.name
+        );
     }
 }
 
