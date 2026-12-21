@@ -580,7 +580,7 @@ fn frozen() -> (String, BTreeSet<String>, BTreeSet<String>) {
 fn frozen_text(f: &BuildFacts) -> String {
     let mut out = String::from(
         "# What the build shows, frozen: names only. Regenerate on a GE-Proton bump:\n\
-         # GOGO_CATALOGUE_BUILD=<build dir> GOGO_CATALOGUE_BLESS=1 cargo nextest run frozen_names\n",
+         # GOGO_CATALOGUE_BUILD=<build dir> GOGO_CATALOGUE_BLESS=1 cargo nextest run --run-ignored all frozen_names\n",
     );
     out.push_str(&format!("version {}\n", f.version.as_deref().unwrap_or("")));
     for n in f.switch_names() {
@@ -661,12 +661,12 @@ fn every_table_entry_is_in_the_build_or_marked_absent() {
 
 /// Run against a real build with `GOGO_CATALOGUE_BUILD=<dir>`: the fixture
 /// must match it. With `GOGO_CATALOGUE_BLESS=1` it rewrites the fixture.
-/// Passes unset (CI has no build).
+/// Ignored by default (CI has no build): run it with `--run-ignored all`
+/// and the variable set; it fails when the variable is missing.
 #[test]
+#[ignore = "needs GOGO_CATALOGUE_BUILD=<build dir>; run with --run-ignored all (docs/design/18)"]
 fn frozen_names_match_a_real_build() {
-    let Some(dir) = std::env::var_os("GOGO_CATALOGUE_BUILD") else {
-        return;
-    };
+    let dir = std::env::var_os("GOGO_CATALOGUE_BUILD").expect("GOGO_CATALOGUE_BUILD");
     let f = read_build(&PathBuf::from(dir));
     let v = f.version.clone().unwrap_or_default();
     let text = frozen_text(&f);

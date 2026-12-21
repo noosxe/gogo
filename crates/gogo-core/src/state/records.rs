@@ -160,5 +160,6 @@ mod tests {
         assert_eq!(InstallRecord::dlc_key(None), "base");
         assert_eq!(InstallRecord::dlc_key(Some(8)), "8");
         assert_eq!(back.checksum_ts, Some(1_760_000_000));
+        assert_eq!(back, r);
     }
 }

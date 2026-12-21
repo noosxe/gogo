@@ -1638,7 +1638,14 @@ mod tests {
     fn proton_default_reads_as_proton_defaults_in_the_dialog() {
         let s = launch_sh();
         assert!(s.contains("printf '# renderer: %s\\n' \"$RENDERER\""));
-        assert!(s.contains("on Proton's default renderer"));
+        let start = s.find("early_exit() {").expect("early_exit");
+        let body = &s[start..][..s[start..].find("\n}\n").expect("end of early_exit")];
+        assert!(
+            body.contains(
+                r#"if [ "$RENDERER" = proton-default ]; then on="on Proton's default renderer"; else on="on the $RENDERER renderer"; fi"#
+            ),
+            "{body}"
+        );
     }
 
     #[test]

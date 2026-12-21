@@ -557,9 +557,20 @@ fn space_is_measured_and_stored() {
 #[test]
 fn a_dir_that_is_not_ready_is_refused() {
     let env = Env::new();
+    // A dir that exists but is not a subvolume (as a plain dir on btrfs).
+    let fake = Fake::subvolumes_only();
+    let plain = Store::new(&env.data_root, GOGID, &env.game_dir, &fake);
+    let e = plain.create(&env.guard(), manual()).unwrap_err();
+    assert!(
+        matches!(e, SnapshotError::NotReady(ref d) if d == &env.game_dir),
+        "{e:?}"
+    );
+    assert!(!env.store().dir().exists());
+    // A dir that isn't there is an I/O error from the readiness check.
     let missing = env.game_dir.parent().unwrap().join("not-built");
     let store = Store::new(&env.data_root, GOGID, &missing, &env.fake);
-    assert!(store.create(&env.guard(), manual()).is_err());
+    let e = store.create(&env.guard(), manual()).unwrap_err();
+    assert!(matches!(e, SnapshotError::Io(_)), "{e:?}");
     assert!(!env.store().dir().exists());
 }
 

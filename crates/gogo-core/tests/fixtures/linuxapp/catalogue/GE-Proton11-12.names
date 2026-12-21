@@ -1,5 +1,5 @@
 # What the build shows, frozen: names only. Regenerate on a GE-Proton bump:
-# GOGO_CATALOGUE_BUILD=<build dir> GOGO_CATALOGUE_BLESS=1 cargo nextest run frozen_names
+# GOGO_CATALOGUE_BUILD=<build dir> GOGO_CATALOGUE_BLESS=1 cargo nextest run --run-ignored all frozen_names
 version GE-Proton11-12
 switch D7VK_LOG_LEVEL
 switch D7VK_LOG_PATH

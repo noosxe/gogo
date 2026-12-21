@@ -467,7 +467,9 @@ fn depot_lane_builds_and_sets_up() {
 
     let out = build::execute(&plan, None, &mut quiet()).unwrap();
     assert_eq!(out.gogid, ID);
-    assert!(out.setup.prefix_created || w.game().join("prefix/drive_c").is_dir());
+    // The build stages the prefix itself, so the setup after it finds one.
+    assert!(gogo::linuxapp::setup::is_prefix(&w.game().join("prefix")));
+    assert!(w.game().join("prefix/drive_c").is_dir());
     assert!(out.materialized.is_some());
 
     // gogo-launch.toml: what the build bakes.
@@ -1300,9 +1302,12 @@ fn a_dlc_that_ignores_dir_is_an_error_naming_where_it_went() {
         Err(e @ gogo::macapp::MacAppError::DlcNotInGameDir { .. }) => {
             let msg = e.to_string();
             assert!(msg.contains("GOG Games/DLC 1999999911"), "{msg}");
+            let gogo::macapp::MacAppError::DlcNotInGameDir { dir, .. } = &e else {
+                unreachable!()
+            };
             assert!(
-                msg.contains(&format!("C:\\GOG\\{}", plan.slug)) || msg.contains(&plan.slug),
-                "{msg}"
+                dir.ends_with(Path::new("drive_c/GOG").join(&plan.slug)),
+                "{dir:?}"
             );
         }
         other => panic!("want DlcNotInGameDir, got {other:?}"),
@@ -12657,7 +12662,8 @@ mod snapshots {
     #[test]
     fn apps_remove_deletes_the_snapshots_first_and_the_metadata_last() {
         let w = World::new("snap-remove", &["d3d9.dll"]);
-        let b = fake();
+        let f = Arc::new(Fake::new());
+        let b = Backends::fixed(f.clone());
         let root = build::execute(
             &build::plan(&with(w.opts(), &b), None, &mut quiet()).unwrap(),
             None,
@@ -12679,8 +12685,16 @@ mod snapshots {
             s.lines(ID)
         );
 
+        // A snapshot that will not delete stops the removal: the game and its
+        // metadata survive (the snapshots go first, the metadata last).
+        f.fail_at(gogo::snapshot::fake::FakeStep::Delete);
+        assert!(apps::remove_with(&a, false, &b).is_err());
+        assert!(root.exists());
+        assert!(meta_dir(&w).exists());
+
+        // The retry settles the half-deleted one first, then deletes the other.
         let removed = apps::remove_with(&a, false, &b).unwrap();
-        assert_eq!(removed.snapshots, 2);
+        assert_eq!(removed.snapshots, 1);
         assert!(!root.exists());
         assert!(!backend::snapshots_dir(&root).unwrap().exists());
         assert!(!meta_dir(&w).exists());
@@ -14318,13 +14332,20 @@ mod rollback {
         let root = super::build_with(&w.opts_in_library()).dirs.root;
         let n = snap::create(ID, &b, None).unwrap().snapshot.id;
         let meta = w.home.join("snapshots").join(ID);
+        // The plan of a moment ago, taken while nothing is in the way.
+        let p = plan(&b, n, &opts());
         let refused = |why: &str| {
             let e = rb::plan(ID, &b, n, &opts())
                 .map(|_| ())
                 .unwrap_err()
                 .to_string();
             assert!(e.contains(why), "{why}: {e}");
-            // The plan of a moment ago, then the refusal under the locks.
+            // The same refusal under the locks, for a plan made earlier.
+            let e = rb::rollback(ID, &b, n, &p, &opts())
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(why), "{why}: rollback said {e}");
             assert!(!meta.join("rollback.json").exists(), "{why}");
             assert!(
                 !meta.join(format!("{}.toml", n + 1)).exists(),
@@ -14361,7 +14382,6 @@ mod rollback {
         std::fs::rename(&away, &lib).unwrap();
 
         // The game's lock held by another gogo: refused under the locks.
-        let p = plan(&b, n, &opts());
         let held = gogo::macapp::relocate::lock_game(ID).unwrap();
         assert!(rb::rollback(ID, &b, n, &p, &opts()).is_err());
         drop(held);
@@ -16704,7 +16724,8 @@ mod update {
     }
 
     #[test]
-    fn the_other_refusals_come_before_any_write() {
+    fn the_other_refusals_name_their_cause() {
+        // Only the planner runs here, so there is no write to assert absent.
         let w = built("update-refusals", false, None);
         let g = game(&w);
         let refused = |i: PlanInput<'_>| update::plan_update(i).unwrap_err();
@@ -16745,7 +16766,6 @@ mod update {
             "{}",
             r.message
         );
-        assert!(!w.game().join(update::DOWNLOAD).exists());
     }
 
     #[test]

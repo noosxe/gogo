@@ -227,6 +227,18 @@ mod tests {
 mod live_capture_tests {
     use super::Product;
 
+    /// The live shape, inline: a DLC's `bonus_content` ids (entry and file) arrive as
+    /// numbers and normalise to strings.
+    #[test]
+    fn numeric_bonus_content_ids_normalise_to_strings() {
+        let raw = r#"{"id":1,"expanded_dlcs":[{"id":8,"downloads":{"bonus_content":[
+            {"id":100897,"files":[{"id":100897,"size":5,"downlink":"/d"}]}]}}]}"#;
+        let p: Product = serde_json::from_str(raw).unwrap();
+        let bonus = &p.expanded_dlcs[0].downloads.as_ref().unwrap().bonus_content;
+        assert_eq!(bonus[0].id, "100897");
+        assert_eq!(bonus[0].files[0].id, "100897");
+    }
+
     /// Parses the real capture from gogo-probe/product.json when present (gitignored;
     /// skips silently otherwise). This is the exact live detail shape.
     #[test]

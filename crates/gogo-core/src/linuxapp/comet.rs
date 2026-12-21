@@ -399,11 +399,9 @@ mod tests {
     #[test]
     fn the_plan_line_names_size_licence_and_the_redist() {
         let line = plan_line(entry(), 14_660_192);
-        assert!(line.contains("Comet 0.4.1"), "{line}");
-        assert!(
-            line.contains("14.0 MiB") || line.contains("14.1 MiB"),
-            "{line}"
-        );
+        let version = pin(entry()).unwrap().version;
+        assert!(line.contains(&format!("Comet {version}:")), "{line}");
+        assert!(line.contains("14.0 MiB"), "{line}");
         assert!(line.contains("Apache-2.0"), "{line}");
         assert!(
             line.contains("GalaxyPeer redist") && line.contains("100 MiB"),

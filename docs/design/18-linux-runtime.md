@@ -1937,7 +1937,8 @@ against, and `tests/fixtures/linuxapp/catalogue/<build>.names` freezes that buil
 2. Every name the build reads has an entry or a place in `PLUMBING`.
 3. Every entry is in the build or marked `absent`, and nothing marked `absent` is in it.
 4. With `GOGO_CATALOGUE_BUILD=<dir>`, the fixture must match a real build
-   (`GOGO_CATALOGUE_BLESS=1` rewrites it). CI has no build, so unset passes.
+   (`GOGO_CATALOGUE_BLESS=1` rewrites it). CI has no build: the test is `#[ignore]`,
+   so run it with `cargo nextest run --run-ignored all frozen_names`.
 
 For a build the table wasn't reviewed for (a `path:` runtime, an old pin), nothing breaks:
 names are that build's, what the table lacks shows as `?` with `(not in gogo's table yet)`,
