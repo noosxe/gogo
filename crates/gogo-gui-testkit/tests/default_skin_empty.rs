@@ -409,6 +409,9 @@ fn a_warning_count_with_no_warning_listed_has_no_second_line() {
     scope.set_in_call("game.doctor", GAME_ID, "checks", Value::List(Vec::new()));
     let w = overview(&scope);
     has(&w, "Doctor: 1 warning");
+    lacks(&w, "No Vulkan device found");
+    // Control: with the list present, the same tile shows the warning's message.
+    has(&overview(&FixtureScope::new()), "No Vulkan device found");
 }
 
 #[test]
@@ -458,6 +461,16 @@ fn the_meta_line_has_only_the_parts_that_are_known() {
         let w = overview(&scope);
         if !line.is_empty() {
             assert!(w.contains(&line), "no `{line}` in {w:#?}");
+            // Control for the absences below: these words do show when known.
+            if is(2) {
+                has(&w, "Played");
+            }
+            if is(3) {
+                has(&w, "last played");
+            }
+        } else {
+            lacks(&w, "Played");
+            lacks(&w, "last played");
         }
     }
 }
