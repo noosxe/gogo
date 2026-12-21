@@ -1031,8 +1031,17 @@ async fn a_set_up_waits_for_the_setting_writes_asked_before_it() {
     let (mut rig, _server) = downloading_rig().await;
     let actions = rig.model.backend().actions();
     actions.writes().send_modify(|n| *n += 1);
+    let listening = actions.writes().receiver_count();
     rig.start(10).await;
-    for _ in 0..40 {
+    // The job is parked on the writes once it listens for them to end.
+    rig.until("the set-up parked on the writes", |_| {
+        actions.writes().receiver_count() > listening
+    })
+    .await;
+    // From there the set-up would run within a few turns, were it not held. A bounded
+    // pump: nothing signals that a job did not start, so this is as far as a negative
+    // goes; the held job is then released below and must run.
+    for _ in 0..20 {
         rig.model.pump();
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

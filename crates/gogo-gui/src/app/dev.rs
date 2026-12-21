@@ -368,7 +368,14 @@ fn while_picking_keys_and_screen_readers_reach_nothing_of_the_page() {
     // The same shortcut does run once picking is over.
     assert!(app.data.backend().runs.is_empty());
     key(&mut app, Key::Char('p'), 1000);
-    assert!(!app.data.backend().runs.is_empty() || app.data.modal_ticket().is_some());
+    let runs: Vec<&str> = app
+        .data
+        .backend()
+        .runs
+        .iter()
+        .map(|r| r.call.name())
+        .collect();
+    assert_eq!(runs, ["game.play"]);
 }
 
 #[test]

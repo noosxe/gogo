@@ -677,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runtime_given_by_its_folder_is_not_shown() {
+    fn is_path_and_local_seconds_read_their_inputs() {
         assert!(is_path("path:/somewhere/proton"));
         assert!(is_path("/somewhere") && is_path("~/somewhere"));
         assert!(!is_path("ge-proton/10-1"));

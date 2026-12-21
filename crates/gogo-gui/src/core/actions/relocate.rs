@@ -285,10 +285,10 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_move_is_said_to_have_moved_nothing() {
+    fn a_stopped_move_moves_nothing_and_a_card_for_another_move_is_refused() {
         if !isolated_in(
             "core::actions::relocate::tests",
-            "a_stopped_move_is_said_to_have_moved_nothing",
+            "a_stopped_move_moves_nothing_and_a_card_for_another_move_is_refused",
             false,
         ) {
             return;

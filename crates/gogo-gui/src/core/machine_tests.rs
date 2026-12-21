@@ -168,6 +168,12 @@ async fn another_keys_mistake_is_not_blamed_on_the_limit() {
     );
     let said = screen(&rig);
     assert!(said.contains("The settings file has a mistake"), "{said}");
+    assert!(!said.contains("That value is not allowed"), "{said}");
+    assert!(
+        std::fs::read_to_string(&file)
+            .expect("kept")
+            .contains("workers = 99")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -220,7 +226,13 @@ async fn only_the_apps_own_pages_are_opened() {
         &[("kind", "https://evil.example")],
         4,
     );
-    assert_eq!(visited(&mut rig, 3).await.len(), 3);
+    let said = screen(&rig);
+    // The kind is not one of the app's pages: refused before anything is opened.
+    assert!(
+        said.contains("`kind` of `app.open_url` has the wrong type"),
+        "{said}"
+    );
+    assert_eq!(VISITED.lock().expect("visited").len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

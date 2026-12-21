@@ -1353,9 +1353,20 @@ async fn a_game_page_that_reads_the_install_records_says_no_older_failure() {
         failures: 1,
         ..Growing::default()
     });
-    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), local);
+    let mut rig = rig_on(&server, Arc::new(SignedIn(true)), Arc::clone(&local) as _);
     value(&mut rig.model, "game", &["10"]).await;
-    // What the read reports comes just after its value.
+    // Both reads are done: the snapshot's, which failed, and the page's own.
+    let started = Instant::now();
+    while local.reads.load(Ordering::SeqCst) < 2 {
+        rig.model.pump();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no second read"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // What the read reports comes just after its value. A fixed bounded pump: a late
+    // report has no done flag to wait for.
     for _ in 0..40 {
         rig.model.pump();
         assert!(rig.model.modal().is_none());
@@ -1427,10 +1438,11 @@ async fn a_game_page_says_when_the_install_records_cannot_be_read() {
 
 /// Counts the doctor runs it is asked for.
 #[derive(Default)]
-struct Checked(std::sync::Mutex<Vec<(u64, bool)>>, AtomicBool);
+struct Checked(std::sync::Mutex<Vec<(u64, bool)>>, AtomicBool, AtomicUsize);
 
 impl Local for Checked {
     fn installed(&self) -> Result<Installed, Unreadable> {
+        self.2.fetch_add(1, Ordering::SeqCst);
         Two.installed()
     }
 
@@ -1527,13 +1539,28 @@ async fn the_doctor_and_the_update_check_do_not_need_the_download_records() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(*local.0.lock().expect("runs"), [(10, false)]);
-    // Signed out, the update check stops before it reads anything, and not for these.
+    // Signed out, the update check stops before it reads anything.
     let ended = rig.engine.check_updates(|| {}).await;
+    assert_eq!(
+        ended.err().map(|e| e.title).as_deref(),
+        Some("Sign in to check for updates")
+    );
+
+    // Signed in, the check gets as far as the installed games, whose records it
+    // needs, and the download records it doesn't need still can't be read.
+    let rig = rig_on(&server, Arc::new(SignedIn(true)), Arc::clone(&local) as _);
+    let reads = local.2.load(Ordering::SeqCst);
+    let ended = rig.engine.check_updates(|| {}).await;
+    assert!(
+        local.2.load(Ordering::SeqCst) > reads,
+        "the check never read the installed games"
+    );
     let title = ended.err().map(|e| e.title);
     assert_ne!(
         title.as_deref(),
         Some("The download records could not be read")
     );
+    assert_ne!(title.as_deref(), Some("Sign in to check for updates"));
 }
 
 /// Game 10 is built until it is removed behind the app's back.

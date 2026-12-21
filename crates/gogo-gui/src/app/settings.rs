@@ -372,9 +372,13 @@ fn the_desktop_s_preference_reaches_the_sources_and_only_a_change_asks_for_a_fra
 /// S15 today: nothing in the engine moves by itself, so with reduced motion on a window
 /// that is left alone asks for no frame.
 #[test]
-fn with_reduced_motion_on_nothing_moves_by_itself() {
+fn a_window_left_alone_asks_for_no_frame_with_reduced_motion_on() {
     let mut app = app();
     app.set_flag(GuiFlag::ReducedMotion, &Value::Bool(true));
+    assert_eq!(
+        app_says(&mut app, "reduced_motion"),
+        Some(Value::Bool(true))
+    );
     // The plan the page's inline card asked for arrives with the first wake.
     frame(&mut app);
     app.wake();

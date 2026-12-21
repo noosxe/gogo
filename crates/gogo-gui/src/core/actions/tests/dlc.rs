@@ -562,8 +562,8 @@ fn failures_are_said_in_the_apps_words() {
 }
 
 #[test]
-fn a_running_game_is_left_alone_at_the_card_and_at_the_job() {
-    if !isolated("a_running_game_is_left_alone_at_the_card_and_at_the_job") {
+fn a_running_game_is_refused_when_the_card_is_confirmed() {
+    if !isolated("a_running_game_is_refused_when_the_card_is_confirmed") {
         return;
     }
     depot_game(false);

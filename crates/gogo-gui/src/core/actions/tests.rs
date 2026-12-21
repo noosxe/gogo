@@ -36,8 +36,8 @@ use gogo::macapp::store::ManifestEntry;
 use gogo::snapshot::fake::{Fake, FakeStep};
 use gogo_contract::{Value, actions};
 use gogo_gui_model::{
-    DWELL, HOLD, InputEvent, Invocation, JobKind, JobState, JobTable, Modal, Model, Outcome, Press,
-    PromptAnswer, PromptSpec, Secret, Signal, Strength, Ticket,
+    DWELL, Effect, HOLD, InputEvent, Invocation, JobKind, JobState, JobTable, Modal, Model,
+    Outcome, Press, PromptAnswer, PromptSpec, Secret, Signal, Strength, Ticket,
 };
 use gogo_skin::expr::Scope as _;
 use gogo_ui_shell::ShellApp;
@@ -511,6 +511,14 @@ pub(crate) struct Driven {
     now: Duration,
 }
 
+/// What update-all came to, once the model has handled its plan.
+#[derive(Debug, PartialEq)]
+enum UpdateAll {
+    NothingToDo,
+    Shown(String),
+    Started(usize),
+}
+
 impl Driven {
     pub(crate) async fn new() -> Self {
         Self::over(Arc::new(SignedIn(true)), Arc::new(NoCloud)).await
@@ -615,6 +623,37 @@ impl Driven {
             assert!(
                 started.elapsed() < Duration::from_secs(20),
                 "{what} never happened: {:?}",
+                self.model.modal()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Asks update-all as the user does, and waits for the model to have handled the
+    /// plan: it says there is nothing to do, or it shows a screen, or it starts a job.
+    /// The transient "planning" screen is no outcome.
+    async fn update_all_outcome(&mut self) -> UpdateAll {
+        apply_all(self);
+        let started = Instant::now();
+        loop {
+            self.model.pump();
+            crate::dialog::assert_modal_says_kind_once(self.model.modal());
+            if self.model.take_effects().contains(&Effect::NothingToDo {
+                action: "updates.apply_all",
+            }) {
+                return UpdateAll::NothingToDo;
+            }
+            match self.model.modal() {
+                Some(Modal::Planning { .. }) | None => {}
+                other => return UpdateAll::Shown(format!("{other:?}")),
+            }
+            let jobs = self.model.jobs().ids().count();
+            if jobs > 0 {
+                return UpdateAll::Started(jobs);
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "update-all was never handled: {:?}",
                 self.model.modal()
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -3040,11 +3079,7 @@ fn update_all_takes_the_known_updates_on_one_card() {
     run(async {
         let mut app = Driven::new().await;
         // Nothing known yet: nothing to do, and nothing said.
-        apply_all(&mut app);
-        for _ in 0..40 {
-            app.model.pump();
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        assert_eq!(app.update_all_outcome().await, UpdateAll::NothingToDo);
         assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
 
         let check = Invocation::new(actions::action("updates.check").expect("an action"));
@@ -3249,11 +3284,7 @@ fn update_all_does_not_take_an_offline_installer_game() {
                 .is_some_and(|r| field(r, "state") == &Value::str("available"))
         })
         .await;
-        apply_all(&mut app);
-        for _ in 0..40 {
-            app.model.pump();
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        assert_eq!(app.update_all_outcome().await, UpdateAll::NothingToDo);
         assert!(app.model.modal().is_none(), "{:?}", app.model.modal());
         assert!(app.model.jobs().ids().next().is_none());
     });
