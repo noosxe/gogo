@@ -1305,11 +1305,11 @@ class Subvol(unittest.TestCase):
 
     def test_bad_names(self):
         with tempfile.TemporaryDirectory() as d:
-            for name in ("x" * 256,):
-                with self.assertRaises(OSError):
-                    helper.subvol_create(os.path.join(d, name))
-            with self.assertRaises(OSError):
-                helper.subvol_create(d + "/..")
+            with self.assertRaisesRegex(OSError, "not a name for a subvolume"):
+                helper.subvol_create(os.path.join(d, "x" * 256))
+        # The path is made absolute first, so "/" is the one empty-name case left.
+        with self.assertRaisesRegex(OSError, "not a name for a subvolume"):
+            helper.subvol_create("/")
 
     def test_round_trip(self):
         # Under target/, where the harness works: btrfs on a dev box, else skipped.

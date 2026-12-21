@@ -30,8 +30,30 @@ FILE = (
     "page\tButton\tBad box\tx\t1\t1\t1\t\n"
 )
 
+# The exact lines of the Rust test lines_are_zoomed_cut_by_scrolling_and_hold_no_values
+# (crates/gogo-gui/src/targets.rs), behind the writer's "# gogo-gui targets N" header.
+# Pasted by hand: a change to the writer's format shows up there first.
+WRITER = (
+    "# gogo-gui targets 1\n"
+    "page\tScrollView\tList\t0\t0\t200\t100\t\n"
+    "page\tButton\tShown\t20\t20\t40\t20\tselected\n"
+    "page\tButton\tHalf\t20\t80\t40\t20\tdisabled\n"
+    "dialog\tTextInput\tToken\t240\t0\t80\t20\tfocused\n"
+)
+
 
 class Parse(unittest.TestCase):
+    def test_reads_what_the_writer_writes(self):
+        got = targets.parse(WRITER)
+        self.assertEqual(len(got), 4)
+        self.assertEqual(
+            (got[1].layer, got[1].role, got[1].name, got[1].flags),
+            ("page", "Button", "Shown", {"selected"}),
+        )
+        self.assertEqual(got[2].flags, {"disabled"})
+        field = targets.pick(got, "TextInput", "Token", layer="dialog", flag="focused")
+        self.assertEqual(field.centre(), (280, 10))
+
     def test_lines_and_flags(self):
         got = targets.parse(FILE)
         self.assertEqual([t.name for t in got][:3], ["Library", "Builds", "Pull"])

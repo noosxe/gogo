@@ -655,12 +655,14 @@ scenario_input() {
 
     wtype -M ctrl -k a -m ctrl -s 200 # all of it selected
     shot_changed 8a-selected 8-typed || return 1
-    # Copied, then pasted twice over: the clipboard goes there and back.
+    # Copied, then pasted once at the end: the clipboard goes there and back. Each step is
+    # only seen as a change on screen; the field's text is not readable.
     wtype -M ctrl -k c -m ctrl -s 200 -k End -s 200
     shot_changed 8b-end 8a-selected || return 1
     wtype -M ctrl -k v -m ctrl -s 200
     shot_changed 8c-pasted 8b-end || return 1
-    wtype -M ctrl -k z -m ctrl -s 200 # and taken back
+    wtype -M ctrl -k z -m ctrl # and taken back
+    shot_changed 8d-undone 8c-pasted || return 1
 
     key Tab
     key Tab # past Cancel to the answer
@@ -747,8 +749,7 @@ saves_to_hold() { # before saves backup closed conflict card hold
 
     sleep 0.7 # a press counts once the dialog has been up
     click_on --layer dialog Button "Keep the cloud's saves/campaign.sav" || return 1
-    sleep 0.3
-    shot "$5-picked"
+    shot_changed "$5-picked" "$5" || return 1
     click_on --layer dialog Button Apply || return 1
     wait_log "gui: dialog plan card" $((cards + 2)) || return 1
     shot_changed "$6" "$5" || return 1
@@ -936,7 +937,7 @@ scenario_idle() {
     frames="$(presented)"
     sleep 3
     no_frames_since "$frames" "with the palette open" || return 1
-    shot 2-end
+    shot 2-end # a picture for review, not a check
     stop_app
 }
 
