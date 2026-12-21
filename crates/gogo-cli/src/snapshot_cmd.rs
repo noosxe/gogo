@@ -532,9 +532,8 @@ mod tests {
     fn a_conversion_without_yes_and_without_a_terminal_exits_2() {
         let plan = ["a plan line".to_string()];
         // Tests run with stdin not a terminal.
-        if !interactive() {
-            assert_eq!(ask(&plan, false, "convert?"), Some(cli::exit::USAGE));
-        }
+        assert!(!interactive(), "the test run has a terminal on stdin");
+        assert_eq!(ask(&plan, false, "convert?"), Some(cli::exit::USAGE));
         assert_eq!(ask(&plan, true, "convert?"), None);
     }
 }

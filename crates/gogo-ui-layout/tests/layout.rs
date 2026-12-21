@@ -954,7 +954,7 @@ fn a_fit_column_gives_way_in_a_narrow_table_and_cuts_its_text() {
 
 #[test]
 fn a_table_without_a_fit_column_lays_out_as_before() {
-    let (mut t, fits, _) = fit_table(600.0, &["2.51"]);
+    let (mut t, fits, grows) = fit_table(600.0, &["2.51"]);
     for &c in &fits {
         let n = t.node_mut(c).expect("cell");
         n.layout.fit_col = false;
@@ -962,6 +962,8 @@ fn a_table_without_a_fit_column_lays_out_as_before() {
     }
     let l = lay(&t, 800.0, 400.0);
     assert!(fits.iter().all(|&c| rect(&l, c).2 == 100.0));
+    // The next column starts right after the fixed one: nothing is fitted or shifted.
+    assert!(grows.iter().all(|&g| rect(&l, g).0 == 100.0));
 }
 
 // --- fit columns: more shapes of table ---

@@ -83,6 +83,10 @@ fn cancelling_one_job_leaves_the_other_to_finish() {
 
     assert!(rig.table.cancel(&a));
     assert_eq!(rig.calls(), [("a", "cancel")]);
+    rig.table.drain();
+    // Cancelling asks the job to stop; neither job changes state until it reports.
+    assert_eq!(rig.table.status(&a).unwrap().state, JobState::Running);
+    assert_eq!(rig.table.status(&b).unwrap().state, JobState::Running);
     sink_a.report(status(JobState::Cancelled));
     sink_b.report(status(JobState::Done));
     rig.table.drain();

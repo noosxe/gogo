@@ -328,8 +328,14 @@ fn tokens_and_formatters() {
         Err(EvalError::Arity { .. })
     ));
     // Extremes don't panic.
-    let _ = ev("fmt.date(99999999999999999999999999)");
-    let _ = ev("fmt.date(-99999999999999999999999999)");
+    assert_eq!(
+        ev("fmt.date(99999999999999999999999999)").unwrap(),
+        Value::str("33658-09-27")
+    );
+    assert_eq!(
+        ev("fmt.date(-99999999999999999999999999)").unwrap(),
+        Value::str("-29719-04-05")
+    );
 }
 
 #[test]
