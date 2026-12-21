@@ -3900,7 +3900,8 @@ impl World {
     /// fake gogo as `GOGO_PATH` (`no_gogo`: a path that isn't there), the
     /// fake game as umu-run, and the tools dir. `None` (skipped, said on
     /// stderr) where the launcher can't run: Nix's build sandbox has no
-    /// `/usr/bin/env` for its shebang and no `setsid`.
+    /// `/usr/bin/env` for its shebang and no `setsid`. A failure instead
+    /// with `CI` set, so a changed runner can't turn these into passes.
     fn launcher(name: &str, no_gogo: bool) -> Option<World> {
         World::launcher_with(name, no_gogo, false)
     }
@@ -3926,8 +3927,19 @@ impl World {
                     .find(|p| p.is_file())
             })
             .collect();
-        if !Path::new("/usr/bin/env").is_file() || found.iter().any(Option::is_none) {
-            eprintln!("no /usr/bin/env or a launcher tool missing from PATH: skipped");
+        let missing: Vec<&str> = LAUNCHER_TOOLS
+            .iter()
+            .zip(&found)
+            .filter(|(_, p)| p.is_none())
+            .map(|(t, _)| *t)
+            .chain((!Path::new("/usr/bin/env").is_file()).then_some("/usr/bin/env"))
+            .collect();
+        if !missing.is_empty() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "{name}: launcher tools missing and CI is set: {missing:?}"
+            );
+            eprintln!("launcher tools missing: {missing:?}: skipped");
             return None;
         }
         let w = World::launcher_built_prep(name, no_gogo, library, prep);

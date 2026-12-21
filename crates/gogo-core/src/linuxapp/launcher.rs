@@ -1660,8 +1660,13 @@ mod tests {
     }
 
     /// The rendered launcher is shellcheck-clean (the dev shell has it, as
-    /// does the Ubuntu CI image; skipped where it isn't installed).
+    /// does the Ubuntu CI image; skipped where it isn't installed, a failure
+    /// instead with `CI` set). The macOS CI image has no shellcheck.
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "launch.sh is a Linux script; checked on Linux"
+    )]
     fn the_launcher_passes_shellcheck() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(LAUNCH_SH);
@@ -1673,6 +1678,10 @@ mod tests {
         {
             Ok(out) => out,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "shellcheck isn't installed and CI is set"
+                );
                 eprintln!("shellcheck isn't installed: skipped");
                 return;
             }

@@ -925,7 +925,8 @@ mod tests {
     }
 
     /// Where the test dir takes `user.*` attributes: Wine's stay on the copy, on
-    /// a file and a dir, and a changed one is a difference.
+    /// a file and a dir, and a changed one is a difference. Skips elsewhere; a
+    /// failure instead with `CI` set.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_exact_copy_keeps_user_attributes() {
@@ -934,7 +935,11 @@ mod tests {
         let name = c"user.wine.sd";
         let set =
             |p: &Path, v: &[u8]| rustix::fs::lsetxattr(p, name, v, rustix::fs::XattrFlags::empty());
-        if set(&src.join("a"), b"sd").is_err() {
+        if let Err(e) = set(&src.join("a"), b"sd") {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "no user attributes here ({e}) and CI is set"
+            );
             eprintln!("SKIP no user attributes here");
             return;
         }
