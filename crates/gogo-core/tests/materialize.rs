@@ -4,7 +4,7 @@
 
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use gogo::gog::materialize::{Reflink, TreeMethod, materialize_tree, plan_tree, probe_reflink};
@@ -114,21 +114,42 @@ fn forced_copy_is_identical_and_accounts_the_bytes() {
     unlock(tmp.path());
 }
 
-/// FICLONE end to end. Skips (with a line in the output: nextest shows this
-/// test's output on success, `.config/nextest.toml`) where the scratch dir's
-/// filesystem has no reflink, e.g. ext4 CI runners.
+/// FICLONE end to end, under `GOGO_TEST_BTRFS_DIR` when set (the
+/// `snapshots-btrfs` CI job), else `CARGO_TARGET_TMPDIR`. Skips (with a line in
+/// the output: nextest shows this test's output on success,
+/// `.config/nextest.toml`) where that filesystem has no reflink, e.g. ext4; a
+/// failure instead with `GOGO_TEST_BTRFS_REQUIRED` set.
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "FICLONE is Linux only")]
 fn ficlone_reflinks_every_file_where_supported() {
-    let tmp = scratch();
+    let base = std::env::var_os("GOGO_TEST_BTRFS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
+    let required = std::env::var_os("GOGO_TEST_BTRFS_REQUIRED").is_some();
+    #[cfg(target_os = "linux")]
+    if required {
+        assert!(
+            gogo::snapshot::btrfs::is_btrfs(&base).unwrap(),
+            "{} is not on btrfs and GOGO_TEST_BTRFS_REQUIRED is set",
+            base.display()
+        );
+    }
+    let tmp = tempfile::tempdir_in(&base).unwrap();
     let src = tmp.path().join("src");
     let bytes = fixture(&src);
     let dst = tmp.path().join("out/game");
     if !probe_reflink(&src, &dst) {
+        // Before the assert: the fixture's read-only dir would outlive a panic.
+        unlock(tmp.path());
+        assert!(
+            !required,
+            "{} does not support FICLONE and GOGO_TEST_BTRFS_REQUIRED is set",
+            tmp.path().display()
+        );
         println!(
             "SKIP ficlone_reflinks_every_file_where_supported: {} does not support FICLONE",
             tmp.path().display()
         );
-        unlock(tmp.path());
         return;
     }
     let plan = plan_tree(&src, &dst, bytes);

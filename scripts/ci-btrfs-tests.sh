@@ -43,3 +43,11 @@ env GOGO_TEST_BTRFS_DIR="$mnt" GOGO_TEST_BTRFS_REQUIRED=1 "${extra[@]}" \
 env GOGO_TEST_BTRFS_DIR="$mnt" GOGO_TEST_BTRFS_REQUIRED=1 "${extra[@]}" \
   nix develop -c cargo nextest run -p gogo-core --test linuxapp_pipeline --no-fail-fast \
   -E 'test(/^btrfs_/)'
+# Reflinks on the mount (design 18 §6).
+env GOGO_TEST_BTRFS_DIR="$mnt" GOGO_TEST_BTRFS_REQUIRED=1 \
+  nix develop -c cargo nextest run -p gogo-core --test materialize --no-fail-fast \
+  -E 'test(=ficlone_reflinks_every_file_where_supported)'
+# The e2e helper's subvolume ioctls. Stdlib only; the runner's Python, as in
+# the helper tests' job.
+env GOGO_TEST_BTRFS_DIR="$mnt" GOGO_TEST_BTRFS_REQUIRED=1 \
+  python3 -I scripts/tests/linux-e2e-helper-test.py Subvol
