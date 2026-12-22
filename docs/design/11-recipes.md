@@ -136,7 +136,8 @@ key goes after the last key of its section (the first one, if repeated), and a m
 section is appended. Section and key names match ignoring ASCII case, and a header may be
 followed by a comment. An empty section name means the part before the first header. Other
 lines stay as they are. Each line keeps its own ending, added lines take the first line's,
-and a missing final newline stays missing unless a line is added after it.
+and a missing final newline stays missing unless a line is added after it. A file that
+exists but cannot be read as UTF-8 fails the step and is left untouched.
 
 ### 3.2 Variables
 
