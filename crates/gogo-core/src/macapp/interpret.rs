@@ -721,48 +721,90 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Minimal INI merge: rewrite `[section]` keys inside an existing file or
-/// append the section. Flat files without sections are treated as one
-/// unnamed section covering the whole file.
+/// Minimal INI merge: rewrite the keys of `[section]` in place and add the
+/// missing ones after the last key line of its first occurrence, appending
+/// the section when the file has none. An empty `section` is the unnamed part
+/// before the first header (the whole file when it has no headers).
 fn write_ini(
     file: &Path,
     section: &str,
     values: &BTreeMap<String, String>,
 ) -> Result<(), MacAppError> {
-    let mut lines: Vec<String> = std::fs::read_to_string(file)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let content = std::fs::read_to_string(file).unwrap_or_default();
+    // Every line keeps its own ending; added lines take the first line's.
+    let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
+    let eol = if lines.first().is_some_and(|l| l.ends_with("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let insert = |lines: &mut Vec<String>, at: usize, text: String| {
+        if let Some(before) = lines[..at].last_mut()
+            && !before.ends_with('\n')
+        {
+            before.push_str(eol);
+        }
+        lines.insert(at, text + eol);
+    };
+    // `[name]`, optionally followed by a comment.
+    let is_target = |line: &str| {
+        !section.is_empty()
+            && line
+                .trim()
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+                .is_some_and(|(name, rest)| {
+                    let rest = rest.trim_start();
+                    name.eq_ignore_ascii_case(section)
+                        && (rest.is_empty() || rest.starts_with([';', '#']))
+                })
+    };
     for (k, v) in values {
         let mut replaced = false;
         let mut in_section = section.is_empty();
-        for line in &mut lines {
+        let mut in_first = true;
+        let mut insert_at = None;
+        for (i, line) in lines.iter_mut().enumerate() {
             let trimmed = line.trim_start();
             if trimmed.starts_with('[') {
-                in_section = trimmed.eq_ignore_ascii_case(&format!("[{section}]"));
+                in_first &= !in_section;
+                in_section = is_target(trimmed);
+                if in_section && in_first {
+                    insert_at = Some(i + 1);
+                }
                 continue;
             }
-            if in_section
-                && trimmed.starts_with(k)
-                && trimmed[k.len()..].trim_start().starts_with('=')
+            if !in_section {
+                continue;
+            }
+            if in_first && !trimmed.starts_with([';', '#']) && trimmed.contains('=') {
+                insert_at = Some(i + 1);
+            }
+            if trimmed
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim_end().eq_ignore_ascii_case(k))
             {
-                *line = format!("{k}={v}");
+                let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+                *line = format!("{k}={v}{ending}");
                 replaced = true;
             }
         }
         if !replaced {
-            if !section.is_empty()
-                && !lines
-                    .iter()
-                    .any(|l| l.trim_start().eq_ignore_ascii_case(&format!("[{section}]")))
-            {
-                lines.push(format!("[{section}]"));
-            }
-            lines.push(format!("{k}={v}"));
+            let at = insert_at.unwrap_or_else(|| {
+                if !section.is_empty() {
+                    let end = lines.len();
+                    insert(&mut lines, end, format!("[{section}]"));
+                    lines.len()
+                } else if lines.iter().any(|l| l.trim_start().starts_with('[')) {
+                    0
+                } else {
+                    lines.len()
+                }
+            });
+            insert(&mut lines, at, format!("{k}={v}"));
         }
     }
-    std::fs::write(file, lines.join("\n") + "\n")?;
+    std::fs::write(file, lines.concat())?;
     Ok(())
 }
 
@@ -958,23 +1000,6 @@ mod tests {
     }
 
     #[test]
-    fn ini_merge_rewrites_and_appends() {
-        let tmp = tempfile::tempdir().unwrap();
-        let f = tmp.path().join("ddraw.ini");
-        // `[ddraw]` last: a missing key is appended at the end of the file.
-        std::fs::write(&f, "[other]\nk=v\n[ddraw]\nrenderer=opengl\nwidth=640\n").unwrap();
-        let mut values = BTreeMap::new();
-        values.insert("renderer".into(), "gdi".into());
-        values.insert("windowed".into(), "true".into());
-        write_ini(&f, "ddraw", &values).unwrap();
-        let text = std::fs::read_to_string(&f).unwrap();
-        assert_eq!(
-            text,
-            "[other]\nk=v\n[ddraw]\nrenderer=gdi\nwidth=640\nwindowed=true\n"
-        );
-    }
-
-    #[test]
     fn unsupported_and_shell_steps_are_skipped_loud() {
         let script: Value = serde_json::json!({
             "installer": [
@@ -1053,5 +1078,185 @@ mod tests {
         .map(String::from)
         .into();
         assert_eq!(reg_argv_log, [want]);
+    }
+}
+
+// Not in `tests`: that module is macOS-only and `write_ini` is portable.
+#[cfg(test)]
+mod ini_tests {
+    use super::*;
+
+    fn write(file: &Path, section: &str, pairs: &[(&str, &str)]) {
+        let values = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        write_ini(file, section, &values).unwrap();
+    }
+
+    fn merge(before: &str, section: &str, pairs: &[(&str, &str)]) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("game.ini");
+        std::fs::write(&file, before).unwrap();
+        write(&file, section, pairs);
+        std::fs::read_to_string(&file).unwrap()
+    }
+
+    #[test]
+    fn missing_key_stays_in_a_section_that_is_not_last() {
+        assert_eq!(
+            merge(
+                "[ddraw]\nrenderer=opengl\nwidth=640\n\n; next\n[other]\nk=v\n",
+                "ddraw",
+                &[("renderer", "gdi"), ("windowed", "true")],
+            ),
+            "[ddraw]\nrenderer=gdi\nwidth=640\nwindowed=true\n\n; next\n[other]\nk=v\n"
+        );
+    }
+
+    #[test]
+    fn missing_key_goes_under_the_header_of_an_empty_section() {
+        assert_eq!(
+            merge(
+                "[ddraw]\n; none yet\n\n[other]\nk=v\n",
+                "ddraw",
+                &[("windowed", "true")],
+            ),
+            "[ddraw]\nwindowed=true\n; none yet\n\n[other]\nk=v\n"
+        );
+    }
+
+    #[test]
+    fn missing_section_is_appended_with_its_keys() {
+        assert_eq!(
+            merge("[other]\nk=v\n", "ddraw", &[("a", "1"), ("b", "2")]),
+            "[other]\nk=v\n[ddraw]\na=1\nb=2\n"
+        );
+    }
+
+    #[test]
+    fn unnamed_section_ends_at_the_first_header() {
+        assert_eq!(
+            merge("a=1\n\n[other]\nb=2\n", "", &[("a", "9"), ("b", "3")],),
+            "a=9\nb=3\n\n[other]\nb=2\n"
+        );
+    }
+
+    #[test]
+    fn unnamed_section_without_keys_starts_the_file() {
+        assert_eq!(
+            merge("[other]\nk=v\n", "", &[("a", "1"), ("b", "2")]),
+            "a=1\nb=2\n[other]\nk=v\n"
+        );
+    }
+
+    #[test]
+    fn file_without_headers_is_one_section() {
+        assert_eq!(
+            merge("a=1\n; end\n", "", &[("a", "9"), ("b", "2")]),
+            "a=9\nb=2\n; end\n"
+        );
+        assert_eq!(merge("; only\n", "", &[("a", "1")]), "; only\na=1\n");
+    }
+
+    #[test]
+    fn missing_key_goes_into_the_first_of_a_repeated_section() {
+        assert_eq!(
+            merge(
+                "[ddraw]\na=1\n[other]\nk=v\n[ddraw]\nb=2\n",
+                "ddraw",
+                &[("b", "3"), ("c", "4")],
+            ),
+            "[ddraw]\na=1\nc=4\n[other]\nk=v\n[ddraw]\nb=3\n"
+        );
+    }
+
+    #[test]
+    fn several_missing_keys_keep_their_order() {
+        assert_eq!(
+            merge(
+                "[ddraw]\nz=0\n[other]\nk=v\n",
+                "ddraw",
+                &[("a", "1"), ("b", "2"), ("c", "3")],
+            ),
+            "[ddraw]\nz=0\na=1\nb=2\nc=3\n[other]\nk=v\n"
+        );
+    }
+
+    #[test]
+    fn second_identical_merge_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("game.ini");
+        std::fs::write(&file, "[ddraw]\nwidth=640\n[other]\nk=v\n").unwrap();
+        let pairs = [("width", "800"), ("windowed", "true")];
+        let want = "[ddraw]\nwidth=800\nwindowed=true\n[other]\nk=v\n";
+        for _ in 0..2 {
+            write(&file, "ddraw", &pairs);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn header_with_trailing_space_or_comment_is_the_section() {
+        for header in [
+            "[ddraw] ",
+            "[ddraw]\t",
+            "[ddraw] ; settings",
+            "[DDraw]# settings",
+        ] {
+            assert_eq!(
+                merge(&format!("{header}\na=1\n[other]\n"), "ddraw", &[("b", "2")]),
+                format!("{header}\na=1\nb=2\n[other]\n"),
+                "{header:?}"
+            );
+        }
+        assert_eq!(
+            merge("[ddraw] x\n", "ddraw", &[("a", "1")]),
+            "[ddraw] x\n[ddraw]\na=1\n"
+        );
+    }
+
+    #[test]
+    fn keys_match_ignoring_case() {
+        assert_eq!(
+            merge(
+                "[ddraw]\nWindowed = false\nwindowed_x=1\n",
+                "ddraw",
+                &[("windowed", "true")],
+            ),
+            "[ddraw]\nwindowed=true\nwindowed_x=1\n"
+        );
+    }
+
+    #[test]
+    fn mixed_endings_and_a_missing_final_newline_are_kept() {
+        assert_eq!(
+            merge("[ddraw]\r\na=1\nb=2", "ddraw", &[("a", "9")]),
+            "[ddraw]\r\na=9\nb=2"
+        );
+        assert_eq!(
+            merge("[ddraw]\r\na=1", "ddraw", &[("b", "2")]),
+            "[ddraw]\r\na=1\r\nb=2\r\n"
+        );
+        assert_eq!(
+            merge("[other]", "ddraw", &[("a", "1")]),
+            "[other]\n[ddraw]\na=1\n"
+        );
+    }
+
+    #[test]
+    fn crlf_line_endings_are_kept() {
+        assert_eq!(
+            merge("[ddraw]\r\na=1\r\n[other]\r\n", "ddraw", &[("b", "2")],),
+            "[ddraw]\r\na=1\r\nb=2\r\n[other]\r\n"
+        );
+    }
+
+    #[test]
+    fn missing_file_is_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("new.ini");
+        write(&file, "ddraw", &[("a", "1")]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[ddraw]\na=1\n");
     }
 }

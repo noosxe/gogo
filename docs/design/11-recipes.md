@@ -131,6 +131,13 @@ produces a `RecipePlan` before anything runs: `gogo recipes show` renders it
 | `insert_disc`, `task: create_prefix`, unknown tasks | skipped-loud (create_prefix is implicit — gogo stages the prefix) |
 | `game.arch: win32` | warn (gogo stages win64; GPTK/CX64 wine is wine64-only) — proceed |
 
+`write_config` edits an existing INI file in place: present keys are rewritten, a missing
+key goes after the last key of its section (the first one, if repeated), and a missing
+section is appended. Section and key names match ignoring ASCII case, and a header may be
+followed by a comment. An empty section name means the part before the first header. Other
+lines stay as they are. Each line keeps its own ending, added lines take the first line's,
+and a missing final newline stays missing unless a line is added after it.
+
 ### 3.2 Variables
 
 `$GAMEDIR` → game dir inside the prefix (`…/wine/drive_c/GOG/<slug>`) ·
