@@ -742,6 +742,11 @@ fn write_ini(
             )));
         }
     };
+    // A byte order mark would hide a header on the first line: set it aside.
+    let (bom, content) = match content.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", content.as_str()),
+    };
     // Every line keeps its own ending; added lines take the first line's.
     let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
     let eol = if lines.first().is_some_and(|l| l.ends_with("\r\n")) {
@@ -815,7 +820,7 @@ fn write_ini(
             insert(&mut lines, at, format!("{k}={v}"));
         }
     }
-    std::fs::write(file, lines.concat())?;
+    std::fs::write(file, bom.to_string() + &lines.concat())?;
     Ok(())
 }
 
@@ -1253,6 +1258,19 @@ mod ini_tests {
             merge("[other]", "ddraw", &[("a", "1")]),
             "[other]\n[ddraw]\na=1\n"
         );
+    }
+
+    #[test]
+    fn byte_order_mark_stays_first() {
+        assert_eq!(
+            merge("\u{feff}[ddraw]\na=1\n[other]\n", "ddraw", &[("b", "2")]),
+            "\u{feff}[ddraw]\na=1\nb=2\n[other]\n"
+        );
+        assert_eq!(
+            merge("\u{feff}[other]\nk=v\n", "", &[("a", "1")]),
+            "\u{feff}a=1\n[other]\nk=v\n"
+        );
+        assert_eq!(merge("\u{feff}a=1\n", "", &[("a", "2")]), "\u{feff}a=2\n");
     }
 
     #[test]
