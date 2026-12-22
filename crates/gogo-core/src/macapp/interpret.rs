@@ -730,7 +730,18 @@ fn write_ini(
     section: &str,
     values: &BTreeMap<String, String>,
 ) -> Result<(), MacAppError> {
-    let content = std::fs::read_to_string(file).unwrap_or_default();
+    // Only a missing file is empty: writing after any other read error (not
+    // UTF-8, say) would replace the file with just the merged keys.
+    let content = match std::fs::read_to_string(file) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(MacAppError::Recipe(format!(
+                "write_config: cannot read {}: {e}",
+                file.display()
+            )));
+        }
+    };
     // Every line keeps its own ending; added lines take the first line's.
     let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
     let eol = if lines.first().is_some_and(|l| l.ends_with("\r\n")) {
@@ -1250,6 +1261,20 @@ mod ini_tests {
             merge("[ddraw]\r\na=1\r\n[other]\r\n", "ddraw", &[("b", "2")],),
             "[ddraw]\r\na=1\r\nb=2\r\n[other]\r\n"
         );
+    }
+
+    #[test]
+    fn unreadable_file_is_left_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("game.ini");
+        // Windows-1252, as older games write it.
+        let before = b"[ddraw]\nname=Caf\xe9\n";
+        std::fs::write(&file, before).unwrap();
+        let values = BTreeMap::from([("windowed".to_string(), "true".to_string())]);
+        let result = write_ini(&file, "ddraw", &values);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("game.ini"), "{error}");
     }
 
     #[test]
