@@ -330,19 +330,41 @@ pub fn plan(script: &Value, ctx: &RecipeCtx) -> RecipePlan {
                 match section {
                     Some((sec, vals)) => {
                         let mut map = BTreeMap::new();
+                        let skipped_before = plan.skipped.len();
                         if let Some(o) = vals.as_object() {
                             for (kk, vv) in o {
-                                map.insert(kk.clone(), vv.as_str().unwrap_or_default().to_string());
+                                // Lutris writes `str(value)`: Python spells
+                                // the booleans `True` and `False`.
+                                let text = match vv {
+                                    Value::String(text) => text.clone(),
+                                    Value::Bool(true) => "True".into(),
+                                    Value::Bool(false) => "False".into(),
+                                    Value::Number(number) => number.to_string(),
+                                    Value::Null | Value::Array(_) | Value::Object(_) => {
+                                        plan.skipped.push(Skipped {
+                                            index: idx,
+                                            verb: "write_config".into(),
+                                            reason: format!(
+                                                "`{sec}.{kk}` is not text, a number or a boolean"
+                                            ),
+                                        });
+                                        continue;
+                                    }
+                                };
+                                map.insert(kk.clone(), text);
                             }
                         }
-                        plan.steps.push((
-                            idx,
-                            Step::WriteConfig {
-                                file,
-                                section: sec,
-                                values: map,
-                            },
-                        ));
+                        // Every value skipped: no step, so no empty file.
+                        if !map.is_empty() || plan.skipped.len() == skipped_before {
+                            plan.steps.push((
+                                idx,
+                                Step::WriteConfig {
+                                    file,
+                                    section: sec,
+                                    values: map,
+                                },
+                            ));
+                        }
                     }
                     None => plan.skipped.push(Skipped {
                         index: idx,
@@ -1271,6 +1293,95 @@ mod ini_tests {
             "\u{feff}a=1\n[other]\nk=v\n"
         );
         assert_eq!(merge("\u{feff}a=1\n", "", &[("a", "2")]), "\u{feff}a=2\n");
+    }
+
+    fn planned(script: &Value) -> RecipePlan {
+        let ctx = RecipeCtx {
+            wine: "/b/wine".into(),
+            prefix: "/b/prefix".into(),
+            install_dir: "/b/game".into(),
+            bundle: "/b".into(),
+            cache: "/b/cache".into(),
+            user: "tester".into(),
+            width: 1920,
+            height: 1080,
+            vars: BTreeMap::new(),
+        };
+        plan(script, &ctx)
+    }
+
+    fn planned_config(script: &Value) -> (RecipePlan, String, BTreeMap<String, String>) {
+        let plan = planned(script);
+        let (section, values) = plan
+            .steps
+            .iter()
+            .find_map(|(_, step)| match step {
+                Step::WriteConfig {
+                    section, values, ..
+                } => Some((section.clone(), values.clone())),
+                _ => None,
+            })
+            .expect("a write_config step");
+        (plan, section, values)
+    }
+
+    #[test]
+    fn recipe_booleans_are_written_as_lutris_writes_them() {
+        let raw: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/lutris-pharaoh-cd-cnc-ddraw.json"
+        ))
+        .unwrap();
+        let (_, section, values) = planned_config(&raw["results"][0]["script"]);
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("ddraw.ini");
+        std::fs::write(&file, "[ddraw]\nwindowed=false\n[other]\n").unwrap();
+        write_ini(&file, &section, &values).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "[ddraw]\nwindowed=True\nfullscreen=True\nmaintas=True\n[other]\n"
+        );
+    }
+
+    #[test]
+    fn recipe_values_without_a_text_form_are_skipped_with_a_notice() {
+        let script = serde_json::json!({"installer": [{"write_config": {
+            "file": "$GAMEDIR/a.ini",
+            "data": {"s": {
+                "text": "x", "off": false, "int": -3, "float": 1.5,
+                "none": null, "list": [1], "map": {"a": 1}
+            }}
+        }}]});
+        let (plan, _, values) = planned_config(&script);
+        let values: Vec<(&str, &str)> = values
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("float", "1.5"),
+                ("int", "-3"),
+                ("off", "False"),
+                ("text", "x")
+            ]
+        );
+        let mut reasons: Vec<&str> = plan.skipped.iter().map(|s| s.reason.as_str()).collect();
+        reasons.sort_unstable();
+        assert_eq!(
+            reasons,
+            ["list", "map", "none"].map(|k| format!("`s.{k}` is not text, a number or a boolean"))
+        );
+    }
+
+    #[test]
+    fn recipe_step_with_every_value_skipped_is_not_planned() {
+        let script = serde_json::json!({"installer": [{"write_config": {
+            "file": "$GAMEDIR/a.ini",
+            "data": {"s": {"none": null, "list": []}}
+        }}]});
+        let plan = planned(&script);
+        assert!(plan.steps.is_empty(), "{:?}", plan.steps);
+        assert_eq!(plan.skipped.len(), 2);
     }
 
     #[test]

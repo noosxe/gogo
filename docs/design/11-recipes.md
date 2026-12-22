@@ -140,6 +140,10 @@ and a missing final newline stays missing unless a line is added after it. A lea
 order mark is kept. A file that exists but is not valid UTF-8 fails the step and is left
 untouched.
 
+Booleans are written as `True` and `False` and numbers as text, as Lutris writes them; a
+null, list or map value is left out and reported as skipped. A step with every value skipped
+is not run.
+
 ### 3.2 Variables
 
 `$GAMEDIR` → game dir inside the prefix (`…/wine/drive_c/GOG/<slug>`) ·
