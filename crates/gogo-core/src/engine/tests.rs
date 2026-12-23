@@ -984,3 +984,70 @@ async fn sidecars_left_beside_a_finished_file_do_not_stand_in_for_it() {
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), "helloworld");
     assert_eq!(cdn_ranges(&server).await, ["bytes=0-4", "bytes=5-9"]);
 }
+
+/// Leave `helloworld` half downloaded: the chunk at `done` verified, the other one
+/// not yet fetched.
+fn seed_half(server_dir: &std::path::Path, done: usize) -> PathBuf {
+    let dest = server_dir.join("setup_game_(1).exe");
+    let xml = checksum_xml(
+        "setup_game_(1).exe",
+        &[(&md5_hex(b"hello"), 0, 4), (&md5_hex(b"world"), 5, 9)],
+    );
+    let doc = crate::gog::checksum::parse(&xml).unwrap();
+    let plan = crate::engine::sidecar::PlanDoc::from_checksum(1, None, "en1installer0", &doc);
+    crate::engine::sidecar::save_plan(&dest, &plan).unwrap();
+    crate::engine::sidecar::save_bitmap(&dest, &[1 << done]).unwrap();
+    let mut bytes = [0u8; 10];
+    bytes[done * 5..][..5].copy_from_slice(&b"helloworld"[done * 5..][..5]);
+    std::fs::write(crate::engine::sidecar::part_path(&dest), bytes).unwrap();
+    dest
+}
+
+#[tokio::test]
+async fn an_overlong_response_does_not_overwrite_a_finished_chunk() {
+    let _env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let ctx = test_ctx(root.path()).await;
+    let server = MockServer::start().await;
+    mount_file(&server, &["hello", "world"], None).await;
+    // Ahead of the good answer, once: more than was asked for.
+    Mock::given(method("GET"))
+        .and(path("/cdn"))
+        .respond_with(ResponseTemplate::new(206).set_body_bytes(b"helloXXXXX"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dest = seed_half(root.path(), 1);
+
+    let mut task = task_for(format!("{}/downlink", server.uri()), 10);
+    task.dir = root.path().to_path_buf();
+    assert_eq!(execute(&ctx, vec![task]).await.ok, 1);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "helloworld");
+    assert_eq!(cdn_ranges(&server).await, ["bytes=0-4", "bytes=0-4"]);
+}
+
+#[tokio::test]
+async fn a_whole_file_answer_is_not_written_into_a_later_chunk() {
+    let _env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut ctx = test_ctx(root.path()).await;
+    Arc::get_mut(&mut ctx).unwrap().cfg.network.retries = 0;
+    let server = MockServer::start().await;
+    mount_file(&server, &["hello", "world"], None).await;
+    Mock::given(method("GET"))
+        .and(path("/cdn"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"helloworld"))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dest = seed_half(root.path(), 0);
+
+    let mut task = task_for(format!("{}/downlink", server.uri()), 10);
+    task.dir = root.path().to_path_buf();
+    assert_eq!(execute(&ctx, vec![task]).await.failed, 1);
+    assert_eq!(
+        std::fs::read(crate::engine::sidecar::part_path(&dest)).unwrap(),
+        b"hello\0\0\0\0\0"
+    );
+}

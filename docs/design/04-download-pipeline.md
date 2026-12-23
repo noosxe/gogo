@@ -131,7 +131,9 @@ for each worker (download.workers, default 3):
 all chunks done → finalize
 ```
 
-- Workers write disjoint offsets via their own handles — no locks on the data file.
+- Workers write disjoint offsets via their own handles — no locks on the data file. A worker
+  never writes past its chunk: a body longer than the range fails the attempt before the excess
+  is written, and a `200` (the whole file) is refused for any chunk but the first.
 - The rate limiter is **global** (all files, all workers): one `governor` direct limiter with
   `Quota::per_second(bytes_per_sec)`; burst = min(1 MiB, limit). `limit = 0` → no limiter
   object at all (zero overhead path). Asks are split so a single call never exceeds burst
