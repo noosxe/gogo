@@ -376,6 +376,15 @@ async fn a_resume_counts_what_the_cancelled_run_left() {
         })
     );
 
+    // A `.part` that lost its size holds nothing a resume would keep.
+    let part = std::fs::OpenOptions::new()
+        .write(true)
+        .open(sidecar::part_path(&dir.path().join("a.bin")))
+        .unwrap();
+    part.set_len(16).unwrap();
+    assert_eq!(partial(&file), None);
+    part.set_len(15).unwrap();
+
     // The same file id listed with a new size or version has nothing on disk.
     let mut bigger = file.clone();
     bigger.total_size = 30;
