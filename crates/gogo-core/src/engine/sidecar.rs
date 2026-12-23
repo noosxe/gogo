@@ -1,7 +1,7 @@
 //! `.part` + two sidecars: plan JSON + done-bits bitmap (`docs/design/04` §5, review C6).
 //!
 //! `{dest}.part` holds the bytes; `{dest}.part.json` is the **plan** (metadata + chunk
-//! table, written once at resolve, rewritten only on layout change) and
+//! table, written once at resolve, rewritten only when the remote file changed) and
 //! `{dest}.part.bitmap` is the **progress** (done-bits, ~1 bit per chunk, atomic
 //! tmp+rename per completion — a 6k-chunk file updates ~750 B, not ~600 KB of JSON).
 //! **No URLs in either** (tokens never touch disk; re-resolution is one cheap API call).
@@ -108,16 +108,19 @@ impl PlanDoc {
         }
     }
 
-    /// Resume validation (`docs/design/04` §3): total size, chunk count and spans must
-    /// match the fresh `ChecksumDoc`; mismatch means GOG replaced the file.
-    pub fn layout_matches(&self, doc: &ChecksumDoc) -> bool {
+    /// Resume validation (`docs/design/04` §3): total size, chunk count, spans and
+    /// chunk md5s must match the fresh `ChecksumDoc`; a mismatch means GOG replaced
+    /// the file.
+    pub fn matches(&self, doc: &ChecksumDoc) -> bool {
         if self.total_size != doc.total_size || self.chunks.len() != doc.chunks.len() {
             return false;
         }
-        self.chunks
-            .iter()
-            .zip(&doc.chunks)
-            .all(|(row, fresh)| row.id == fresh.id && row.from == fresh.from && row.to == fresh.to)
+        self.chunks.iter().zip(&doc.chunks).all(|(row, fresh)| {
+            row.id == fresh.id
+                && row.from == fresh.from
+                && row.to == fresh.to
+                && row.md5.eq_ignore_ascii_case(&fresh.md5)
+        })
     }
 }
 
@@ -128,10 +131,11 @@ pub fn load_plan(dest: &std::path::Path) -> Option<PlanDoc> {
     serde_json::from_str(&raw).ok()
 }
 
-/// Atomic save (tmp + rename) — written once at resolve, or on layout change.
+/// Atomic save (tmp + rename) — written once at resolve, or when the file changed.
 pub fn save_plan(dest: &std::path::Path, plan: &PlanDoc) -> std::io::Result<()> {
     let json = serde_json::to_string(plan).map_err(std::io::Error::other)?;
-    atomic_write(&plan_path(dest), json.as_bytes())
+    // Synced: a plan lost in a power cut would throw away the chunks done under it.
+    atomic_write(&plan_path(dest), json.as_bytes(), true)
 }
 
 /// Load the done-bits for `len` chunks; missing/truncated bitmap → all-zero (a lost
@@ -146,10 +150,28 @@ pub fn load_bitmap(dest: &std::path::Path, len: usize) -> Vec<u8> {
     bits
 }
 
+/// Delete the done-bits, and make the deletion durable before anything written
+/// after it (a new plan).
+pub fn remove_bitmap(dest: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(bitmap_path(dest)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    // Best effort, as for the final rename (04 §6): not every filesystem syncs a
+    // directory.
+    if let Some(dir) = dest.parent()
+        && let Ok(dir) = std::fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 /// Atomic save (tmp + rename) after every chunk completion; called *after* the chunk's
 /// `sync_data` (A3 ordering).
 pub fn save_bitmap(dest: &std::path::Path, bits: &[u8]) -> std::io::Result<()> {
-    atomic_write(&bitmap_path(dest), bits)
+    atomic_write(&bitmap_path(dest), bits, false)
 }
 
 pub fn mark_done(bits: &mut [u8], index: u32) {
@@ -169,7 +191,8 @@ pub fn remove(dest: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn atomic_write(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+/// Tmp + rename; with `sync`, the contents are durable before the rename.
+fn atomic_write(path: &std::path::Path, contents: &[u8], sync: bool) -> std::io::Result<()> {
     use std::io::Write;
 
     if let Some(parent) = path.parent() {
@@ -178,6 +201,9 @@ fn atomic_write(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> 
     let tmp = path.with_extension("tmp");
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(contents)?;
+    if sync {
+        file.sync_all()?;
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -197,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_round_trip_and_layout_check() {
+    fn plan_round_trip_and_match_check() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("setup_g_(1).exe");
         let plan = PlanDoc::from_checksum(7, None, "en1installer0", &doc());
@@ -206,11 +232,17 @@ mod tests {
         let loaded = load_plan(&dest).unwrap();
         assert_eq!(loaded.dest_name, "setup_g_(1).exe");
         assert_eq!(loaded.chunks.len(), 2);
-        assert!(loaded.layout_matches(&doc()));
+        assert!(loaded.matches(&doc()));
 
         let mut replaced = doc();
         replaced.total_size += 1;
-        assert!(!plan.layout_matches(&replaced));
+        assert!(!plan.matches(&replaced));
+        let mut replaced = doc();
+        replaced.chunks[1].md5 = "cc".into();
+        assert!(!plan.matches(&replaced));
+        let mut same = doc();
+        same.chunks[1].md5 = "BB".into();
+        assert!(plan.matches(&same));
     }
 
     #[test]

@@ -98,9 +98,16 @@ time-limited, so they are never cached or persisted:
 - `available="false"` (review A2): the checksum doc itself says the file is not
   downloadable — `Warn` carrying `notavailablemsg`, skip the file; never treated as the
   no-chunks case.
-- Layout validation on resume: sidecar's `total_size` + chunk count + `from/to` spans must
-  match the fresh `ChecksumDoc`; mismatch means GOG replaced the file → discard sidecar,
-  restart (warn).
+- Plan validation on resume: the sidecar's `total_size`, chunk count, `from/to` spans and
+  chunk MD5s must match the fresh `ChecksumDoc`; a mismatch means GOG replaced the file →
+  start that file over (warn). Done-bits are kept only under a matching plan, so a bitmap
+  with a missing or unreadable plan is dropped too (warn). Starting over deletes the bitmap
+  (and fsyncs the directory, best effort), empties the `.part`, then saves the new plan, in
+  that order: after a crash at any step the plan on disk is still missing or stale, so the
+  next run starts over again.
+- A doc without chunk rows leaves only the size to compare (the plan has no root `md5`), so
+  its done-bit is never kept (warn). The bit is set only once the whole file is down, so
+  this costs a repeat download only after a crash before the final rename.
 - 403/404 on resolution: for extras → `Warn` + skip (bundled-in-installer case, prior-art
   behavior); for installers → FileFailed (exit path per 07 §3).
 
@@ -145,14 +152,15 @@ all chunks done → finalize
 ## 5. Stage: resume state — sidecar
 
 `{dest}.part` holds the bytes; two sidecars hold the state (review C6): `{dest}.part.json`
-is the **plan** (metadata + chunk table, written once at resolve, rewritten only on layout
-change) and `{dest}.part.bitmap` is the **progress** (done-bits, ~1 bit per chunk, atomic
+is the **plan** (metadata + chunk table, written once at resolve, rewritten only when the
+remote file changed) and `{dest}.part.bitmap` is the **progress** (done-bits, ~1 bit per chunk, atomic
 tmp+rename per completion — a 6k-chunk file updates ~750 B, not ~600 KB of JSON).
 **No URLs in either** (tokens never touch disk; re-resolution is one cheap API call).
 
 Done-bits are durable claims (04 §4 ordering): a chunk is recorded done only after its
 bytes are fsynced, so **resume never re-verifies completed chunks** — no re-read, no
-re-download, even after a power cut.
+re-download, even after a power cut. This holds only while the plan matches the remote file
+(§3).
 
 Per-run retry `attempts` live in memory only (budgets reset on resume); done-bits are the
 only persisted progress.
@@ -171,7 +179,6 @@ only persisted progress.
   "build": 85647,
   "dest_name": "setup_hot_brass_2.2.2_(85647).exe",
   "total_size": 724243232,
-  "whole_md5": "…",
   "chunks": [
     { "id": 0, "from": 0, "to": 10485759, "md5": "…" },
     { "id": 1, "from": 10485760, "to": 20971519, "md5": "…" }
