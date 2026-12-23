@@ -266,6 +266,12 @@ async fn run_chunk(
             }
         };
         match resp.status().as_u16() {
+            // A 200 is the whole file: only the chunk at its start can take it.
+            200 if chunk.spec.start > 0 => {
+                let reason = "server ignored the requested range".into();
+                backoff(shared, &mut net_attempts, reason).await?;
+                continue;
+            }
             206 | 200 => {
                 match stream_chunk(shared, file, chunk, resp).await {
                     Ok(ChunkOutcome::Verified { bytes }) => {
@@ -338,16 +344,18 @@ async fn stream_chunk(
             // boundaries = per-chunk bitmap saves already done).
             return Ok(ChunkOutcome::Aborted);
         }
+        // Checked before writing: what follows the chunk may be another one,
+        // already done, or past the end of the file.
+        if buf.len() as u64 > chunk.spec.end + 1 - pos {
+            return Err(Retryable(
+                "server sent more than the requested range".into(),
+            ));
+        }
         file.write_all_at(&buf, pos)
             .map_err(|e| Retryable(format!("write: {e}")))?;
         md5.update(&buf);
         pos += buf.len() as u64;
         bytes += buf.len() as u64;
-        if pos > chunk.spec.end + 1 {
-            return Err(Retryable(
-                "server sent more than the requested range".into(),
-            ));
-        }
     }
     if pos != chunk.spec.end + 1 {
         return Err(Retryable("truncated body".into()));
