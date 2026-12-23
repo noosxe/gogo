@@ -997,7 +997,8 @@ mod tests {
     fn extract_archive_unpacks_a_zip_by_content() {
         use std::io::Write as _;
         // (case, source name, directory entry, file entry, file data)
-        let rows: [(&str, &str, Option<&str>, &str, &[u8]); 2] = [
+        type Row<'a> = (&'a str, &'a str, Option<&'a str>, &'a str, &'a [u8]);
+        let rows: [Row; 2] = [
             // files: ids land in the cache with no extension (live finding
             // 2026-10-19): the container must be detected by magic bytes.
             (
