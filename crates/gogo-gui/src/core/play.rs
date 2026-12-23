@@ -10,6 +10,10 @@
 //! the file in, the app goes by whether the launcher had registered. An error exit
 //! after the game ran is not said: many games end so on a normal quit. A one-off has
 //! no dialog, so the app says when one ends with an error.
+//!
+//! On a Mac the launcher is the one inside the game's `.app`, for `game.play` alone. Its
+//! alert about a start it refused is the only message: it says when that was shown, and
+//! the app then says nothing.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -18,7 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gogo::linuxapp::{dlc, exes, galaxy, game, launcher, rollback};
-use gogo::macapp::launch::GameDirs;
+use gogo::macapp::launch::{self as mac, GameDirs, GameState};
+use gogo::macapp::{bundle, doctor};
 use gogo_contract::Value;
 use gogo_gui_model::{Call, ErrorView};
 use tokio::runtime::Handle;
@@ -28,8 +33,13 @@ use super::engine::Engine;
 use super::errors;
 use super::install::Installs;
 
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+/// A game here is a Mac app, not a Linux set-up.
+const MAC: bool = cfg!(target_os = "macos");
 
 /// Starts a game's launcher, behind a trait so that tests start nothing.
 pub(crate) trait Launcher: Send + Sync {
@@ -172,9 +182,6 @@ impl Player {
 
     /// `game.play` and `exe.run`: returns at once.
     pub(super) fn run(self: &Arc<Self>, call: &Call) -> Result<(), ErrorView> {
-        if !cfg!(target_os = "linux") {
-            return Err(errors::unavailable());
-        }
         let unknown = |what| ErrorView::usage("This action can't run", what);
         let id = call
             .text("id")
@@ -189,6 +196,10 @@ impl Player {
         } else {
             number("exe")
         };
+        // The Mac's launcher runs the game's own program only.
+        if !cfg!(target_os = "linux") && (!MAC || exe.is_some()) {
+            return Err(errors::unavailable());
+        }
         // Marked before the jobs are looked at, on the thread that queues them: from
         // here on none is queued for this game, and none that waits begins.
         if !self.engine.begin_start(id) {
@@ -212,7 +223,7 @@ impl Player {
 
     async fn start(self: Arc<Self>, id: u64, exe: Option<u64>) {
         let started = self.check_and_start(id, exe).await;
-        let (mut child, root, mark) = match started {
+        let (mut child, root, signs) = match started {
             Ok(started) => started,
             Err(error) => {
                 self.engine.end_start(id);
@@ -226,7 +237,7 @@ impl Player {
             if let Some(ended) = child.ended() {
                 break ended;
             }
-            if !registered && game::registered(&root, child.pid()) {
+            if !registered && has_registered(&root, child.pid()) {
                 registered = true;
                 self.started(id);
             }
@@ -236,11 +247,8 @@ impl Player {
             self.engine.end_start(id);
         }
         // Read once the launcher has ended: it wrote the mark before it exited.
-        let ran = mark.as_deref().map(|mark| {
-            let ran = made(mark);
-            let _ = std::fs::remove_file(mark);
-            ran
-        });
+        let ran = signs.mark.as_deref().map(take);
+        let told = signs.told(child.pid());
         (self.changed)(id);
         if ended == Ended::Unknown {
             tracing::warn!("could not tell how the launcher of game {id} ended");
@@ -255,6 +263,8 @@ impl Player {
                 "The program ended with an error",
                 "The game's logs say why.",
             ));
+        } else if ran.map_or(!registered, |ran| !ran) && told {
+            tracing::warn!("the launcher of game {id} refused to start it and said why");
         } else if ran.map_or(!registered, |ran| !ran) {
             // Many games end with an error code on a normal quit, so only a launcher
             // that failed before the game ran is said: by its mark when it makes one,
@@ -277,30 +287,32 @@ impl Player {
         &self,
         id: u64,
         exe: Option<u64>,
-    ) -> Result<(Box<dyn Started>, PathBuf, Option<PathBuf>), ErrorView> {
-        actions::built(&self.engine, id).await?;
+    ) -> Result<(Box<dyn Started>, PathBuf, Signs), ErrorView> {
+        actions::built_for(&self.engine, id, !MAC).await?;
         let launcher = self.engine.launcher();
         tokio::task::spawn_blocking(move || {
-            let (program, args, root) = ready(id, exe)?;
+            let (program, args, root) = if MAC { mac_ready(id)? } else { ready(id, exe)? };
             // A one-off is said on any error, so it needs no mark.
-            let mark = exe
-                .is_none()
-                .then(|| {
-                    started_mark(
-                        &root,
-                        std::env::var_os("XDG_RUNTIME_DIR"),
-                        id,
-                        runtime_boundary().as_deref(),
-                    )
-                })
-                .flatten();
+            let above = runtime_boundary();
+            let mark = if MAC {
+                mac_mark(&program, &std::env::temp_dir(), id, above.as_deref())
+            } else if exe.is_none() {
+                let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+                started_mark(&root, runtime, id, above.as_deref())
+            } else {
+                None
+            };
+            let signs = Signs {
+                log: (MAC && mark.is_none()).then(|| LogEnd::of(id)),
+                mark,
+            };
             let child = launcher
-                .start(&program, &args, mark.as_deref())
+                .start(&program, &args, signs.mark.as_deref())
                 .map_err(|e| {
                     tracing::warn!("the launcher did not start: {}", e.kind());
                     ErrorView::failed("The game could not be started", "Run its setup again.")
                 })?;
-            Ok((child, root, mark))
+            Ok((child, root, signs))
         })
         .await
         .unwrap_or_else(|_| {
@@ -310,6 +322,83 @@ impl Player {
             ))
         })
     }
+}
+
+fn has_registered(root: &Path, pid: u32) -> bool {
+    if MAC {
+        doctor::registered(root, pid)
+    } else {
+        game::registered(root, pid)
+    }
+}
+
+/// What a launcher leaves to say how its start went, to read once it has ended.
+struct Signs {
+    /// Where it says that the game ran.
+    mark: Option<PathBuf>,
+    /// A Mac launcher that isn't asked for a mark: its log, for its alerts.
+    log: Option<LogEnd>,
+}
+
+impl Signs {
+    /// Did the launcher `pid` tell the user itself why the game did not start? Linux's
+    /// does not say.
+    fn told(&self, pid: u32) -> bool {
+        match (&self.mark, &self.log) {
+            (Some(mark), _) if MAC => {
+                let mut told = mark.clone().into_os_string();
+                told.push(mac::TOLD_SUFFIX);
+                take(Path::new(&told))
+            }
+            (None, Some(log)) => log.has_alert(pid),
+            _ => false,
+        }
+    }
+}
+
+/// A game's `launch.log` and its length before a launcher started.
+struct LogEnd {
+    log: PathBuf,
+    end: usize,
+}
+
+impl LogEnd {
+    fn of(id: u64) -> LogEnd {
+        // As the launcher finds it.
+        let dir = std::env::var_os("GOGO_LOG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(
+                || gogo::state::logs_root().join(id.to_string()),
+                PathBuf::from,
+            );
+        let log = dir.join("launch.log");
+        let end = log.metadata().map_or(0, |m| m.len() as usize);
+        LogEnd { log, end }
+    }
+
+    /// Did the launcher `pid` come to an alert since? It logs one before it shows it, so
+    /// this can't tell one that could not be shown, unless the launcher said that too.
+    fn has_alert(&self, pid: u32) -> bool {
+        let log = std::fs::read(&self.log).unwrap_or_default();
+        let new = String::from_utf8_lossy(log.get(self.end..).unwrap_or_default());
+        new.contains(&format!(" [{pid}] dialog: "))
+            && !new.contains(&format!(" [{pid}] the dialog could not be shown"))
+    }
+}
+
+/// Was `mark` [`made`]? It is removed.
+fn take(mark: &Path) -> bool {
+    let made = made(mark);
+    let _ = std::fs::remove_file(mark);
+    made
+}
+
+/// [`started_mark`] for the launcher `program` of a Mac app, in the user's own temp dir:
+/// a Mac has no runtime dir.
+fn mac_mark(program: &Path, temp: &Path, id: u64, above: Option<&Path>) -> Option<PathBuf> {
+    // It is under /var, a link; the checks want the real path.
+    let temp = temp.canonicalize().ok()?;
+    mark_in(program, mac::STARTED_SINCE, Some(temp.into()), id, above)
 }
 
 /// Where a launcher of this version says the game ran: a file of its own in the
@@ -322,10 +411,22 @@ fn started_mark(
     id: u64,
     above: Option<&Path>,
 ) -> Option<PathBuf> {
+    let script = root.join(game::LAUNCH_SH);
+    mark_in(&script, launcher::STARTED_SINCE, runtime, id, above)
+}
+
+/// [`started_mark`] for the launcher `script`, which honours it from version `since`.
+fn mark_in(
+    script: &Path,
+    since: u32,
+    runtime: Option<OsString>,
+    id: u64,
+    above: Option<&Path>,
+) -> Option<PathBuf> {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let script = std::fs::read_to_string(root.join(game::LAUNCH_SH)).ok()?;
+    let script = std::fs::read_to_string(script).ok()?;
     let version: u32 = launcher::version_of(&script)?.parse().ok()?;
-    if version < launcher::STARTED_SINCE {
+    if version < since {
         return None;
     }
     // A runtime dir that is a real dir of this user nobody else can enter, and a
@@ -420,4 +521,30 @@ fn ready(id: u64, exe: Option<u64>) -> Result<(PathBuf, Vec<OsString>, PathBuf),
     })?;
     let args = plan.argv();
     Ok((plan.launch_sh, args, dirs.root))
+}
+
+/// [`ready`] for a game that is a Mac app: the launcher inside the bundle gogo recorded.
+fn mac_ready(id: u64) -> Result<(PathBuf, Vec<OsString>, PathBuf), ErrorView> {
+    let gogid = id.to_string();
+    let no_setup = || ErrorView::usage("The game is not set up", "Run its setup first.");
+    let dirs = GameDirs::for_game(&gogid).map_err(|_| no_setup())?;
+    let state = GameState::load(&dirs.state_toml)
+        .ok()
+        .flatten()
+        .ok_or_else(no_setup)?;
+    // Another app may be at that path by now.
+    let ours = gogo::macapp::setup::target_gogid(&state.bundle.to_string_lossy());
+    let program = bundle::executable(&state.bundle)
+        .filter(|_| ours.is_ok_and(|ours| ours == gogid))
+        .ok_or_else(|| {
+            ErrorView::usage(
+                "The game's app was not found",
+                "Put it back where it was, or build it again.",
+            )
+        })?;
+    if doctor::live_launcher(&dirs.root).is_some() || !doctor::prefix_procs(&dirs.prefix).is_empty()
+    {
+        return Err(ErrorView::usage("The game is running", "Quit it first."));
+    }
+    Ok((program, Vec::new(), dirs.root))
 }

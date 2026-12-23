@@ -13,9 +13,10 @@ use gogo_gui_model::Model;
 
 use super::CoreBackend;
 use super::local::ThisMachine;
-use super::tests::{SignedIn, assert_shape, field, gog, rig_on, scratch, value};
+use super::tests::{SignedIn, assert_shape, field, gog, rig_on, value};
 
-const MARKER: &str = "GOGO_GUI_ISOLATED";
+pub(super) use super::tests::{isolated_in, root};
+
 pub(super) const ID: &str = "10";
 /// Secrets planted in settings: none may reach a value.
 const CANARIES: [&str; 3] = ["CANARY-wrapper", "CANARY-flag", "CANARY-env"];
@@ -28,59 +29,6 @@ pub(super) fn isolated(test: &str) -> bool {
 /// [`isolated`]; `comet` gives the child a made-up Comet of its own.
 fn isolated_with(test: &str, comet: bool) -> bool {
     isolated_in("core::local_tests", test, comet)
-}
-
-/// [`isolated_with`] for a test of another module.
-pub(super) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
-    if std::env::var_os(MARKER).is_some() {
-        return true;
-    }
-    let scratch = scratch();
-    let home = scratch.path().canonicalize().expect("a scratch home");
-    // A runtime dir, as a session has one: the app uses it only if nobody else can enter.
-    // And gogo's home, private whatever the umask: its folders are walked and vetted.
-    for dir in ["run", "gogo"] {
-        use std::os::unix::fs::DirBuilderExt as _;
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(home.join(dir))
-            .expect("a private folder");
-    }
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
-    child
-        .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
-        .env(MARKER, "1")
-        // A limit set for the developer's runs would refuse the tests' own.
-        .env_remove("GOGO_LIMIT")
-        .env("HOME", &home)
-        .env("GOGO_HOME", home.join("gogo"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_RUNTIME_DIR", home.join("run"))
-        .env_remove("GOGO_CONFIG")
-        .env_remove("GOGO_COMPAT_DIR")
-        .env_remove("GOGO_COMET");
-    if comet {
-        use std::os::unix::fs::PermissionsExt as _;
-        let file = home.join("comet");
-        std::fs::write(&file, "#!/bin/sh\n").expect("a made-up Comet");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("a mode");
-        child.env("GOGO_COMET", file);
-    }
-    let status = child.output().expect("the child runs");
-    let out = String::from_utf8_lossy(&status.stdout);
-    assert!(
-        status.status.success() && out.contains("1 passed"),
-        "{out}\n{}",
-        String::from_utf8_lossy(&status.stderr)
-    );
-    false
-}
-
-pub(super) fn root() -> PathBuf {
-    PathBuf::from(std::env::var_os("GOGO_HOME").expect("set for the child"))
 }
 
 /// A built Linux game, as far as the readers look.

@@ -1308,7 +1308,7 @@ As built: play and file actions (#802):
     configuration. Nothing is asked of the cloud. Linux only.
 - The built-in skins' game page offers the game folder, the prefix and the logs under
   "More"; the saves page offers the save folder.
-- **Play and other programs** (`core/play.rs`, Linux only). The app starts the game's
+- **Play and other programs** (`core/play.rs`; on macOS `game.play` without an `exe` only). The app starts the game's
   `launch.sh` as the menu entry does: no pipes, a process group of its own, so closing
   the app leaves the game running. `exe.run` adds the arguments of `linux-app run`.
   - Refused: not set up; a set-up, build or snapshot job of the game in the queue; a
@@ -1340,6 +1340,24 @@ As built: play and file actions (#802):
     `exe` is a one-off and is said the same way. One that a signal ended (someone closed
     it) is never said. When how a launcher ended can't be read, that is logged and not
     said.
+  - On macOS (#986) the app runs the launcher inside the game's `.app` directly, not
+    through `open`, so that it is the launcher's parent and learns how it ended. The
+    bundle is the one `state.toml` records; its config must name this game, and
+    `CFBundleExecutable` must be a plain file name in `Contents/MacOS`. The bundle, its
+    folders, the launcher and its config must be real files and folders of this user that
+    not everyone can write, as another user may have put a bundle where the game's used
+    to be. One that a group can write is accepted: a build under umask 002 makes it.
+    Refused: no
+    `state.toml` (a portable bundle has none), the bundle gone, or anything of the game
+    running. The file for "the game ran" is in `gogo-gui/` in the user's temp dir, by its
+    real path and with the same checks.
+  - On macOS a failure is said once: by the launcher's own alert, or else by the app.
+    The launcher makes `<file>.told` when its alert was shown (design 16 §8). A bundle
+    whose launcher has no version, or no private temp dir: the app goes by registration,
+    and takes the user as told when this launcher logged an alert in `launch.log`, which
+    says that it came to the alert, not that it was displayed.
+  - A game whose launcher is registered has the status `running` on both systems, as of
+    the last read of the sources; nothing polls for it.
   - The built-in skins list the programs beside the primary one on the game page's Setup
     tab, one Run button each.
 - **Verify and repair** (`core/download/verify.rs`, both platforms). The logic moved
