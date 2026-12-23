@@ -1015,21 +1015,39 @@ fn teardown(dirs: &GameDirs, state: Option<&GameState>) {
 
 /// The pid of a running launcher of this game (`.launchers/<pid>` holding
 /// its start time, as the launcher writes it), if any.
-pub(crate) fn live_launcher(game_root: &Path) -> Option<u32> {
+pub fn live_launcher(game_root: &Path) -> Option<u32> {
     std::fs::read_dir(game_root.join(".launchers"))
         .ok()?
         .flatten()
         .find_map(|e| {
             let pid: u32 = e.file_name().to_str()?.parse().ok()?;
             let start = std::fs::read_to_string(e.path()).ok()?;
-            let out = Command::new("ps")
-                .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
-                .output()
-                .ok()?;
-            let line = String::from_utf8_lossy(&out.stdout);
-            let (stat, lstart) = line.trim().split_once(' ')?;
-            (!stat.starts_with('Z') && lstart.trim() == start.trim()).then_some(pid)
+            alive_since(pid, start.trim()).then_some(pid)
         })
+}
+
+/// Is `pid` alive, not a zombie, and the process that started at `start`, as
+/// the launcher's `ps -o lstart=` says it? The launcher asks in the C locale and
+/// UTC. One from before that asked in its own locale and zone, so a record that
+/// differs is also compared in this process's, which a launcher it started
+/// shares. A record in yet another never matches: it can't make a game look
+/// running for good, and [`prefix_procs`] still finds one that is.
+fn alive_since(pid: u32, start: &str) -> bool {
+    let is = |fixed: bool| {
+        let mut ps = Command::new("ps");
+        ps.args(["-o", "stat=,lstart=", "-p", &pid.to_string()]);
+        if fixed {
+            ps.env("LC_ALL", "C").env("TZ", "UTC");
+        }
+        let out = ps.output().ok()?;
+        let line = String::from_utf8_lossy(&out.stdout);
+        let (stat, lstart) = line.trim().split_once(' ')?;
+        (!stat.starts_with('Z')).then(|| lstart.trim() == start)
+    };
+    match is(true) {
+        Some(false) => is(false) == Some(true),
+        same => same == Some(true),
+    }
 }
 
 /// Processes of this user that belong to `prefix`: its wineserver (cwd in
@@ -1198,6 +1216,32 @@ mod tests {
             normalize(Path::new("/s/p/dosdevices/../drive_c")),
             Path::new("/s/p/drive_c")
         );
+    }
+
+    /// `ps -o lstart=` of this process with `env`.
+    #[cfg(target_os = "macos")]
+    fn lstart(env: &[(&str, &str)]) -> String {
+        let mut ps = Command::new("ps");
+        ps.args(["-o", "lstart=", "-p", &std::process::id().to_string()]);
+        let out = ps.envs(env.iter().copied()).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_launcher_is_live_by_its_start_in_c_and_utc_or_as_we_say_it() {
+        let me = std::process::id();
+        let (fixed, ours) = (lstart(&[("LC_ALL", "C"), ("TZ", "UTC")]), lstart(&[]));
+        assert!(alive_since(me, &fixed));
+        assert!(alive_since(me, &ours), "an older launcher's record");
+        assert!(!alive_since(me, "Thu Jan  1 00:00:00 1970"));
+        // Neither: not running, rather than running for good.
+        for other in [("LC_ALL", "fr_FR.UTF-8"), ("TZ", "Asia/Kathmandu")] {
+            let other = lstart(&[other]);
+            if other != fixed && other != ours {
+                assert!(!alive_since(me, &other), "{other}");
+            }
+        }
     }
 
     #[test]

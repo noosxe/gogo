@@ -654,7 +654,13 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
   watchdog removes a dead launcher's file. If another launcher of this game is still
   running at teardown, the teardown leaves the shared wineserver alone (no
   `wineserver -k`, no `SIGKILL` of the server) and only ends its own game's process
-  group. This applies to the signal path too. Stale files (a dead pid, or a reused
+  group. This applies to the signal path too. The start time is `ps -o lstart=` in the
+  C locale and UTC, as gogo reads it, so neither a language nor a time zone that changes
+  while the game runs matters. A launcher built before that wrote it in its own locale
+  and zone: gogo and a newer launcher compare a record that differs in their own too, and
+  one that matches neither counts as stale, never as running. The other way round can't
+  be helped: a launcher from before that reads a newer one's record as stale, so when it
+  tears down it ends the newer one's game too, until its bundle is rebuilt. Stale files (a dead pid, or a reused
   pid with another start time) are ignored and removed.
 - *#986 launcher version.* The script has a `LAUNCHER_VERSION=` line (1), which
   `launch.log` and the run log's header name. A bundle is signed, so it keeps the
