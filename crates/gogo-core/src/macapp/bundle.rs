@@ -96,6 +96,52 @@ pub fn write_info_plist(
     Ok(())
 }
 
+/// The launcher inside the v2 bundle `app`, for gogo to run: the file its
+/// `Info.plist`, as [`write_info_plist`] writes it, names. `None` when there is
+/// none, when the name isn't a plain file name of a file in `Contents/MacOS`,
+/// or when the bundle isn't [`ours`]: another user may have put one where the
+/// game's used to be.
+pub fn executable(app: &Path) -> Option<PathBuf> {
+    let contents = app.join("Contents");
+    let plist = std::fs::read_to_string(contents.join("Info.plist")).ok()?;
+    let (_, rest) = plist.split_once("<key>CFBundleExecutable</key>")?;
+    let (name, _) = rest
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")?;
+    // `&amp;` last: `&amp;lt;` is the text `&lt;`.
+    let name = name
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\0']) {
+        return None;
+    }
+    let (macos, resources) = (contents.join("MacOS"), contents.join("Resources"));
+    let file = macos.join(name);
+    let dirs = [app, &contents, &macos, &resources];
+    let files = [
+        file.clone(),
+        contents.join("Info.plist"),
+        resources.join("gogo-launch.toml"),
+        resources.join("launch.conf"),
+    ];
+    (dirs.iter().all(|d| ours(d, true)) && files.iter().all(|f| ours(f, false))).then_some(file)
+}
+
+/// A real dir (or file), not a link, that is this user's and that not everyone
+/// can write. One its group can write is fine: a build under umask 002 makes it.
+fn ours(path: &Path, dir: bool) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    path.symlink_metadata().is_ok_and(|m| {
+        (if dir { m.is_dir() } else { m.is_file() })
+            && m.uid() == rustix::process::geteuid().as_raw()
+            && m.mode() & 0o002 == 0
+    })
+}
+
 /// The renderer's licence notice (`LICENSE-<id>.txt`), written like the
 /// runtime's: v2 bundles carry no renderer files, so the notice says where
 /// they come from. wined3d is part of Wine (`LICENSE-wine.txt`).
@@ -623,5 +669,55 @@ mod bundle_tests {
         assert!(!list.contains("ResourceFork"), "detritus remains: {list}");
         assert!(!list.contains("FinderInfo"), "detritus remains: {list}");
         assert!(!list.contains("ResourceFork"), "detritus remains: {list}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_executable_is_a_plain_file_in_the_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = layout(tmp.path(), "App");
+        create_layout(&bundle).unwrap();
+        for config in ["gogo-launch.toml", "launch.conf"] {
+            std::fs::write(bundle.resources.join(config), "").unwrap();
+        }
+        let set = |name: &str| write_info_plist(&bundle, name, "x", None).unwrap();
+        assert_eq!(executable(&bundle.root), None, "no Info.plist");
+        let name = "Tom & Jerry's <\"&lt;\">";
+        set(name);
+        assert_eq!(executable(&bundle.root), None, "no such file");
+        let file = bundle.macos.join(name);
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(executable(&bundle.root), Some(file.clone()));
+
+        std::fs::write(bundle.contents.join("other"), "").unwrap();
+        std::os::unix::fs::symlink(&file, bundle.macos.join("link")).unwrap();
+        let absolute = file.to_string_lossy();
+        for bad in ["../other", &absolute, "", ".", "..", "link"] {
+            set(bad);
+            assert_eq!(executable(&bundle.root), None, "{bad}");
+        }
+
+        // What anyone can write, or a link, isn't run; what a group can write is.
+        use std::os::unix::fs::PermissionsExt as _;
+        set(name);
+        let chmod = |p: &Path, mode| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let conf = bundle.resources.join("launch.conf");
+        for path in [&bundle.root, &bundle.contents, &bundle.macos, &file, &conf] {
+            chmod(path, 0o777);
+            assert_eq!(executable(&bundle.root), None, "{path:?}");
+            chmod(path, 0o775);
+            assert!(executable(&bundle.root).is_some(), "{path:?}");
+        }
+        let link = tmp.path().join("Link.app");
+        std::os::unix::fs::symlink(&bundle.root, &link).unwrap();
+        assert_eq!(executable(&link), None);
+        // Root's, as another user's would be.
+        assert!(!ours(Path::new("/"), true));
     }
 }

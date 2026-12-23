@@ -498,7 +498,7 @@ fn built(app: &App) -> Built {
             .unwrap_or_default(),
         dlc_count: app.dlcs.len(),
         last_played: app.last_launch.as_deref().and_then(local_seconds),
-        running: app.linux && running(&app.root),
+        running: running(app.linux, &app.root),
         stopped_update: app
             .linux
             .then(|| stopped_update(&app.root, &app.gogid, content))
@@ -565,8 +565,14 @@ pub(super) fn is_path(value: &str) -> bool {
     value.starts_with("path:") || value.starts_with('/') || value.starts_with('~')
 }
 
-fn running(root: &Path) -> bool {
-    gogo::linuxapp::game::live_launcher(root).is_some()
+/// By the record of the game's launcher. On a Mac each record costs a `ps`, so this is
+/// only as fresh as the last read: nothing polls it.
+fn running(linux: bool, root: &Path) -> bool {
+    if linux {
+        gogo::linuxapp::game::live_launcher(root).is_some()
+    } else {
+        cfg!(target_os = "macos") && gogo::macapp::doctor::live_launcher(root).is_some()
+    }
 }
 
 /// `YYYY-MM-DD HH:MM` in the local zone, as the launch logs are named.

@@ -1026,6 +1026,13 @@ pub fn live_launcher(game_root: &Path) -> Option<u32> {
         })
 }
 
+/// Has the launcher with process id `pid` registered, and is it still that
+/// process?
+pub fn registered(game_root: &Path, pid: u32) -> bool {
+    std::fs::read_to_string(game_root.join(".launchers").join(pid.to_string()))
+        .is_ok_and(|start| alive_since(pid, start.trim()))
+}
+
 /// Is `pid` alive, not a zombie, and the process that started at `start`, as
 /// the launcher's `ps -o lstart=` says it? The launcher asks in the C locale and
 /// UTC. One from before that asked in its own locale and zone, so a record that

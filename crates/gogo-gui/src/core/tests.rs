@@ -2330,3 +2330,64 @@ async fn a_page_being_read_is_shared_with_its_pictures() {
     assert_eq!(page_reads(&server, 52).await, 1);
     assert_eq!(engine.pages_kept().1, 0, "no second entry made");
 }
+
+const MARKER: &str = "GOGO_GUI_ISOLATED";
+
+/// `true` in the child, which runs `test` of `module` in a made-up home of its own; the
+/// parent waits for it and returns. `comet` gives the child a made-up Comet.
+pub(crate) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
+    if std::env::var_os(MARKER).is_some() {
+        return true;
+    }
+    let scratch = scratch();
+    let home = scratch.path().canonicalize().expect("a scratch home");
+    // A runtime dir, as a session has one: the app uses it only if nobody else can enter.
+    // And gogo's home, private whatever the umask: its folders are walked and vetted.
+    for dir in ["run", "gogo"] {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.join(dir))
+            .expect("a private folder");
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
+    child
+        .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
+        .env(MARKER, "1")
+        // A limit set for the developer's runs would refuse the tests' own.
+        .env_remove("GOGO_LIMIT")
+        .env("HOME", &home)
+        .env("GOGO_HOME", home.join("gogo"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env_remove("GOGO_CONFIG")
+        .env_remove("GOGO_COMPAT_DIR")
+        .env_remove("GOGO_COMET");
+    // A Mac's app uses the user's temp dir for the same.
+    #[cfg(target_os = "macos")]
+    child
+        .env("TMPDIR", home.join("run"))
+        .env_remove("GOGO_LOG_DIR");
+    if comet {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = home.join("comet");
+        std::fs::write(&file, "#!/bin/sh\n").expect("a made-up Comet");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+        child.env("GOGO_COMET", file);
+    }
+    let status = child.output().expect("the child runs");
+    let out = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    false
+}
+
+pub(crate) fn root() -> PathBuf {
+    PathBuf::from(std::env::var_os("GOGO_HOME").expect("set for the child"))
+}

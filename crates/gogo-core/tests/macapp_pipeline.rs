@@ -2046,6 +2046,10 @@ fn v2_bundle_is_launcher_only_and_never_written() {
     // The bundle holds the launcher, the TOML + mirror, the plist and the
     // notice: nothing else (design 16 §0).
     let app = tmp.path().join("out/Treasure Adventure Game.app");
+    assert_eq!(
+        macapp::bundle::executable(&app),
+        Some(app.join("Contents/MacOS/Treasure Adventure Game"))
+    );
     let names: Vec<String> = tree_digest(&app).into_iter().map(|(n, _)| n).collect();
     assert_eq!(
         names,

@@ -1049,10 +1049,15 @@ async fn installed(engine: &Engine) -> Result<Arc<Installed>, ErrorView> {
 
 /// Only a game set up for Linux here has these settings.
 pub(super) async fn built(engine: &Engine, id: u64) -> Result<(), ErrorView> {
+    built_for(engine, id, true).await
+}
+
+/// A game set up here, for Linux or as a Mac app.
+pub(super) async fn built_for(engine: &Engine, id: u64, linux: bool) -> Result<(), ErrorView> {
     if installed(engine)
         .await?
         .get(&id)
-        .is_some_and(|game| game.linux)
+        .is_some_and(|game| game.linux == linux)
     {
         Ok(())
     } else {
