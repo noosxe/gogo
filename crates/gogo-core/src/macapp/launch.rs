@@ -920,6 +920,22 @@ pub fn write_bundle_config(resources: &Path, t: &LaunchToml) -> Result<(), MacAp
     Ok(())
 }
 
+/// The `LAUNCHER_VERSION=` in [`LAUNCHER`]: bumped with a change a caller must
+/// know about. A bundle is signed and keeps the launcher it was built with, and
+/// one built before versions has none.
+pub const LAUNCHER_VERSION: u32 = 1;
+
+/// The first [`LAUNCHER_VERSION`] that honours
+/// [`STARTED_ENV`](crate::linuxapp::launcher::STARTED_ENV), as Linux's
+/// `launch.sh` does: a file at that path once the game has run, and only then.
+/// The Mac's launcher also makes [`TOLD_SUFFIX`]'s.
+pub const STARTED_SINCE: u32 = 1;
+
+/// Added to the mark's path: the file the launcher makes once an alert of its
+/// own about a refused start was shown (and closed), so that the caller doesn't
+/// say it again. No alert, or one that could not be shown: no file.
+pub const TOLD_SUFFIX: &str = ".told";
+
 /// The v2 launcher (design 16 §8), plain bash 3.2 (what macOS ships) with no
 /// dependencies beyond `/usr/bin/shasum`, `osascript` and, for teardown,
 /// `stat`/`lsof`/`ps`.
@@ -930,9 +946,16 @@ pub const LAUNCHER: &str = r#"#!/bin/bash
 # portable bundle (#84, PORTABLE=1) runs the Wine inside it instead, and
 # sets the prefix up itself: the Mac it runs on may have no gogo.
 set -u
+LAUNCHER_VERSION=1
 # The environment as started, for "Try next renderer"'s relaunch (#78):
 # the exports below must not stack up across relaunches.
 ENV0="$(export -p)"
+# Where to say that the game ran, if the caller asked, and (.told) that an
+# alert said why it did not. Taken out of the environment: the game doesn't
+# see it. Files from an earlier run don't count.
+STARTED_FILE="${GOGO_LAUNCHER_STARTED:-}"
+unset GOGO_LAUNCHER_STARTED
+if [ -n "$STARTED_FILE" ]; then rm -f "$STARTED_FILE" "$STARTED_FILE.told"; fi
 CONTENTS="$(cd "$(dirname "$0")/.." && pwd)"
 RES="$CONTENTS/Resources"
 # Only a portable bundle's launch.conf sets it, never the environment.
@@ -954,12 +977,25 @@ LOG="$LOG_DIR/launch.log"
 
 log() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >>"$LOG"; }
 abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$STATE_ROOT" "$1" ;; esac; }
+# Make $STARTED_FILE$1. Noclobber: a file or symlink put there since is
+# refused, not written through.
+leave_mark() {
+    [ -n "$STARTED_FILE" ] || return 0
+    ( set -C; : >"$STARTED_FILE$1" ) 2>/dev/null || log "could not write $STARTED_FILE$1"
+}
+# An alert about a start that was refused (GOGO_LAUNCHER_DIALOG: see ask).
 dialog() {
     log "dialog: $1"
-    [ -n "${GOGO_LAUNCHER_NO_DIALOG:-}" ] && return 0
-    /usr/bin/osascript -e 'on run argv' \
-        -e 'display alert (item 1 of argv) message (item 2 of argv) as critical' \
-        -e 'end run' "$TITLE" "$1" >/dev/null 2>&1 || true
+    if [ -n "${GOGO_LAUNCHER_DIALOG:-}" ]; then
+        "$GOGO_LAUNCHER_DIALOG" "$TITLE" "$1" >/dev/null 2>&1
+    elif [ -n "${GOGO_LAUNCHER_NO_DIALOG:-}" ]; then
+        return 0
+    else
+        /usr/bin/osascript -e 'on run argv' \
+            -e 'display alert (item 1 of argv) message (item 2 of argv) as critical' \
+            -e 'end run' "$TITLE" "$1" >/dev/null 2>&1
+    fi || { log "the dialog could not be shown"; return 0; }
+    leave_mark .told
 }
 load_state() {
     # shellcheck source=/dev/null
@@ -1071,7 +1107,7 @@ portable_init() {
     return 0
 }
 
-log "launch $TITLE ($GOGID) from $CONTENTS"
+log "launch $TITLE ($GOGID) from $CONTENTS (launcher $LAUNCHER_VERSION)"
 want="$(current_stamp)"
 # Why this run isn't on the config asked for (a retarget to a runtime that
 # isn't in the store, #69): for the run log's header.
@@ -1289,6 +1325,7 @@ start_run_log() {
         printf '# gogo run log: %s (%s)\n' "$TITLE" "$GOGID"
         printf '# started: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
         if [ -n "$SETUP_ERR" ]; then printf '# setup: %s\n' "$SETUP_ERR"; fi
+        printf '# launcher: %s\n' "$LAUNCHER_VERSION"
         printf '# runtime: %s\n' "$RUNTIME"
         printf '# runtime_dir: %s\n' "${RUNTIME_DIR:-}"
         printf '# renderer: %s\n' "$RENDERER"
@@ -1458,6 +1495,8 @@ log "wine exited $rc; waiting for the prefix's wineserver"
 "$WINESERVER_BIN" -w >/dev/null 2>&1 &
 wait $!
 log "prefix idle"
+# The game ran: every refusal is behind us.
+leave_mark ""
 stop_watchdog
 unregister_launch
 end_run_log "$rc"
@@ -1524,6 +1563,15 @@ mod launch_tests {
             ],
             ..sample()
         }
+    }
+
+    #[test]
+    fn the_launcher_carries_its_version() {
+        use crate::linuxapp::launcher::{STARTED_ENV, version_of};
+        let version = LAUNCHER_VERSION.to_string();
+        assert_eq!(version_of(LAUNCHER), Some(version.as_str()));
+        assert!(LAUNCHER.contains(&format!("${{{STARTED_ENV}:-}}")));
+        assert!(LAUNCHER.contains(&format!("leave_mark {TOLD_SUFFIX}\n")));
     }
 
     #[test]
