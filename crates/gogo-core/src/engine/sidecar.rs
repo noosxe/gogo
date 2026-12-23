@@ -124,6 +124,12 @@ impl PlanDoc {
     }
 }
 
+/// Whether `{dest}.part` is a file of `size` bytes, as the download leaves it from
+/// before its first done-bit (04 §4).
+pub fn part_has_size(dest: &std::path::Path, size: u64) -> bool {
+    std::fs::metadata(part_path(dest)).is_ok_and(|m| m.is_file() && m.len() == size)
+}
+
 /// Load the plan sidecar if it exists and parses; corrupt → `None` (fresh download,
 /// `docs/design/04` §8).
 pub fn load_plan(dest: &std::path::Path) -> Option<PlanDoc> {

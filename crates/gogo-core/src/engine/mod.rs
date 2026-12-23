@@ -246,7 +246,7 @@ pub fn partial(task: &FileTask) -> Option<Partial> {
             && plan.file_id == task.file.id
             // GOG keeps file ids across versions.
             && plan.is_for(task.total_size, task.entry.version.as_deref());
-        if !same || !sidecar::part_path(&dest).is_file() {
+        if !same || !sidecar::part_has_size(&dest, plan.total_size) {
             return None;
         }
         let bitmap = sidecar::load_bitmap(&dest, plan.chunks.len());
@@ -551,7 +551,7 @@ async fn download_one_inner(
     }
 
     // Sidecar plan + resume bitmap (04 §3). Done-bits count only under a plan that
-    // says which bytes they are for.
+    // says which bytes they are for, beside a `.part` that can still hold them.
     let chunks = chunk_works(&doc);
     let warn = |what: &str| {
         let _ = scope.events().send(ProgressEvent::Warn {
@@ -559,8 +559,10 @@ async fn download_one_inner(
         });
     };
     let has_bits = sidecar::bitmap_path(&dest).exists();
+    // The `.part` gets its full size before any done-bit is saved.
+    let part_usable = sidecar::part_has_size(&dest, doc.total_size);
     match sidecar::load_plan(&dest) {
-        Some(plan) if plan.matches(&doc) => {
+        Some(plan) if plan.matches(&doc) && (part_usable || !has_bits) => {
             // Without chunk rows only the size can be compared.
             if doc.chunks.is_empty() && has_bits {
                 warn("can't tell whether the remote file changed");
@@ -568,13 +570,14 @@ async fn download_one_inner(
             }
         }
         saved => {
-            if saved.is_some() {
-                warn("remote file changed");
-            } else if has_bits {
-                warn("resume plan missing or unreadable");
+            match saved {
+                Some(plan) if !plan.matches(&doc) => warn("remote file changed"),
+                Some(_) => warn("partial download is missing or incomplete"),
+                None if has_bits => warn("resume plan missing or unreadable"),
+                None => {}
             }
-            // The new plan is saved last: after a crash at any step, the plan on
-            // disk is still missing or stale, so the next run starts over again.
+            // The bitmap goes first: a crash at any later step leaves no done-bit
+            // to trust, whichever plan is on disk.
             sidecar::remove_bitmap(&dest)?;
             dest_lock.set_len(0)?;
             sidecar::save_plan(

@@ -100,11 +100,12 @@ time-limited, so they are never cached or persisted:
   no-chunks case.
 - Plan validation on resume: the sidecar's `total_size`, chunk count, `from/to` spans and
   chunk MD5s must match the fresh `ChecksumDoc`; a mismatch means GOG replaced the file →
-  start that file over (warn). Done-bits are kept only under a matching plan, so a bitmap
-  with a missing or unreadable plan is dropped too (warn). Starting over deletes the bitmap
-  (and fsyncs the directory, best effort), empties the `.part`, then saves the new plan, in
-  that order: after a crash at any step the plan on disk is still missing or stale, so the
-  next run starts over again.
+  start that file over (warn). Done-bits are kept only under a matching plan and beside a
+  `.part` that is a file of `total_size` bytes (§4 sizes it before any bit is saved), so a
+  bitmap with a missing or unreadable plan, or a missing or wrong-size `.part`, is dropped
+  too (warn). Starting over deletes the bitmap (and fsyncs the directory, best effort),
+  empties the `.part`, then saves the new plan, in that order: after a crash at any step no
+  untrusted done-bit is left.
 - A doc without chunk rows leaves only the size to compare (the plan has no root `md5`), so
   its done-bit is never kept (warn). The bit is set only once the whole file is down, so
   this costs a repeat download only after a crash before the final rename.
@@ -160,7 +161,7 @@ tmp+rename per completion — a 6k-chunk file updates ~750 B, not ~600 KB of JSO
 Done-bits are durable claims (04 §4 ordering): a chunk is recorded done only after its
 bytes are fsynced, so **resume never re-verifies completed chunks** — no re-read, no
 re-download, even after a power cut. This holds only while the plan matches the remote file
-(§3).
+and the `.part` has its full size (§3).
 
 Per-run retry `attempts` live in memory only (budgets reset on resume); done-bits are the
 only persisted progress.
@@ -233,8 +234,10 @@ Orphaned `.part` files (no sidecar, or sidecar for a different product) are repo
 Before executing: `fs4::available_space(dest volume)` vs Σ(remaining bytes of planned tasks +
 100 MiB margin). Insufficient → list shortfall, exit 6, download nothing. `--no-disk-check`
 skips (for exotic filesystems where the call lies). For a resumed file, only the chunks its
-bitmap records as done are subtracted (the `.part` is sparse, so its length says nothing),
-and only when the sidecar was written for the version and size the catalog lists now (§5).
+bitmap records as done are subtracted (the `.part` is sparse, so its length doesn't say how
+much is done), only when the sidecar was written for the version and size the catalog lists
+now (§5), and only when the `.part` has the file's full size: one of any other size counts as
+nothing (§3).
 
 The `available_space` call sits behind a small `FreeSpace` trait (fs4 impl in production,
 mock impl in tests — review D4).

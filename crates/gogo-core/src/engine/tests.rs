@@ -277,6 +277,7 @@ async fn resume_skips_completed_chunks() {
     let mut part_file = std::fs::File::create(crate::engine::sidecar::part_path(&dest)).unwrap();
     use std::io::Write;
     part_file.write_all(b"hello").unwrap();
+    part_file.set_len(10).unwrap(); // sized before any chunk is marked done
     drop(part_file);
 
     let mut task = task_for(format!("{}/downlink", server.uri()), 10);
@@ -925,4 +926,61 @@ fn a_part_renamed_away_is_no_longer_the_locked_file() {
     // And a third one has started on it again.
     std::fs::File::create(&part).unwrap();
     assert!(!crate::engine::still_at(&handle, &part));
+}
+
+#[tokio::test]
+async fn done_bits_without_a_part_file_are_dropped() {
+    let parts = ["hello", "world"];
+    let got = resume_with(&parts, &parts, |dest| {
+        crate::engine::sidecar::save_bitmap(dest, &[0b11]).unwrap();
+        std::fs::remove_file(crate::engine::sidecar::part_path(dest)).unwrap();
+    })
+    .await;
+    assert_started_over(&got, &parts, "partial download is missing or incomplete");
+}
+
+#[tokio::test]
+async fn done_bits_of_a_truncated_part_file_are_dropped() {
+    let parts = ["hello", "world"];
+    let got = resume_with(&parts, &parts, |dest| {
+        let part = crate::engine::sidecar::part_path(dest);
+        let file = std::fs::OpenOptions::new().write(true).open(part).unwrap();
+        file.set_len(3).unwrap();
+    })
+    .await;
+    assert_started_over(&got, &parts, "partial download is missing or incomplete");
+}
+
+#[tokio::test]
+async fn sidecars_left_beside_a_finished_file_do_not_stand_in_for_it() {
+    let _env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let ctx = test_ctx(root.path()).await;
+    let server = MockServer::start().await;
+    mount_file(&server, &["hello", "world"], None).await;
+    let dest = root.path().join("setup_game_(1).exe");
+    let run = || {
+        let mut task = task_for(format!("{}/downlink", server.uri()), 10);
+        task.dir = root.path().to_path_buf();
+        execute(&ctx, vec![task])
+    };
+
+    // A crash between the final rename and the removal of the sidecars.
+    let xml = checksum_xml(
+        "setup_game_(1).exe",
+        &[(&md5_hex(b"hello"), 0, 4), (&md5_hex(b"world"), 5, 9)],
+    );
+    let doc = crate::gog::checksum::parse(&xml).unwrap();
+    let plan = crate::engine::sidecar::PlanDoc::from_checksum(1, None, "en1installer0", &doc);
+    crate::engine::sidecar::save_plan(&dest, &plan).unwrap();
+    crate::engine::sidecar::save_bitmap(&dest, &[0b11]).unwrap();
+    std::fs::write(&dest, "helloworld").unwrap();
+
+    assert_eq!(run().await.skipped, 1, "the finished file is adopted");
+    assert!(cdn_ranges(&server).await.is_empty());
+
+    std::fs::remove_file(&dest).unwrap();
+    assert_eq!(run().await.ok, 1);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "helloworld");
+    assert_eq!(cdn_ranges(&server).await, ["bytes=0-4", "bytes=5-9"]);
 }
