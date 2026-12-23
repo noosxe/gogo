@@ -656,6 +656,18 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
   `wineserver -k`, no `SIGKILL` of the server) and only ends its own game's process
   group. This applies to the signal path too. Stale files (a dead pid, or a reused
   pid with another start time) are ignored and removed.
+- *#986 launcher version.* The script has a `LAUNCHER_VERSION=` line (1), which
+  `launch.log` and the run log's header name. A bundle is signed, so it keeps the
+  launcher it was built with; one built before this has no version, until a rebuild.
+- *#986 what the caller learns.* A caller that sets `GOGO_LAUNCHER_STARTED=<path>` gets
+  up to one of two files, in a private dir of its own. `<path>` means that the game ran:
+  it is made after `wineserver -w`, so past every refusal, whatever Wine's exit code
+  (as on Linux: design 18 §7.4). `<path>.told` means that the launcher refused and its
+  own alert was shown and closed: it is made only when the alert's command succeeded, so
+  not with dialogs off or no window session. Neither file means that nobody was told why
+  the game didn't run. The launcher removes both when it starts, takes the variable out
+  of the game's environment (a "Try next renderer" relaunch gets it back), and refuses
+  a file or link put there since. Not set: nothing is written.
 - Logs go to `~/Library/Logs/gogo/<gogid>/`: `launch.log` and one run log per launch
   (§8.1, #77).
 
@@ -687,6 +699,7 @@ A run log is a `# key: value` header, then Wine's stdout and stderr, then a foot
 ```text
 # gogo run log: Treasure Adventure Game (1207659013)
 # started: 2026-10-23 14:25:01 +0200
+# launcher: 1
 # runtime: winecx/24.0.7_7
 # runtime_dir: runtimes/winecx/24.0.7_7+dxmt-v0.80/…
 # renderer: dxmt

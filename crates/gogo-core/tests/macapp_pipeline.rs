@@ -55,6 +55,7 @@ case "$1" in
   # a TERM-ignoring child in the game's process group (#42 teardown test).
   C:*)
     printf 'DLLOV:%s\n' "${{WINEDLLOVERRIDES:-}}" >> "{log}"
+    [ -z "${{GOGO_LAUNCHER_STARTED:-}}" ] || echo "the mark's path leaked" >> "{log}"
     if [ -n "${{FAKE_WINE_HANG:-}}" ]; then
       (trap '' TERM; exec sleep 300) &
       # Renamed into place: the test reads it as soon as it exists.
@@ -2637,6 +2638,69 @@ fn v2_missing_prefix_without_gogo_refuses_to_launch() {
     drop(guard);
 }
 
+/// #986: the launcher says that the game ran by making the file its caller
+/// names, and, after a refusal, that its own alert was shown (`.told`). It
+/// makes neither unasked, clears what an earlier run left and won't write
+/// through a link.
+#[test]
+fn v2_launcher_says_whether_the_game_ran() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    unsafe { std::env::set_var("GOGO_HOME", &home) };
+    let opts = v2_opts(tmp.path(), &tmp.path().join("no-such-gogo"));
+    let plan = macapp::plan(&opts, None, &mut |_| {}).unwrap();
+    macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).unwrap();
+    let app = tmp.path().join("out/Treasure Adventure Game.app");
+    let marks = tmp.path().join("the marks");
+    std::fs::create_dir(&marks).unwrap();
+    let mark = marks.join("started");
+    let told = marks.join(format!("started{}", macapp::launch::TOLD_SUFFIX));
+    let left = || std::fs::read_dir(&marks).unwrap().count();
+    let env = gogo::linuxapp::launcher::STARTED_ENV;
+    let (shows, fails) = (tmp.path().join("shows"), tmp.path().join("fails"));
+    write_exec(&shows, "#!/bin/sh\nexit 0\n");
+    write_exec(&fails, "#!/bin/sh\nexit 1\n");
+    let elsewhere = tmp.path().join("elsewhere");
+
+    // The game ran, whatever its code; a stale file and a planted link go.
+    for code in ["0", "3"] {
+        std::fs::write(&told, "stale").unwrap();
+        let _ = std::fs::remove_file(&mark);
+        std::os::unix::fs::symlink(&elsewhere, &mark).unwrap();
+        let out = run_launcher(
+            &app,
+            &home,
+            &[(env, &mark), ("FAKE_WINE_EXIT", std::path::Path::new(code))],
+        );
+        assert_eq!(out.status.code(), code.parse().ok());
+        assert!(mark.symlink_metadata().unwrap().is_file(), "exit {code}");
+        assert!(!elsewhere.exists() && !told.exists(), "exit {code}");
+    }
+    let wine_log = std::fs::read_to_string(tmp.path().join("wine.log")).unwrap();
+    assert!(!wine_log.contains("leaked"), "{wine_log}");
+    // Not asked: nothing.
+    std::fs::remove_file(&mark).unwrap();
+    run_launcher(&app, &home, &[]);
+    assert_eq!(left(), 0);
+
+    // Refused: only an alert that was shown leaves its file.
+    std::fs::remove_dir_all(home.join("games/1207659013/prefix")).unwrap();
+    for (dialog, shown) in [(Some(&shows), true), (Some(&fails), false), (None, false)] {
+        std::fs::write(&mark, "stale").unwrap();
+        let mut vars = vec![(env, mark.as_path())];
+        vars.extend(dialog.map(|d| ("GOGO_LAUNCHER_DIALOG", d.as_path())));
+        let out = run_launcher(&app, &home, &vars);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!mark.exists(), "the game did not run");
+        assert_eq!(told.exists(), shown, "{dialog:?}");
+    }
+    run_launcher(&app, &home, &[("GOGO_LAUNCHER_DIALOG", &shows)]);
+    assert_eq!(left(), 0);
+    unsafe { std::env::remove_var("GOGO_HOME") };
+    drop(guard);
+}
+
 /// #42: SIGTERM to the launcher runs `wineserver -k` against this prefix and
 /// SIGKILLs what's left of the game's process group; an unrelated process
 /// stays alive.
@@ -3099,6 +3163,7 @@ sed -i.bak 1d "{answers}"
     std::fs::write(g.join("launch.conf"), conf).unwrap();
 
     let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display());
+    let mark = tmp.path().join("started");
     let out = run_launcher(
         &app,
         &home,
@@ -3107,9 +3172,12 @@ sed -i.bak 1d "{answers}"
             ("FAKE_WINE_SLEEP", std::path::Path::new("1")),
             ("GOGO_LAUNCHER_DIALOG", &dialog),
             ("PATH", std::path::Path::new(&path)),
+            (gogo::linuxapp::launcher::STARTED_ENV, &mark),
         ],
     );
     assert_eq!(out.status.code(), Some(1));
+    // The relaunch cleared the first run's mark and made its own (#986).
+    assert!(mark.is_file());
 
     // L4 now names the next renderer, written by gogo.
     let l4 = std::fs::read_to_string(home.join("compat/1207659013.toml")).unwrap();

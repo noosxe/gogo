@@ -1600,7 +1600,7 @@ the run log as `report.txt` and the button says **Save report**). `GOGO_LAUNCHER
 and `GOGO_LAUNCHER_NO_DIALOG` work as on the Mac, so the tests don't depend on any of
 these tools.
 
-*The mark that the game ran* (`LAUNCHER_VERSION` 19, #974). A caller that wants to know whether the game
+*The mark that the game ran* (`LAUNCHER_VERSION` 19, #974; the Mac's launcher: design 16 §8). A caller that wants to know whether the game
 itself ran, as the desktop app does to say a launch that failed, sets `GOGO_LAUNCHER_STARTED=<path>` in
 the launcher's environment. The launcher removes any file at that path when it starts, takes the variable
 out of its environment (the game and a wrapper's step don't see it), and creates the file once the game
