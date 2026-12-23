@@ -1225,13 +1225,18 @@ teardown() {
 WATCHDOG=""
 ME_START=""
 LIVE_DIR="$GAME_STATE/.launchers"
-proc_start() { ps -o lstart= -p "$1" 2>/dev/null; }
-# $1 is alive and is the process that started at $2: not a zombie, not a
-# reused pid.
-alive_as() {
+# In the C locale and UTC: gogo reads the record too and may run in others,
+# and the Mac's time zone may change while the game runs.
+proc_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
+# $1 is alive, not a zombie.
+alive() {
     case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in "" | Z*) return 1 ;; esac
-    [ "$(proc_start "$1")" = "$2" ]
 }
+# ... and is the process that started at $2, not a reused pid.
+alive_as() { alive "$1" && [ "$(proc_start "$1")" = "$2" ]; }
+# The same for the record of a launcher from before versions, which asked in
+# its own locale and zone: this Mac's, so ours.
+alive_as_old() { alive "$1" && [ "$(ps -o lstart= -p "$1" 2>/dev/null)" = "$2" ]; }
 # The pid of another running launcher of this game, if any.
 other_launcher() {
     local f pid start
@@ -1240,7 +1245,7 @@ other_launcher() {
         pid="${f##*/}"
         start="$(cat "$f" 2>/dev/null)"
         [ "$pid" = "$$" ] && [ "$start" = "$ME_START" ] && continue
-        if alive_as "$pid" "$start"; then printf '%s' "$pid"; return; fi
+        if alive_as "$pid" "$start" || alive_as_old "$pid" "$start"; then printf '%s' "$pid"; return; fi
         rm -f "$f"
     done
 }

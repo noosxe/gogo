@@ -2791,10 +2791,13 @@ fn spawn_hanging_launcher(
     app: &std::path::Path,
     home: &std::path::Path,
     pidfile: &std::path::Path,
+    zone: &str,
 ) -> (std::process::Child, i32) {
     let launcher = std::process::Command::new(app.join("Contents/MacOS/Treasure Adventure Game"))
         .env_clear()
         .env("HOME", home)
+        .env("LANG", "fr_FR.UTF-8")
+        .env("TZ", zone)
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("FAKE_WINE_HANG", pidfile)
         .env("GOGO_LAUNCHER_NO_DIALOG", "1")
@@ -2821,6 +2824,67 @@ fn spawn_hanging_launcher(
         .parse()
         .unwrap();
     (launcher, pid)
+}
+
+/// A launcher from before versions recorded its start in its own locale and
+/// zone. A newer one of the same game that is stopped still sees it: the
+/// record and the shared wineserver stay.
+#[test]
+fn v2_launcher_teardown_spares_an_older_launchers_game() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    unsafe { std::env::set_var("GOGO_HOME", &home) };
+    let opts = v2_opts(tmp.path(), &tmp.path().join("no-such-gogo"));
+    let plan = macapp::plan(&opts, None, &mut |_| {}).unwrap();
+    macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).unwrap();
+    let app = tmp.path().join("out/Treasure Adventure Game.app");
+    let wine_log = tmp.path().join("wine.log");
+    std::fs::write(&wine_log, "").unwrap();
+
+    let mut old = std::process::Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .unwrap();
+    // As the older launcher wrote it, in the environment both were started in: with
+    // the spaces ps pads it with.
+    let start = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &old.id().to_string()])
+        .env_remove("LC_ALL")
+        .env("LANG", "fr_FR.UTF-8")
+        .env("TZ", "Asia/Tokyo")
+        .output()
+        .unwrap();
+    let live = home.join("games/1207659013/.launchers");
+    std::fs::create_dir_all(&live).unwrap();
+    let record = live.join(old.id().to_string());
+    std::fs::write(
+        &record,
+        String::from_utf8_lossy(&start.stdout).trim_end_matches('\n'),
+    )
+    .unwrap();
+
+    let stop = |pidfile: &str| {
+        let pidfile = tmp.path().join(pidfile);
+        let (mut new, _) = spawn_hanging_launcher(&app, &home, &pidfile, "Asia/Tokyo");
+        std::process::Command::new("kill")
+            .args(["-TERM", &new.id().to_string()])
+            .status()
+            .unwrap();
+        assert_eq!(new.wait().unwrap().code(), Some(143));
+        std::fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains("wineserver -k")
+    };
+    let spared = !stop("d1.pid") && record.is_file();
+    // Once that one is gone its record is stale.
+    old.kill().unwrap();
+    old.wait().unwrap();
+    assert!(spared, "the older launcher's game needs the wineserver");
+    assert!(stop("d2.pid"));
+    assert!(!record.exists());
+    unsafe { std::env::remove_var("GOGO_HOME") };
+    drop(guard);
 }
 
 /// Alive and not a zombie.
@@ -2875,8 +2939,13 @@ fn v2_launcher_watchdog_tears_down_after_sigkill() {
     let logs = home.join("Library/Logs/gogo/1207659013");
 
     let (mut launcher, daemon) =
-        spawn_hanging_launcher(&app, &home, &tmp.path().join("daemon.pid"));
+        spawn_hanging_launcher(&app, &home, &tmp.path().join("daemon.pid"), "Asia/Tokyo");
     assert!(running(daemon));
+    // The launcher runs in another locale and time zone than gogo: its record is still read.
+    let game = home.join("games/1207659013");
+    #[cfg(target_os = "macos")]
+    assert_eq!(macapp::doctor::live_launcher(&game), Some(launcher.id()));
+    assert!(game.join(".launchers").is_dir());
     let run_log = logs.join(std::fs::read_link(logs.join("latest.log")).unwrap());
     let tee = format!("tee -a {}", run_log.display());
     assert_eq!(procs_matching(&tee).len(), 2, "two tees while running");
@@ -2951,8 +3020,10 @@ fn v2_launcher_watchdog_spares_a_later_launch() {
     );
 
     std::fs::write(&wine_log, "").unwrap();
-    let (mut first, d1) = spawn_hanging_launcher(&app, &home, &tmp.path().join("d1.pid"));
-    let (mut second, d2) = spawn_hanging_launcher(&app, &home, &tmp.path().join("d2.pid"));
+    let (mut first, d1) =
+        spawn_hanging_launcher(&app, &home, &tmp.path().join("d1.pid"), "Asia/Tokyo");
+    let (mut second, d2) =
+        spawn_hanging_launcher(&app, &home, &tmp.path().join("d2.pid"), "America/Lima");
     first.kill().unwrap();
     first.wait().unwrap();
     assert!(wait_until(20, || !running(d1)), "first game {d1} reaped");
