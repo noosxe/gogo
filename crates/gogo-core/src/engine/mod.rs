@@ -529,10 +529,10 @@ async fn download_one_inner(
         .write(true)
         .read(true)
         .open(&part)?;
-    {
-        if dest_lock.try_lock().is_err() {
-            return Ok(Outcome::Skipped(LOCKED_SKIP.into()));
-        }
+    // A run that finished since the open has renamed this file to its final name:
+    // the lock is then on a finished file, which must not be touched.
+    if dest_lock.try_lock().is_err() || !still_at(&dest_lock, &part) {
+        return Ok(Outcome::Skipped(LOCKED_SKIP.into()));
     }
 
     // B4: adoption at execute time — verify the unrecorded local file, then adopt it.
@@ -550,23 +550,33 @@ async fn download_one_inner(
         });
     }
 
-    // Sidecar plan + resume bitmap (layout validation, 04 §3).
+    // Sidecar plan + resume bitmap (04 §3). Done-bits count only under a plan that
+    // says which bytes they are for.
     let chunks = chunk_works(&doc);
+    let warn = |what: &str| {
+        let _ = scope.events().send(ProgressEvent::Warn {
+            message: crate::redact::scrub_text(&format!("{save_name}: {what} — restarting")),
+        });
+    };
+    let has_bits = sidecar::bitmap_path(&dest).exists();
     match sidecar::load_plan(&dest) {
-        Some(plan) if plan.layout_matches(&doc) => {}
-        Some(_) => {
-            let _ = scope.events().send(ProgressEvent::Warn {
-                message: crate::redact::scrub_text(&format!(
-                    "{save_name}: remote layout changed — restarting"
-                )),
-            });
-            sidecar::save_plan(
-                &dest,
-                &PlanDoc::from_checksum(task.product_id, task.dlc_id, &task.file.id, &doc)
-                    .listed(task.total_size, task.entry.version.clone()),
-            )?;
+        Some(plan) if plan.matches(&doc) => {
+            // Without chunk rows only the size can be compared.
+            if doc.chunks.is_empty() && has_bits {
+                warn("can't tell whether the remote file changed");
+                sidecar::remove_bitmap(&dest)?;
+            }
         }
-        None => {
+        saved => {
+            if saved.is_some() {
+                warn("remote file changed");
+            } else if has_bits {
+                warn("resume plan missing or unreadable");
+            }
+            // The new plan is saved last: after a crash at any step, the plan on
+            // disk is still missing or stale, so the next run starts over again.
+            sidecar::remove_bitmap(&dest)?;
+            dest_lock.set_len(0)?;
             sidecar::save_plan(
                 &dest,
                 &PlanDoc::from_checksum(task.product_id, task.dlc_id, &task.file.id, &doc)
@@ -644,6 +654,16 @@ async fn download_one_inner(
         path: dest,
     });
     Ok(Outcome::Done)
+}
+
+/// Whether the open `handle` is still the file at `path`.
+fn still_at(handle: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match (handle.metadata(), std::fs::metadata(path)) {
+        (Ok(open), Ok(there)) => (open.dev(), open.ino()) == (there.dev(), there.ino()),
+        _ => false,
+    }
 }
 
 fn bundled_skip(task: &FileTask, why: &str) -> Result<Outcome, DownloadError> {

@@ -729,3 +729,200 @@ pub(crate) async fn failing_cdn_download(cdn: &str) -> Vec<crate::engine::events
     }
     events
 }
+
+/// Serve `parts` as the chunks of one file, replacing whatever was mounted. A
+/// `broken` chunk index answers 400, which fails the file at once.
+async fn mount_file(server: &MockServer, parts: &[&str], broken: Option<usize>) {
+    server.reset().await;
+    let digests: Vec<String> = parts.iter().map(|p| md5_hex(p.as_bytes())).collect();
+    let mut chunks = Vec::new();
+    let mut from = 0;
+    for (index, part) in parts.iter().enumerate() {
+        let to = from + part.len() as u64 - 1;
+        chunks.push((digests[index].as_str(), from, to));
+        let response = if broken == Some(index) {
+            ResponseTemplate::new(400)
+        } else {
+            ResponseTemplate::new(206).set_body_bytes(part.as_bytes())
+        };
+        Mock::given(method("GET"))
+            .and(path("/cdn"))
+            .and(header("Range", format!("bytes={from}-{to}").as_str()))
+            .respond_with(response)
+            .mount(server)
+            .await;
+        from = to + 1;
+    }
+    let xml = checksum_xml("setup_game_(1).exe", &chunks);
+    mount_downlink_and_checksum(server, &format!("{}/cdn", server.uri()), &xml).await;
+}
+
+/// The `Range` headers the CDN got, sorted.
+async fn cdn_ranges(server: &MockServer) -> Vec<String> {
+    let requests = server.received_requests().await.unwrap();
+    let mut ranges: Vec<String> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/cdn")
+        .map(|r| r.headers["range"].to_str().unwrap().to_owned())
+        .collect();
+    ranges.sort();
+    ranges
+}
+
+struct Resumed {
+    content: String,
+    ranges: Vec<String>,
+    warnings: Vec<String>,
+}
+
+/// Download `old` until its second chunk fails, apply `damage` to the leftovers,
+/// then download again with `new` on the server.
+async fn resume_with(old: &[&str], new: &[&str], damage: impl FnOnce(&std::path::Path)) -> Resumed {
+    let _env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut ctx = test_ctx(root.path()).await;
+    // One worker: the first chunk is done before the second one fails.
+    Arc::get_mut(&mut ctx).unwrap().cfg.download.workers = 1;
+    let server = MockServer::start().await;
+    let dest = root.path().join("setup_game_(1).exe");
+    let run = |parts: &[&str]| {
+        let size = parts.concat().len() as u64;
+        let mut task = task_for(format!("{}/downlink", server.uri()), size);
+        task.dir = root.path().to_path_buf();
+        execute(&ctx, vec![task])
+    };
+
+    mount_file(&server, old, Some(1)).await;
+    assert_eq!(run(old).await.failed, 1);
+    let bits = crate::engine::sidecar::load_bitmap(&dest, old.len());
+    assert_eq!(bits, [0b1], "a partial download with its first chunk done");
+    damage(&dest);
+
+    mount_file(&server, new, None).await;
+    let mut events = ctx.events.subscribe();
+    assert_eq!(run(new).await.ok, 1);
+    let mut warnings = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let crate::engine::events::ProgressEvent::Warn { message } = event {
+            warnings.push(message);
+        }
+    }
+    Resumed {
+        content: std::fs::read_to_string(&dest).unwrap(),
+        ranges: cdn_ranges(&server).await,
+        warnings,
+    }
+}
+
+fn assert_started_over(got: &Resumed, new: &[&str], why: &str) {
+    assert_eq!(
+        md5_hex(got.content.as_bytes()),
+        md5_hex(new.concat().as_bytes()),
+        "got {:?}",
+        got.content
+    );
+    assert_eq!(got.ranges.len(), new.len(), "{:?}", got.ranges);
+    assert!(
+        got.warnings.iter().any(|w| w.contains(why)),
+        "{:?}",
+        got.warnings
+    );
+}
+
+#[tokio::test]
+async fn resume_of_a_file_with_a_new_layout_starts_over() {
+    let new = ["abc", "defghij"];
+    let got = resume_with(&["hello", "world"], &new, |_| {}).await;
+    assert_started_over(&got, &new, "remote file changed");
+}
+
+#[tokio::test]
+async fn resume_of_a_file_with_new_chunk_md5s_starts_over() {
+    let new = ["HELLO", "WORLD"];
+    let got = resume_with(&["hello", "world"], &new, |_| {}).await;
+    assert_started_over(&got, &new, "remote file changed");
+}
+
+#[tokio::test]
+async fn resume_of_a_file_that_got_shorter_starts_over() {
+    let new = ["hi", "yo"];
+    let got = resume_with(&["hello", "world"], &new, |_| {}).await;
+    assert_started_over(&got, &new, "remote file changed");
+}
+
+#[tokio::test]
+async fn done_bits_without_a_plan_are_dropped() {
+    let new = ["HELLO", "WORLD"];
+    let got = resume_with(&["hello", "world"], &new, |dest| {
+        std::fs::remove_file(crate::engine::sidecar::plan_path(dest)).unwrap();
+    })
+    .await;
+    assert_started_over(&got, &new, "resume plan missing or unreadable");
+}
+
+#[tokio::test]
+async fn done_bits_with_an_unreadable_plan_are_dropped() {
+    let new = ["HELLO", "WORLD"];
+    let got = resume_with(&["hello", "world"], &new, |dest| {
+        std::fs::write(crate::engine::sidecar::plan_path(dest), "{broken").unwrap();
+    })
+    .await;
+    assert_started_over(&got, &new, "resume plan missing or unreadable");
+}
+
+#[tokio::test]
+async fn resume_of_an_unchanged_file_fetches_only_what_is_missing() {
+    let parts = ["hello", "world"];
+    let got = resume_with(&parts, &parts, |_| {}).await;
+    assert_eq!(got.content, "helloworld");
+    assert_eq!(got.ranges, ["bytes=5-9"]);
+    assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+}
+
+#[tokio::test]
+async fn a_done_bit_of_a_file_without_chunk_rows_is_dropped() {
+    let _env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let ctx = test_ctx(root.path()).await;
+    let server = MockServer::start().await;
+    let xml = |content: &str| {
+        format!(
+            r#"<file name="extra.zip" md5="{}" total_size="{}"/>"#,
+            md5_hex(content.as_bytes()),
+            content.len()
+        )
+    };
+    mount_downlink_and_checksum(&server, &format!("{}/cdn", server.uri()), &xml("world")).await;
+    Mock::given(method("GET"))
+        .and(path("/cdn"))
+        .respond_with(ResponseTemplate::new(206).set_body_bytes(b"world"))
+        .mount(&server)
+        .await;
+
+    // Downloaded in full but not yet renamed, then replaced by one the same size.
+    let dest = root.path().join("extra.zip");
+    let doc = crate::gog::checksum::parse(&xml("hello")).unwrap();
+    let plan = crate::engine::sidecar::PlanDoc::from_checksum(1, None, "en1installer0", &doc);
+    crate::engine::sidecar::save_plan(&dest, &plan).unwrap();
+    crate::engine::sidecar::save_bitmap(&dest, &[1]).unwrap();
+    std::fs::write(crate::engine::sidecar::part_path(&dest), "hello").unwrap();
+
+    let mut task = task_for(format!("{}/downlink", server.uri()), 5);
+    task.dir = root.path().to_path_buf();
+    assert_eq!(execute(&ctx, vec![task]).await.ok, 1);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "world");
+}
+
+#[test]
+fn a_part_renamed_away_is_no_longer_the_locked_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("x.part");
+    let handle = std::fs::File::create(&part).unwrap();
+    assert!(crate::engine::still_at(&handle, &part));
+    // Another run finished the file between the open and the lock.
+    std::fs::rename(&part, dir.path().join("x")).unwrap();
+    assert!(!crate::engine::still_at(&handle, &part));
+    // And a third one has started on it again.
+    std::fs::File::create(&part).unwrap();
+    assert!(!crate::engine::still_at(&handle, &part));
+}
