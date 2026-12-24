@@ -2705,6 +2705,46 @@ fn v2_launcher_says_whether_the_game_ran() {
     drop(guard);
 }
 
+/// #1183: whatever the umask, nobody else can write to a built bundle, the
+/// folder codesign makes included.
+#[test]
+fn v2_bundle_is_closed_to_other_users_under_an_open_umask() {
+    use std::os::unix::fs::PermissionsExt as _;
+    fn open_paths(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let meta = path.symlink_metadata().unwrap();
+        if meta.is_dir() {
+            for e in std::fs::read_dir(path).unwrap() {
+                open_paths(&e.unwrap().path(), out);
+            }
+        }
+        if !meta.is_symlink() && meta.permissions().mode() & 0o022 != 0 {
+            out.push(path.to_path_buf());
+        }
+    }
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("GOGO_HOME", tmp.path().join("home")) };
+    let opts = v2_opts(tmp.path(), &tmp.path().join("no-such-gogo"));
+    let plan = macapp::plan(&opts, None, &mut |_| {}).unwrap();
+    let policy = if cfg!(target_os = "macos") {
+        CodesignPolicy::Adhoc
+    } else {
+        CodesignPolicy::Skip
+    };
+    let before = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o002));
+    let built = macapp::execute(&plan, policy, &mut |_| {});
+    rustix::process::umask(before);
+    built.unwrap();
+    let mut open = Vec::new();
+    open_paths(
+        &tmp.path().join("out/Treasure Adventure Game.app"),
+        &mut open,
+    );
+    assert!(open.is_empty(), "{open:?}");
+    unsafe { std::env::remove_var("GOGO_HOME") };
+    drop(guard);
+}
+
 /// #42: SIGTERM to the launcher runs `wineserver -k` against this prefix and
 /// SIGKILLs what's left of the game's process group; an unrelated process
 /// stays alive.
