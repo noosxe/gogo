@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use object::read::pe::{ImageNtHeaders, PeFile};
+use object::read::{ReadCache, ReadRef};
 use object::{FileKind, LittleEndian as LE};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -588,6 +589,145 @@ fn is_ignored(name: &str) -> bool {
     .any(|p| name.starts_with(p))
 }
 
+/// The Vulkan loader, as an import table names it.
+pub const VULKAN_LOADER: &str = "vulkan-1.dll";
+
+/// The files under a game folder that import a DLL ([`importers_of`]), as
+/// paths relative to the folder.
+#[derive(Debug, Default)]
+pub struct Importers {
+    /// The first `.exe` found.
+    pub program: Option<String>,
+    /// The first `.dll` found, when no program was.
+    pub library: Option<String>,
+}
+
+/// What anywhere under `root` imports `dll` (lowercase), regular or
+/// delay-load. Only the headers and the import tables are read, not whole
+/// files: a game folder can be large. Links aren't followed, and middleware
+/// ([`is_ignored`]), installers ([`NOT_THE_GAME`]) and the Vulkan SDK's
+/// `vulkaninfo` don't count, by name; `entry`, the game's own exe, always
+/// does (`Crashlands.exe` is no crash reporter).
+pub fn importers_of(root: &Path, entry: Option<&Path>, dll: &str) -> Importers {
+    // Without case: the name may come from the game's info file.
+    let entry = entry.map(|e| rel_path(root, e).to_lowercase());
+    let mut found = Importers::default();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for e in entries {
+            let (path, Ok(ty)) = (e.path(), e.file_type()) else {
+                continue;
+            };
+            if ty.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let name = lower_name(&path);
+            let program = name.ends_with(".exe");
+            if !ty.is_file()
+                || !(program || name.ends_with(".dll") && found.library.is_none())
+                || (entry.as_deref() != Some(&*rel_path(root, &path).to_lowercase())
+                    && (is_ignored(&name)
+                        || is_not_the_game(&name)
+                        || name.starts_with("vulkaninfo")))
+                || !imports_of(&path).contains(dll)
+            {
+                continue;
+            }
+            let rel = Some(rel_path(root, &path));
+            if program {
+                return Importers {
+                    program: rel,
+                    library: None,
+                };
+            }
+            found.library = rel;
+        }
+    }
+    found
+}
+
+/// The DLLs `path` imports; empty for what isn't a readable PE file.
+fn imports_of(path: &Path) -> BTreeSet<String> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return BTreeSet::new();
+    };
+    if file.metadata().map_or(true, |m| m.len() > MAX_PE_SIZE) {
+        return BTreeSet::new();
+    }
+    let data = ReadCache::new(file);
+    match FileKind::parse(&data) {
+        Ok(FileKind::Pe32) => PeFile::<object::pe::ImageNtHeaders32, _>::parse(&data)
+            .map(|f| import_names(&f))
+            .unwrap_or_default(),
+        Ok(FileKind::Pe64) => PeFile::<object::pe::ImageNtHeaders64, _>::parse(&data)
+            .map(|f| import_names(&f))
+            .unwrap_or_default(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// The longest DLL name taken from an import table: Windows' `MAX_PATH`.
+const MAX_IMPORT_NAME: usize = 260;
+/// The most entries read from one import table; real files have dozens.
+const MAX_IMPORTS: usize = 4096;
+
+/// Every DLL in the import and delay-load tables, lowercased. Bounded, as the
+/// file may be crafted: thousands of entries can point into one huge string.
+fn import_names<'data, Pe: ImageNtHeaders, R: ReadRef<'data>>(
+    file: &PeFile<'data, Pe, R>,
+) -> BTreeSet<String> {
+    /// False for a name no real file has: the table is damaged from there on.
+    fn add(imports: &mut BTreeSet<String>, name: &[u8]) -> bool {
+        let fits = name.len() <= MAX_IMPORT_NAME;
+        if fits {
+            imports.insert(String::from_utf8_lossy(name).to_ascii_lowercase());
+        }
+        fits
+    }
+    let mut imports = BTreeSet::new();
+    // A damaged table yields what was read before the damage, not an error.
+    if let Ok(Some(table)) = file.import_table()
+        && let Ok(mut it) = table.descriptors()
+    {
+        for _ in 0..MAX_IMPORTS {
+            let Ok(Some(d)) = it.next() else { break };
+            if let Ok(name) = table.name(d.name.get(LE))
+                && !add(&mut imports, name)
+            {
+                break;
+            }
+        }
+    }
+    if let Ok(Some(table)) = file.delay_load_import_table()
+        && let Ok(mut it) = table.descriptors()
+    {
+        for _ in 0..MAX_IMPORTS {
+            let Ok(Some(d)) = it.next() else { break };
+            if let Ok(name) = table.name(d.dll_name_rva.get(LE))
+                && !add(&mut imports, name)
+            {
+                break;
+            }
+        }
+    }
+    imports
+}
+
+/// Parts of the names of installers, redistributables and crash reporters.
+const NOT_THE_GAME: &[&str] = &[
+    "unins", "setup", "install", "crash", "redist", "vcredist", "dxsetup", "dotnet",
+];
+
+fn is_not_the_game(name: &str) -> bool {
+    name.ends_with(".exe") && NOT_THE_GAME.iter().any(|s| name.contains(s))
+}
+
 /// Unreal's and LithTech's Direct3D renderer DLLs (docs/22 §5.3).
 fn is_renderer_dll(name: &str) -> bool {
     matches!(name, "d3ddrv.dll" | "d3d.ren")
@@ -770,27 +910,7 @@ fn scan_file(root: &Path, path: &Path) -> Result<Option<PeFileScan>, ScanError> 
 
 fn parse_pe<Pe: ImageNtHeaders>(data: &[u8], bitness: Bitness) -> Option<PeFileScan> {
     let file = PeFile::<Pe, &[u8]>::parse(data).ok()?;
-    let mut imports = BTreeSet::new();
-    // A damaged table yields what was read before the damage, not an error.
-    if let Ok(Some(table)) = file.import_table()
-        && let Ok(mut it) = table.descriptors()
-    {
-        while let Ok(Some(d)) = it.next() {
-            if let Ok(name) = table.name(d.name.get(LE)) {
-                imports.insert(String::from_utf8_lossy(name).to_ascii_lowercase());
-            }
-        }
-    }
-    if let Ok(Some(table)) = file.delay_load_import_table()
-        && let Ok(mut it) = table.descriptors()
-    {
-        while let Ok(Some(d)) = it.next() {
-            if let Ok(name) = table.name(d.dll_name_rva.get(LE)) {
-                imports.insert(String::from_utf8_lossy(name).to_ascii_lowercase());
-            }
-        }
-    }
-
+    let imports = import_names(&file);
     let mut runtime_loaded = BTreeSet::new();
     let mut clickteam = false;
     // Section data only: an appended overlay (Clickteam, installers) is game
@@ -941,16 +1061,10 @@ fn files_with_ext(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
 /// No usable info file: the largest `.exe` in the root (else one level down)
 /// that does not look like an installer, uninstaller or crash reporter.
 fn guess_main_exe(root: &Path) -> Option<PathBuf> {
-    const SKIP: &[&str] = &[
-        "unins", "setup", "install", "crash", "redist", "vcredist", "dxsetup", "dotnet",
-    ];
     let pick = |dir: &Path| {
         files_with_ext(dir, &["exe"])
             .into_iter()
-            .filter(|p| {
-                let n = lower_name(p);
-                !SKIP.iter().any(|s| n.contains(s))
-            })
+            .filter(|p| !is_not_the_game(&lower_name(p)))
             .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
     };
     pick(root).or_else(|| {
@@ -983,16 +1097,16 @@ fn file_name(rel: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Synthesized PE fixtures (design 08 §1): a header, one `.rdata` section
     /// holding the import and delay-load tables, and `blob` appended to it.
-    struct Pe<'a> {
-        pe64: bool,
-        imports: &'a [&'a str],
-        delay: &'a [&'a str],
-        blob: &'a [u8],
+    pub(in crate::macapp) struct Pe<'a> {
+        pub(in crate::macapp) pe64: bool,
+        pub(in crate::macapp) imports: &'a [&'a str],
+        pub(in crate::macapp) delay: &'a [&'a str],
+        pub(in crate::macapp) blob: &'a [u8],
     }
 
     impl Default for Pe<'_> {
@@ -1120,7 +1234,39 @@ mod tests {
         h
     }
 
-    fn put(dir: &Path, name: &str, spec: &Pe) -> PathBuf {
+    /// A crafted table: entries that point into one long string, or more of
+    /// them than any real file has. What comes before the limits is kept.
+    #[test]
+    fn import_tables_are_read_within_limits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let long = "a".repeat(MAX_IMPORT_NAME + 1);
+        let fits = "b".repeat(MAX_IMPORT_NAME);
+        let names = ["first.dll", fits.as_str(), long.as_str()];
+        for (file, imports, delay) in [("i.exe", &names[..], &[][..]), ("d.exe", &[], &names)] {
+            let spec = Pe {
+                imports,
+                delay,
+                ..Pe::default()
+            };
+            let path = put(tmp.path(), file, &spec);
+            let got = BTreeSet::from([names[0].to_string(), fits.clone()]);
+            assert_eq!(imports_of(&path), got, "{file}");
+            assert_eq!(scan_file(tmp.path(), &path).unwrap().unwrap().imports, got);
+        }
+        let many: Vec<String> = (0..MAX_IMPORTS + 10).map(|i| format!("{i}.dll")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        for (file, imports, delay) in [("mi.exe", &many[..], &[][..]), ("md.exe", &[], &many)] {
+            let spec = Pe {
+                imports,
+                delay,
+                ..Pe::default()
+            };
+            let path = put(tmp.path(), file, &spec);
+            assert_eq!(imports_of(&path).len(), MAX_IMPORTS, "{file}");
+        }
+    }
+
+    pub(in crate::macapp) fn put(dir: &Path, name: &str, spec: &Pe) -> PathBuf {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, build(spec)).unwrap();

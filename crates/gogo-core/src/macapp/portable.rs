@@ -267,8 +267,17 @@ pub(super) fn finish(
     })?;
     let exe_file = eff.exe.rsplit('\\').next().unwrap_or_default().to_string();
     let mut registry = super::gog_game_key(&gogid, &tree, &eff.game_dir(), &exe_file);
+    let layers = compat::merge(&[(Layer::Db, &db.entry), (Layer::User, &l4.entry)]);
+    // The Vulkan driver (#1194) is decided here: nothing scans the game later.
+    let exe = eff.exe_dir_in(install_dir).join(&exe_file);
+    let mut vulkan = super::vulkan::decide(
+        &rt,
+        layers.vulkan.as_ref(),
+        Some(install_dir),
+        Some(&exe).filter(|e| e.is_file()).map(PathBuf::as_path),
+    );
     registry.extend(
-        compat::merge(&[(Layer::Db, &db.entry), (Layer::User, &l4.entry)])
+        layers
             .registry
             .map(|r| r.value)
             .unwrap_or_default()
@@ -284,6 +293,20 @@ pub(super) fn finish(
         ),
     });
     let (wine, frameworks) = copy_engine(&rt, res)?;
+    // Before the signing below, which seals what is in the bundle.
+    if vulkan.on
+        && let Err(e) = super::vulkan::write_driver(&res.join(FRAMEWORKS_DIR))
+    {
+        vulkan.on = false;
+        vulkan.note = None;
+        vulkan.warning = Some(format!("no Vulkan driver in the portable bundle: {e}"));
+    }
+    if let Some(message) = vulkan.warning {
+        emit(&ProgressEvent::Warn { message });
+    }
+    if let Some(verb) = vulkan.note {
+        emit(&ProgressEvent::RecipeStep { verb });
+    }
     let game = format!("{GAME_DIR}/{tree}");
     bundle::clone_tree(&install_dir.canonicalize()?, &res.join(&game))?;
 
@@ -297,6 +320,7 @@ pub(super) fn finish(
         frameworks,
         game,
         windows: (captured > 0).then(|| WINDOWS_DIR.to_string()),
+        vulkan: vulkan.on,
         registry,
     });
     // Nothing points back at the builder's Mac.

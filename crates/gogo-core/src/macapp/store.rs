@@ -543,6 +543,13 @@ pub async fn install_stoppable(
             extract_dir.join("NOTICES.txt"),
             notices_text(entry, &rel, fw, &extract_dir.join("Frameworks"))?,
         )?;
+        // After the notices: gogo's own file has no licence line (#1194). Set-up
+        // writes it into a runtime installed before, and warns if it can't.
+        if super::vulkan::engine_has_driver(entry.id)
+            && let Err(e) = super::vulkan::write_driver(&extract_dir.join("Frameworks"))
+        {
+            tracing::warn!(runtime = entry.id, error = %e, "no Vulkan driver file");
+        }
     }
 
     // Locate the payload and prove it BEFORE committing anything: wine trees
@@ -2688,11 +2695,20 @@ pub(crate) mod store_tests {
         Box::leak(s.into_boxed_str())
     }
 
+    #[tokio::test]
+    async fn winecx26_with_frameworks_round_trip() {
+        engine_with_frameworks_round_trip("winecx26").await;
+    }
+
+    #[tokio::test]
+    async fn winecx_with_frameworks_round_trip() {
+        engine_with_frameworks_round_trip("winecx").await;
+    }
+
     // The env guard must span install's awaits: GOGO_HOME is read throughout.
     // Safe: the test runtime is single-threaded and no other task touches env.
     #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn engine_with_frameworks_round_trip() {
+    async fn engine_with_frameworks_round_trip(id: &'static str) {
         let home = tempfile::tempdir().unwrap();
         let _g = env_home(home.path());
         // A Sikarugir-style engine archive (`wswine.bundle/…`) …
@@ -2723,6 +2739,7 @@ pub(crate) mod store_tests {
                 "libfreetype.6.dylib",
             );
             add_file(t, &format!("{fw_dir}/libunknown.1.dylib"), b"?", 0o755);
+            add_file(t, &format!("{fw_dir}/libMVK.dylib"), b"mvk", 0o755);
             add_file(t, &format!("{fw_dir}/README"), b"no", 0o644);
             add_file(
                 t,
@@ -2783,9 +2800,9 @@ pub(crate) mod store_tests {
             version,
             sha256: leak(sha256_hex(body)),
         };
-        let real = catalog::find("winecx").unwrap();
+        let real = catalog::find(id).unwrap();
         let entry: &'static CatalogEntry = Box::leak(Box::new(CatalogEntry {
-            id: "winecx",
+            id,
             os: &[catalog::Os::Macos],
             kind: catalog::Kind::Wine,
             status: Status::Available,
@@ -2822,7 +2839,7 @@ pub(crate) mod store_tests {
         assert_eq!(m.sha256, sha256_hex(&engine));
         // Design 16 decision 6: `runtimes/<id>/<ver>/{engine,Frameworks}`.
         let root = tree_root(&m);
-        assert_eq!(root, runtimes_dir().join("winecx/24.0.7_7"));
+        assert_eq!(root, runtimes_dir().join(id).join("24.0.7_7"));
         assert!(root.join("engine/bin/wineserver").is_file());
         assert!(root.join("engine/version").is_file());
         assert!(!root.join("wswine.bundle").exists());
@@ -2831,15 +2848,18 @@ pub(crate) mod store_tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         fw.sort();
-        assert_eq!(
-            fw,
-            [
-                "libfreetype.6.dylib",
-                "libfreetype.dylib",
-                "libinotify.0.dylib",
-                "libunknown.1.dylib"
-            ]
-        );
+        // #1194: the Vulkan driver file, for the engine that gets one only.
+        let mut want = vec![
+            "libMVK.dylib",
+            "libfreetype.6.dylib",
+            "libfreetype.dylib",
+            "libinotify.0.dylib",
+            "libunknown.1.dylib",
+        ];
+        if id == "winecx26" {
+            want.insert(0, "MoltenVK_icd.json");
+        }
+        assert_eq!(fw, want);
         let link = root.join("Frameworks/libfreetype.dylib");
         assert_eq!(
             std::fs::read_link(&link).unwrap(),
@@ -2859,7 +2879,8 @@ pub(crate) mod store_tests {
         );
         assert!(notices.contains("libinotify.0.dylib: libinotify-kqueue — MIT"));
         assert!(notices.contains("libunknown.1.dylib: licence not catalogued"));
-        assert!(!runtimes_dir().join(".tmp/winecx-24.0.7_7").exists());
+        assert!(!notices.contains("MoltenVK_icd.json"), "{notices}");
+        assert!(!runtimes_dir().join(format!(".tmp/{id}-24.0.7_7")).exists());
 
         // Reuse: a second install downloads nothing (each asset expects 1 hit).
         install(entry, None, &http, &server.uri(), false, &mut |_| {})
