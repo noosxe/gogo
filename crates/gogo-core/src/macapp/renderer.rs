@@ -243,6 +243,27 @@ impl RendererRef {
             .clone()
             .or_else(|| pinned_version(self.renderer.id()).map(str::to_string))
     }
+
+    /// The pin, when the ref names another version: that one can't be downloaded.
+    pub fn pin_instead(&self) -> Option<&'static str> {
+        let pin = pinned_version(self.renderer.id())?;
+        self.version
+            .as_deref()
+            .is_some_and(|v| v != pin)
+            .then_some(pin)
+    }
+
+    /// The version setup uses: [`Self::version`], or, when the ref names none and the
+    /// pin isn't in the store, the newest that is. So a moved pin downloads nothing
+    /// for a game that has its renderer already (#1188).
+    pub fn version_here(&self) -> Option<String> {
+        let id = self.renderer.id();
+        let wanted = self.version();
+        if self.version.is_none() && store::installed(id, wanted.as_deref()).is_none() {
+            return store::installed(id, None).map_or(wanted, |(m, _)| Some(m.version));
+        }
+        wanted
+    }
 }
 
 /// `--renderer` (and the `--ddraw-wrapper` / `--no-ddraw-wrapper` aliases).
@@ -854,8 +875,16 @@ fn derive_for(r: &RendererRef, rt: &Runtime) -> Result<(Runtime, String), String
         .ok_or_else(|| format!("runtime {base_ref} is outside the store"))?;
     let (base, _) = store::installed(id, Some(ver))
         .ok_or_else(|| format!("runtime {base_ref} is not in the store manifest"))?;
-    let payload =
-        ensure_installed(r.renderer.id(), r.version().as_deref()).map_err(|e| e.to_string())?;
+    let rid = r.renderer.id();
+    let payload = ensure_installed(rid, r.version_here().as_deref()).map_err(|e| {
+        // A version the catalog no longer has can't be fetched again.
+        match r.pin_instead() {
+            Some(pin) => format!(
+                "{e}; `gogo mac-app --retarget <gogid> --renderer {rid}` moves the game to {pin}"
+            ),
+            None => e.to_string(),
+        }
+    })?;
     let derived = store::derive(&base, &payload).map_err(|e| e.to_string())?;
     let rt = super::runtime::from_store(&derived).map_err(|e| e.to_string())?;
     Ok((rt, format!("{}/{}", payload.id, payload.version)))
@@ -1402,6 +1431,39 @@ pub(crate) fn test_scan(
     }
 }
 
+/// A store under `GOGO_HOME` with a `winecx` that runs and these renderers
+/// (`dxmt/v0.70`); the engine's runtime.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn test_store(renderers: &[&str]) -> Runtime {
+    use std::os::unix::fs::PermissionsExt as _;
+    let store = |id: &str, version: &str, entry_rel: &str| {
+        let m = store::ManifestEntry {
+            id: id.into(),
+            version: version.into(),
+            sha256: String::new(),
+            fetched_at: "2026-10-23T00:00:00Z".into(),
+            upstream_url: format!("https://example.com/{id}-{version}.tar.gz"),
+            entry_rel: entry_rel.into(),
+            bytes: 1,
+            path: None,
+        };
+        let file = store::tree_root(&m).join(entry_rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "#!/bin/sh\necho 'wine-9.0 (SikarugirCX 24.0.7)'\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        m
+    };
+    let base = store("winecx", "24.0.7_7", "engine/bin/wine");
+    store::save_manifest(std::slice::from_ref(&base)).unwrap();
+    let renderers: Vec<_> = renderers
+        .iter()
+        .map(|r| r.split_once('/').unwrap())
+        .map(|(id, version)| store(id, version, "x86_64-unix/payload.so"))
+        .collect();
+    store::save_renderer_manifest(&renderers).unwrap();
+    super::runtime::from_store(&base).unwrap()
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
@@ -1613,13 +1675,81 @@ mod tests {
         assert_eq!(Renderer::Wined3d.default_ref(), "wined3d");
         assert_eq!(Renderer::Dxmt.default_ref(), "dxmt/v0.80");
         assert_eq!(Renderer::CncDdraw.default_ref(), "cnc-ddraw/7.1.0.0");
-        assert_eq!(Renderer::D3dMetal.default_ref(), "d3dmetal/4.0b3");
+        assert_eq!(Renderer::D3dMetal.default_ref(), "d3dmetal/4.0b4");
         let r = RendererRef::parse("dxmt").unwrap();
         assert_eq!(r.renderer, Renderer::Dxmt);
         assert_eq!(r.version().as_deref(), Some("v0.80"));
         let r = RendererRef::parse("cnc-ddraw/7.0.0.0").unwrap();
         assert_eq!(r.version().as_deref(), Some("7.0.0.0"));
         assert!(RendererRef::parse("dxvk").is_err());
+    }
+
+    /// #1188: a moved pin doesn't send a game that names no version to the network.
+    #[test]
+    fn a_ref_without_a_version_keeps_the_one_in_the_store() {
+        let _g = crate::test_util::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", home.path()) };
+        let here = |r: &str| RendererRef::parse(r).unwrap().version_here().unwrap();
+        let mut stored = Vec::new();
+        let mut store = |version: &str, fetched_at: &str| {
+            let m = store::ManifestEntry {
+                id: "d3dmetal".into(),
+                version: version.into(),
+                sha256: String::new(),
+                fetched_at: fetched_at.into(),
+                upstream_url: String::new(),
+                entry_rel: "d3d12.so".into(),
+                bytes: 1,
+                path: None,
+            };
+            let root = store::tree_root(&m);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("d3d12.so"), "").unwrap();
+            stored.push(m);
+            store::save_renderer_manifest(&stored).unwrap();
+        };
+        assert_eq!(here("d3dmetal"), "4.0b4", "none yet: the pin");
+        store("4.0b3", "2026-10-23T00:00:00Z");
+        assert_eq!(here("d3dmetal"), "4.0b3");
+        assert_eq!(here("d3dmetal/4.0b4"), "4.0b4", "asked for");
+        store("4.0b4", "2026-12-24T00:00:00Z");
+        store("4.0b5", "2026-12-25T00:00:00Z");
+        assert_eq!(here("d3dmetal"), "4.0b4", "the pin when it is here");
+        unsafe { std::env::remove_var("GOGO_HOME") };
+    }
+
+    /// #1188: setup runs the stored version, so a moved pin downloads nothing.
+    #[test]
+    fn setup_runs_the_stored_version_when_the_ref_names_none() {
+        let _g = crate::test_util::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", home.path()) };
+        let a = apply("dxmt", test_store(&["dxmt/v0.70"]), None);
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        assert_eq!(a.renderer, "dxmt/v0.70", "{:?}", a.warnings);
+    }
+
+    /// #1188: a version that is neither stored nor pinned falls back, and the warning
+    /// says how to move on.
+    #[test]
+    fn a_version_that_is_gone_falls_back_and_names_the_way_out() {
+        let _g = crate::test_util::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", home.path()) };
+        let rt = test_store(&[]);
+        let a = apply("dxmt/v0.1", rt, None);
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        assert_eq!(a.renderer, "wined3d");
+        let said = a.warnings.join("\n");
+        assert!(
+            said.contains("--retarget <gogid> --renderer dxmt"),
+            "{said}"
+        );
+        assert!(said.contains("moves the game to v0.80"), "{said}");
     }
 
     fn pick(r: Renderer) -> Pick {
@@ -1690,7 +1820,7 @@ mod tests {
         let s = select(Some("1"), consented.clone(), force);
         assert_eq!(
             (s.renderer.value.as_str(), s.renderer.layer),
-            ("d3dmetal/4.0b3", Layer::Flags)
+            ("d3dmetal/4.0b4", Layer::Flags)
         );
         assert!(s.warnings.is_empty(), "{:?}", s.warnings);
         let s = select(
@@ -1812,7 +1942,7 @@ mod tests {
             Some(Renderer::Wined3d)
         );
         // apply() without consent falls back before touching the network.
-        let a = apply("d3dmetal/4.0b3", fake_runtime(), None);
+        let a = apply("d3dmetal/4.0b4", fake_runtime(), None);
         assert_eq!(a.renderer, "wined3d");
         assert!(
             a.warnings.iter().any(|w| w.contains("no consent")),
@@ -2274,7 +2404,7 @@ mod linux_tests {
         assert_eq!(p.version().as_deref(), Some("7.0.0.0"));
         assert!(CncDdraw.default_ref().starts_with("cnc-ddraw/"));
         // Mac-only ids: compat's error, here and in [platforms.linux].
-        for id in ["dxmt", "d3dmetal/4.0b3"] {
+        for id in ["dxmt", "d3dmetal/4.0b4"] {
             let e = RendererRef::parse_on(id, Os::Linux).unwrap_err();
             assert!(e.ends_with("runs on macOS only"), "{e}");
             let raw = format!("[platforms.linux]\nrenderer = \"{id}\"\n");

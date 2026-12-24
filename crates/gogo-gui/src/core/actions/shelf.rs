@@ -391,6 +391,11 @@ fn failure(title: &str, error: &MacAppError) -> ErrorView {
             "Network",
             "The release could not be had from GitHub. Check the connection, then try again.",
         ),
+        MacAppError::PinGone { .. } => (
+            "Error",
+            "The version gogo uses is no longer available upstream. A newer gogo may use \
+             one that is.",
+        ),
         MacAppError::RuntimeChecksumMismatch { .. } => (
             "Corrupt",
             "The download does not match its checksum and was discarded.",

@@ -630,7 +630,7 @@ fn check_renderer(
                 return;
             }
             let id = rref.renderer.id();
-            let ver = rref.version();
+            let ver = rref.version_here();
             let Some((payload, _)) = store::installed(id, ver.as_deref()) else {
                 f.push(Finding::fail(
                     "renderer",
@@ -638,7 +638,11 @@ fn check_renderer(
                         "{id}/{} is not in the renderer store",
                         ver.unwrap_or_default()
                     ),
-                    setup,
+                    // Setup can't fetch a version that isn't the pin.
+                    match rref.pin_instead() {
+                        Some(_) => format!("gogo mac-app --retarget {gogid} --renderer {id}"),
+                        None => setup,
+                    },
                 ));
                 return;
             };
@@ -1249,6 +1253,40 @@ mod tests {
                 assert!(!alive_since(me, &other), "{other}");
             }
         }
+    }
+
+    /// #1188: doctor looks for the version setup runs, and its hint can help.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_renderer_check_follows_the_store() {
+        let _g = crate::test_util::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", home.path()) };
+        let rt = renderer::test_store(&["dxmt/v0.70"]);
+        let dirs = GameDirs::at(home.path().join("game"));
+        let eff = "schema = 1\ngogid = \"1\"\ntitle = \"T\"\nruntime = \"winecx/24.0.7_7\"\n\
+                   renderer = \"dxmt\"\nexe = 'C:\\GOG\\T\\t.exe'\nworkdir = 'C:\\GOG\\T'\n\
+                   [gogo]\npath = \"/g\"\nstate = \"/s\"\n";
+        let eff = LaunchToml::parse(eff, Path::new("t")).unwrap();
+        let check = |r: &str| {
+            let mut f = Vec::new();
+            check_renderer(r, Some(&rt), &eff, &dirs, "1", &mut f);
+            let f = f.pop().unwrap();
+            (f.message, f.hint.unwrap_or_default())
+        };
+        let (unversioned, pin, gone) = (check("dxmt"), check("dxmt/v0.80"), check("dxmt/v0.1"));
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        let setup = "gogo mac-app setup 1";
+        assert_eq!(
+            unversioned.0,
+            "derived runtime winecx/24.0.7_7+dxmt-v0.70 is not in the store"
+        );
+        assert_eq!(unversioned.1, setup);
+        assert_eq!(pin.0, "dxmt/v0.80 is not in the renderer store");
+        assert_eq!(pin.1, setup);
+        assert_eq!(gone.0, "dxmt/v0.1 is not in the renderer store");
+        assert_eq!(gone.1, "gogo mac-app --retarget 1 --renderer dxmt");
     }
 
     #[test]

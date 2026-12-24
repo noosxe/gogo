@@ -395,7 +395,7 @@ pub fn crossover_build(id: &str) -> Option<&'static str> {
 }
 
 /// Licence notes for the Sikarugir Template `Frameworks/` dylibs (Template
-/// 1.0.24 ships none of its own). Matched by file-name prefix, longest first.
+/// ships none of its own). Matched by file-name prefix, longest first.
 const CX_FRAMEWORKS_NOTICES: &[(&str, &str)] = &[
     (
         "libMoltenVK",
@@ -460,6 +460,26 @@ const CX_FRAMEWORKS_NOTICES: &[(&str, &str)] = &[
     ("libzstd", "Zstandard — BSD-3-Clause or GPL-2.0"),
 ];
 
+/// The Sikarugir Template that winecx's and winecx26's `Frameworks/` and D3DMetal
+/// come from. Upstream deletes old files from this release, so the pin has to move
+/// when they do (#1188): with it [`CX_FRAMEWORKS`]'s `dir`, [`D3DMETAL_SUBDIR`] and
+/// the D3DMetal version, which is the renderer's version in the store.
+const TEMPLATE: PinnedAsset = PinnedAsset {
+    repo: "Sikarugir-App/Template",
+    tag: "v1.0",
+    asset: "Template-1.0.31.tar.xz",
+    version: "1.0.31",
+    sha256: "39f8d3ee1bfbb6f106cddef7a6106159b49d4ac5427e7f138f1284e7091a81f5",
+};
+
+/// The dylibs of [`TEMPLATE`] beside both CrossOver-source engines. An engine keeps
+/// its own version when they change: an installed one stays as it is.
+const CX_FRAMEWORKS: FrameworksSet = FrameworksSet {
+    asset: TEMPLATE,
+    dir: "Template-1.0.31.app/Contents/Frameworks",
+    notices: CX_FRAMEWORKS_NOTICES,
+};
+
 static ENTRIES: &[CatalogEntry] = &[
     CatalogEntry {
         id: "winecx26",
@@ -484,17 +504,7 @@ static ENTRIES: &[CatalogEntry] = &[
         note: "the default: CrossOver-26.3-source engine (Wine 11.0) \
                + 24 Highball patches, new-style WoW64. Host-passed on DXMT, D3DMetal, \
                OpenGL and installer-lane Pharaoh",
-        frameworks: Some(FrameworksSet {
-            asset: PinnedAsset {
-                repo: "Sikarugir-App/Template",
-                tag: "v1.0",
-                asset: "Template-1.0.24.tar.xz",
-                version: "1.0.24",
-                sha256: "4b5f89eeb9ef139936bdfad33d9b420b05ea4597cb7d63376674f7a8e171321c",
-            },
-            dir: "Template-1.0.24.app/Contents/Frameworks",
-            notices: CX_FRAMEWORKS_NOTICES,
-        }),
+        frameworks: Some(CX_FRAMEWORKS),
     },
     CatalogEntry {
         id: "winecx",
@@ -516,17 +526,7 @@ static ENTRIES: &[CatalogEntry] = &[
         note: "the previous default, to roll back to: CrossOver-24-source engine \
                (Wine 9.0). Runs 32-bit Inno installers, usable OpenGL, FreeType from \
                its own Frameworks/",
-        frameworks: Some(FrameworksSet {
-            asset: PinnedAsset {
-                repo: "Sikarugir-App/Template",
-                tag: "v1.0",
-                asset: "Template-1.0.24.tar.xz",
-                version: "1.0.24",
-                sha256: "4b5f89eeb9ef139936bdfad33d9b420b05ea4597cb7d63376674f7a8e171321c",
-            },
-            dir: "Template-1.0.24.app/Contents/Frameworks",
-            notices: CX_FRAMEWORKS_NOTICES,
-        }),
+        frameworks: Some(CX_FRAMEWORKS),
     },
     CatalogEntry {
         id: "wine-staging",
@@ -813,18 +813,15 @@ static ENTRIES: &[CatalogEntry] = &[
         },
         // #71: Apple's licence allows non-commercial distribution with its
         // notices, on the user's consent (`[mac_app] d3dmetal`). The
-        // Template's kit (D3DMetal 4.0b3 + its Wine-side d3d11/d3d12/dxgi)
-        // is the one live-proven on the default CX24 engine (docs/19 §5:
+        // Template's kit (D3DMetal + its Wine-side d3d11/d3d12/dxgi) was
+        // live-proven as 4.0b3 on both CX engines (docs/19 §5, docs/20:
         // Neo Cab runs); Gcenx's GPTK 3.0-3 pairs D3DMetal 3.0 with Wine
         // 7.7 builtins and is a separate runtime (`gptk`). Same asset and
         // digest as winecx's Frameworks set.
         status: Status::ConsentRequired,
         discovery: Some(Discovery::Pinned(PinnedAsset {
-            repo: "Sikarugir-App/Template",
-            tag: "v1.0",
-            asset: "Template-1.0.24.tar.xz",
-            version: "4.0b3",
-            sha256: "4b5f89eeb9ef139936bdfad33d9b420b05ea4597cb7d63376674f7a8e171321c",
+            version: "4.0b4",
+            ..TEMPLATE
         })),
         license: "Apple Game Porting Toolkit licence (EA18380): non-commercial \
                   distribution with Apple's notices; D3DMetal.framework © Apple Inc.",
@@ -884,7 +881,7 @@ pub fn umu_runtimes() -> &'static [&'static str] {
 /// `../../external/libd3dshared.dylib`), `external/` (`D3DMetal.framework`
 /// and `libd3dshared.dylib`, installed as the engine's `lib/external/`)
 /// and Apple's `License.rtf`, `Acknowledgements.rtf`, `Read Me.rtf`.
-pub const D3DMETAL_SUBDIR: &str = "Template-1.0.24.app/Contents/SharedSupport/renderer/d3dmetal";
+pub const D3DMETAL_SUBDIR: &str = "Template-1.0.31.app/Contents/SharedSupport/renderer/d3dmetal";
 
 /// Apple's notice for D3DMetal (store `NOTICES.txt`, bundle
 /// `LICENSE-d3dmetal.txt`).
@@ -1156,21 +1153,20 @@ pub async fn probe_pinned(
     api_base: &str,
 ) -> Result<RemoteRelease, MacAppError> {
     let url = format!("{api_base}/repos/{}/releases/tags/{}", pin.repo, pin.tag);
+    let gone = || MacAppError::PinGone {
+        url: url.clone(),
+        file: pin.asset.into(),
+    };
     let doc = get_json_opt(http, &url)
         .await?
         .as_ref()
         .and_then(parse_release)
-        .ok_or_else(|| MacAppError::CatalogUnreachable {
-            detail: format!("{url}: not found"),
-        })?;
+        .ok_or_else(gone)?;
     let asset = doc
         .assets
         .iter()
         .find(|a| a.name == pin.asset)
-        .ok_or_else(|| MacAppError::RuntimeDownloadFailed {
-            url: url.clone(),
-            reason: format!("release {} has no asset {}", pin.tag, pin.asset),
-        })?;
+        .ok_or_else(gone)?;
     let mut rel = remote_release(&doc, asset);
     if let Some(upstream) = &rel.sha256
         && !upstream.eq_ignore_ascii_case(pin.sha256)
@@ -1202,8 +1198,9 @@ pub async fn probe_pinned_file(
     );
     let v = get_json_opt(http, &url)
         .await?
-        .ok_or_else(|| MacAppError::CatalogUnreachable {
-            detail: format!("{url}: not found"),
+        .ok_or_else(|| MacAppError::PinGone {
+            url: url.clone(),
+            file: pin.path.into(),
         })?;
     let field = |k: &str| v.get(k).and_then(Value::as_str);
     let (Some(name), Some(sha), Some(download)) =
@@ -1254,7 +1251,7 @@ fn pick_latest(releases: Vec<ReleaseDoc>) -> Option<ReleaseDoc> {
     newest(stable).or_else(|| newest(releases))
 }
 
-/// GET JSON with 07 §4 retries; 404 maps to `Ok(None)` (definitive, not
+/// GET JSON with 07 §4 retries; 404 and 410 map to `Ok(None)` (definitive, not
 /// retryable), other non-success statuses are errors.
 async fn get_json_opt(http: &reqwest::Client, url: &str) -> Result<Option<Value>, MacAppError> {
     let mut last = String::new();
@@ -1268,7 +1265,7 @@ async fn get_json_opt(http: &reqwest::Client, url: &str) -> Result<Option<Value>
             .send()
             .await
         {
-            Ok(resp) if resp.status().as_u16() == 404 => return Ok(None),
+            Ok(resp) if matches!(resp.status().as_u16(), 404 | 410) => return Ok(None),
             Ok(resp) if resp.status().is_server_error() => {
                 last = format!("{} on {}", resp.status(), crate::redact::scrub_text(url));
             }
@@ -1840,7 +1837,36 @@ mod catalog_tests {
 
         let empty = wiremock::MockServer::start().await;
         let err = probe(entry, None, &http, &empty.uri()).await.unwrap_err();
-        assert!(err.to_string().contains("not found"), "{err}");
+        assert!(err.to_string().contains("no longer available"), "{err}");
+    }
+
+    /// #1188: a pinned asset that upstream deleted, alone or with its release.
+    #[tokio::test]
+    async fn a_deleted_pinned_asset_is_said_to_be_gone() {
+        let http = http_client().unwrap();
+        let entry = find("d3dmetal").unwrap();
+        let release = serde_json::json!({
+            "tag_name": "v1.0", "prerelease": false, "published_at": "",
+            "assets": [{"name": "Template-9.tar.xz", "size": 1,
+                        "browser_download_url": "http://x/9"}],
+        });
+        for answer in [
+            wiremock::ResponseTemplate::new(200).set_body_json(release),
+            wiremock::ResponseTemplate::new(404),
+            wiremock::ResponseTemplate::new(410),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::path(
+                "/repos/Sikarugir-App/Template/releases/tags/v1.0",
+            ))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+            let err = probe(entry, None, &http, &server.uri()).await.unwrap_err();
+            let err = err.to_string();
+            let said = format!("({}) is no longer available upstream", TEMPLATE.asset);
+            assert!(err.contains(&said), "{err}");
+        }
     }
 
     #[test]
@@ -1867,7 +1893,7 @@ mod catalog_tests {
         assert!(matches!(cx.status, Status::Available));
         assert!(matches!(cx.discovery, Some(Discovery::Pinned(_))));
         let fw = cx.frameworks.as_ref().unwrap();
-        assert_eq!(fw.dir, "Template-1.0.24.app/Contents/Frameworks");
+        assert_eq!(fw.dir, "Template-1.0.31.app/Contents/Frameworks");
         for lib in ["libfreetype", "libinotify", "libgnutls", "libMoltenVK"] {
             assert!(fw.notices.iter().any(|(p, _)| *p == lib), "{lib}");
         }

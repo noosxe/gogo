@@ -179,11 +179,19 @@ fn renderer_notice(bundle: &Bundle, renderer: &str, bundled: bool) -> Result<(),
     let Some(entry) = super::catalog::find(r.renderer.id()) else {
         return Ok(());
     };
+    let version = r.version_here().unwrap_or_default();
     let source = match &entry.discovery {
-        Some(super::catalog::Discovery::Pinned(pin)) => format!(
+        Some(super::catalog::Discovery::Pinned(pin)) if pin.version == version => format!(
             "https://github.com/{}/releases/tag/{} ({})",
             pin.repo, pin.tag, pin.asset
         ),
+        // Not the pinned archive: where the stored one came from, as far as is known.
+        Some(super::catalog::Discovery::Pinned(pin)) => {
+            super::store::installed(entry.id, Some(&version))
+                .map(|(m, _)| m.upstream_url)
+                .filter(|url| !url.is_empty())
+                .unwrap_or_else(|| format!("https://github.com/{}/releases", pin.repo))
+        }
         _ => String::new(),
     };
     let notice = match entry.kind {
@@ -199,9 +207,7 @@ fn renderer_notice(bundle: &Bundle, renderer: &str, bundled: bool) -> Result<(),
              Downloaded by `gogo mac-app` on the machine that built this bundle; gogo\n\
              itself ships none.\n\
              {notice}",
-            entry.id,
-            r.version().unwrap_or_default(),
-            entry.license,
+            entry.id, version, entry.license,
         )
     } else {
         format!(
@@ -210,10 +216,7 @@ fn renderer_notice(bundle: &Bundle, renderer: &str, bundled: bool) -> Result<(),
              Source: {source}\n\
              Downloaded by `gogo mac-app` on the user's machine; gogo itself ships none.\n\
              {notice}",
-            entry.id,
-            r.version().unwrap_or_default(),
-            entry.license,
-            entry.id,
+            entry.id, version, entry.license, entry.id,
         )
     };
     std::fs::write(
@@ -769,6 +772,41 @@ mod tests {
         let link = tmp.path().join("Link.app");
         std::os::unix::fs::symlink(&bundle.root, &link).unwrap();
         assert_eq!(executable(&link), None);
+    }
+
+    /// #1188: the notice names the version setup runs and the archive it came from.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_renderer_notice_names_the_stored_version_and_its_source() {
+        let _g = crate::test_util::env_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", tmp.path()) };
+        crate::macapp::renderer::test_store(&["dxmt/v0.70"]);
+        let bundle = layout(tmp.path(), "App");
+        create_layout(&bundle).unwrap();
+        let read = |r: &str, bundled: bool| {
+            renderer_notice(&bundle, r, bundled).unwrap();
+            std::fs::read_to_string(bundle.resources.join("LICENSE-dxmt.txt")).unwrap()
+        };
+        let stored = [read("dxmt", false), read("dxmt", true)];
+        let (pin, gone) = (read("dxmt/v0.80", false), read("dxmt/v0.1", false));
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        for n in stored {
+            assert!(n.contains("dxmt v0.70, licensed"), "{n}");
+            assert!(
+                n.contains("Source: https://example.com/dxmt-v0.70.tar.gz\n"),
+                "{n}"
+            );
+        }
+        assert!(
+            pin.contains("releases/tag/v0.80 (dxmt-v0.80-builtin.tar.gz)"),
+            "{pin}"
+        );
+        assert!(
+            gone.contains("Source: https://github.com/3Shain/dxmt/releases\n"),
+            "{gone}"
+        );
     }
 
     #[test]

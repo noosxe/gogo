@@ -1736,16 +1736,7 @@ fn finish_v2(
         plan.runtime.min_macos,
     )?;
     bundle::write_launcher_notices(&plan.bundle, &plan.runtime)?;
-    bundle::write_renderer_notice(&plan.bundle, &selection.renderer.value)?;
-    // D3DMetal as "Try next renderer" carries Apple's notice too (#71).
-    if selection.l1.alternatives.contains(&Renderer::D3dMetal)
-        && !selection
-            .renderer
-            .value
-            .starts_with(Renderer::D3dMetal.id())
-    {
-        bundle::write_renderer_notice(&plan.bundle, Renderer::D3dMetal.id())?;
-    }
+    write_renderer_notices(&plan.bundle, selection)?;
     if winetricks_used {
         bundle::write_winetricks_notice(&plan.bundle)?;
     }
@@ -2042,6 +2033,23 @@ fn run_recipe_phase(
     result.map(Some)
 }
 
+/// The notices of the renderer a bundle runs and of the one it may move to.
+fn write_renderer_notices(
+    bundle: &Bundle,
+    selection: &renderer::Selection,
+) -> Result<(), MacAppError> {
+    let value = &selection.renderer.value;
+    bundle::write_renderer_notice(bundle, value)?;
+    // D3DMetal as "Try next renderer" carries Apple's notice too (#71), for the
+    // version that writes: the pin, whatever is stored.
+    if selection.l1.alternatives.contains(&Renderer::D3dMetal)
+        && !value.starts_with(Renderer::D3dMetal.id())
+    {
+        bundle::write_renderer_notice(bundle, &Renderer::D3dMetal.default_ref())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod name_tests {
     use super::*;
@@ -2098,6 +2106,49 @@ mod name_tests {
 #[cfg(all(test, target_os = "macos"))]
 mod pipeline_tests {
     use super::*;
+
+    /// #1188: "Try next renderer" writes the pin, so its notice is the pin's even when
+    /// an older D3DMetal is stored. The renderer the game has keeps its own.
+    #[test]
+    fn the_next_renderers_notice_is_for_the_version_it_moves_to() {
+        let _g = crate::test_util::env_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: env mutation under the env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", tmp.path()) };
+        renderer::test_store(&["d3dmetal/4.0b3"]);
+        let bundle = bundle::layout(tmp.path(), "App");
+        bundle::create_layout(&bundle).unwrap();
+        let scan = renderer::test_scan(
+            pe::GraphicsApi::D3d11,
+            pe::Bitness::X86_64,
+            &[pe::GraphicsImport::D3d11],
+        );
+        let l1 = renderer::from_scan(&scan, true);
+        assert_eq!(l1.renderer, Renderer::Dxmt);
+        let notice = |value: &str| {
+            let selection = renderer::Selection {
+                renderer: compat::Sourced {
+                    value: value.into(),
+                    layer: compat::Layer::Db,
+                },
+                reason: String::new(),
+                l1: l1.clone(),
+                user: None,
+                warnings: vec![],
+            };
+            write_renderer_notices(&bundle, &selection).unwrap();
+            std::fs::read_to_string(bundle.resources.join("LICENSE-d3dmetal.txt")).unwrap()
+        };
+        let (next, current) = (notice("dxmt/v0.80"), notice("d3dmetal"));
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        let pin = Renderer::D3dMetal.default_ref().replace('/', " ");
+        assert!(next.contains(&format!("runs {pin}, licensed")), "{next}");
+        assert!(next.contains("Template-1.0.31.tar.xz"), "{next}");
+        assert!(
+            current.contains("runs d3dmetal 4.0b3, licensed"),
+            "{current}"
+        );
+    }
 
     #[test]
     fn display_name_from_installer_stem() {

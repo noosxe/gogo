@@ -57,6 +57,13 @@ pub enum MacAppError {
     #[error("download failed: {url}: {reason}")]
     RuntimeDownloadFailed { url: String, reason: String },
 
+    /// A pinned file that upstream deleted (#1188): only a new pin helps.
+    #[error(
+        "the pinned version ({file}) is no longer available upstream ({url}); a newer gogo \
+         may pin one that is"
+    )]
+    PinGone { url: String, file: String },
+
     #[error(
         "runtime {id} checksum mismatch — expected sha256:{expected}, got sha256:{actual}; \
          the archive was discarded (retry, or pin a version with --runtime-version)"

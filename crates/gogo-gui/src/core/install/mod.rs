@@ -840,6 +840,10 @@ fn failure(title: &str, failed: &Failed) -> ErrorView {
             MacAppError::CatalogUnreachable { .. } | MacAppError::RuntimeDownloadFailed { .. } => {
                 ("Network", "A download failed.")
             }
+            MacAppError::PinGone { .. } => (
+                "Error",
+                "A version gogo uses is no longer available upstream.",
+            ),
             MacAppError::RuntimeChecksumMismatch { .. } => {
                 ("CORRUPT", "A download did not match its checksum.")
             }

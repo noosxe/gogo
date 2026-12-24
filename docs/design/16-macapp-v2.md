@@ -125,7 +125,9 @@ command substitution and no code, only assignments.
 *#70 (renderers):*
 
 - `renderer` is a ref `<id>[/<ver>]`: `wined3d`, `dxmt/v0.80`, `cnc-ddraw/7.1.0.0`,
-  `d3dmetal/4.0b3` (#71). A ref without a version means the catalog's pinned one.
+  `d3dmetal/4.0b4` (#71). A ref without a version means the catalog's pinned one, or,
+  when that isn't in the store, the newest one that is: a moved pin downloads nothing
+  for a game that has its renderer already (#1188).
 - `runtime` stays the **base** runtime. The derived runtime a DXMT game runs from
   (§3) appears only in the state `launch.conf` (`RUNTIME_DIR`, `RUNTIME`) and in
   `state.toml`'s `runtime`, so a later switch away from DXMT needs no rebuild.
@@ -354,7 +356,7 @@ DXMT from outside its tree.
   `../../external/libd3dshared.dylib`. That library loads `D3DMetal.framework`
   beside it through an `@loader_path` rpath, so the launcher needs no `DYLD_*`
   variables. The overlay keeps symlinks (those links, and the framework's
-  `Versions/Current -> A`). The result is `winecx/24.0.7_7+d3dmetal-4.0b3`. The
+  `Versions/Current -> A`). The result is `winecx/24.0.7_7+d3dmetal-4.0b4`. The
   first host pass (2026-10-23) put `external/` next to the unix libs instead. The
   links dangled, and Unity reported "could not load d3d11.dll". A Wine loader test
   with `lib/external` resolves `D3D11CreateDevice` and goes on to load
@@ -568,12 +570,16 @@ games/<gogid>/{prefix,game,state.toml,launch.conf}
 - *#62 (the CX engine, `winecx/24.0.7_7`):* the entry is
   `runtimes/winecx/24.0.7_7/{engine,Frameworks,NOTICES.txt}`. `engine/` is the
   contents of Sikarugir's `wswine.bundle`. `Frameworks/` holds the top-level `*.dylib`s
-  (symlinks kept) of Sikarugir Template 1.0.24's `Contents/Frameworks`;
+  (symlinks kept) of Sikarugir Template 1.0.31's `Contents/Frameworks`;
   `GStreamer.framework` is left out. `NOTICES.txt` holds the engine's licence and one
   licence line per dylib, and builds copy it into the bundle as `LICENSE-runtime.txt`.
   Both archives are pinned by sha256 in the catalog, and GitHub's asset digest must
   agree. Sikarugir publishes every engine under a single `v1.0` release, so the pin
-  names the asset, not the tag. The install is probed with `wine --version` and
+  names the asset, not the tag. The Template's release drops its old files (1.0.24 went
+  in 2026-12, #1188): then the pin has to move, and until it does an install says that
+  the pinned version is no longer available upstream. An engine keeps its version when
+  only its `Frameworks/` change, and a new D3DMetal gets its own, so what is installed
+  stays in use and nothing is downloaded again. The install is probed with `wine --version` and
   `wineserver --version` (wineserver links `libinotify`).
 - *#62, how the engine finds `Frameworks/`:* through `DYLD_FALLBACK_LIBRARY_PATH`,
   set by gogo on every Wine call (probe, `wineboot`, `reg`, installers, winetricks) and
@@ -811,12 +817,12 @@ non-commercial purposes, with Apple's notices kept (§2A(iii), §2C). gogo fetch
 only after the user agreed, and asks once:
 
 - **Source.** Catalog entry `d3dmetal` (status `ConsentRequired`): the
-  `renderer/d3dmetal` directory of the Sikarugir `Template-1.0.24.tar.xz`, pinned by
-  sha256. It is the same asset and digest as winecx's `Frameworks/` set (96 MB
-  download, 24 MB kept). Only that directory is extracted. It holds D3DMetal 4.0b3,
+  `renderer/d3dmetal` directory of the Sikarugir `Template-1.0.31.tar.xz`, pinned by
+  sha256. It is the same asset and digest as winecx's `Frameworks/` set (103 MB
+  download, 137 MB kept). Only that directory is extracted. It holds D3DMetal 4.0b4,
   its Wine-side `d3d11`/`d3d12`/`d3d12core`/`dxgi`/`nvapi64`/`nvngx`, and Apple's
-  `License.rtf`, `Acknowledgements.rtf` and `Read Me.rtf`. This kit is the one that
-  ran Neo Cab on the default CX24 engine (docs/19 §5). Gcenx's GPTK 3.0-3 pairs
+  `License.rtf`, `Acknowledgements.rtf` and `Read Me.rtf`. This kit, as
+  4.0b3, ran Neo Cab on both CX engines (docs/19 §5, docs/20 §3). Gcenx's GPTK 3.0-3 pairs
   D3DMetal 3.0 with Wine 7.7 builtins, and gogo keeps it as a separate runtime
   (`gptk`).
 - **Unpacking** (#852). Under that directory only files, folders and symlinks are
@@ -825,7 +831,10 @@ only after the user agreed, and asks once:
   a symlink or replaces an earlier one (a folder may repeat). Anything else, hard links
   included, fails the install.
 - **The answer** lives in gogo's config: `[mac_app] d3dmetal = "yes"|"no"` (design
-  05 §3). It is written with `toml_edit`, so the rest of the file is kept.
+  05 §3). It is written with `toml_edit`, so the rest of the file is kept. A yes also
+  covers later pinned D3DMetal versions under the same licence. Whoever moves the pin
+  compares the new `License.rtf` with EA18380: if the terms differ, the question must be
+  asked again, so a stored answer must not count for that version.
 - **When it is asked**: at build time (`mac-app` plan, depot lane), for a **64-bit**
   game whose scan says Direct3D 12, for `--renderer d3dmetal`, or when the game's L3
   compat entry (#74) sets `renderer = "d3dmetal"`. `--retarget --renderer d3dmetal`

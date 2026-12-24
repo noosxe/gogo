@@ -2726,7 +2726,7 @@ protonfixes = false
 
     #[test]
     fn mac_only_renderers_are_an_error_for_linux() {
-        for r in ["dxmt", "dxmt/v0.80", "d3dmetal", "d3dmetal/4.0b3"] {
+        for r in ["dxmt", "dxmt/v0.80", "d3dmetal", "d3dmetal/4.0b4"] {
             let raw = format!("[platforms.linux]\nrenderer = \"{r}\"\n");
             for os in Os::ALL {
                 let e = parse(&raw, os, Layer::Db).unwrap_err();
