@@ -56,6 +56,8 @@ case "$1" in
   C:*)
     printf 'DLLOV:%s\n' "${{WINEDLLOVERRIDES:-}}" >> "{log}"
     [ -z "${{GOGO_LAUNCHER_STARTED:-}}" ] || echo "the mark's path leaked" >> "{log}"
+    env | grep -E '^(VK|MVK)_' | sort | sed 's/^/VKENV:/' >> "{log}"
+    printf 'VARS:%s\n' "$(env | sed -n -e '/^DYLD_/{{p;d;}}' -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')" >> "{log}"
     if [ -n "${{FAKE_WINE_HANG:-}}" ]; then
       (trap '' TERM; exec sleep 300) &
       # Renamed into place: the test reads it as soon as it exists.
@@ -5377,6 +5379,276 @@ fn portable_bundle_carries_everything_and_sets_up_outside() {
         std::env::remove_var("WINETRICKS");
         std::env::remove_var("GOGO_CNC_DDRAW_DIR");
     }
+    drop(guard);
+}
+
+/// `winecx26` in the store with `libMVK.dylib`, plus renderers (`id/version`), as
+/// fakes that log to `log`.
+fn vulkan_store(home: &std::path::Path, log: &std::path::Path, renderers: &[&str]) {
+    let base = home.join("runtimes/winecx26/1");
+    fake_runtime(&base.join("engine"), log);
+    for arch in ["x86_64-windows", "i386-windows", "x86_64-unix"] {
+        std::fs::create_dir_all(base.join("engine/lib/wine").join(arch)).unwrap();
+    }
+    std::fs::create_dir_all(base.join("Frameworks")).unwrap();
+    std::fs::write(base.join("Frameworks/libMVK.dylib"), "mvk").unwrap();
+    let m = |id: &str, version: &str, entry_rel: &str| macapp::store::ManifestEntry {
+        id: id.into(),
+        version: version.into(),
+        sha256: "0".into(),
+        fetched_at: "2026-10-23T00:00:00Z".into(),
+        upstream_url: "http://x".into(),
+        entry_rel: entry_rel.into(),
+        bytes: 1,
+        path: None,
+    };
+    macapp::store::save_manifest(&[m("winecx26", "1", "engine/bin/wine")]).unwrap();
+    let renderers: Vec<_> = renderers
+        .iter()
+        .map(|r| r.split_once('/').unwrap())
+        .map(|(id, version)| {
+            let m = m(id, version, "wine/x86_64-unix/payload.so");
+            let payload = macapp::store::tree_root(&m).join(&m.entry_rel);
+            std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
+            std::fs::write(payload, id).unwrap();
+            m
+        })
+        .collect();
+    macapp::store::save_renderer_manifest(&renderers).unwrap();
+}
+
+fn vulkan_opts(
+    tmp: &std::path::Path,
+    tree: std::path::PathBuf,
+    renderer: macapp::RendererChoice,
+) -> MacAppOptions {
+    MacAppOptions {
+        installer: None,
+        game_tree: Some(tree),
+        name: None,
+        mode: RuntimeMode::Catalog("winecx26".into()),
+        runtime_path: None,
+        out_dir: tmp.join("out"),
+        overwrite: true,
+        recipe: Default::default(),
+        runtime_menu: false,
+        runtime_version: None,
+        lutris_base: None,
+        renderer,
+        portable: false,
+        gogo_path: Some(tmp.join("no-such-gogo")),
+        library: None,
+    }
+}
+
+/// Run a bundle's launcher with a clean env plus `extra`; the lines of the fake
+/// Wine's log that start with `prefix`.
+fn launch_and_grep(
+    app: &std::path::Path,
+    home: &std::path::Path,
+    log: &std::path::Path,
+    extra: &[(&str, &str)],
+    prefix: &str,
+) -> Vec<String> {
+    std::fs::write(log, "").unwrap();
+    let name = app.file_stem().unwrap();
+    let out = std::process::Command::new(app.join("Contents/MacOS").join(name))
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("GOGO_LAUNCHER_NO_DIALOG", "1")
+        .envs(extra.iter().copied())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix(prefix))
+        .map(str::to_string)
+        .collect()
+}
+
+/// #1194: a game that imports `vulkan-1.dll` gets the MoltenVK driver, unless the
+/// user's own variables say otherwise, an empty one included.
+#[test]
+fn a_vulkan_game_gets_the_driver_and_the_users_variables_win() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, log) = (tmp.path().join("home"), tmp.path().join("wine.log"));
+    // SAFETY: env mutation under ENV_LOCK.
+    unsafe { std::env::set_var("GOGO_HOME", &home) };
+    vulkan_store(&home, &log, &[]);
+    let gogid = "1000001194";
+    let tree = depot_game(tmp.path(), gogid, "Vk Game", true, &["vulkan-1.dll"]);
+    let opts = vulkan_opts(tmp.path(), tree, macapp::RendererChoice::Auto);
+    let plan = macapp::plan(&opts, None, &mut |_| {}).expect("plan");
+    let mut said = Vec::new();
+    macapp::execute(&plan, CodesignPolicy::Skip, &mut |ev| {
+        if let ProgressEvent::RecipeStep { verb } = ev {
+            said.push(verb.clone());
+        }
+    })
+    .expect("execute");
+    assert!(
+        said.contains(&"Vulkan driver on: Game.exe imports vulkan-1.dll".to_string()),
+        "{said:?}"
+    );
+
+    let app = tmp.path().join("out/Vk Game.app");
+    let driver = home.join("runtimes/winecx26/1/Frameworks/MoltenVK_icd.json");
+    assert!(driver.is_file());
+    let vk = |extra: &[(&str, &str)]| launch_and_grep(&app, &home, &log, extra, "VKENV:");
+    let ours = format!("VK_DRIVER_FILES={}", driver.display());
+    assert_eq!(vk(&[]), ["MVK_CONFIG_LOG_LEVEL=1", ours.as_str()]);
+    assert_eq!(
+        vk(&[("MVK_CONFIG_LOG_LEVEL", "3")]),
+        ["MVK_CONFIG_LOG_LEVEL=3", ours.as_str()]
+    );
+    // From the environment, whichever of the loader's three it is.
+    for (k, v) in [
+        ("VK_DRIVER_FILES", "/mine.json"),
+        ("VK_DRIVER_FILES", ""),
+        ("VK_ICD_FILENAMES", "/mine.json"),
+        ("VK_ADD_DRIVER_FILES", "/mine.json"),
+    ] {
+        assert_eq!(vk(&[(k, v)]), [format!("{k}={v}")]);
+    }
+    std::fs::create_dir_all(home.join("compat")).unwrap();
+    // The same through the game's override file, and the switch.
+    let set = |table: &str| {
+        std::fs::write(home.join(format!("compat/{gogid}.toml")), on_this_os(table)).unwrap();
+        macapp::setup::setup(gogid, None).unwrap()
+    };
+    set("env = { VK_DRIVER_FILES = \"\" }\n");
+    assert_eq!(vk(&[]), ["VK_DRIVER_FILES="]);
+    let out = set("vulkan = false\n");
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.starts_with("Vulkan driver off: `vulkan = false`")),
+        "{:?}",
+        out.notes
+    );
+    // Nor can the launcher's own variable be set from outside. Set-up from
+    // before #1194 wrote a state file without it.
+    let conf = home.join(format!("games/{gogid}/launch.conf"));
+    let old = std::fs::read_to_string(&conf).unwrap();
+    assert!(old.contains("VULKAN=''\n"), "{old}");
+    std::fs::write(&conf, old.replace("VULKAN=''\n", "")).unwrap();
+    assert!(vk(&[("VULKAN", "1")]).is_empty());
+    // The user's variable beats the switch.
+    set("vulkan = true\nenv = { VK_DRIVER_FILES = \"/mine.json\" }\n");
+    assert_eq!(vk(&[]), ["VK_DRIVER_FILES=/mine.json"]);
+    // An app built before the launcher knew the driver: set-up says so.
+    let launcher = app.join("Contents/MacOS/Vk Game");
+    let script = std::fs::read_to_string(&launcher).unwrap();
+    std::fs::write(&launcher, script.replace("MoltenVK_icd.json", "none.json")).unwrap();
+    let out = set("");
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.starts_with("Vulkan driver on: ") && n.ends_with("rebuild the app")),
+        "{:?}",
+        out.notes
+    );
+    std::fs::write(&launcher, script).unwrap();
+    // A driver file that is gone: the game still starts, without the variables.
+    set("");
+    std::fs::remove_file(&driver).unwrap();
+    assert!(vk(&[]).is_empty());
+    unsafe { std::env::remove_var("GOGO_HOME") };
+    drop(guard);
+}
+
+/// #1194: for a game on DXMT or D3DMetal nothing changes, neither the variables
+/// Wine starts with nor the runtime's files.
+#[test]
+fn a_direct3d_game_starts_with_the_same_environment() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, log) = (tmp.path().join("home"), tmp.path().join("wine.log"));
+    // SAFETY: env mutation under ENV_LOCK.
+    unsafe { std::env::set_var("GOGO_HOME", &home) };
+    let refs = [macapp::Renderer::Dxmt, macapp::Renderer::D3dMetal].map(|r| r.default_ref());
+    vulkan_store(&home, &log, &[&refs[0], &refs[1]]);
+    // This test's own config: without it set-up falls back to wined3d.
+    std::fs::write(home.join("config.toml"), "[mac_app]\nd3dmetal = \"yes\"\n").unwrap();
+    for (gogid, name, renderer, dll) in [
+        ("1000001195", "Dxmt Game", &refs[0], "d3d11.dll"),
+        ("1000001196", "Metal Game", &refs[1], "d3d12.dll"),
+    ] {
+        let tree = depot_game(tmp.path(), gogid, name, true, &[dll]);
+        let opts = vulkan_opts(tmp.path(), tree, macapp::RendererChoice::Auto);
+        let plan = macapp::plan(&opts, None, &mut |_| {}).expect("plan");
+        macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).expect("execute");
+        macapp::compat::set_user_keys(gogid, &[("renderer", Some(renderer))]).unwrap();
+        let out = macapp::setup::setup(gogid, None).unwrap();
+        assert_eq!(&out.state.renderer, renderer, "{:?}", out.warnings);
+        let app = tmp.path().join(format!("out/{name}.app"));
+        let vars = launch_and_grep(&app, &home, &log, &[], "VARS:");
+        // The launcher sets the dylib path too. macOS strips it when the fake's
+        // /bin/sh starts, unless system integrity protection is off (CI).
+        let dylibs = format!(
+            "DYLD_FALLBACK_LIBRARY_PATH={}/runtimes/{}/Frameworks ",
+            home.display(),
+            out.state.runtime
+        );
+        let vars: Vec<&str> = vars
+            .iter()
+            .map(|v| v.strip_prefix(&dylibs).unwrap_or(v))
+            .collect();
+        assert_eq!(
+            vars,
+            ["GOGO_LAUNCHER_NO_DIALOG HOME PATH PWD SHLVL WINEPREFIX _ "],
+            "{name}"
+        );
+    }
+    assert!(
+        !home
+            .join("runtimes/winecx26/1/Frameworks/MoltenVK_icd.json")
+            .exists()
+    );
+    unsafe { std::env::remove_var("GOGO_HOME") };
+    drop(guard);
+}
+
+/// #1194: a portable bundle carries the driver file and turns it on itself.
+#[test]
+fn a_portable_vulkan_bundle_carries_the_driver() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, log) = (tmp.path().join("home"), tmp.path().join("wine.log"));
+    // SAFETY: env mutation under ENV_LOCK.
+    unsafe { std::env::set_var("GOGO_HOME", &home) };
+    vulkan_store(&home, &log, &[]);
+    for (gogid, name, dll, on) in [
+        ("1000001197", "Vk Portable", "vulkan-1.dll", true),
+        ("1000001198", "Gl Portable", "opengl32.dll", false),
+    ] {
+        let tree = depot_game(tmp.path(), gogid, name, true, &[dll]);
+        let mut opts = vulkan_opts(tmp.path(), tree, macapp::RendererChoice::Auto);
+        opts.portable = true;
+        opts.gogo_path = None;
+        let plan = macapp::plan(&opts, None, &mut |_| {}).expect("plan");
+        macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).expect("execute");
+        let app = tmp.path().join(format!("out/{name}.app"));
+        let driver = app.join("Contents/Resources/wine-frameworks/MoltenVK_icd.json");
+        assert_eq!(driver.is_file(), on, "{name}");
+        let player = tmp.path().join("player");
+        let vk = launch_and_grep(&app, &player, &log, &[], "VKENV:");
+        if on {
+            let ours = format!("VK_DRIVER_FILES={}", driver.display());
+            assert_eq!(vk, ["MVK_CONFIG_LOG_LEVEL=1", ours.as_str()]);
+        } else {
+            assert!(vk.is_empty(), "{vk:?}");
+        }
+    }
+    unsafe { std::env::remove_var("GOGO_HOME") };
     drop(guard);
 }
 

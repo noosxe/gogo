@@ -108,7 +108,7 @@ command substitution and no code, only assignments.
 - Lists are bash arrays (`ARGS=('-f')`, `ENV=('K=V')`, `VERBS=()`);
   `DLL_OVERRIDES` is Wine's own `k=v;k2=v2` string.
 - The state copy also carries `WINE`, `WINESERVER` and `FRAMEWORKS`, next to
-  `RUNTIME_DIR`, `PREFIX` and `STAMP`.
+  `RUNTIME_DIR`, `PREFIX` and `STAMP`, and `VULKAN` (`1` or empty, §3.1).
 - Paths under the state dir are written **relative to it**
   (`PREFIX='games/<gogid>/prefix'`), not absolute, and the launcher resolves them
   against the state dir it finds: `gogo.state` if that directory exists, else
@@ -337,7 +337,7 @@ DXMT from outside its tree.
   decision 6). Measured cost: 0.75 s and ~1 MB of metadata for
   the 503 MB CX24 engine, plus the renderer's files once (~51 MB for DXMT), shared by every
   game that uses the same pair.
-- The base runtime is **never modified**. A derived runtime is immutable once built:
+- The base runtime is **never modified** (one file is added for Vulkan, §3.1). A derived runtime is immutable once built:
   when either input is bumped, gogo builds a new one; it never patches one in place.
 - The launcher doesn't know about derivation. The state `launch.conf` carries the
   resolved `RUNTIME_DIR`.
@@ -369,6 +369,62 @@ DXMT from outside its tree.
 - **arm64ec:** the overlay copies whatever `<arch>-*` dirs the renderer release ships
   (`aarch64-windows`/`aarch64-unix` for an ARM64EC DXMT), and the loader rule doesn't
   depend on arch. See §Open for entitlement-signed runtimes.
+
+### 3.1 The Vulkan driver (#1194)
+
+A Windows game that uses Vulkan loads `vulkan-1.dll`; Wine's `winevulkan.so` hands it to
+the Vulkan loader in `Frameworks/`, and the loader asks a *driver*. MoltenVK
+(`libMVK.dylib`) is in `Frameworks/` too, but the loader finds drivers through JSON files
+and there was none, so `vkCreateInstance` failed with `VK_ERROR_INCOMPATIBLE_DRIVER`.
+
+- **The file.** gogo writes `Frameworks/MoltenVK_icd.json`, which names `./libMVK.dylib`
+  (relative to the file). `is_portability_driver` is `false` on purpose: the loader hides a
+  portability driver from a program that doesn't ask for one, and Wine doesn't. A new
+  install of the engine gets the file; set-up adds it to a runtime installed before, when a
+  game needs it. It goes to a temporary file that is renamed into place, never through a
+  link, and isn't written when it is right already. If it can't be written, set-up warns
+  and the game runs as before, without Vulkan. A derived runtime (§3) shares its base's
+  `Frameworks/`. This is the one file gogo adds to an installed base runtime.
+- **The launcher** sets `VK_DRIVER_FILES` to that file, and `MVK_CONFIG_LOG_LEVEL=1`
+  (errors only; at its default level MoltenVK lists every extension in the run log) unless
+  that is set. It does so only when the config says `VULKAN='1'` and the file is there.
+- **`winecx26` only**, by name in the code (`macapp/vulkan.rs`). An engine's wined3d may
+  try Vulkan before OpenGL for Direct3D 10/11 (CrossOver's own order), and then a driver
+  would change how its Direct3D games draw. `winecx26` has a patch that puts OpenGL first;
+  Direct3D 9 and 11 were seen to stay on OpenGL with the driver on. `winecx` (CrossOver 24)
+  is expected to have CrossOver's order, from public sources; it wasn't tried.
+- **Only for games that use Vulkan.** With a driver there, Wine takes the video memory it
+  records in the registry from Vulkan: `HardwareInformation.qwMemorySize` goes from 1 GB to
+  the Mac's real figure, but the 32-bit `HardwareInformation.MemorySize`, and WMI's
+  `AdapterRAM`, go from 1 GB to **0** (the value is cut to 32 bits, and 0 is what is left
+  of a multiple of 4 GB). A game that reads it could refuse to start or pick its lowest
+  settings. DXGI's and Direct3D 9's own figures don't change. So the driver isn't on for
+  every game, and a game that has it on also gets the 0.
+- **Who decides**, first match wins:
+  1. The user's own `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` or `VK_ADD_DRIVER_FILES`, from the
+     game's `env` or the environment: gogo then sets nothing. An empty value counts as set,
+     and to the loader an empty `VK_DRIVER_FILES` means no driver.
+  2. `vulkan = true` or `false` under `[platforms.macos]`, in the override file (L4) or a
+     compat entry (L3). A value that isn't a boolean warns and is ignored.
+  3. The scan: on when the import scan classes the game as Vulkan, or when a program in the
+     game folder, subfolders included, imports `vulkan-1.dll` (delay-load too; installers
+     and redistributables don't count). When only a DLL imports it, on unless the game is
+     classed as Direct3D: such games ship Vulkan libraries they don't draw with, like an
+     upscaler's. The name found as text only doesn't count when the game uses another API,
+     and neither does a copy of the loader in the game folder.
+
+  Set-up prints the outcome with its reason, off included ("Vulkan driver off: Game.exe
+  only names vulkan-1.dll …"), so a missed game can be noticed.
+- **A typed key, not an environment variable**, as for the other per-game switches
+  (`protonfixes`, `galaxy`). A gogo from before the key warns about an unknown key and goes
+  on.
+- **Bundles built before this** work as they did, without Vulkan: the launcher is inside the
+  signed bundle, so Vulkan needs a rebuild, and set-up says so when the driver would be on.
+  An old launcher ignores the new `VULKAN` line.
+- **Portable bundles** decide at build time (`[portable] vulkan = true`), and carry the file
+  in `wine-frameworks/`, written before signing. The key is written only when the driver is
+  on: an older gogo refuses such a bundle's TOML (an unknown key, §1.1), and reads every
+  other one as before.
 
 ## 4. Decision 4: home folders are real dirs, `z:` is gone
 
@@ -700,6 +756,9 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
 The launcher never writes inside the bundle, never runs winetricks, and never modifies
 the store.
 
+- *#1194:* after exporting the game's `env`, the launcher points the Vulkan loader at
+  MoltenVK for a game that uses Vulkan, unless a `VK_*` driver variable is set (§3.1).
+
 ### 8.1 Logs (#77)
 
 `~/Library/Logs/gogo/<gogid>/` (`GOGO_LOG_DIR` overrides) holds two kinds of file:
@@ -956,7 +1015,8 @@ Foo.app/Contents/
   Resources/gogo-launch.toml            effective config + [portable]
   Resources/launch.conf                 its mirror (WINE, GAME_SRC, REG, … Resources-relative)
   Resources/wine/                       the engine: base, or the derived DXMT one (§3)
-  Resources/wine-frameworks/            its Frameworks/ dylibs (top-level *.dylib, links kept)
+  Resources/wine-frameworks/            its Frameworks/ dylibs (top-level *.dylib, links kept),
+                                        and the Vulkan driver file for a game that needs it (§3.1)
   Resources/game/<tree-name>/           the game tree, cnc-ddraw already in it
   Resources/verbs/{system32,syswow64,Fonts}/   what the build's verbs added
   Resources/LICENSE-*.txt               runtime, renderer, winetricks, verbs

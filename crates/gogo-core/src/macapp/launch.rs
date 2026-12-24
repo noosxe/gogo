@@ -101,6 +101,10 @@ pub struct Portable {
     /// (`verbs`, laid out like that dir); copied into the prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<String>,
+    /// The launcher turns the Vulkan driver in `frameworks` on (#1194),
+    /// decided at build time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vulkan: bool,
     /// Registry values the launcher writes into a new prefix: the GOG.com
     /// key (L2), then L3 and L4's `registry`.
     #[serde(rename = "registry", default, skip_serializing_if = "Vec::is_empty")]
@@ -429,6 +433,9 @@ pub fn to_launch_conf(t: &LaunchToml, extra: &[(&str, String)]) -> String {
             "FRAMEWORKS",
             sh_quote(p.frameworks.as_deref().unwrap_or_default()),
         );
+        if p.vulkan {
+            kv("VULKAN", sh_quote("1"));
+        }
         kv("GAME_SRC", sh_quote(&p.game));
         kv(
             "WINDOWS_SRC",
@@ -960,6 +967,8 @@ CONTENTS="$(cd "$(dirname "$0")/.." && pwd)"
 RES="$CONTENTS/Resources"
 # Only a portable bundle's launch.conf sets it, never the environment.
 PORTABLE=""
+# Likewise only gogo's config: "1" when this game gets the Vulkan driver.
+VULKAN=""
 # shellcheck source=/dev/null
 source "$RES/launch.conf"
 STAMP=""
@@ -1159,6 +1168,19 @@ if [ -n "$DLL_OVERRIDES" ]; then
     export WINEDLLOVERRIDES="$DLL_OVERRIDES${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 fi
 for pair in ${ENV[@]+"${ENV[@]}"}; do export "${pair?}"; done
+# #1194: MoltenVK for a game that uses Vulkan. After ENV: a driver the user
+# chose there or in the environment wins, and an empty value counts (none).
+if [ -n "$VULKAN" ] && [ -n "$FRAMEWORKS" ] && [ -f "$(abs "$FRAMEWORKS")/MoltenVK_icd.json" ]; then
+    if [ -z "${VK_DRIVER_FILES+x}${VK_ICD_FILENAMES+x}${VK_ADD_DRIVER_FILES+x}" ]; then
+        export VK_DRIVER_FILES MVK_CONFIG_LOG_LEVEL
+        VK_DRIVER_FILES="$(abs "$FRAMEWORKS")/MoltenVK_icd.json"
+        # Errors only: MoltenVK lists every extension at its default level.
+        MVK_CONFIG_LOG_LEVEL="${MVK_CONFIG_LOG_LEVEL-1}"
+        log "vulkan driver: $VK_DRIVER_FILES"
+    else
+        log "vulkan driver: left to the VK_* variables that are set"
+    fi
+fi
 # C:\a\b → $WINEPREFIX/drive_c/a/b (old games resolve data files from here).
 wd="${WORKDIR#?:\\}"
 cd "$WINEPREFIX/drive_c/${wd//\\//}" || { log "workdir $WORKDIR missing"; dialog "Game folder $WORKDIR is missing."; exit 1; }
@@ -1661,6 +1683,7 @@ mod launch_tests {
             frameworks: Some("wine-frameworks".into()),
             game: "game/Carmageddon TDR 2000".into(),
             windows: None,
+            vulkan: true,
             registry: vec![
                 RegValue {
                     key: r"HKLM\Software\GOG.com\Games\1".into(),

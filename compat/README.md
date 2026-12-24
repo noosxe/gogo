@@ -28,6 +28,7 @@ source   = "gogo-host"                # gogo-vm, or "umu-protonfixes:<file>@<sha
 renderer = "dxmt"                     # wined3d | dxmt[/ver] | cnc-ddraw[/ver] | d3dmetal[/ver]
 runtime  = "winecx/24.0.7_7"          # store <id>[/<ver>]
 env      = { WINEMSYNC = "1" }
+vulkan   = true                       # macOS only: the Vulkan driver on or off; see below
 status   = "boots"                    # unknown | broken | boots | plays
 notes    = "boots to the main menu"   # one line; shown as "known broken: <notes>"
 lane     = "depot"                    # depot | installer: the build lane status/notes/tested were seen on
@@ -44,7 +45,7 @@ env      = { PROTON_ENABLE_NVAPI = "1" }  # `gogo linux-app env set` writes [pla
 | Where | Keys |
 |---|---|
 | top level | `title`, `exe`, `args`, `variant`, `replace_command`, `verbs`, `dll_overrides`, `registry`, `files`, `source` |
-| `[platforms.<os>]` | `renderer`, `runtime`, `env`, `status`, `notes`, `tested`, `lane`, `lanes`, `protonfixes`, `extra_args` and `galaxy` (Linux only), and any top-level key, to override or extend it on that OS |
+| `[platforms.<os>]` | `renderer`, `runtime`, `env`, `status`, `notes`, `tested`, `lane`, `lanes`, `protonfixes`, `extra_args` and `galaxy` (Linux only), `vulkan` (macOS only), and any top-level key, to override or extend it on that OS |
 
 gogo reads the top level, then its own OS's table over it, by the same rules
 as across layers (below): maps per key, `verbs` add (`-<verb>` removes one,
@@ -59,6 +60,25 @@ by itself. A game's own value (`gogo linux-app galaxy <gogid> on|off`, kept as
 `galaxy = "comet" | "off"` in its override file) decides; without one, `[linux]
 galaxy_default` (`off` | `on` | `ask`) does for a game that is recommended or ships
 the Galaxy SDK (design 23).
+
+`vulkan` turns the Vulkan driver on or off for the game, on the `winecx26` runtime (other
+runtimes have none, and `true` warns there). Leave it out when set-up decides right: the
+driver is on for a game the import scan classes as Vulkan, for one with a program that
+imports `vulkan-1.dll`, and for one with only a DLL that imports it unless it is a Direct3D
+game. Set-up prints what it chose.
+`true` is for a game that loads Vulkan in a way the scan can't see, `false` for one that
+runs better without. It isn't on for every game because Wine then reports 0 as the 32-bit
+video memory (WMI's `AdapterRAM`), where it is 1 GB otherwise. To turn the driver off for a
+game on your Mac, put this in its override file (`compat/<gogid>.toml` in gogo's data dir):
+
+```toml
+[platforms.macos]
+vulkan = false
+```
+
+Your own `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` or `VK_ADD_DRIVER_FILES`, in `env` or in the
+environment the app is started from, wins over both, and an empty `VK_DRIVER_FILES` means no driver. A bundle built before `vulkan`
+existed needs a rebuild first. Details: design 16 §3.1.
 
 `files` writes small text files into the game dir that neither the depot tree
 nor GOG's support overlay supplies. Paths are relative to the game dir, with

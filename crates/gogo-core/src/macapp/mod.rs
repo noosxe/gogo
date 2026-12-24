@@ -33,6 +33,7 @@ pub mod setup;
 pub mod store;
 pub mod tools;
 pub mod verbs;
+pub mod vulkan;
 
 use std::path::{Path, PathBuf};
 

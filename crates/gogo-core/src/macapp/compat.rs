@@ -284,6 +284,11 @@ pub struct CompatEntry {
     /// (`gogo linux-app galaxy`) decides, `"off"` included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub galaxy: Option<GalaxyMode>,
+    /// `[platforms.macos]` only: the Vulkan driver for the game (#1194,
+    /// design 16 §3.1). Absent: the import scan decides. The user's own
+    /// `VK_*` variables win over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vulkan: Option<bool>,
     /// Provenance: `gogo-vm`, `umu-protonfixes:<file>@<sha>`, …
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -475,7 +480,12 @@ const PLATFORM_KEYS: &[&str] = &[
     "hdr",
     "monitor",
     "galaxy",
+    "vulkan",
 ];
+
+/// [`PLATFORM_KEYS`] only the Mac applies: under `[platforms.linux]` they
+/// warn and are ignored.
+const MAC_ONLY_KEYS: &[&str] = &["vulkan"];
 
 /// [`PLATFORM_KEYS`] only the Linux lane applies: under `[platforms.macos]`
 /// they warn and are ignored.
@@ -655,6 +665,15 @@ fn platform_entry(
         } else if LINUX_ONLY_KEYS.contains(&key.as_str()) && os != Os::Linux {
             warnings.push(format!("`{prefix}{key}` is Linux only: ignored"));
             t.remove(&key);
+        } else if MAC_ONLY_KEYS.contains(&key.as_str()) && os != Os::Macos {
+            warnings.push(format!("`{prefix}{key}` is macOS only: ignored"));
+            t.remove(&key);
+        } else if key == "vulkan" && !t[&key].is_bool() {
+            // Not an error: a typo here must not keep the game from its setup.
+            warnings.push(format!(
+                "`{prefix}{key}` must be true or false: ignored, the import scan decides"
+            ));
+            t.remove(&key);
         }
     }
     check_items(&t, prefix, warnings);
@@ -820,6 +839,7 @@ fn overlay(base: &mut CompatEntry, over: CompatEntry) {
         hdr,
         monitor,
         galaxy,
+        vulkan,
         source,
     } = over;
     take(&mut base.title, title);
@@ -852,6 +872,7 @@ fn overlay(base: &mut CompatEntry, over: CompatEntry) {
     take(&mut base.hdr, hdr);
     take(&mut base.monitor, monitor);
     take(&mut base.galaxy, galaxy);
+    take(&mut base.vulkan, vulkan);
     take(&mut base.source, source);
 }
 
@@ -1448,6 +1469,9 @@ pub struct Effective {
     /// Linux only: Comet beside the game (design 23); see [`CompatEntry::galaxy`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub galaxy: Option<Sourced<GalaxyMode>>,
+    /// macOS only: the Vulkan driver on or off; see [`CompatEntry::vulkan`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vulkan: Option<Sourced<bool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<Sourced<String>>,
 }
@@ -1531,6 +1555,7 @@ pub fn merge(layers: &[(Layer, &CompatEntry)]) -> Effective {
         take(&mut out.hdr, &e.hdr, layer);
         take(&mut out.monitor, &e.monitor, layer);
         take(&mut out.galaxy, &e.galaxy, layer);
+        take(&mut out.vulkan, &e.vulkan, layer);
         take(&mut out.source, &e.source, layer);
     }
     // `protonfixes = false` turns umu-protonfixes off for the game (design
@@ -1649,6 +1674,7 @@ impl Effective {
         one(&mut out, "hdr", &self.hdr, |v| v.key().to_string());
         one(&mut out, "monitor", &self.monitor, text);
         one(&mut out, "galaxy", &self.galaxy, |v| v.key().to_string());
+        one(&mut out, "vulkan", &self.vulkan, |v| v.to_string());
         one(&mut out, "variant", &self.variant, text);
         one(&mut out, "replace_command", &self.replace_command, |v| {
             format!("{v:?}")
@@ -1748,6 +1774,7 @@ impl Effective {
         line(&mut out, "hdr", &self.hdr);
         line(&mut out, "monitor", &self.monitor);
         line(&mut out, "galaxy", &self.galaxy);
+        line(&mut out, "vulkan", &self.vulkan);
         line(&mut out, "variant", &self.variant);
         line(&mut out, "replace_command", &self.replace_command);
         line(&mut out, "status", &self.status);
@@ -2619,6 +2646,39 @@ protonfixes = false
         let eff = merge(&[(Layer::Auto, &auto), (Layer::Db, &l)]);
         assert_eq!(eff.verbs.len(), 1);
         assert!(!eff.protonfixes.unwrap().value);
+    }
+
+    /// #1194: `vulkan` is the Mac's, L4 beats L3, and a wrong value or the wrong
+    /// place warns and leaves the rest of the file working.
+    #[test]
+    fn vulkan_is_a_mac_switch_and_a_bad_value_only_warns() {
+        let on = db("[platforms.macos]\nvulkan = true\n");
+        assert!(on.warnings.is_empty(), "{:?}", on.warnings);
+        assert_eq!(on.entry.vulkan, Some(true));
+        let off = mac("[platforms.macos]\nvulkan = false\n");
+        let eff = merge(&[(Layer::User, &off), (Layer::Db, &on.entry)]);
+        let v = eff.vulkan.as_ref().unwrap();
+        assert_eq!((v.value, v.layer), (false, Layer::User));
+        assert_eq!(eff.display_lines(), ["vulkan = false  (L4 user override)"]);
+        assert_eq!(eff.items()[0].key, "vulkan");
+
+        let bad = "[platforms.macos]\nvulkan = \"1\"\nrenderer = \"wined3d\"\n";
+        let p = parse(bad, Os::Macos, Layer::User).unwrap();
+        assert_eq!(p.entry.vulkan, None);
+        assert_eq!(p.entry.renderer.as_deref(), Some("wined3d"));
+        assert_eq!(
+            p.warnings,
+            ["`platforms.macos.vulkan` must be true or false: ignored, the import scan decides"]
+        );
+        let p = parse("[platforms.linux]\nvulkan = true\n", Os::Linux, Layer::User).unwrap();
+        assert_eq!(p.entry.vulkan, None);
+        assert_eq!(
+            p.warnings,
+            ["`platforms.linux.vulkan` is macOS only: ignored"]
+        );
+        let p = db("vulkan = true\n");
+        assert_eq!(p.entry.vulkan, None);
+        assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
     }
 
     #[test]

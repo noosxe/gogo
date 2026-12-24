@@ -3773,6 +3773,10 @@ fn mac_app_sub(sub: crate::cli::MacAppSub) -> Result<i32, AppError> {
             for w in &out.warnings {
                 eprintln!("warning: {w}");
             }
+            // The launcher logs these: how the renderer and the Vulkan driver came out.
+            for n in out.notes.iter().filter(|_| !json) {
+                eprintln!("note: {n}");
+            }
             if json {
                 println!(
                     "{}",
@@ -3784,6 +3788,7 @@ fn mac_app_sub(sub: crate::cli::MacAppSub) -> Result<i32, AppError> {
                         "stamp": out.state.stamp,
                         "prefix_created": out.prefix_created,
                         "runtime_installed": out.runtime_installed,
+                        "notes": out.notes,
                     })
                 );
             } else {
@@ -3900,12 +3905,16 @@ fn mac_app_retarget(
             for w in &s.warnings {
                 eprintln!("warning: {w}");
             }
+            for n in s.notes.iter().filter(|_| !json) {
+                eprintln!("note: {n}");
+            }
             serde_json::json!({
                 "ok": true,
                 "runtime": s.state.runtime,
                 "renderer": s.state.renderer,
                 "prefix_updated": s.prefix_updated,
                 "runtime_installed": s.runtime_installed,
+                "notes": s.notes,
             })
         }
         Some(Err(e)) => {

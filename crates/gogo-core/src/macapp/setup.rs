@@ -161,12 +161,27 @@ pub fn setup(gogid: &str, bundle: Option<&Path>) -> Result<SetupOutcome, MacAppE
             registry.extend(script.values);
         }
     }
-    registry.extend(
-        compat::merge(&[(Layer::Db, &db.entry), (Layer::User, &l4.entry)])
-            .registry
-            .map(|r| r.value)
-            .unwrap_or_default(),
+    let layers = compat::merge(&[(Layer::Db, &db.entry), (Layer::User, &l4.entry)]);
+    // The Vulkan driver (#1194), for the engine the game runs on now.
+    let vulkan = super::vulkan::prepare(
+        &rt,
+        layers.vulkan.as_ref(),
+        tree.as_deref().filter(|t| t.is_dir()),
+        super::launch::windows_to_unix(&dirs.prefix, &eff.exe)
+            .filter(|e| e.is_file())
+            .as_deref(),
     );
+    warnings.extend(vulkan.warning);
+    let mut notes = applied.notes;
+    notes.extend(vulkan.note.map(
+        |n| match vulkan.on && !super::vulkan::launcher_knows(&bundle) {
+            true => {
+                format!("{n}; but this app's launcher is from before gogo had it: rebuild the app")
+            }
+            false => n,
+        },
+    ));
+    registry.extend(layers.registry.map(|r| r.value).unwrap_or_default());
     for value in &registry {
         super::interpret::run_in_prefix(
             &rt.wine,
@@ -208,6 +223,7 @@ pub fn setup(gogid: &str, bundle: Option<&Path>) -> Result<SetupOutcome, MacAppE
                 .unwrap_or_default(),
         ),
         ("PREFIX", state_rel(&state_root, &dirs.prefix)),
+        ("VULKAN", if vulkan.on { "1" } else { "" }.to_string()),
         ("STAMP", stamp.clone()),
     ];
     write_atomic(&dirs.launch_conf, &to_launch_conf(&eff, &extra))?;
@@ -231,7 +247,7 @@ pub fn setup(gogid: &str, bundle: Option<&Path>) -> Result<SetupOutcome, MacAppE
         prefix_created,
         prefix_updated,
         runtime_installed,
-        notes: applied.notes,
+        notes,
         warnings,
     })
 }
