@@ -103,7 +103,19 @@ pub fn write_info_plist(
 /// game's used to be.
 pub fn executable(app: &Path) -> Option<PathBuf> {
     let contents = app.join("Contents");
-    let plist = std::fs::read_to_string(contents.join("Info.plist")).ok()?;
+    let (macos, resources) = (contents.join("MacOS"), contents.join("Resources"));
+    let info = contents.join("Info.plist");
+    // Before any of it is read: a pipe put in its place would never end.
+    let dirs = [app, &contents, &macos, &resources];
+    let configs = [
+        &info,
+        &resources.join("gogo-launch.toml"),
+        &resources.join("launch.conf"),
+    ];
+    if !dirs.iter().all(|d| ours(d, true)) || !configs.iter().all(|f| ours(f, false)) {
+        return None;
+    }
+    let plist = std::fs::read_to_string(info).ok()?;
     let (_, rest) = plist.split_once("<key>CFBundleExecutable</key>")?;
     let (name, _) = rest
         .trim_start()
@@ -119,27 +131,33 @@ pub fn executable(app: &Path) -> Option<PathBuf> {
     if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\0']) {
         return None;
     }
-    let (macos, resources) = (contents.join("MacOS"), contents.join("Resources"));
     let file = macos.join(name);
-    let dirs = [app, &contents, &macos, &resources];
-    let files = [
-        file.clone(),
-        contents.join("Info.plist"),
-        resources.join("gogo-launch.toml"),
-        resources.join("launch.conf"),
-    ];
-    (dirs.iter().all(|d| ours(d, true)) && files.iter().all(|f| ours(f, false))).then_some(file)
+    ours(&file, false).then_some(file)
 }
 
-/// A real dir (or file), not a link, that is this user's and that not everyone
-/// can write. One its group can write is fine: a build under umask 002 makes it.
+/// [`executable`], if the config in the bundle names `gogid`: another game's app
+/// may be there.
+pub fn launcher_of(app: &Path, gogid: &str) -> Option<PathBuf> {
+    let file = executable(app)?;
+    let names = super::setup::target_gogid(&app.to_string_lossy());
+    names.is_ok_and(|id| id == gogid).then_some(file)
+}
+
+/// A real dir (or file), not a link, that is [`trusted`].
 fn ours(path: &Path, dir: bool) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     path.symlink_metadata().is_ok_and(|m| {
         (if dir { m.is_dir() } else { m.is_file() })
-            && m.uid() == rustix::process::geteuid().as_raw()
-            && m.mode() & 0o002 == 0
+            && trusted(m.uid(), m.mode(), rustix::process::geteuid().as_raw())
     })
+}
+
+/// Whether the user `me` can trust what `uid` owns with this `mode`: it is their
+/// own or root's (an app put in `/Applications` with an administrator's password
+/// may be), and not everyone can write it. One its group can write is fine: a
+/// build under umask 002 made it so before [`close_to_others`].
+fn trusted(uid: u32, mode: u32, me: u32) -> bool {
+    (uid == me || uid == 0) && mode & 0o002 == 0
 }
 
 /// The renderer's licence notice (`LICENSE-<id>.txt`), written like the
@@ -338,14 +356,37 @@ pub enum CodesignPolicy {
     Skip,
 }
 
-/// Sign ad-hoc, then verify. `strict` adds `--deep --strict` (every bundle
-/// since design 16: a bundle that fails it is a hard error, so #53 can't come
+/// Take group and other write from every folder and file in `dir`, whatever the
+/// umask: every local user of a Mac is in the group a bundle gets. Links are
+/// left, and not followed.
+fn close_to_others(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = dir.symlink_metadata()?;
+    if meta.is_symlink() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o022 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o022))?;
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(dir)? {
+            close_to_others(&entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Close the bundle to other users' writes, sign it ad-hoc, then verify. codesign
+/// gives each folder it makes the mode of the one it is in, so closing it first is
+/// enough. `strict` adds `--deep --strict` (every bundle since design 16: a bundle that fails it is a hard error, so #53 can't come
 /// back silently).
 pub fn codesign_and_verify(
     bundle: &Path,
     policy: CodesignPolicy,
     strict: bool,
 ) -> Result<(), MacAppError> {
+    close_to_others(bundle)?;
     if policy == CodesignPolicy::Skip {
         return Ok(());
     }
@@ -701,6 +742,17 @@ mod tests {
             assert_eq!(executable(&bundle.root), None, "{bad}");
         }
 
+        // A pipe is refused without waiting for someone to write to it.
+        for config in ["Info.plist", "Resources/gogo-launch.toml"] {
+            let (path, kept) = (bundle.contents.join(config), tmp.path().join("kept"));
+            set(name);
+            std::fs::rename(&path, &kept).unwrap();
+            let made = Command::new("mkfifo").arg(&path).status().unwrap();
+            assert!(made.success());
+            assert_eq!(executable(&bundle.root), None, "{config}");
+            std::fs::rename(&kept, &path).unwrap();
+        }
+
         // What anyone can write, or a link, isn't run; what a group can write is.
         use std::os::unix::fs::PermissionsExt as _;
         set(name);
@@ -717,7 +769,19 @@ mod tests {
         let link = tmp.path().join("Link.app");
         std::os::unix::fs::symlink(&bundle.root, &link).unwrap();
         assert_eq!(executable(&link), None);
-        // Root's, as another user's would be.
-        assert!(!ours(Path::new("/"), true));
+    }
+
+    #[test]
+    fn only_this_users_and_roots_files_are_trusted() {
+        let me = 501;
+        for uid in [me, 0] {
+            for (mode, fine) in [(0o755, true), (0o775, true), (0o757, false), (0o777, false)] {
+                assert_eq!(trusted(uid, mode, me), fine, "{uid} {mode:o}");
+            }
+        }
+        for other in [502, 1, u32::MAX] {
+            assert!(!trusted(other, 0o755, me), "{other}");
+        }
+        assert!(!trusted(me, 0o755, 0), "root doesn't trust a user's");
     }
 }
