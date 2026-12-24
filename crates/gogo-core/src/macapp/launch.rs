@@ -801,8 +801,8 @@ pub struct GameState {
     /// The bundle's title, for `gogo apps` once the `.app` is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The `.app` this state belongs to (updated when the launcher reports a
-    /// moved bundle).
+    /// The `.app` this state belongs to. After a move, Play and setup update it
+    /// ([`super::moved`]); the launcher does by running setup.
     pub bundle: PathBuf,
     pub runtime: String,
     pub renderer: String,

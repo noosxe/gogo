@@ -153,7 +153,9 @@ pub fn for_plan(gogid: Option<&str>, auto: &[AutoVerb]) -> Vec<Sourced<String>> 
 pub fn baked(gogid: &str) -> Option<Vec<String>> {
     let dirs = super::launch::GameDirs::for_game(gogid).ok()?;
     let state = super::launch::GameState::load(&dirs.state_toml).ok()??;
-    let path = state.bundle.join("Contents/Resources/gogo-launch.toml");
+    let path = state
+        .bundle_now()
+        .join("Contents/Resources/gogo-launch.toml");
     let raw = std::fs::read_to_string(&path).ok()?;
     Some(super::launch::LaunchToml::parse(&raw, &path).ok()?.verbs)
 }

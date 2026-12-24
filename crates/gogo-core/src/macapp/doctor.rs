@@ -161,9 +161,9 @@ pub fn doctor(target: &str, opts: &DoctorOptions) -> Result<Report, MacAppError>
                 .as_ref()
                 .ok()
                 .and_then(Option::as_ref)
-                .map(|s| s.bundle.clone())
+                .map(GameState::bundle_now)
         })
-        .or_else(|| super::portable::marker(&gogid).map(|m| m.bundle));
+        .or_else(|| super::portable::portable_target(&gogid));
     let toml_raw = bundle
         .as_ref()
         .map(|b| b.join("Contents/Resources/gogo-launch.toml"))

@@ -75,7 +75,8 @@ pub enum MacAppError {
     #[error("--portable: {0}")]
     Portable(String),
 
-    /// `gogo apps remove|prune`: a game that can't be removed right now.
+    /// `gogo apps remove|prune`: a game that can't be removed right now, or one
+    /// whose app is in two places.
     #[error("{0}")]
     Apps(String),
 

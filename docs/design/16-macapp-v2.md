@@ -548,9 +548,15 @@ games/<gogid>/{prefix,game,state.toml,launch.conf}
 - *CLI, the explicit command for `games/<gogid>/`:* `gogo apps list|show|remove|prune
   --orphaned`. A game is any all-digit dir under `games/` (staging dirs are
   skipped) or a location record (design 18 §6.1). Its bundle is `state.toml`'s, or the portable marker's; it is
-  *orphaned* when that path is no longer a dir. The bundle path updates only when
-  the launcher runs, so a moved `.app` reads as orphaned until its next launch:
-  `prune` lists what it would take and asks (or needs `--yes`). `remove` takes
+  *orphaned* when that path is no longer a dir and no app of that name in
+  `/Applications` or `~/Applications` is this game's (#1183; `macapp/moved.rs`: its
+  config names the game and it passes Play's checks; two of them count as present, and `mac-app setup` without `--bundle` and
+  `--retarget` name both and change nothing).
+  Listing records nothing: the desktop app's Play and `mac-app setup` record the new
+  path. The launcher reports its path only when it runs setup (a stale stamp or no
+  prefix), so opening a moved app does not. An app that isn't found may still be in
+  use in another folder or on a disk that isn't connected: `prune` says so before it
+  asks, and `prune --yes` skips the game and names `apps remove <gogid>`. `remove` takes
   `games/<gogid>/`, `~/Library/Logs/gogo/<gogid>/` and the L4 file (kept with
   `--keep-override`), never the `.app`, and refuses while a launcher or any Wine
   process of that prefix is running. `state.toml` now records the bundle's
@@ -620,8 +626,8 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
 
 *As implemented in #66:*
 
-- Setup is called as `gogo mac-app setup <gogid> --bundle <this .app>`, so a bundle
-  the user moved to `/Applications` updates `state.toml`.
+- Setup is called as `gogo mac-app setup <gogid> --bundle <this .app>`, so a moved
+  bundle updates `state.toml` when its launcher has to run setup, and only then.
 - The launcher stays Wine's parent (it doesn't `exec`), so it can tear down.
 - After Wine exits, the launcher waits on `wineserver -w`, because a launcher exe may
   have started the real game and exited.

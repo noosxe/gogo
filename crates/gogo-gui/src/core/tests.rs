@@ -2366,10 +2366,14 @@ pub(crate) fn isolated_in(module: &str, test: &str, comet: bool) -> bool {
         .env_remove("GOGO_CONFIG")
         .env_remove("GOGO_COMPAT_DIR")
         .env_remove("GOGO_COMET");
-    // A Mac's app uses the user's temp dir for the same.
+    // A Mac's app uses the user's temp dir for the same, and looks in two Applications folders.
     #[cfg(target_os = "macos")]
     child
         .env("TMPDIR", home.join("run"))
+        .env(
+            "GOGO_TEST_APPLICATIONS",
+            std::env::join_paths([home.join("apps"), home.join("own-apps")]).expect("a list"),
+        )
         .env_remove("GOGO_LOG_DIR");
     if comet {
         use std::os::unix::fs::PermissionsExt as _;

@@ -105,7 +105,7 @@ pub fn portable_target(target: &str) -> Option<PathBuf> {
         if dirs.state_toml.is_file() {
             return None;
         }
-        return marker(target).map(|m| m.bundle);
+        return marker(target).map(|m| super::moved::now(&m.bundle, target));
     }
     let toml = Path::new(target).join("Contents/Resources/gogo-launch.toml");
     let raw = std::fs::read_to_string(&toml).ok()?;
