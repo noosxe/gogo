@@ -2123,8 +2123,7 @@ pub(crate) mod store_tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("consent"));
-        // Tools are no longer hard-gated: with an unreachable catalog the
-        // install fails as a catalog error instead.
+        // Tools are no longer hard-gated: the server has no such file.
         let err = install(
             catalog::find("winetricks").unwrap(),
             None,
@@ -2135,7 +2134,7 @@ pub(crate) mod store_tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(err, MacAppError::CatalogUnreachable { .. }));
+        assert!(matches!(err, MacAppError::PinGone { .. }));
         let err = install(
             catalog::find("wine-crossover").unwrap(),
             None,
@@ -2387,7 +2386,7 @@ pub(crate) mod store_tests {
         });
         // … and a Template whose Frameworks/ holds dylibs, a symlink, and
         // things that must be left out.
-        let fw_dir = "Template-1.0.24.app/Contents/Frameworks";
+        let fw_dir = "Template-1.0.31.app/Contents/Frameworks";
         let template = tar_xz(|t| {
             add_file(t, &format!("{fw_dir}/libinotify.0.dylib"), b"ino", 0o755);
             add_file(t, &format!("{fw_dir}/libfreetype.6.dylib"), b"ft", 0o755);
@@ -2406,7 +2405,7 @@ pub(crate) mod store_tests {
             );
             add_file(
                 t,
-                "Template-1.0.24.app/Contents/MacOS/Sikarugir",
+                "Template-1.0.31.app/Contents/MacOS/Sikarugir",
                 b"no",
                 0o755,
             );
@@ -2421,7 +2420,7 @@ pub(crate) mod store_tests {
             ),
             (
                 "Sikarugir-App/Template",
-                "Template-1.0.24.tar.xz",
+                "Template-1.0.31.tar.xz",
                 &template,
             ),
         ] {
@@ -2478,8 +2477,8 @@ pub(crate) mod store_tests {
             frameworks: Some(catalog::FrameworksSet {
                 asset: pin(
                     "Sikarugir-App/Template",
-                    "Template-1.0.24.tar.xz",
-                    "1.0.24",
+                    "Template-1.0.31.tar.xz",
+                    "1.0.31",
                     &template,
                 ),
                 dir: fw_dir,
@@ -2552,7 +2551,7 @@ pub(crate) mod store_tests {
         let template = tar_xz(|t| {
             add_file(
                 t,
-                "Template-1.0.24.app/Contents/Frameworks/libz.1.dylib",
+                "Template-1.0.31.app/Contents/Frameworks/libz.1.dylib",
                 b"z",
                 0o755,
             );
@@ -2588,13 +2587,13 @@ pub(crate) mod store_tests {
             add_symlink(t, &format!("{fw}/D3DMetal"), "Versions/Current/D3DMetal");
             add_file(
                 t,
-                "Template-1.0.24.app/Contents/SharedSupport/renderer/dxmt/LICENSE",
+                "Template-1.0.31.app/Contents/SharedSupport/renderer/dxmt/LICENSE",
                 b"no",
                 0o644,
             );
         });
         let server = wiremock::MockServer::start().await;
-        let name = "Template-1.0.24.tar.xz";
+        let name = "Template-1.0.31.tar.xz";
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path(
                 "/repos/Sikarugir-App/Template/releases/tags/v1.0",
@@ -2634,7 +2633,7 @@ pub(crate) mod store_tests {
                 repo: "Sikarugir-App/Template",
                 tag: "v1.0",
                 asset: name,
-                version: "4.0b3",
+                version: "4.0b4",
                 sha256: leak(sha256_hex(&template)),
             })),
             license: real.license,
@@ -2657,13 +2656,13 @@ pub(crate) mod store_tests {
             .await
             .unwrap();
         server.verify().await;
-        assert_eq!(m.version, "4.0b3");
+        assert_eq!(m.version, "4.0b4");
         assert_eq!(m.entry_rel, "wine/x86_64-unix/d3d12.so");
         let r = tree_root(&m);
-        assert_eq!(r, renderers_dir().join("d3dmetal/4.0b3/x86_64"));
+        assert_eq!(r, renderers_dir().join("d3dmetal/4.0b4/x86_64"));
         // Only the kit: Apple's files kept, nothing else from the Template.
         assert!(r.join("License.rtf").is_file() && r.join("Acknowledgements.rtf").is_file());
-        assert!(!r.join("Template-1.0.24.app").exists() && !r.join("libz.1.dylib").exists());
+        assert!(!r.join("Template-1.0.31.app").exists() && !r.join("libz.1.dylib").exists());
         assert_eq!(
             std::fs::read_link(r.join("external/D3DMetal.framework/Versions/Current")).unwrap(),
             Path::new("A")
@@ -2689,7 +2688,7 @@ pub(crate) mod store_tests {
         std::fs::create_dir_all(lib.join("x86_64-unix")).unwrap();
         save_manifest(std::slice::from_ref(&base)).unwrap();
         let d = derive(&base, &m).unwrap();
-        assert_eq!(d.version, "24.0.7_7+d3dmetal-4.0b3");
+        assert_eq!(d.version, "24.0.7_7+d3dmetal-4.0b4");
         let dunix = tree_root(&d).join("engine/lib/wine/x86_64-unix");
         let dext = tree_root(&d).join("engine/lib/external");
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();

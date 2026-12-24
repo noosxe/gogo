@@ -83,7 +83,7 @@ pub fn prompt_spec(why: &str) -> PromptSpec {
             "{why}, which needs D3DMetal from Apple's Game Porting Toolkit. It is \
              licensed by Apple (Game Porting Toolkit licence EA18380: \
              non-commercial use, Apple's notices kept) and fetched from \
-             github.com/Sikarugir-App/Template (96 MB download, 24 MB kept). \
+             github.com/Sikarugir-App/Template (103 MB download, 137 MB kept). \
              Download it? (asked once; saved as {KEY} in {})",
             config_path().display()
         ),

@@ -147,6 +147,11 @@ fn refused(title: &str, error: &MacAppError) -> ErrorView {
             "The size of a download could not be read from GitHub.",
             "Check the connection, then try again.",
         ),
+        MacAppError::PinGone { .. } => (
+            "Error",
+            "A version gogo uses is no longer available upstream.",
+            "A newer gogo may use one that is.",
+        ),
         MacAppError::Apps(_) => ("Error", "The game is running.", "Quit it, then try again."),
         MacAppError::Compat { .. } => (
             "Error",
