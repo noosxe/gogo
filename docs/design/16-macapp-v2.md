@@ -819,6 +819,11 @@ only after the user agreed, and asks once:
   ran Neo Cab on the default CX24 engine (docs/19 §5). Gcenx's GPTK 3.0-3 pairs
   D3DMetal 3.0 with Wine 7.7 builtins, and gogo keeps it as a separate runtime
   (`gptk`).
+- **Unpacking** (#852). Under that directory only files, folders and symlinks are
+  accepted. A symlink's target must be relative and stay inside: any `..` comes first,
+  with no more of them than the link has folders above it. No member is written through
+  a symlink or replaces an earlier one (a folder may repeat). Anything else, hard links
+  included, fails the install.
 - **The answer** lives in gogo's config: `[mac_app] d3dmetal = "yes"|"no"` (design
   05 §3). It is written with `toml_edit`, so the rest of the file is kept.
 - **When it is asked**: at build time (`mac-app` plan, depot lane), for a **64-bit**

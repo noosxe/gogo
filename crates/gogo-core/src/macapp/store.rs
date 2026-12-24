@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::events::{ProgressEvent, working};
+use crate::gog::materialize;
 
 use super::catalog::{self, CatalogEntry, Status};
 use super::error::MacAppError;
@@ -238,15 +239,13 @@ pub async fn install(
     install_to(entry, version, http, api_base, consent, None, emit).await
 }
 
-/// Removes a temp dir on drop unless disarmed: a failed install leaves
-/// nothing half-extracted in a shared tools dir.
-struct TempDir(Option<PathBuf>);
+/// Removes a temp dir on drop: a failed install leaves nothing
+/// half-extracted behind.
+struct TempDir(PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        if let Some(d) = self.0.take() {
-            let _ = std::fs::remove_dir_all(d);
-        }
+        let _ = materialize::remove_tree(&self.0);
     }
 }
 
@@ -476,9 +475,16 @@ pub async fn install_stoppable(
         Some(tools) => tools.join(format!(".gogo-tmp-{}-{}", rel.tag, std::process::id())),
         None => tmp_dir().join(format!("{}-{}", entry.id, rel.tag)),
     };
-    let _ = std::fs::remove_dir_all(&extract_dir);
+    // What a killed run left must go, read-only folders and all.
+    match materialize::remove_tree(&extract_dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            let why = format!("removing {}: {e}", extract_dir.display());
+            return Err(std::io::Error::new(e.kind(), why).into());
+        }
+        _ => {}
+    }
     std::fs::create_dir_all(&extract_dir)?;
-    let _cleanup = TempDir(proton_kind.map(|_| extract_dir.clone()));
+    let _cleanup = TempDir(extract_dir.clone());
     let archive = part.clone();
     let asset_name = rel.asset_name.clone();
     let extract_dir2 = extract_dir.clone();
@@ -1008,8 +1014,8 @@ fn unpack(archive: &Path, asset_name: &str, dest: &Path) -> Result<(), MacAppErr
 }
 
 /// Unpack the members under `dir` inside a tar.xz into `dest`, `dir`
-/// stripped (files, dirs and symlinks as they are); returns how many.
-/// Members whose rest of the path isn't plain names are skipped.
+/// stripped; returns how many. Files, folders and symlinks that stay inside
+/// `dest` are unpacked; any other member under `dir` fails the whole unpack.
 fn unpack_subtree(archive: &Path, dir: &str, dest: &Path) -> Result<usize, MacAppError> {
     std::fs::create_dir_all(dest)?;
     let decoder = xz2::read::XzDecoder::new(std::fs::File::open(archive)?);
@@ -1023,21 +1029,91 @@ fn unpack_subtree(archive: &Path, dir: &str, dest: &Path) -> Result<usize, MacAp
         let Ok(rest) = path.strip_prefix(dir) else {
             continue;
         };
-        if rest.as_os_str().is_empty()
-            || !rest
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-        {
+        if rest.as_os_str().is_empty() {
             continue;
         }
-        let out = dest.join(rest);
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        entry.unpack(&out)?;
+        unpack_member(&mut entry, rest, dest).map_err(|e| {
+            let reason = format!("unpacking {}: {e}", path.display());
+            // A refused member is the download's fault; a full disk isn't.
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                MacAppError::RuntimeInvalid {
+                    path: archive.to_path_buf(),
+                    reason,
+                }
+            } else {
+                MacAppError::Io(std::io::Error::new(e.kind(), reason))
+            }
+        })?;
         n += 1;
     }
     Ok(n)
+}
+
+/// Unpack one member as `dest/rest`. It is never written through a symlink
+/// and never takes the place of an earlier member (a folder may repeat).
+/// `tar`'s own confined `unpack_in` can't strip a prefix.
+fn unpack_member(
+    entry: &mut tar::Entry<'_, impl std::io::Read>,
+    rest: &Path,
+    dest: &Path,
+) -> std::io::Result<()> {
+    use std::path::Component;
+    use tar::EntryType;
+    let refuse = |why| Err(std::io::Error::new(std::io::ErrorKind::InvalidData, why));
+    if !rest.components().all(|c| matches!(c, Component::Normal(_))) {
+        return refuse("not a plain path");
+    }
+    let mut out = dest.to_path_buf();
+    for part in rest.parent().into_iter().flat_map(Path::components) {
+        out.push(part);
+        match out.symlink_metadata() {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return refuse("a parent of it is not a folder"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&out)?,
+            Err(e) => return Err(e),
+        }
+    }
+    out.extend(rest.file_name());
+    let kind = entry.header().entry_type();
+    match kind {
+        EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {}
+        EntryType::Directory => {}
+        EntryType::Symlink => {
+            if !entry.link_name()?.is_some_and(|t| stays_inside(rest, &t)) {
+                return refuse("a symlink that may lead out of the folder");
+            }
+        }
+        _ => return refuse("not a file, folder or symlink"),
+    }
+    match out.symlink_metadata() {
+        Ok(m) if !(kind.is_dir() && m.is_dir()) => return refuse("already unpacked"),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    entry.unpack(&out)?;
+    Ok(())
+}
+
+/// Whether a symlink at `rest` (below the destination) to `target` stays
+/// inside: relative, any `..` first, and no more of them than the link has
+/// folders above it. A `..` after a name could climb from wherever that
+/// name's own link leads.
+fn stays_inside(rest: &Path, target: &Path) -> bool {
+    use std::path::Component;
+    let mut above = rest.components().count() - 1;
+    let mut named = false;
+    target.components().all(|c| match c {
+        Component::Normal(_) => {
+            named = true;
+            true
+        }
+        Component::CurDir => true,
+        Component::ParentDir if !named && above > 0 => {
+            above -= 1;
+            true
+        }
+        _ => false,
+    })
 }
 
 /// Unpack only the top-level `*.dylib` members (files and symlinks) of `dir`
@@ -1826,6 +1902,257 @@ mod archive_tests {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&run).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o755);
+        }
+    }
+
+    #[cfg(unix)]
+    mod subtree {
+        use super::*;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        use tar::EntryType;
+
+        /// The folder of the test archives that gets unpacked.
+        const DIR: &str = "kit.app/sub";
+
+        /// An archive member; paths are below [`DIR`].
+        enum M<'a> {
+            Dir(&'a str),
+            ReadOnlyDir(&'a str),
+            File(&'a str, u32),
+            Link(EntryType, &'a str, &'a str),
+            Special(EntryType, &'a str),
+        }
+        use M::{Dir, File, ReadOnlyDir, Special};
+
+        fn sym<'a>(path: &'a str, target: &'a str) -> M<'a> {
+            M::Link(EntryType::Symlink, path, target)
+        }
+
+        fn hard<'a>(path: &'a str, target: &'a str) -> M<'a> {
+            M::Link(EntryType::Link, path, target)
+        }
+
+        /// A `.tar.xz` of `members`; `$OUT` in a link target is `outside`.
+        fn archive(members: &[M<'_>], outside: &Path) -> Vec<u8> {
+            use std::io::Write as _;
+            let mut t = tar::Builder::new(Vec::new());
+            for m in members {
+                let (kind, path, mode, body) = match m {
+                    Dir(p) => (EntryType::Directory, p, 0o755, ""),
+                    ReadOnlyDir(p) => (EntryType::Directory, p, 0o555, ""),
+                    File(p, mode) => (EntryType::Regular, p, *mode, "body"),
+                    M::Link(kind, p, _) | Special(kind, p) => (*kind, p, 0o755, ""),
+                };
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(kind);
+                h.set_size(body.len() as u64);
+                h.set_mode(mode);
+                let name = format!("{DIR}/{path}");
+                if let M::Link(_, _, target) = m {
+                    let target = target.replace("$OUT", outside.to_str().unwrap());
+                    t.append_link(&mut h, name, target).unwrap();
+                } else {
+                    // Written as it is: the builder refuses a `..`.
+                    h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+                    h.set_cksum();
+                    t.append(&h, body.as_bytes()).unwrap();
+                }
+            }
+            let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
+            xz.write_all(&t.into_inner().unwrap()).unwrap();
+            xz.finish().unwrap()
+        }
+
+        /// Unpacks `members` into `<tmp>/out`, beside `<tmp>/outside/victim`,
+        /// which no archive may touch.
+        fn unpacked(members: &[M<'_>]) -> (tempfile::TempDir, Result<usize, MacAppError>) {
+            let tmp = tempfile::tempdir().unwrap();
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            let victim = outside.join("victim");
+            std::fs::write(&victim, "keep").unwrap();
+            std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let path = tmp.path().join("a.tar.xz");
+            std::fs::write(&path, archive(members, &outside)).unwrap();
+            let got = unpack_subtree(&path, DIR, &tmp.path().join("out"));
+            (tmp, got)
+        }
+
+        fn untouched(tmp: &Path) -> bool {
+            let victim = tmp.join("outside/victim");
+            let meta = std::fs::metadata(&victim).unwrap();
+            std::fs::read_dir(tmp.join("outside")).unwrap().count() == 1
+                && std::fs::read(&victim).unwrap() == b"keep"
+                && meta.mode() & 0o777 == 0o600
+                && meta.nlink() == 1
+        }
+
+        /// Archives that must fail the unpack: what they try, and why they're
+        /// refused.
+        #[rustfmt::skip]
+        fn hostile() -> Vec<(&'static str, &'static str, Vec<M<'static>>)> {
+            let file = |p| File(p, 0o644);
+            let (out, parent) = ("may lead out", "parent of it is not a folder");
+            let (kind, taken) = ("not a file, folder or symlink", "already unpacked");
+            vec![
+                ("parent link, absolute", out, vec![sym("s/l", "$OUT"), file("s/l/f")]),
+                ("parent link, relative", out, vec![sym("s/l", "../../outside"), file("s/l/f")]),
+                ("parent link, staying inside", parent, vec![Dir("d"), sym("l", "d"), file("l/f")]),
+                ("write over a file", out, vec![sym("l", "$OUT"), File("l/victim", 0o777)]),
+                ("hard link to outside", kind, vec![hard("h", "$OUT/victim")]),
+                ("hard link inside", kind, vec![file("a"), hard("h", "kit.app/sub/a")]),
+                ("link replaced by a file", taken, vec![sym("l", "a"), file("l")]),
+                ("folder replaced by a link", taken, vec![Dir("d"), sym("d", "a")]),
+                ("file repeated", taken, vec![file("a"), File("a", 0o755)]),
+                ("fifo", kind, vec![Special(EntryType::Fifo, "p")]),
+                ("device", kind, vec![Special(EntryType::Char, "p")]),
+                ("dot-dot member", "not a plain path", vec![file("../escape")]),
+                ("absolute link", out, vec![sym("l", "$OUT/victim")]),
+                ("link leaving", out, vec![sym("a/l", "../../x")]),
+                ("`..` after a name", out, vec![sym("a", "."), sym("b", "a/..")]),
+            ]
+        }
+
+        #[test]
+        fn a_hostile_member_fails_the_unpack() {
+            for (name, why, members) in hostile() {
+                let (tmp, got) = unpacked(&members);
+                assert!(untouched(tmp.path()), "{name}: outside was touched");
+                let err = got.expect_err(name);
+                assert!(matches!(err, MacAppError::RuntimeInvalid { .. }), "{name}");
+                let err = err.to_string();
+                assert!(
+                    err.contains("unpacking ") && err.contains(why),
+                    "{name}: {err}"
+                );
+                assert!(!tmp.path().join("escape").exists(), "{name}");
+            }
+        }
+
+        /// A write the disk refuses is not reported as a bad download.
+        #[test]
+        fn a_failed_write_is_an_io_error() {
+            let members = [File("d/f", 0o644), ReadOnlyDir("d"), File("d/g", 0o644)];
+            let (tmp, got) = unpacked(&members);
+            materialize::remove_tree(&tmp.path().join("out")).unwrap();
+            let err = got.unwrap_err();
+            assert!(matches!(err, MacAppError::Io(_)), "{err}");
+            assert!(
+                err.to_string().contains("unpacking kit.app/sub/d/g"),
+                "{err}"
+            );
+        }
+
+        #[test]
+        fn relative_links_and_modes_survive() {
+            let (tmp, got) = unpacked(&[
+                File("lib/external/libshared.dylib", 0o755),
+                File("lib/notes", 0o644),
+                sym("lib/wine/unix/d3d11.so", "../../external/libshared.dylib"),
+                File("F.framework/Versions/A/F", 0o755),
+                sym("F.framework/Versions/Current", "A"),
+                sym("F.framework/F", "Versions/Current/F"),
+                Dir("lib"),
+            ]);
+            assert_eq!(got.unwrap(), 7);
+            let out = tmp.path().join("out");
+            for link in ["lib/wine/unix/d3d11.so", "F.framework/F"] {
+                assert!(out.join(link).is_symlink(), "{link}");
+                assert_eq!(std::fs::read(out.join(link)).unwrap(), b"body", "{link}");
+            }
+            let mode = |p| std::fs::metadata(out.join(p)).unwrap().mode() & 0o777;
+            assert_eq!(mode("F.framework/Versions/A/F"), 0o755);
+            assert_eq!(mode("lib/notes"), 0o644);
+        }
+
+        /// Installs `members` as the D3DMetal renderer, from a mock release.
+        async fn install_kit(members: &[M<'_>]) -> Result<ManifestEntry, MacAppError> {
+            let body = archive(members, Path::new("/"));
+            let sha256 = format!("{:x}", Sha256::digest(&body));
+            let server = wiremock::MockServer::start().await;
+            let release = serde_json::json!({
+                "tag_name": "v1", "prerelease": false,
+                "published_at": "2026-01-01T00:00:00Z",
+                "assets": [{
+                    "name": "kit.tar.xz",
+                    "size": body.len(),
+                    "browser_download_url": format!("{}/dl", server.uri()),
+                    "digest": format!("sha256:{sha256}"),
+                }],
+            });
+            for (at, reply) in [
+                (
+                    "/repos/o/r/releases/tags/v1",
+                    wiremock::ResponseTemplate::new(200).set_body_json(release),
+                ),
+                (
+                    "/dl",
+                    wiremock::ResponseTemplate::new(200).set_body_bytes(body),
+                ),
+            ] {
+                wiremock::Mock::given(wiremock::matchers::path(at))
+                    .respond_with(reply)
+                    .mount(&server)
+                    .await;
+            }
+            let real = catalog::find("d3dmetal").unwrap();
+            let entry = CatalogEntry {
+                discovery: Some(catalog::Discovery::Pinned(catalog::PinnedAsset {
+                    repo: "o/r",
+                    tag: "v1",
+                    asset: "kit.tar.xz",
+                    version: "1",
+                    sha256: sha256.leak(),
+                })),
+                kind: catalog::Kind::Renderer {
+                    payload: "d3d12.so",
+                    overlay: true,
+                    subdir: Some(DIR),
+                    notice: None,
+                },
+                id: "d3dmetal",
+                os: real.os,
+                status: Status::ConsentRequired,
+                license: real.license,
+                redistributable: false,
+                min_macos: None,
+                arch: real.arch,
+                vendor_signed: false,
+                note: "test",
+                frameworks: None,
+            };
+            let http = catalog::http_client().unwrap();
+            install(&entry, None, &http, &server.uri(), true, &mut |_| {}).await
+        }
+
+        // The env guard spans install's awaits on a single thread.
+        #[allow(clippy::await_holding_lock)]
+        #[tokio::test]
+        async fn a_refused_archive_installs_nothing_and_a_retry_works() {
+            let _g = crate::test_util::env_lock();
+            let home = tempfile::tempdir().unwrap();
+            // SAFETY: env mutation under the env mutex.
+            unsafe { std::env::set_var("GOGO_HOME", home.path()) };
+            // The read-only folder must not keep the failed install behind.
+            let got = install_kit(&[File("d/f", 0o644), ReadOnlyDir("d"), sym("out", "/")]).await;
+            let installed = installed("d3dmetal", None);
+            let store = renderers_dir().join("d3dmetal");
+            let temp = tmp_dir().join("d3dmetal-v1");
+            let left = store.exists() || temp.exists();
+            // Nor may one that a killed run left stop the next install.
+            std::fs::create_dir_all(temp.join("d")).unwrap();
+            std::fs::write(temp.join("d/f"), "old").unwrap();
+            let read_only = std::fs::Permissions::from_mode(0o555);
+            std::fs::set_permissions(temp.join("d"), read_only).unwrap();
+            let retry = install_kit(&[File("d3d12.so", 0o755)]).await;
+            // Resolved while GOGO_HOME is still the test's.
+            let kit = retry.map(|m| tree_root(&m));
+            unsafe { std::env::remove_var("GOGO_HOME") };
+            let err = got.unwrap_err().to_string();
+            assert!(err.contains("unpacking kit.app/sub/out"), "{err}");
+            assert!(installed.is_none() && !left);
+            let kit = kit.unwrap();
+            assert!(kit.join("d3d12.so").is_file() && !kit.join("d").exists());
         }
     }
 }
