@@ -310,3 +310,51 @@ fn a_temp_dir_others_can_enter_gets_no_mark() {
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o777)).expect("a mode");
     assert_eq!(mark(), None);
 }
+
+/// The app was moved to an Applications folder (#1183): Play starts it there and records
+/// where it is, and guesses nothing.
+#[test]
+fn a_moved_app_is_played_and_recorded() {
+    if !isolated("a_moved_app_is_played_and_recorded") {
+        return;
+    }
+    set_up("LAUNCHER_VERSION=1");
+    let state = || std::fs::read_to_string(game("state.toml")).expect("the state");
+    let before = state();
+    let (one, two) = (
+        root().with_file_name("apps/Made Up.app"),
+        root().with_file_name("own-apps/Made Up.app"),
+    );
+    for app in [&one, &two] {
+        std::fs::create_dir_all(app.parent().expect("a folder")).expect("a folder");
+    }
+    std::fs::rename(app(""), &one).expect("moved");
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&one, &two])
+        .status();
+    assert!(copied.expect("cp").success());
+    let said = mac_ready(10).expect_err("two of them");
+    assert_eq!(said.title, "The game's app is in two places");
+    for part in [
+        "apps/Made Up.app",
+        "own-apps/Made Up.app",
+        "setup 10 --bundle",
+    ] {
+        assert!(said.message.contains(part), "{}", said.message);
+    }
+    assert_eq!(state(), before);
+
+    std::fs::remove_dir_all(&two).expect("removed");
+    // Someone else has the game's lock: it starts, and is recorded next time.
+    let busy = gogo::macapp::relocate::lock_game("10").expect("the lock");
+    assert_eq!(mac_ready(10).expect("ready").0, one.join(LAUNCHER));
+    assert_eq!(state(), before);
+    drop(busy);
+    assert_eq!(mac_ready(10).expect("ready").0, one.join(LAUNCHER));
+    assert!(
+        state().contains(&format!("\"{}\"", one.display())),
+        "{}",
+        state()
+    );
+}

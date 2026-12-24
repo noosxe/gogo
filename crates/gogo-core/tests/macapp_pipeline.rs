@@ -2295,6 +2295,59 @@ fn v2_real_setup_applies_l4_and_restamps() {
     drop(guard);
 }
 
+/// #1183: setup without `--bundle` finds an app that was moved and records where. With
+/// two it names both and, like a retarget, changes nothing.
+#[test]
+fn v2_setup_records_a_moved_app_and_refuses_two() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let (apps, own) = (tmp.path().join("apps"), tmp.path().join("own-apps"));
+    unsafe {
+        std::env::set_var("GOGO_HOME", &home);
+        std::env::set_var(
+            "GOGO_TEST_APPLICATIONS",
+            std::env::join_paths([&apps, &own]).unwrap(),
+        );
+    }
+    let opts = v2_opts(tmp.path(), &tmp.path().join("no-such-gogo"));
+    let plan = macapp::plan(&opts, None, &mut |_| {}).unwrap();
+    macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).unwrap();
+    let name = "Treasure Adventure Game.app";
+    let (one, two) = (apps.join(name), own.join(name));
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::rename(tmp.path().join("out").join(name), &one).unwrap();
+    macapp::bundle::clone_tree(&one, &two).unwrap();
+    let state = home.join("games/1207659013/state.toml");
+    let before = std::fs::read_to_string(&state).unwrap();
+
+    let retarget = || macapp::setup::retarget("1207659013", &[("renderer", Some("wined3d"))]);
+    for said in [
+        macapp::setup::setup("1207659013", None).unwrap_err(),
+        retarget().unwrap_err(),
+    ] {
+        let said = said.to_string();
+        for part in [one.to_str().unwrap(), two.to_str().unwrap(), "--bundle"] {
+            assert!(said.contains(part), "{said}");
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), before);
+    assert!(!home.join("compat/1207659013.toml").exists());
+
+    std::fs::remove_dir_all(&one).unwrap();
+    let out = macapp::setup::setup("1207659013", None).unwrap();
+    assert_eq!(out.state.bundle, two);
+    let after = macapp::launch::GameState::load(&state).unwrap().unwrap();
+    assert_eq!(after.bundle, two);
+    assert!(retarget().unwrap().setup.unwrap().is_ok());
+    unsafe {
+        std::env::remove_var("GOGO_HOME");
+        std::env::remove_var("GOGO_TEST_APPLICATIONS");
+    }
+    drop(guard);
+}
+
 /// #199: `ddraw.dll` means the one beside the exe:
 /// DDrawCompat stays unloaded, gogo's cnc-ddraw goes there and leaves the
 /// root, and doctor looks there.

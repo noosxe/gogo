@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use gogo::linuxapp::{dlc, exes, galaxy, game, launcher, rollback};
 use gogo::macapp::launch::{self as mac, GameDirs, GameState};
+use gogo::macapp::moved::{self, Located};
 use gogo::macapp::{bundle, doctor};
 use gogo_contract::Value;
 use gogo_gui_model::{Call, ErrorView};
@@ -523,28 +524,48 @@ fn ready(id: u64, exe: Option<u64>) -> Result<(PathBuf, Vec<OsString>, PathBuf),
     Ok((plan.launch_sh, args, dirs.root))
 }
 
-/// [`ready`] for a game that is a Mac app: the launcher inside the bundle gogo recorded.
+/// [`ready`] for a game that is a Mac app: the launcher inside the bundle gogo recorded,
+/// or inside the same one in an Applications folder, which is then recorded.
 fn mac_ready(id: u64) -> Result<(PathBuf, Vec<OsString>, PathBuf), ErrorView> {
     let gogid = id.to_string();
     let no_setup = || ErrorView::usage("The game is not set up", "Run its setup first.");
+    let not_found = || {
+        ErrorView::usage(
+            "The game's app was not found",
+            "Put it in Applications or back where it was, or build it again.",
+        )
+    };
     let dirs = GameDirs::for_game(&gogid).map_err(|_| no_setup())?;
     let state = GameState::load(&dirs.state_toml)
         .ok()
         .flatten()
         .ok_or_else(no_setup)?;
-    // Another app may be at that path by now.
-    let ours = gogo::macapp::setup::target_gogid(&state.bundle.to_string_lossy());
-    let program = bundle::executable(&state.bundle)
-        .filter(|_| ours.is_ok_and(|ours| ours == gogid))
-        .ok_or_else(|| {
-            ErrorView::usage(
-                "The game's app was not found",
-                "Put it back where it was, or build it again.",
-            )
-        })?;
+    let app = match moved::locate(&state.bundle, &gogid) {
+        Located::At(app) => app,
+        Located::Twice(one, other) => {
+            let shown = |app: PathBuf| errors::path(&app.display().to_string());
+            return Err(ErrorView::usage(
+                "The game's app is in two places",
+                format!(
+                    "It is at {} and at {}. Remove the one you don't use, or choose one with \
+                     `gogo mac-app setup {gogid} --bundle <path>`.",
+                    shown(one),
+                    shown(other)
+                ),
+            ));
+        }
+        Located::Nowhere => return Err(not_found()),
+    };
+    let program = bundle::launcher_of(&app, &gogid).ok_or_else(not_found)?;
     if doctor::live_launcher(&dirs.root).is_some() || !doctor::prefix_procs(&dirs.prefix).is_empty()
     {
         return Err(ErrorView::usage("The game is running", "Quit it first."));
+    }
+    // It was moved. The game starts without this too: it is looked for again then.
+    if app != state.bundle
+        && let Err(e) = moved::record(&gogid, &state.bundle, &app)
+    {
+        tracing::warn!("a moved app was not recorded: {}", errors::logged(&e));
     }
     Ok((program, Vec::new(), dirs.root))
 }

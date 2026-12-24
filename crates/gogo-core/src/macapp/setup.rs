@@ -46,13 +46,14 @@ pub struct SetupOutcome {
 /// touches the bundle; never deletes the prefix or anything in it but links.
 ///
 /// `bundle` is the `.app` path when the caller knows it (the build, or the
-/// launcher reporting where it runs from); otherwise `state.toml`'s.
+/// launcher reporting where it runs from); otherwise `state.toml`'s, or where
+/// that app was moved to ([`super::moved`]).
 pub fn setup(gogid: &str, bundle: Option<&Path>) -> Result<SetupOutcome, MacAppError> {
     let dirs = GameDirs::for_game(gogid)?;
     let prior = GameState::load(&dirs.state_toml)?;
     let bundle = match (bundle, &prior) {
         (Some(b), _) => absolute(b),
-        (None, Some(s)) => s.bundle.clone(),
+        (None, Some(s)) => s.the_bundle()?,
         (None, None) => {
             return Err(MacAppError::Compat {
                 path: dirs.state_toml.clone(),
@@ -270,6 +271,7 @@ pub fn retarget(
     updates: &[(&str, Option<&str>)],
 ) -> Result<RetargetOutcome, MacAppError> {
     super::portable::refuse(gogid, "--retarget")?;
+    super::moved::refuse_two(gogid)?;
     let changes = compat::set_user_keys(gogid, updates)?;
     let has_state = GameDirs::for_game(gogid)?.state_toml.is_file();
     let setup = (!changes.is_empty() && has_state).then(|| setup(gogid, None));
@@ -292,7 +294,9 @@ pub fn next_renderer(gogid: &str, dry_run: bool) -> Result<Option<String>, MacAp
         path: dirs.state_toml.clone(),
         reason: format!("no state for {gogid}: build the bundle first"),
     })?;
-    let toml_path = state.bundle.join("Contents/Resources/gogo-launch.toml");
+    let toml_path = state
+        .the_bundle()?
+        .join("Contents/Resources/gogo-launch.toml");
     let raw = std::fs::read_to_string(&toml_path).map_err(|e| MacAppError::Compat {
         path: toml_path.clone(),
         reason: e.to_string(),

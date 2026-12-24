@@ -1342,13 +1342,17 @@ As built: play and file actions (#802):
     said.
   - On macOS (#986) the app runs the launcher inside the game's `.app` directly, not
     through `open`, so that it is the launcher's parent and learns how it ended. The
-    bundle is the one `state.toml` records; its config must name this game, and
+    bundle is the one `state.toml` records or, when that is gone, the one of the same
+    name in `/Applications` or `~/Applications` (#1183), which Play then records under the
+    game's lock (when the lock is busy it starts the game and records next time). With one
+    in both, Play names the two and starts neither. Its config must name this game, and
     `CFBundleExecutable` must be a plain file name in `Contents/MacOS`. The bundle, its
-    folders, the launcher and its config must be real files and folders of this user that
+    folders, the launcher and its config must be real files and folders of this user or
+    root (as an app installed with an administrator's password may be) that
     not everyone can write, as another user may have put a bundle where the game's used
-    to be. One that a group can write is accepted: a build under umask 002 makes it.
-    Refused: no
-    `state.toml` (a portable bundle has none), the bundle gone, or anything of the game
+    to be. One that a group can write is accepted: builds before #1183 made it under
+    umask 002.
+    Refused: no `state.toml` (a portable bundle has none), the bundle gone, or anything of the game
     running. The file for "the game ran" is in `gogo-gui/` in the user's temp dir, by its
     real path and with the same checks.
   - On macOS a failure is said once: by the launcher's own alert, or else by the app.

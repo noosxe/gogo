@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use super::error::MacAppError;
 use super::launch::{self, GameDirs, GameState, LaunchToml};
+use super::moved::{self, Located};
 use super::{compat, doctor, portable};
 use crate::gog::content::{self, Content, DlcRef, Lane};
 use crate::gog::depot;
@@ -28,9 +29,12 @@ pub struct App {
     pub unreachable: bool,
     pub prefix: PathBuf,
     /// The `.app` it was last set up from: `state.toml`'s, or the portable
-    /// launcher's marker.
+    /// launcher's marker, or where it was moved to since.
     pub bundle: Option<PathBuf>,
     pub bundle_present: bool,
+    /// With one in each Applications folder: the other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_other: Option<PathBuf>,
     /// Set up by a portable bundle's launcher, not by gogo.
     pub portable: bool,
     pub runtime: Option<String>,
@@ -140,9 +144,10 @@ fn content_view(gogid: &str, dirs: &GameDirs, tree_name: Option<&str>) -> Conten
 }
 
 impl App {
-    /// The game's `.app` is recorded but no longer where it was (a moved
-    /// bundle updates the record on its next launch), or, on Linux, its
-    /// launcher was made and its `.desktop` file is gone.
+    /// The game's `.app` is recorded but not found ([`super::moved`]), or, on
+    /// Linux, its launcher was made and its `.desktop` file is gone. An app that
+    /// isn't found may still be in use somewhere else: opening it there doesn't
+    /// tell gogo, as the launcher reports its path only when it runs setup.
     pub fn orphaned(&self) -> bool {
         (self.bundle.is_some() && !self.bundle_present)
             || (self.linux && self.launcher && !self.desktop_present)
@@ -205,7 +210,13 @@ fn read(gogid: &str, logs: &Path, scan: bool) -> Result<App, MacAppError> {
         .as_ref()
         .map(|s| s.bundle.clone())
         .or_else(|| marker.as_ref().map(|m| m.bundle.clone()));
-    let bundle_present = bundle.as_deref().is_some_and(Path::is_dir);
+    // One of two copies is enough to say that the game is still in use.
+    let found = bundle.as_deref().map(|b| moved::locate(b, gogid));
+    let (bundle, bundle_present, bundle_other) = match found {
+        Some(Located::At(app)) => (Some(app), true, None),
+        Some(Located::Twice(one, other)) => (Some(one), true, Some(other)),
+        _ => (bundle, false, None),
+    };
     let title = state
         .as_ref()
         .and_then(|s| s.title.clone())
@@ -228,6 +239,7 @@ fn read(gogid: &str, logs: &Path, scan: bool) -> Result<App, MacAppError> {
         root: dirs.root,
         bundle,
         bundle_present,
+        bundle_other,
         portable: marker.is_some(),
         runtime: state.as_ref().map(|s| s.runtime.clone()),
         renderer: state.as_ref().map(|s| s.renderer.clone()),
@@ -283,6 +295,7 @@ fn read_linux(gogid: &str, dirs: GameDirs, logs: &Path, scan: bool) -> App {
         root: dirs.root,
         bundle: None,
         bundle_present: false,
+        bundle_other: None,
         portable: false,
         runtime: state.as_ref().map(|s| s.runtime.clone()),
         renderer: state.as_ref().map(|s| s.renderer.clone()),
@@ -307,7 +320,8 @@ fn conf_title(conf: &Path) -> Option<String> {
 
 fn bundle_title(bundle: &Path) -> Option<String> {
     let toml = bundle.join("Contents/Resources/gogo-launch.toml");
-    let raw = std::fs::read_to_string(&toml).ok()?;
+    // Not a pipe: a listing must end.
+    let raw = std::fs::read_to_string(toml.is_file().then_some(&toml)?).ok()?;
     LaunchToml::parse(&raw, &toml).ok().map(|t| t.title)
 }
 
