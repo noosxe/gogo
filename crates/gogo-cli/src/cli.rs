@@ -1488,9 +1488,9 @@ pub enum AppsCmd {
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Remove every orphaned game: on macOS, one whose .app is no longer
-    /// where it was built or last launched from (a moved .app updates that
-    /// on its next launch, so check the list before saying yes); on Linux,
+    /// Remove every orphaned game: on macOS, one whose .app is neither
+    /// where gogo recorded it nor in an Applications folder (it may be in
+    /// use somewhere else, so check the list before saying yes); on Linux,
     /// one whose menu entry was deleted.
     Prune {
         /// Games whose .app or menu entry is missing (the only kind for now).
@@ -1499,7 +1499,8 @@ pub enum AppsCmd {
         /// Keep their override files.
         #[arg(long)]
         keep_override: bool,
-        /// Don't ask first.
+        /// Don't ask first. Skips a game whose .app was not found: it may have
+        /// been moved.
         #[arg(long, short = 'y')]
         yes: bool,
     },

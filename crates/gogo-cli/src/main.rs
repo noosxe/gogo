@@ -3577,7 +3577,7 @@ fn mac_app_sub(sub: crate::cli::MacAppSub) -> Result<i32, AppError> {
             // build, so L3/L4 edits since then don't reach it.
             let portable = gogo::macapp::portable::portable_target(&gogid);
             let source = match gogo::macapp::launch::GameState::load(&dirs.state_toml)? {
-                Some(state) => Some((state.bundle, Some(state.renderer))),
+                Some(state) => Some((state.bundle_now(), Some(state.renderer))),
                 None => portable.clone().map(|b| (b, None)),
             };
             if let Some((bundle, applied)) = source {
@@ -3830,6 +3830,7 @@ fn mac_app_retarget(
 
     gogo::macapp::portable::refuse(&target, "--retarget")?;
     let gogid = gogo::macapp::setup::target_gogid(&target)?;
+    gogo::macapp::moved::refuse_two(&gogid)?;
     let with_version = |id: &str| match &runtime_version {
         Some(v) => format!("{id}/{v}"),
         None => id.to_string(),
@@ -6886,16 +6887,31 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
                     a.root.display()
                 );
             }
-            let orphans = all.iter().filter(|a| a.orphaned()).count();
-            if orphans > 0 {
+            let (lost, orphans): (Vec<_>, Vec<_>) = all
+                .iter()
+                .filter(|a| a.orphaned())
+                .partition(|a| app_lost(a));
+            // A portable bundle's launcher does its own setup.
+            let (portable, lost): (Vec<_>, Vec<_>) = lost.into_iter().partition(|a| a.portable);
+            if !lost.is_empty() {
                 println!(
-                    "{orphans} game(s) with a missing {}: `gogo apps prune --orphaned` \
+                    "{} game(s) whose .app was not found. If you moved it, tell gogo where it \
+                     is: `gogo mac-app setup <gogid> --bundle <path>`",
+                    lost.len()
+                );
+            }
+            if !portable.is_empty() {
+                println!(
+                    "{} game(s) whose portable .app was not found. If you moved it, move it to \
+                     Applications or back to where it was",
+                    portable.len()
+                );
+            }
+            if !orphans.is_empty() {
+                println!(
+                    "{} game(s) with a missing menu entry: `gogo apps prune --orphaned` \
                      removes them (it asks first)",
-                    if cfg!(target_os = "macos") {
-                        ".app"
-                    } else {
-                        "menu entry"
-                    }
+                    orphans.len()
                 );
             }
             Ok(cli::exit::OK)
@@ -6923,7 +6939,7 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
                 }
             } else {
                 println!("  .app:        {}", app_column(&a));
-                if let Some(b) = &a.bundle {
+                for b in a.bundle.iter().chain(&a.bundle_other) {
                     println!("               {}", b.display());
                 }
             }
@@ -6966,7 +6982,7 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
             yes,
         } => {
             finish_interrupted_moves()?;
-            let orphans: Vec<apps::App> =
+            let mut orphans: Vec<apps::App> =
                 phase_sync(false, "sizing the games", || apps::list(&logs))?
                     .into_iter()
                     .filter(apps::App::orphaned)
@@ -6974,6 +6990,23 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
             if orphans.is_empty() {
                 println!("nothing to prune: no game lost its .app or menu entry");
                 return Ok(cli::exit::OK);
+            }
+            // Nobody is asked, so a game that may still be in use is not taken.
+            if yes {
+                for a in orphans.iter().filter(|a| app_lost(a)) {
+                    println!(
+                        "skipped {} {}: {}. To remove it with its prefix and saves: \
+                         `gogo apps remove {}`",
+                        a.gogid,
+                        dash(a.title.as_deref()),
+                        LOST,
+                        a.gogid
+                    );
+                }
+                orphans.retain(|a| !app_lost(a));
+                if orphans.is_empty() {
+                    return Ok(cli::exit::OK);
+                }
             }
             remove_apps(&orphans, keep_override, yes)
         }
@@ -7024,6 +7057,15 @@ fn print_content(a: &gogo::macapp::apps::App) {
                 .map_or(String::new(), |b| format!(", build {b}"))
         );
     }
+}
+
+/// Why a game whose `.app` was not found is not simply removed.
+const LOST: &str = "its .app was not found, but it may have been moved, or be on a disk that \
+                    isn't connected, and still be in use";
+
+/// A Mac game whose `.app` was not found.
+fn app_lost(a: &gogo::macapp::apps::App) -> bool {
+    !a.linux && a.orphaned()
 }
 
 /// The command that builds a game on this OS.
@@ -7079,7 +7121,11 @@ fn remove_apps(
             gogo::fmt::human_size(a.bytes),
             a.root.display()
         );
-        if let Some(b) = a.bundle.as_ref().filter(|_| a.bundle_present) {
+        if app_lost(a) {
+            println!("    {LOST}");
+        }
+        let apps = a.bundle.iter().chain(&a.bundle_other);
+        for b in apps.filter(|_| a.bundle_present) {
             println!("    {} stays, but won't start until rebuilt", b.display());
         }
         if let Some(d) = a.desktop.as_ref().filter(|_| a.desktop_present) {
@@ -7099,7 +7145,14 @@ fn remove_apps(
     }
     if !yes {
         if !console::Term::stdout().features().is_attended() {
-            eprintln!("gogo: not attached to a terminal — pass --yes to remove the above");
+            if targets.iter().any(app_lost) {
+                eprintln!(
+                    "gogo: not attached to a terminal — `gogo apps remove <gogid> --yes` removes \
+                     one game"
+                );
+            } else {
+                eprintln!("gogo: not attached to a terminal — pass --yes to remove the above");
+            }
             return Ok(cli::exit::USAGE);
         }
         let confirmed = crate::depot_progress::prompting(|| {

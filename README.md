@@ -217,7 +217,7 @@ back); deleting `games/<gogid>/` removes the game, prefix and saves, and the
 gogo apps list                   # every game: its .app (present/missing), runtime, size, last launch
 gogo apps show 1207659013        # where its state, prefix, logs and override file live
 gogo apps remove 1207659013      # state, prefix, saves and logs (asks first; --keep-override)
-gogo apps prune --orphaned       # every game whose .app is gone (asks first)
+gogo apps prune --orphaned       # every game whose .app isn't found (asks first)
 ```
 
 **No questions asked.** Compatibility comes in layers, each overriding the one
