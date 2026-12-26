@@ -59,6 +59,9 @@ impl<'a> Binder<'a> {
             self.trace_left_out(n, parent, &w.arg.val, w.arg.span);
             return Ok(());
         }
+        if n.name == "setting-toggle" && !self.offers_toggle(n) {
+            return Ok(());
+        }
         self.step(n.span)?;
         self.step(n.span)?;
         let key = format!("{path}/{}.{i}", n.name);

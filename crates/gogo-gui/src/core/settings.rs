@@ -23,6 +23,12 @@ const CUSTOM_PATH: &str = "custom path";
 const LIMIT: &str = "download.limit";
 const REPORT: &str = "gameplay.report_sessions";
 
+/// Whether this build can send play sessions: only Linux has a holder for a send's claim.
+/// Without it the `settings` source has no `gameplay.report_sessions` row, so no skin
+/// draws its switch, and the app refuses to set it. The config key stays valid.
+/// Remove once macOS sends (noosxe/gogo#1200).
+pub(crate) const SENDS_SESSIONS: bool = cfg!(target_os = "linux");
+
 struct Setting {
     key: &'static str,
     /// The word of the row's `type`.
@@ -253,8 +259,14 @@ fn live(key: &str) -> bool {
 }
 
 /// The rows for `config`, whose keys `origins` places. A row's `restart` says that
-/// this run still uses `running`'s other value.
-pub(crate) fn rows(config: &Config, origins: &Origins, running: &Config) -> Value {
+/// this run still uses `running`'s other value. Without `sends_sessions` there is no row
+/// for reporting them ([`SENDS_SESSIONS`]).
+pub(crate) fn rows(
+    config: &Config,
+    origins: &Origins,
+    running: &Config,
+    sends_sessions: bool,
+) -> Value {
     // The defaults as loading resolves them: no file, no environment.
     let defaults = Config::load_from(std::path::Path::new(""), |_| None)
         .map(|l| l.config)
@@ -264,7 +276,11 @@ pub(crate) fn rows(config: &Config, origins: &Origins, running: &Config) -> Valu
     } else {
         &[]
     };
-    list(SETTINGS.iter().chain(linux).map(|s| {
+    let offered = SETTINGS
+        .iter()
+        .chain(linux)
+        .filter(|s| sends_sessions || s.key != REPORT);
+    list(offered.map(|s| {
         let source = match origins.of(s.key) {
             Origin::Default => "default",
             Origin::File => "file",
@@ -339,7 +355,12 @@ impl Engine {
         match Config::load_from(path, env) {
             Ok(loaded) => {
                 let config = &loaded.config;
-                *lock(&self.settings) = rows(config, &Origins::read(path, env), &self.parts.config);
+                *lock(&self.settings) = rows(
+                    config,
+                    &Origins::read(path, env),
+                    &self.parts.config,
+                    self.parts.sends_sessions,
+                );
                 self.set_reporting(config.gameplay.report_sessions);
                 Some(config.download.limit)
             }
@@ -436,7 +457,7 @@ mod tests {
             found.map(|(_, v)| (*v).to_string())
         };
         let config = Config::load_from(&path, env).expect("it loads").config;
-        let Value::List(rows) = rows(&config, &Origins::read(&path, env), &config) else {
+        let Value::List(rows) = rows(&config, &Origins::read(&path, env), &config, true) else {
             panic!("not a list");
         };
         rows.into_iter()
@@ -532,7 +553,8 @@ mod tests {
         )
         .expect("a file");
         let config = Config::load_from(&path, |_| None).expect("it loads").config;
-        let Value::List(rows) = rows(&config, &Origins::read(&path, |_| None), &running) else {
+        let Value::List(rows) = rows(&config, &Origins::read(&path, |_| None), &running, true)
+        else {
             panic!("not a list");
         };
         let restart = |key: &str| {

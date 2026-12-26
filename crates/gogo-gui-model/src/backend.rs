@@ -62,6 +62,12 @@ pub trait Backend {
         reply.send(None);
     }
 
+    /// Whether this build offers the app-only setting `key`. One it does not is never
+    /// asked about or set.
+    fn offers_app_setting(&self, _key: &str) -> bool {
+        true
+    }
+
     /// Turn the app-only setting `key` on or off, from the app's own switch
     /// (`settings.set_app`, design 26 §4.9). Only
     /// [`Model::set_app_setting`](crate::Model::set_app_setting) asks, and only for a key

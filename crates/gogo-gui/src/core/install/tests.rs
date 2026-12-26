@@ -373,6 +373,7 @@ impl Scratch {
             cloud: std::sync::Arc::new(crate::core::tests::NoCloud),
             playtime: None,
             sessions: None,
+            sends_sessions: true,
             free_space: Arc::new(Space(free)),
             pipelines: Arc::clone(&self.fake) as Arc<dyn Pipelines>,
         }));

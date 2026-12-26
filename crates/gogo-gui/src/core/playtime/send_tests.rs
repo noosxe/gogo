@@ -45,6 +45,7 @@ fn rig_reporting(
         Arc::new(NoCloud),
         "config.toml",
         config,
+        true,
     );
     for id in [10, 11] {
         let root = rig.dir.path().join("games").join(id.to_string());
@@ -219,6 +220,45 @@ async fn with_reporting_off_played_still_counts_local_sessions_and_nothing_is_se
     pass(&rig).await;
     shows(&mut rig, &Value::Num(4200.0)).await;
     assert!(!sessions_asked(&server).await.contains(&"POST".to_owned()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_cannot_send_lists_no_switch_and_keeps_the_key() {
+    let server = MockServer::start().await;
+    let mut rig = rig_configured(
+        &server,
+        Arc::new(SignedIn(true)),
+        Arc::new(Canned),
+        Arc::new(NoPipelines),
+        Arc::new(NoCloud),
+        "config.toml",
+        gogo::config::Config::default(),
+        false,
+    );
+    let path = rig.dir.path().join("config.toml");
+    let file = "[gameplay]\nreport_sessions = true\n";
+    std::fs::write(&path, file).unwrap();
+    rig.engine.reload_settings(false, |_| {});
+    let Value::List(rows) = value(&mut rig.model, "settings", &[]).await else {
+        panic!("no settings")
+    };
+    let listed = |key: &str| rows.iter().any(|r| field(r, "key") == &Value::str(key));
+    assert!(listed("gameplay.read_playtime"));
+    assert!(!listed("gameplay.report_sessions"));
+    for on in [true, false] {
+        assert!(
+            !rig.model
+                .set_app_setting("gameplay.report_sessions", on, InputEvent(1))
+        );
+        assert!(rig.model.modal().is_none(), "no question");
+        assert!(
+            rig.model
+                .backend_mut()
+                .set_app_setting("gameplay.report_sessions", on)
+                .is_err()
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
 }
 
 #[tokio::test(flavor = "multi_thread")]

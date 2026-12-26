@@ -314,10 +314,13 @@ pub(crate) fn rig_at(
     config: &str,
 ) -> Rig {
     let settings = gogo::config::Config::default();
-    rig_configured(server, account, local, pipelines, cloud, config, settings)
+    rig_configured(
+        server, account, local, pipelines, cloud, config, settings, true,
+    )
 }
 
 /// [`rig_at`] made with `settings` as its configuration.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rig_configured(
     server: &MockServer,
     account: Arc<dyn Account>,
@@ -326,6 +329,7 @@ pub(crate) fn rig_configured(
     cloud: Arc<dyn super::saves::Cloud>,
     config: &str,
     settings: gogo::config::Config,
+    sends_sessions: bool,
 ) -> Rig {
     let dir = scratch();
     let engine = Arc::new(Engine::new(Parts {
@@ -350,6 +354,7 @@ pub(crate) fn rig_configured(
             dir.path().join("logs"),
             dir.path().join("games"),
         )),
+        sends_sessions,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
     }));
     let backend = CoreBackend::new(Arc::clone(&engine), tokio::runtime::Handle::current(), None);

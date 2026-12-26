@@ -649,7 +649,11 @@ skin has, not one trick at a time:
   (contract `settings::APP_TOGGLES`), never the skin's, so no skin can reword a privacy
   switch; a skin styles `setting-toggle.<part>` and places the slot. The switch's state is
   the key's value in the `settings` source, said in words beside it too (On, Off);
-  without that row the widget says "Not available" and has no switch. The track is
+  without
+  that row the widget is left out whole, with no node and no gap (a row whose value is not a
+  yes or no says "Not available"). Only a build that can send sessions lists the row (Linux
+  today, noosxe/gogo#1200); elsewhere the app also refuses to set the key, which stays valid
+  in the settings file. A skin puts its heading around the widget under the same condition. The track is
   pinned as Reveal is: a skin's style paints it, never moves or sizes it. The state comes
   from the app's data alone, never a skin variable, and the loader refuses a `let`,
   `each` or component parameter named `settings` or `app` (`shadows_source`).
