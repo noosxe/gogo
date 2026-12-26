@@ -941,9 +941,18 @@ As built (PR F1, `CoreBackend`, read-only):
   the home folder is shown from `~`; any other folder, and a runtime or tool named by a
   path, says "custom path". The window adds its `gui.*` rows.
 - **`doctor.all`** runs nothing when read, since the shell reads it: it holds what
-  `doctor.run` found. `doctor.run` checks the built Linux games (or one) one at a time,
+  `doctor.run` found. `doctor.run` checks the built games (or one) one at a time,
   keeps the counts in memory until the app closes, and drops a game's when it is set up
-  again. Notes are not counted. The keyring is not asked again for the Galaxy check.
+  again. Notes are not counted. The keyring is not asked again for the Galaxy check, and
+  not at all when only Mac apps are checked.
+  A Mac app is checked on a Mac only, as `mac-app doctor` does, with limits (#797): it
+  never stops a leftover process, `codesign` and `wine --version` are stopped after 120
+  and 30 seconds, and a check stopped so is a warning that says "not finished". The app's
+  config, `state.toml`, `launch.conf` and the run log are read with a size limit and not
+  through links. The search for the game's renderer reads its `.info`, EXE, DLL and JAR
+  files, which may be links to files elsewhere: only regular files, up to a size limit.
+  An app Play would refuse, or one found in both Applications folders, is one failed
+  check.
   `game.doctor` is what that run found about the game (#625): each check with its
   message and hint, scrubbed like other text, and when it ran. Reading it runs nothing;
   `fix` is always null (#798). A game no longer built has none. The built-in skins say "not checked yet" before a run.
