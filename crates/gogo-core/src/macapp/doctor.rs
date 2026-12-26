@@ -278,11 +278,7 @@ fn examine(target: &str, how: &How<'_>) -> Result<Report, MacAppError> {
     let dirs = GameDirs::for_game(&gogid)?;
     let state = match how.limits {
         None => GameState::load(&dirs.state_toml),
-        Some(_) => match guarded::read(&dirs.state_toml) {
-            Ok(raw) => GameState::parse(&String::from_utf8_lossy(&raw), &dirs.state_toml).map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        },
+        Some(_) => GameState::load_guarded(&dirs.state_toml),
     };
     let mut f = Vec::new();
     f.extend(check_location(&gogid, &dirs));
