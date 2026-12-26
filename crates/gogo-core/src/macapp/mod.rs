@@ -25,6 +25,7 @@ pub mod ddraw;
 pub mod lutris;
 pub mod manage;
 pub mod moved;
+pub mod on_disk;
 pub mod pe;
 pub mod portable;
 pub mod prompt;
