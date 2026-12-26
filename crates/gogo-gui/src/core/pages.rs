@@ -104,14 +104,31 @@ impl Engine {
         id: u64,
         read: impl FnOnce(&dyn Local) -> Result<Option<T>, Unread> + Send + 'static,
     ) -> Result<Option<T>, Vec<ErrorView>> {
+        let linux_only = move |local: &dyn Local, linux| if linux { read(local) } else { Ok(None) };
+        self.of_either(source, id, linux_only).await
+    }
+
+    /// As [`Self::of_built`], and on a Mac of a game built as a Mac app too: `read` is
+    /// told whether it is the Linux one.
+    async fn of_either<T: Send + 'static>(
+        &self,
+        source: &'static str,
+        id: u64,
+        read: impl FnOnce(&dyn Local, bool) -> Result<Option<T>, Unread> + Send + 'static,
+    ) -> Result<Option<T>, Vec<ErrorView>> {
         let installed = match self.installed().await {
             Ok(installed) => installed,
             Err(e) => return Err(self.unread(source, id, &e.to_string())),
         };
-        if !installed.get(&id).is_some_and(|b| b.linux) {
+        let Some(linux) = installed
+            .get(&id)
+            .filter(|b| b.checkable())
+            .map(|b| b.linux)
+        else {
             return Ok(None);
-        }
-        self.read_off(source, id, read).await
+        };
+        self.read_off(source, id, move |local| read(local, linux))
+            .await
     }
 
     pub(super) async fn snapshots(&self, id: u64) -> Read {
@@ -137,7 +154,8 @@ impl Engine {
 
     pub(super) async fn saves(&self, id: u64) -> Read {
         let name = "game.saves";
-        match self.of_built(name, id, move |local| local.saves(id)).await {
+        let read = move |local: &dyn Local, linux| local.saves(id, linux);
+        match self.of_either(name, id, read).await {
             // What a check of this session found, else what this machine knows.
             Ok(Some(saves)) => {
                 let checked = self.checked_saves(id, saves.last_sync);
