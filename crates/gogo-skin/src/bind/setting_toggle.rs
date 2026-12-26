@@ -19,6 +19,8 @@
 //! the label, a press on the label turns it, and its target is at least 24 px tall however
 //! slim the track looks.
 
+use std::collections::BTreeMap;
+
 use gogo_contract::Value;
 use gogo_contract::settings::{APP_TOGGLES, app_toggle};
 use gogo_ui_ir::{
@@ -303,9 +305,24 @@ impl<'a> Binder<'a> {
         })
     }
 
-    /// The key's value in the `settings` source: `None` when it isn't listed or isn't
-    /// a yes or no.
+    /// Whether the `settings` source lists the key of the `setting-toggle` `n`: the app
+    /// lists none it does not offer on this system, and the widget is then left out. A
+    /// `setting=` with no switch is left to [`Binder::setting_toggle`] to refuse.
+    pub(super) fn offers_toggle(&self, n: &AstNode) -> bool {
+        n.plain_prop("setting")
+            .is_none_or(|key| app_toggle(key).is_none() || self.setting_row(key).is_some())
+    }
+
+    /// The key's value in the `settings` source: `None` when it isn't a yes or no.
     fn setting_value(&self, key: &str) -> Option<bool> {
+        match self.setting_row(key)?.get("value") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+
+    /// The key's row in the `settings` source.
+    fn setting_row(&self, key: &str) -> Option<BTreeMap<String, Value>> {
         // The app's data alone: no `let` or parameter of the skin can stand in for it.
         let scope = self.b.scope;
         let rows = match crate::expr::Scope::var(scope, "settings") {
@@ -317,13 +334,7 @@ impl<'a> Binder<'a> {
         };
         rows.iter().find_map(|row| {
             let Value::Map(m) = row else { return None };
-            if m.get("key").map(Value::display).as_deref() != Some(key) {
-                return None;
-            }
-            match m.get("value") {
-                Some(Value::Bool(b)) => Some(*b),
-                _ => None,
-            }
+            (m.get("key").map(Value::display).as_deref() == Some(key)).then(|| m.clone())
         })
     }
 

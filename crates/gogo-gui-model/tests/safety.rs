@@ -1579,6 +1579,19 @@ fn only_the_apps_switch_keys_are_set_and_once_per_input() {
 
 const REPORT: &str = "gameplay.report_sessions";
 
+#[test]
+fn a_setting_the_backend_does_not_offer_is_neither_asked_about_nor_set() {
+    let mut app = App::new();
+    app.model.backend_mut().unoffered.push(REPORT);
+    for on in [true, false] {
+        let event = app.input();
+        assert!(!app.model.set_app_setting(REPORT, on, event));
+        app.model.pump();
+        assert!(app.model.modal().is_none(), "no question");
+    }
+    assert!(app.model.backend().app_settings.is_empty());
+}
+
 /// The switch pressed to turn reporting on: the app's question, nothing written.
 fn asked_to_report(app: &mut App) -> gogo_gui_model::Ticket {
     let event = app.input();

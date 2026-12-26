@@ -118,6 +118,8 @@ pub struct FakeBackend {
     pub held_reveals: Vec<(String, RevealReply)>,
     /// The app-only settings set by the app's switches, in order.
     pub app_settings: Vec<(String, bool)>,
+    /// The app-only settings [`Backend::offers_app_setting`] says no to.
+    pub unoffered: Vec<&'static str>,
     /// The question per action name.
     pub prompts: HashMap<&'static str, PromptSpec>,
     /// What planning an action asks, in order, before it plans.
@@ -286,6 +288,10 @@ impl Backend for FakeBackend {
         } else {
             self.reply(call.name(), reply);
         }
+    }
+
+    fn offers_app_setting(&self, key: &str) -> bool {
+        !self.unoffered.contains(&key)
     }
 
     fn set_app_setting(&mut self, key: &str, on: bool) -> Result<(), ErrorView> {

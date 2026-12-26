@@ -126,7 +126,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
     })?;
     let origins = Origins::read(&loaded.path, |k| std::env::var(k).ok());
     let cfg = loaded.config;
-    let settings = settings::rows(&cfg, &origins, &cfg);
+    let settings = settings::rows(&cfg, &origins, &cfg, settings::SENDS_SESSIONS);
     let config_path = std::path::absolute(&loaded.path).unwrap_or(loaded.path);
     let store = gogo::auth::store::open(cfg.auth.token_store);
     let download_dir = PathBuf::from(cfg.download.dir.clone().unwrap_or_default());
@@ -160,6 +160,7 @@ pub(crate) fn parts() -> Result<Parts, SetupError> {
         settings,
         config_path,
         free_space: Arc::new(gogo::engine::Fs4FreeSpace),
+        sends_sessions: settings::SENDS_SESSIONS,
     })
 }
 
@@ -862,13 +863,17 @@ impl Backend for CoreBackend {
         self.actions.reveal(id, name, reply);
     }
 
+    fn offers_app_setting(&self, key: &str) -> bool {
+        key != "gameplay.report_sessions" || self.shared.engine.sends_sessions()
+    }
+
     /// `settings.set_app`, from the app's own switch.
     fn set_app_setting(&mut self, key: &str, on: bool) -> Result<(), ErrorView> {
         if self.shared.engine.signing_out() {
             return Err(sign_out::going());
         }
         match key {
-            "gameplay.report_sessions" => self.store_reporting(on),
+            "gameplay.report_sessions" if self.offers_app_setting(key) => self.store_reporting(on),
             _ => Err(errors::unavailable()),
         }
     }

@@ -68,6 +68,9 @@ pub(crate) struct Parts {
     /// The play sessions the game launchers record, ingested after a game ends
     /// (`docs/24-gog-playtime.md` §8.5); `None` ingests nothing.
     pub sessions: Option<gogo::state::sessions::Sessions>,
+    /// Whether play sessions can be sent: [`super::settings::SENDS_SESSIONS`], which
+    /// tests set either way.
+    pub sends_sessions: bool,
 }
 
 /// The owned games and what is set up of them.
@@ -331,6 +334,11 @@ impl Keep for Engine {
 }
 
 impl Engine {
+    /// [`Parts::sends_sessions`].
+    pub(super) fn sends_sessions(&self) -> bool {
+        self.parts.sends_sessions
+    }
+
     pub(crate) fn new(parts: Parts) -> Self {
         let reporting = AtomicBool::new(parts.config.gameplay.report_sessions);
         Engine {

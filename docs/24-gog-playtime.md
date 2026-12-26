@@ -456,7 +456,9 @@ that can't be compared, or overlapping one of the same game counts nothing.
 ### 8.8 Setting and crates
 
 - `[gameplay] report_sessions = false` (opt-in, D1), `read_playtime = true`, in the config
-  (design 05), with a CLI `gogo config set` path and a GUI toggle.
+  (design 05), with a CLI `gogo config set` path and a GUI toggle. The app offers the toggle
+  only where sessions can be sent (Linux): on macOS it is hidden until noosxe/gogo#1200, and
+  the key stays valid.
 - New code: `gogo-core::gog::gameplay` (both calls), `gogo-core::state` (sessions, carry,
   cached figures), the launcher template (session file), and the GUI engine filling
   `playtime`. A CLI line in `gogo info <game>` is optional. No gog-warp change.

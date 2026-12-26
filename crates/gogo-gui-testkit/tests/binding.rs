@@ -1321,13 +1321,62 @@ fn the_setting_toggle_says_the_apps_words_and_the_settings_state() {
     }
 }
 
-#[test]
-fn a_setting_toggle_without_its_row_has_no_switch() {
+/// The `settings` source of a system that does not offer reporting: no row for it.
+fn no_reporting() -> FixtureScope {
     let mut scope = FixtureScope::new();
-    scope.set_var("settings", Value::List(Vec::new()));
-    let b = bind(&default_skin(), "settings", &scope);
-    assert!(b.toggles.is_empty());
-    assert!(toggle_texts(&b).contains(&"Not available".to_owned()));
+    let Some(Value::List(mut rows)) = scope.var("settings").cloned() else {
+        panic!("no settings");
+    };
+    rows.retain(|row| {
+        !matches!(row, Value::Map(m)
+            if m.get("key") == Some(&Value::str("gameplay.report_sessions")))
+    });
+    scope.set_var("settings", Value::List(rows));
+    scope
+}
+
+#[test]
+fn a_setting_toggle_without_its_row_is_left_out() {
+    // A skin that places the widget with no `when` of its own gets no node for it.
+    let mut files = base();
+    rep(
+        &mut files,
+        "routes/settings.kdl",
+        " when=\"{sessions}\"",
+        "",
+    );
+    let pkg = skin("default", files);
+    let without = bind(&pkg, "settings", &no_reporting());
+    assert!(without.toggles.is_empty());
+    assert!(
+        without
+            .widgets
+            .iter()
+            .all(|w| w.widget.name != "setting-toggle")
+    );
+}
+
+#[test]
+fn the_built_in_skins_drop_the_play_sessions_panel_without_the_row() {
+    let said = |b: &Bound, what: &str| {
+        b.tree.iter().any(|id| {
+            matches!(&b.tree.get(id).map(|n| &n.kind),
+                Some(Kind::Text { text, .. })
+                    if text.to_lowercase().contains(&what.to_lowercase()))
+        })
+    };
+    for built_in in gogo_skins::builtin() {
+        let pkg = SkinPackage::from_files(built_in.name, built_in.to_files())
+            .unwrap_or_else(|r| panic!("{r}"));
+        let with = bind(&pkg, "settings", &reporting(false));
+        assert!(said(&with, "Play sessions"));
+        assert!(said(&with, "Report play sessions to GOG"));
+        let without = bind(&pkg, "settings", &no_reporting());
+        assert!(without.toggles.is_empty());
+        for what in ["Play sessions", "report_sessions"] {
+            assert!(!said(&without, what), "{what}");
+        }
+    }
 }
 
 /// The switch's track: the `switch` part under the switch, which is the whole line.

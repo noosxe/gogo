@@ -426,6 +426,9 @@ impl<B: Backend> Model<B> {
     ///
     /// [`AppToggle::on_asks`]: gogo_contract::settings::AppToggle::on_asks
     pub fn set_app_setting(&mut self, key: &str, on: bool, event: InputEvent) -> bool {
+        if !self.backend.offers_app_setting(key) {
+            return false;
+        }
         let Some(toggle) = gogo_contract::settings::app_toggle(key) else {
             return false;
         };

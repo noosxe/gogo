@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use gogo_contract::Value;
 use gogo_contract::routes::route_spec;
+use gogo_contract::settings::APP_TOGGLES;
 use gogo_contract::shapes::source_shape;
 use gogo_contract::sources::{SOURCES, source};
 
@@ -287,6 +288,21 @@ fn plain_plan() -> PlanView {
     }
 }
 
+/// The `settings` source with a row for every switch the app may draw, on every system,
+/// so each placed `setting-toggle` is judged and a skin loads alike everywhere.
+fn stand_in_settings() -> Value {
+    let row = source_shape("settings").and_then(|list| list.item());
+    let rows = APP_TOGGLES.iter().filter_map(|t| {
+        let Value::Map(mut row) = row?.blank() else {
+            return None;
+        };
+        row.insert("key".to_owned(), Value::str(t.key));
+        row.insert("value".to_owned(), Value::Bool(false));
+        Some(Value::Map(row))
+    });
+    Value::List(rows.collect())
+}
+
 /// The app's data as a load-time check sees it: every source blank (an empty list, empty
 /// text, zero, the first word of a choice) on `route`, a game id for its `id`, the
 /// section shown for its `section`, and
@@ -303,6 +319,7 @@ impl StandIn {
             .filter(|s| s.params.is_empty())
             .filter_map(|s| Some((s.name, source_shape(s.name)?.blank())))
             .collect();
+        vars.insert("settings", stand_in_settings());
         if let Some(Value::Map(m)) = vars.get_mut("route") {
             m.insert("current".to_owned(), Value::str(route));
         }
@@ -353,6 +370,9 @@ impl Scope for StandIn {
                 row("EXAMPLE_TOKEN", Value::Masked),
                 row("EXAMPLE_FLAG", Value::str("1")),
             ])));
+        }
+        if name == "settings" {
+            return Some(Ok(stand_in_settings()));
         }
         Some(Ok(source_shape(name)?.blank()))
     }

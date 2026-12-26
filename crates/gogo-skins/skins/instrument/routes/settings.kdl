@@ -5,6 +5,7 @@ route "settings" {
     let motion="{all | where key == 'gui.reduced_motion' | first}"
     let big="{all | where key == 'gui.big_screen' | first}"
     let limit="{all | where key == 'download.limit' | first}"
+    let sessions="{all | where key == 'gameplay.report_sessions' | first}"
 
     row gap=@space.4 wrap=#true {
         text "Settings" style="page-title" grow=1
@@ -41,7 +42,7 @@ route "settings" {
     }
 
     // The switch and its words are the app's: reporting is app-only (design 26 §4.9).
-    column style="block" id="play-sessions" {
+    column style="block" id="play-sessions" when="{sessions}" {
         text "Play sessions" style="section-title"
         setting-toggle setting="gameplay.report_sessions" placement="inline"
     }

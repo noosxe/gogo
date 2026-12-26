@@ -76,6 +76,10 @@ impl Backend for Engine {
         engine!(self, e => e.reveal(id, name, reply))
     }
 
+    fn offers_app_setting(&self, key: &str) -> bool {
+        engine!(self, e => e.offers_app_setting(key))
+    }
+
     fn set_app_setting(&mut self, key: &str, on: bool) -> Result<(), ErrorView> {
         engine!(self, e => e.set_app_setting(key, on))
     }

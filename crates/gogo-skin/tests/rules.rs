@@ -3802,7 +3802,7 @@ fn a_look_behind_an_optional_route_param_is_judged() {
     rep(
         &mut files,
         "routes/settings.kdl",
-        "column style=\"panel\" id=\"play-sessions\" {",
+        "column style=\"panel\" id=\"play-sessions\" when=\"{sessions}\" {",
         "column style=\"panel\" id=\"play-sessions\" when=\"{$group != null}\" {",
     );
     style_named(&mut files, "setting-toggle.label", "color \"#ffffff00\"");

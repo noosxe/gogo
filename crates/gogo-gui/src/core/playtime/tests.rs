@@ -162,6 +162,7 @@ async fn turned_off_gog_is_not_asked_and_nothing_kept_shows() {
         Arc::new(NoCloud),
         "config.toml",
         config,
+        true,
     );
     file(&rig).keep(1, 10, Known::now(30)).unwrap();
     value(&mut rig.model, "game", &["10"]).await;
