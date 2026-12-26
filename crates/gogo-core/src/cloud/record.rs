@@ -84,8 +84,16 @@ fn io_error(path: &Path, reason: impl std::fmt::Display) -> CloudError {
 /// A record that can't be read, or is from a newer gogo, is an error rather
 /// than a first sync: it may hold a rollback mark.
 pub fn load(dir: &Path, gogid: u64) -> Result<Option<Record>, CloudError> {
+    load_by(dir, gogid, |p| std::fs::read(p))
+}
+
+pub(super) fn load_by(
+    dir: &Path,
+    gogid: u64,
+    read: super::client_id::ReadFile,
+) -> Result<Option<Record>, CloudError> {
     let p = path(dir, gogid);
-    let text = match std::fs::read_to_string(&p) {
+    let text = match read(&p).and_then(|raw| std::io::read_to_string(&raw[..])) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io_error(&p, format!("can't be read ({e})"))),

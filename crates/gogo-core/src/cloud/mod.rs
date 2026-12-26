@@ -9,6 +9,7 @@ pub mod error;
 pub mod full;
 pub mod http;
 pub mod locations;
+pub mod on_disk;
 pub mod pull;
 pub mod record;
 pub mod remote_config;
