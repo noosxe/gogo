@@ -1094,7 +1094,7 @@ fn a_skin_only_paints_the_reveal_control_and_the_value() {
 }
 
 #[test]
-fn an_inline_env_table_shows_every_control_and_a_mac_build_has_no_add() {
+fn an_inline_env_table_shows_every_control_and_a_mac_build_has_none() {
     let mut f = base();
     rep(
         &mut f,
@@ -1125,7 +1125,16 @@ fn an_inline_env_table_shows_every_control_and_a_mac_build_has_no_add() {
     );
     scope.set_in_call("game", GAME_ID, "lane", Value::str("mac_app"));
     let b = bind(&pkg, "game", &scope);
-    assert!(!names(&b).contains(&"Add a variable".to_owned()));
+    assert_eq!(names(&b), [""; 0]);
+    assert!(b.reveals.is_empty());
+    assert!(
+        table_texts(&b).contains(&"EXAMPLE_API_TOKEN".to_owned()),
+        "its rows are still there"
+    );
+    scope.set_in_call("game", GAME_ID, "lane", Value::str("linux_app"));
+    scope.set_field("app", "os", Value::str("mac"));
+    let b = bind(&pkg, "game", &scope);
+    assert!(names(&b).is_empty() && b.reveals.is_empty());
 }
 
 #[test]
@@ -1191,6 +1200,10 @@ fn a_row_with_a_name_no_variable_can_have_says_why_and_offers_only_remove() {
     );
     let remove = controls[1].1.as_ref().expect("a call");
     assert_eq!(remove, &format!("env.remove {GAME_ID} {stored}"));
+    // Where nothing can be changed, none of them is said to be removable.
+    scope.set_field("app", "os", Value::str("mac"));
+    let mac = table_texts(&bind(&pkg, "game", &scope)).join("\n");
+    assert!(!mac.contains("Remove takes it away"), "{mac}");
     // The reason, with where the other one comes from, and no value anywhere.
     let texts = table_texts(&b).join("\n");
     assert!(texts.contains("Remove takes it away"), "{texts}");

@@ -3,7 +3,9 @@
 // The newer build, above the tabs: an ordinary key that opens the app's plan dialog.
 component "update-module" {
     let g="{game($id)}"
-    card title="Update" when="{g.update and g.update_state != half_laid and g.update_state != download_stopped}" id="update" {
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and g.lane != mac_app}"
+    card title="Update" when="{here and g.update and g.update_state != half_laid and g.update_state != download_stopped}" id="update" {
         row style="card-body" gap=@space.4 {
             row style="lcd" grow=1 {
                 text "VERSION {g.update?.to} IS AVAILABLE" grow=1
@@ -34,6 +36,8 @@ component "game.builds" {
 component "game.overview" {
     let g="{game($id)}"
     let built="{g.lane == linux_app or g.lane == mac_app}"
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and g.lane != mac_app}"
     let run="{game.runner($id)}" snaps="{game.snapshots($id)}"
     column gap=@space.5 id="overview" {
         card title="Latest builds" link="All builds ›" link-action="ui.set" link-args="tab builds" {
@@ -83,7 +87,7 @@ component "game.overview" {
             }
         }
         card title="Runs with" id="runs-with" when="{built and run.renderer != ''}" {
-            form {
+            form when="{here}" {
                 field "Renderer" { select value="{run.renderer}" options="{run.renderer_options}" action="runner.set_renderer" args="{$id} {value}" }
                 field "Runtime" { select value="{run.runtime.id}" options="{run.runtime_options}" action="runner.set_runtime" args="{$id} {value}" mono=#true }
                 field "Display mode" { select value="{run.display.mode == wayland ? 'Wayland' : 'X11'}" options="wayland x11" action="runner.set_display" args="{$id} mode={value}" }
@@ -100,13 +104,22 @@ component "game.overview" {
                     text "Before updates and rollbacks" style="hint"
                 }
             }
+            // A Mac game: what it runs with, to read. Its other fields say nothing on a Mac.
+            form when="{not here}" {
+                field "Renderer" { text "{run.renderer}"; }
+                field "Runtime" { text "{run.runtime.id} {run.runtime.version}" style="mono-lo" text-wrap=#true min-w=0; }
+                field "Arguments" wrap=#true {
+                    text "None" style="hint" when="{not run.args}"
+                    each "a" in="{run.args}" { text "{a}" style="mono-lo" text-wrap=#true min-w=0; }
+                }
+            }
         }
         // app-owned (design 26 §5): values arrive masked; reveal and edit are the widget's own controls
         env-table game="{$id}" row-actions="menu" title="Environment" id="env" {
             part "title" style="card-title"
             part "header" style="env-head"
         }
-        card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" when="{built}" {
+        card title="Snapshots · {snaps.items | len}" link="Roll back…" link-action="nav.go" link-args="game {$id} snapshots" id="snapshots" when="{built and here}" {
             each "s" in="{snaps.items | sort -date | take 2}" {
                 row style="snap-row" {
                     row min-w=76 shrink=0 { badge "{fmt.label(s.kind)}" }
@@ -147,13 +160,15 @@ component "game.dlc" {
 }
 
 component "game.saves" {
-    let s="{game.saves($id)}"
+    let g="{game($id)}" s="{game.saves($id)}"
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and g.lane != mac_app}"
     card title="Cloud saves" {
         row style="card-body" {
             text "{s.state == in_sync ? 'In sync' : (s.state == disabled ? 'Cloud saves off' : (s.state == no_remote_config ? 'No cloud saves for this game' : (s.state == unchecked ? 'Not checked yet' : 'Needs attention')))}" style="strong"
             text "checked {fmt.ago(s.checked_at)}" style="mono-lo" when="{s.checked_at > 0}"
             spacer
-            button "Check now" style="small" action="saves.check" args="{$id}"
+            button "Check now" style="small" action="saves.check" args="{$id}" when="{here}"
         }
         column style="card-body" when="{s.notes}" {
             each "note" in="{s.notes}" { text "{note}" style="mono-lo" text-wrap=#true min-w=0 }
@@ -170,8 +185,10 @@ component "game.saves" {
 component "game.snapshots" {
     let g="{game($id)}"
     let built="{g.lane == linux_app or g.lane == mac_app}"
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and g.lane != mac_app}"
     let snaps="{game.snapshots($id)}"
-    card title="Snapshots · {snaps.items | len}" when="{built}" {
+    card title="Snapshots · {snaps.items | len}" when="{built and here}" {
         row style="card-body" {
             text "Autosnapshot {snaps.auto ? 'on' : 'off'}" style="hint"
             spacer
@@ -187,12 +204,15 @@ component "game.snapshots" {
             }
         }
     }
+    text "Snapshots aren't available for Mac games yet." style="hint" when="{built and not here}"
     text "Not set up on this machine." style="hint" when="{not built}"
 }
 
 component "game.setup" {
     let g="{game($id)}"
     let built="{g.lane == linux_app or g.lane == mac_app}"
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and g.lane != mac_app}"
     let doc="{game.doctor($id)}"
     card title="Setup" when="{built}" {
         row style="card-body" {
@@ -200,7 +220,7 @@ component "game.setup" {
             badge "Warning" tone="warn" when="{doc.checked_at != null and doc.summary.fail == 0 and doc.summary.warn > 0}"
             text "Doctor: {doc.summary.ok} ok · {fmt.count(doc.summary.warn, 'warning', 'warnings')} · {doc.summary.fail} failed" style="hint" grow=1 when="{doc.checked_at != null}"
             text "Doctor: not checked yet" style="hint" grow=1 when="{doc.checked_at == null}"
-            button "Run setup" style="small key-blue" action="game.setup" args="{$id}"
+            button "Run setup" style="small key-blue" action="game.setup" args="{$id}" when="{here}"
             button "Run doctor" style="small" action="doctor.run" args="{$id}"
         }
         each "c" in="{doc.checks}" {
@@ -212,7 +232,7 @@ component "game.setup" {
             }
         }
     }
-    card title="Other programs" id="programs" when="{built and app.os == linux and (game.exes($id) | where primary == false | len) > 0}" {
+    card title="Other programs" id="programs" when="{built and here and (game.exes($id) | where primary == false | len) > 0}" {
         each "x" in="{game.exes($id) | where primary == false}" {
             row style="snap-row" {
                 text "{x.name}" style="snap-label" grow=1

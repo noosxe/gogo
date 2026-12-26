@@ -123,6 +123,7 @@ impl<'a> Binder<'a> {
             id: slot.id,
             at: n.span,
             game: Value::Null,
+            changes: false,
             menu: false,
             safe: false,
         };

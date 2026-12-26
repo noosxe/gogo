@@ -1185,6 +1185,7 @@ impl<'a> Binder<'a> {
                 Some(at),
             ));
         };
+        let on_linux = self.on_linux();
         for (i, s) in sections.into_iter().enumerate() {
             let on = s == current;
             let states: Vec<State> = if on { vec![State::On] } else { vec![] };
@@ -1195,7 +1196,7 @@ impl<'a> Binder<'a> {
             let tc = self.compute_with(&tab_layers, None, false, &states, &c.text, init)?;
             let tkey = format!("{key}/tab.{s}");
             let tid = self.add(id, &tkey, Self::node_of(&tc), at)?;
-            let title = section_title(s);
+            let title = section_title(s, on_linux);
             self.text_child(tid, &format!("{tkey}/text"), &title, &tc.text, at)?;
             let hint = (i + 1).to_string();
             if tc.key_hint {
@@ -1719,12 +1720,12 @@ fn select_shown(raw: &Value, options: &[Value]) -> String {
     })
 }
 
-/// The title of a game route's section tab.
-fn section_title(s: &str) -> String {
+/// The title of a game route's section tab, on Linux or another system.
+fn section_title(s: &str, on_linux: bool) -> String {
     match s {
         "dlc" => "DLC".to_owned(),
         "saves" => "Cloud saves".to_owned(),
-        "setup" => "Linux setup".to_owned(),
+        "setup" if on_linux => "Linux setup".to_owned(),
         other => {
             let mut cs = other.chars();
             match cs.next() {

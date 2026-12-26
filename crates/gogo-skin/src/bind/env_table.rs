@@ -106,6 +106,8 @@ pub(super) struct Table<'a> {
     pub(super) game: Value,
     /// `row-actions="menu"`: the row's actions are behind one button.
     pub(super) menu: bool,
+    /// Whether the rows have their controls, and the header its Add.
+    pub(super) changes: bool,
     /// A plan card whose text can't be read as the skin styled it: drawn black on white.
     /// A setting toggle or an env table the skin's look would disguise: drawn in the app's
     /// own look.
@@ -168,16 +170,17 @@ fn source_of(m: &BTreeMap<String, Value>) -> String {
 
 /// Why a row with a name no variable can have offers no Edit and no Reveal, and where to
 /// fix it. The name is not in it, and no value.
-fn why_stray(row: &Row<'_>) -> String {
+fn why_stray(row: &Row<'_>, changes: bool) -> String {
     let from = label(&row.word);
+    let removable = changes && !row.stored.is_empty();
     // An empty `stored` with the `override` word reads as "your own settings" because
     // the only stray row it can be today is a user-layer key over `env.remove`'s size
     // cap: the flags layer and the display source hold only fixed, valid names, so no
     // other override source reaches here. If one ever does, the row needs a field that
     // says the user's layer holds the key.
-    if row.stored.is_empty() && row.word == "override" {
+    if !removable && row.word == "override" {
         "Not a valid variable name, so it can't be edited or revealed. It is in your own settings but can't be removed here: edit the settings file by hand.".to_owned()
-    } else if row.stored.is_empty() {
+    } else if !removable {
         format!("Not a valid variable name, so it can't be edited or revealed. Set by: {from}.")
     } else {
         "Not a valid variable name, so it can't be edited or revealed. Set in your own settings: Remove takes it away.".to_owned()
@@ -339,6 +342,7 @@ impl<'a> Binder<'a> {
             at: n.span,
             game: prop("game").cloned().unwrap_or(Value::Null),
             safe: false,
+            changes: prop("game").is_some_and(|game| self.env_changes(game)),
             menu: slot
                 .variants
                 .iter()
@@ -386,7 +390,7 @@ impl<'a> Binder<'a> {
             &title,
             cx,
         )?;
-        if self.can_add(&table) {
+        if table.changes {
             let action = self.env_call(&table, "env.edit", None)?;
             let add = Control {
                 part: "add",
@@ -475,7 +479,7 @@ impl<'a> Binder<'a> {
             cx,
         )?;
         if row.stray {
-            let why = why_stray(row);
+            let why = why_stray(row, table.changes);
             let key = format!("{key}/why");
             let node = self.part_text(table, "source", id, &key, &why, cx)?;
             // A sentence, not a word: the row's whole width, over up to three lines.
@@ -512,7 +516,7 @@ impl<'a> Binder<'a> {
         }
         let controls_key = format!("{key}/controls");
         let controls = self.controls_box(table, bottom, &controls_key)?;
-        if let Some(cell) = secret.filter(|_| !row.stray) {
+        if let Some(cell) = secret.filter(|_| !row.stray && table.changes) {
             let name = row.name;
             let (word, said) = match shown {
                 None => ("Reveal", format!("Reveal {name}")),
@@ -539,6 +543,9 @@ impl<'a> Binder<'a> {
                 size: SHOWN_SIZE,
                 line: (SHOWN_SIZE * SHOWN_LINE).ceil(),
             });
+        }
+        if !table.changes {
+            return Ok(());
         }
         self.row_controls(table, row, controls, &controls_key, cx)
     }
@@ -683,17 +690,26 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    /// Whether this machine can have a Linux build of the game to set variables on.
-    fn can_add(&self, table: &Table<'a>) -> bool {
+    /// Whether the game's variables can be changed and revealed here: only a Linux
+    /// build's can, on Linux.
+    fn env_changes(&self, game: &Value) -> bool {
         let scope = self.scope();
         let field = |value: Option<&Value>, name: &str| match value {
             Some(Value::Map(m)) => m.get(name).map(Value::display),
             _ => None,
         };
-        let os = field(crate::expr::Scope::var(&scope, "app"), "os");
-        let game = crate::expr::Scope::call(&scope, "game", &[&table.game]);
+        let game = crate::expr::Scope::call(&scope, "game", &[game]);
         let lane = field(game.as_ref().and_then(|g| g.as_ref().ok()), "lane");
-        os.as_deref() == Some("linux") && lane.as_deref() != Some("mac_app")
+        self.on_linux() && lane.as_deref() != Some("mac_app")
+    }
+
+    /// Whether the app runs on Linux.
+    pub(super) fn on_linux(&self) -> bool {
+        let scope = self.scope();
+        let Some(Value::Map(app)) = crate::expr::Scope::var(&scope, "app") else {
+            return false;
+        };
+        app.get("os").is_some_and(|os| os.display() == "linux")
     }
 
     /// The call of `env.edit` or `env.unset` for this table's game, entered in the
