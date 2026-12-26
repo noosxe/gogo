@@ -6,11 +6,14 @@
 //! trusting it. The resolved runtime is copied into the bundle by the pipeline.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use serde::Deserialize;
 
 use super::error::MacAppError;
+
+/// What runs the probe, `wine --version`: [`Command::output`], or one with a time limit.
+pub type Run<'a> = &'a dyn Fn(&mut Command) -> std::io::Result<Output>;
 
 /// Where the Wine runtime comes from (`--runtime`, config `mac_app.runtime`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -80,12 +83,18 @@ pub fn resolve(opts: &RuntimeOptions) -> Result<Runtime, MacAppError> {
     let mut tried: Vec<String> = Vec::new();
     match opts.mode {
         RuntimeMode::Brew => resolve_brew(),
-        RuntimeMode::Gptk => {
-            resolve_explicit(opts.runtime_path.as_deref(), "gptk", RuntimeMode::Gptk)
-        }
-        RuntimeMode::Path => {
-            resolve_explicit(opts.runtime_path.as_deref(), "path", RuntimeMode::Path)
-        }
+        RuntimeMode::Gptk => resolve_explicit(
+            opts.runtime_path.as_deref(),
+            "gptk",
+            RuntimeMode::Gptk,
+            &Command::output,
+        ),
+        RuntimeMode::Path => resolve_explicit(
+            opts.runtime_path.as_deref(),
+            "path",
+            RuntimeMode::Path,
+            &Command::output,
+        ),
         // Catalog resolution needs the store + network: it lives in
         // `macapp::resolve_runtime`, not this pure fs/exec module. Reaching
         // this arm means a direct `resolve` caller passed a catalog mode.
@@ -105,7 +114,12 @@ pub fn resolve(opts: &RuntimeOptions) -> Result<Runtime, MacAppError> {
                 Err(_) => tried.push("brew wine (not installed)".to_string()),
             }
             for candidate in mounted_gptk_candidates() {
-                match probe(candidate.clone(), RuntimeMode::Gptk, "gptk") {
+                match probe(
+                    candidate.clone(),
+                    RuntimeMode::Gptk,
+                    "gptk",
+                    &Command::output,
+                ) {
                     Ok(rt) => return Ok(rt),
                     Err(reason) => tried.push(format!("{}: {reason}", candidate.display())),
                 }
@@ -142,7 +156,7 @@ fn resolve_brew() -> Result<Runtime, MacAppError> {
     //   2026-09-01 over Gatekeeper; `wine` cask no longer exists).
     let mut last_reason = String::new();
     for root in [prefix.join("opt/wine"), prefix.clone()] {
-        match find_wine_in(&root, RuntimeMode::Brew, "brew") {
+        match find_wine_in(&root, RuntimeMode::Brew, "brew", &Command::output) {
             Ok(rt) => return Ok(rt),
             Err(reason) => last_reason = format!("{}: {reason}", root.display()),
         }
@@ -154,17 +168,18 @@ fn resolve_brew() -> Result<Runtime, MacAppError> {
 }
 
 /// GPTK mount / explicit path: `<dir>/bin/{wine64,wine}` (probed, never assumed).
-fn resolve_explicit(
+pub(super) fn resolve_explicit(
     path: Option<&Path>,
     kind: &'static str,
     mode: RuntimeMode,
+    run: Run<'_>,
 ) -> Result<Runtime, MacAppError> {
     let root = path.ok_or_else(|| MacAppError::RuntimeNotFound {
         tried: format!(
             "{kind} selected but no --runtime-path given (point it at the mounted GPTK volume or any dir containing bin/wine)"
         ),
     })?;
-    find_wine_in(root, mode, kind).map_err(|reason| MacAppError::RuntimeInvalid {
+    find_wine_in(root, mode, kind, run).map_err(|reason| MacAppError::RuntimeInvalid {
         path: root.to_path_buf(),
         reason,
     })
@@ -172,12 +187,17 @@ fn resolve_explicit(
 
 /// Locate + probe a wine binary under `root/bin/`. Prefer `wine` (modern
 /// single-binary WoW64 builds), fall back to `wine64`.
-fn find_wine_in(root: &Path, mode: RuntimeMode, kind: &'static str) -> Result<Runtime, String> {
+fn find_wine_in(
+    root: &Path,
+    mode: RuntimeMode,
+    kind: &'static str,
+    run: Run<'_>,
+) -> Result<Runtime, String> {
     let bin = root.join("bin");
     for name in ["wine", "wine64"] {
         let wine = bin.join(name);
         if wine.is_file() {
-            return probe(wine, mode, kind);
+            return probe(wine, mode, kind, run);
         }
     }
     Err(format!(
@@ -190,6 +210,14 @@ fn find_wine_in(root: &Path, mode: RuntimeMode, kind: &'static str) -> Result<Ru
 /// `entry_rel` is the probed wine binary. Catalog metadata supplies
 /// `min_macos`. Pure fs/exec like the rest of this module.
 pub fn from_store(m: &super::store::ManifestEntry) -> Result<Runtime, MacAppError> {
+    from_store_by(m, &Command::output)
+}
+
+/// [`from_store`], its probe run by `run`.
+pub fn from_store_by(
+    m: &super::store::ManifestEntry,
+    run: Run<'_>,
+) -> Result<Runtime, MacAppError> {
     let root = super::store::tree_root(m);
     let wine = root.join(&m.entry_rel);
     if !wine.is_file() {
@@ -198,7 +226,7 @@ pub fn from_store(m: &super::store::ManifestEntry) -> Result<Runtime, MacAppErro
             reason: "cached runtime missing its wine binary — prune and reinstall".into(),
         });
     }
-    let version = probe_tree(&wine)?;
+    let version = probe_tree_by(&wine, run)?;
     Ok(Runtime {
         mode: RuntimeMode::Catalog(m.id.clone()),
         kind: "catalog",
@@ -214,10 +242,12 @@ pub fn from_store(m: &super::store::ManifestEntry) -> Result<Runtime, MacAppErro
 /// `RuntimeInvalid`, never a silent assumption. No `RuntimeMode`: store trees
 /// are not one of the resolution lanes (Phase 3 wires them in).
 pub fn probe_tree(wine: &Path) -> Result<String, MacAppError> {
-    let out = wine_cmd(wine, wine)
-        .arg("--version")
-        .output()
-        .map_err(|e| MacAppError::RuntimeInvalid {
+    probe_tree_by(wine, &Command::output)
+}
+
+fn probe_tree_by(wine: &Path, run: Run<'_>) -> Result<String, MacAppError> {
+    let out =
+        run(wine_cmd(wine, wine).arg("--version")).map_err(|e| MacAppError::RuntimeInvalid {
             path: wine.to_path_buf(),
             reason: format!("cannot execute: {e}"),
         })?;
@@ -287,16 +317,19 @@ impl Runtime {
     }
 }
 
-fn probe(wine: PathBuf, mode: RuntimeMode, kind: &'static str) -> Result<Runtime, String> {
+fn probe(
+    wine: PathBuf,
+    mode: RuntimeMode,
+    kind: &'static str,
+    run: Run<'_>,
+) -> Result<Runtime, String> {
     // Resolve symlinks first: cask runtimes install `$(brew --prefix)/bin/wine64`
     // as a symlink into the real tree (e.g. Game Porting Toolkit.app). Deriving
     // `root` from the symlink path bundles the wrong directory entirely — live
     // finding 2026-10-19: brew mode copied all of /opt/homebrew into a bundle.
     let wine = wine.canonicalize().unwrap_or_else(|_| wine.clone());
-    let out = wine_cmd(&wine, &wine)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("cannot execute: {e}"))?;
+    let out =
+        run(wine_cmd(&wine, &wine).arg("--version")).map_err(|e| format!("cannot execute: {e}"))?;
     if !out.status.success() {
         return Err(format!("--version exited {}", out.status));
     }
@@ -369,7 +402,13 @@ mod runtime_tests {
             tmp.path(),
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo wine-9.0-test; fi\n",
         );
-        let rt = probe(tmp.path().join("bin/wine"), RuntimeMode::Path, "path").unwrap();
+        let rt = probe(
+            tmp.path().join("bin/wine"),
+            RuntimeMode::Path,
+            "path",
+            &Command::output,
+        )
+        .unwrap();
         assert_eq!(rt.version, "wine-9.0-test");
         assert_eq!(rt.kind, "path");
         // probe canonicalizes the binary, so root is canonical too (/tmp is
@@ -390,7 +429,13 @@ mod runtime_tests {
         std::fs::create_dir_all(&link_bin).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(real.join("bin/wine"), link_bin.join("wine")).unwrap();
-        let rt = probe(link_bin.join("wine"), RuntimeMode::Brew, "brew").unwrap();
+        let rt = probe(
+            link_bin.join("wine"),
+            RuntimeMode::Brew,
+            "brew",
+            &Command::output,
+        )
+        .unwrap();
         assert_eq!(rt.root, real.canonicalize().unwrap());
         assert!(rt.wine.starts_with(real.canonicalize().unwrap()));
     }
@@ -413,7 +458,13 @@ mod runtime_tests {
     fn probe_fails_when_version_prints_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         fake_runtime(tmp.path(), "#!/bin/sh\n");
-        let err = probe(tmp.path().join("bin/wine"), RuntimeMode::Path, "path").unwrap_err();
+        let err = probe(
+            tmp.path().join("bin/wine"),
+            RuntimeMode::Path,
+            "path",
+            &Command::output,
+        )
+        .unwrap_err();
         assert!(err.contains("--version printed nothing"), "{err}");
     }
 
@@ -421,7 +472,13 @@ mod runtime_tests {
     fn gptk_mode_requires_min_macos() {
         let tmp = tempfile::tempdir().unwrap();
         fake_runtime(tmp.path(), "#!/bin/sh\necho wine-10.0\n");
-        let rt = probe(tmp.path().join("bin/wine"), RuntimeMode::Gptk, "gptk").unwrap();
+        let rt = probe(
+            tmp.path().join("bin/wine"),
+            RuntimeMode::Gptk,
+            "gptk",
+            &Command::output,
+        )
+        .unwrap();
         assert_eq!(rt.min_macos, Some("14.0"));
     }
 
@@ -431,7 +488,7 @@ mod runtime_tests {
         fake_runtime(tmp.path(), "#!/bin/sh\necho wine-9\n");
         let bin = tmp.path().join("bin");
         std::fs::write(bin.join("wine64"), "#!/bin/sh\necho wine-8\n").unwrap();
-        let rt = find_wine_in(tmp.path(), RuntimeMode::Path, "path").unwrap();
+        let rt = find_wine_in(tmp.path(), RuntimeMode::Path, "path", &Command::output).unwrap();
         assert!(rt.wine.ends_with("bin/wine"));
     }
 

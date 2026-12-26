@@ -530,7 +530,7 @@ fn engine_graphics(engine: Option<Engine>, exe_dir: &Path) -> Option<GraphicsApi
         Engine::Java => jars_in(exe_dir)
             .iter()
             .any(|jar| {
-                std::fs::read(jar).is_ok_and(|b| {
+                super::guarded::read_linked(jar, MAX_PE_SIZE).is_ok_and(|b| {
                     contains(&b, b"org/lwjgl") || contains(&b, b"badlogic/gdx/backends/lwjgl")
                 })
             })
@@ -1847,6 +1847,19 @@ pub(super) mod tests {
         let s = scan_exe(tmp.path(), &exe).unwrap();
         assert_eq!(s.engine, Some(Engine::Java));
         assert_eq!(s.graphics, GraphicsApi::OpenGl);
+
+        // A link to the jar does too, one too large to be read (sparse) doesn't.
+        let (jar, elsewhere) = (java.join("Game.jar"), tmp.path().join("elsewhere"));
+        std::fs::rename(&jar, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &jar).unwrap();
+        let graphics = || scan_exe(tmp.path(), &exe).unwrap().graphics;
+        assert_eq!(graphics(), GraphicsApi::OpenGl);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&elsewhere)
+            .unwrap();
+        file.set_len(MAX_PE_SIZE + 1).unwrap();
+        assert_eq!(graphics(), GraphicsApi::Unknown);
     }
 
     #[test]
