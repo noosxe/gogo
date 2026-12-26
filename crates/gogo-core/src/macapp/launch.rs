@@ -291,7 +291,7 @@ impl LaunchToml {
     }
 
     /// This entry as a compat layer (what the bundle baked: L0–L3 + flags).
-    fn as_compat(&self) -> CompatEntry {
+    pub(super) fn as_compat(&self) -> CompatEntry {
         CompatEntry {
             exe: Some(self.exe.clone()),
             renderer: Some(self.renderer.clone()),
@@ -825,6 +825,15 @@ impl GameState {
     pub fn load(path: &Path) -> Result<Option<GameState>, MacAppError> {
         match std::fs::read_to_string(path) {
             Ok(raw) => GameState::parse(&raw, path).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// [`Self::load`] for the desktop app: a size limit, and no link followed.
+    pub fn load_guarded(path: &Path) -> Result<Option<GameState>, MacAppError> {
+        match super::guarded::read(path) {
+            Ok(raw) => GameState::parse(&String::from_utf8_lossy(&raw), path).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }

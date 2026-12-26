@@ -84,16 +84,25 @@ pub struct Marker {
 /// The marker for `gogid` on this Mac, if a portable bundle set it up.
 pub fn marker(gogid: &str) -> Option<Marker> {
     let dirs = GameDirs::for_game(gogid).ok()?;
-    let raw = std::fs::read_to_string(dirs.root.join("portable")).ok()?;
-    let field = |k: &str| {
-        raw.lines()
-            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
-            .map(str::to_string)
-    };
-    Some(Marker {
-        stamp: field("stamp")?,
-        bundle: PathBuf::from(field("bundle")?),
-    })
+    let raw = std::fs::read_to_string(dirs.root.join(MARKER)).ok()?;
+    Marker::parse(&raw)
+}
+
+/// The marker's name in the game's dir.
+pub(super) const MARKER: &str = "portable";
+
+impl Marker {
+    pub(super) fn parse(raw: &str) -> Option<Marker> {
+        let field = |k: &str| {
+            raw.lines()
+                .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+                .map(str::to_string)
+        };
+        Some(Marker {
+            stamp: field("stamp")?,
+            bundle: PathBuf::from(field("bundle")?),
+        })
+    }
 }
 
 /// The portable bundle `target` (a `.app` or a gogid) names: a bundle whose
