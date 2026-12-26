@@ -1,0 +1,7 @@
+exit 0
+--- stdout
+status: untested
+no compat data for 1000000001 (no L1 verbs, L3 DB and L4 override are empty)
+L4 override file: ~/gogo/compat/1000000001.toml
+(L0–L2 are computed when the bundle is built; L1 verbs show once it is, and the renderer line traces the bundle's choice)
+--- stderr

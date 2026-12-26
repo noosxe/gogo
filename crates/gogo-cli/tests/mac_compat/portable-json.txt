@@ -1,0 +1,4 @@
+exit 0
+--- stdout
+{"effective":{"dll_overrides":{},"env":{},"renderer":{"layer":"L4","value":"wined3d"},"variant":{"layer":"L4","value":"Editor"},"verbs":[]},"gogid":"1000000001","portable_bundle":"~/out/Game.app","renderer_applied":"dxmt/v0.80","renderer_reason":"dxmt/v0.80 (baked into the portable bundle)","status_line":"untested","user_file":"~/gogo/compat/1000000001.toml","variant_error":null,"variants":[{"args":["-one"],"default":true,"exe":"C:\\GOG\\Game\\game.exe","name":"Play","selected":true,"workdir":"C:\\GOG\\Game"},{"args":["-a","b c"],"default":false,"exe":"C:\\GOG\\Game\\bin\\edit.exe","name":"Editor","selected":false,"workdir":"C:\\GOG\\Game\\bin"},{"args":[],"default":false,"exe":"C:\\GOG\\Game\\plain.exe","name":"Plain","selected":false,"workdir":"C:\\GOG\\Game"}],"warnings":[]}
+--- stderr

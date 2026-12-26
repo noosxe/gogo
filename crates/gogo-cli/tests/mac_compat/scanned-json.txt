@@ -1,0 +1,4 @@
+exit 0
+--- stdout
+{"effective":{"dll_overrides":{},"env":{},"renderer":{"layer":"L1","value":"wined3d"},"verbs":[{"layer":"L1","value":"corefonts"}]},"gogid":"1000000001","portable_bundle":null,"renderer_applied":"wined3d","renderer_reason":"import scan failed (~/gogo/games/1000000001/prefix/drive_c/GOG/Game/game.exe is not a Windows PE executable)","status_line":"untested","user_file":"~/gogo/compat/1000000001.toml","variant_error":null,"variants":[],"warnings":[]}
+--- stderr

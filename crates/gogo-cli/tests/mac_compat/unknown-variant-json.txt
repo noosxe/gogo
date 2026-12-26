@@ -1,0 +1,4 @@
+exit 0
+--- stdout
+{"effective":{"dll_overrides":{},"env":{},"renderer":{"layer":"flags","value":"dxmt/v0.80"},"variant":{"layer":"L4","value":"Nope"},"verbs":[{"layer":"L1","value":"corefonts"}]},"gogid":"1000000001","portable_bundle":null,"renderer_applied":"wined3d","renderer_reason":"a build flag (the layers below pick wined3d)","status_line":"untested","user_file":"~/gogo/compat/1000000001.toml","variant_error":"unknown variant \"Nope\"; available: \"Play\", \"Editor\", \"Plain\"","variants":[{"args":["-one"],"default":true,"exe":"C:\\GOG\\Game\\game.exe","name":"Play","selected":false,"workdir":"C:\\GOG\\Game"},{"args":["-a","b c"],"default":false,"exe":"C:\\GOG\\Game\\bin\\edit.exe","name":"Editor","selected":false,"workdir":"C:\\GOG\\Game\\bin"},{"args":[],"default":false,"exe":"C:\\GOG\\Game\\plain.exe","name":"Plain","selected":false,"workdir":"C:\\GOG\\Game"}],"warnings":[]}
+--- stderr

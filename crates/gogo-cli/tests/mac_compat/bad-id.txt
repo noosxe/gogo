@@ -1,0 +1,4 @@
+exit 7
+--- stdout
+--- stderr
+gogo: compat file ../1: a GOG product id is all digits

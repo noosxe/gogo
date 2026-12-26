@@ -1,0 +1,4 @@
+exit 0
+--- stdout
+{"effective":{"dll_overrides":{},"env":{},"renderer":{"layer":"L4","value":"wined3d"},"verbs":[]},"gogid":"1000000001","portable_bundle":"~/out/Game.app","renderer_applied":null,"renderer_reason":null,"status_line":"untested","user_file":"~/gogo/compat/1000000001.toml","variant_error":null,"variants":[],"warnings":[]}
+--- stderr
