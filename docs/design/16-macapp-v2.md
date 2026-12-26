@@ -693,7 +693,43 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
 - The launcher stays Wine's parent (it doesn't `exec`), so it can tear down.
 - After Wine exits, the launcher waits on `wineserver -w`, because a launcher exe may
   have started the real game and exited.
-- On `INT`/`TERM`/`HUP` it tears down (#42). It sends `TERM` to the game's process
+- *#220 asking the game to close.* On `INT`/`TERM`/`HUP` the launcher first runs the
+  game's own `wine wineboot --end-session`, with the environment it gave the game, so it
+  reaches the game's wineserver whatever the runtime (derived, portable). That sends
+  every window `WM_QUERYENDSESSION` and `WM_ENDSESSION`. The game then has
+  `CLOSE_GRACE_SECS` (10, env `GOGO_CLOSE_GRACE_SECS`, 0 doesn't ask) to end: its first
+  process gone and the prefix's wineserver too. The request runs in the background and is
+  killed with the end of the wait, so one that hangs holds nothing up. `launch.log` says
+  `closed by itself after Ns` or `didn't close in Ns: TERM`; the teardown follows either
+  way. Linux does the same (design 18 §7.2), with these differences:
+  - Nothing is asked while another launcher of the game runs: the launches share a
+    wineserver, and the request would close the other game too. Nor without a wineserver
+    of the prefix, because Wine would start one.
+  - The request alone runs with `winemac.drv=` added to the game's `WINEDLLOVERRIDES`.
+    After 5 s with no answer `wineboot` shows an "End Task" dialog, which took the focus
+    and covered the game's own "Save before quitting?". Without the Mac driver it isn't
+    shown, and the request still goes on (checked on `winecx26` 26.3 only).
+  - A second `TERM` or `INT` ends the wait at once; a further `HUP` doesn't. A terminal
+    window that closes can send `HUP` several times (zsh, macOS's default shell, passes it
+    on as well), and to the launcher's whole process group. The launcher ignores them from the first signal
+    on, and so does all it starts from then: a `ps` or `lsof` killed by one would look
+    like a game that is gone.
+  - macOS's bash 3.2 needs more for the second signal. It doesn't run a signal's trap
+    again until that trap has returned, and not reliably after one that exited. So while
+    the game runs the trap only sets a `DEBUG` trap and returns, and that one does the
+    work, before the launcher's next command.
+
+  The watchdog stays armed during the wait. Its own teardown (a killed launcher) doesn't
+  ask, nor does `--stop-leftovers`. What this doesn't promise:
+  - A save. A game that ignores the two messages stays open for the whole grace and is
+    then torn down (seen on `winecx26`, whose `wineboot` doesn't end it). A game still
+    open after the grace is stopped, even while its "Save before quitting?" is showing.
+  - Anything at logout, restart or shutdown. There macOS asks each app to quit, and
+    Wine's Mac driver passes that on to the game's windows as the same two messages; a
+    refusal cancels the logout. The launcher has no part in it. If launchd stops the
+    launcher, the 10 s don't fit: apps started from the Finder run with an exit timeout of
+    1 s between `TERM` and `KILL` (`launchctl print`, macOS 27.3).
+- Then it tears down (#42). It sends `TERM` to the game's process
   group, then runs the store runtime's `wineserver -k` with this prefix. If this
   prefix's wineserver is still alive after 5 s, it gets `SIGKILL`. That server is
   found by its cwd, `/tmp/.wine-<uid>/server-<dev>-<ino>` of the prefix: Wine's
@@ -713,7 +749,7 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
   left (they ignore `TERM`). It writes the run log footer `# exit: 137 (launcher
   killed)`, logs `watchdog done`, and exits. The launcher stops the watchdog (kills
   its process group) before every exit of its own: after `wineserver -w` on a normal
-  end, and before the teardown in the signal handler. So the two never both tear
+  end, and before the teardown after a signal. So the two never both tear
   down, and #78's relaunch, which `exec`s under the same pid, starts with no
   watchdog from the run before. Detection takes up to 2 s and the teardown up to
   about 5 s, so a `kill -9` leaves nothing after about 10 s.

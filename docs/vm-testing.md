@@ -168,12 +168,12 @@ launcher's logs come back in `launcher-logs/`; the summary lists what was seeded
 
 `--kill term` lets the game run `--secs`, then sends `SIGTERM` to the launcher (the
 bash process under `Contents/MacOS/` whose parent is launchd), waits `--kill-wait`
-(15 s) and lists anything Wine left: `wineserver`, `wine*-preloader`, `*.exe`. The guest
+(20 s: up to 10 s for the game to close when asked, then the teardown) and lists anything Wine left: `wineserver`, `wine*-preloader`, `*.exe`. The guest
 runs nothing else Wine, so every match belongs to this game's prefix. The result is
 `teardown` in the summary:
 
 ```json
-"teardown": {"signal": "TERM", "launcher_pid": "812", "wait_secs": 15, "leftovers": [], "ok": true}
+"teardown": {"signal": "TERM", "launcher_pid": "812", "wait_secs": 20, "leftovers": [], "ok": true}
 ```
 
 A non-empty `leftovers` turns an `ok` run into `teardown_leftovers` (exit 1).
@@ -218,7 +218,7 @@ summary's `vm_no_gl` holds the log lines; judge such titles on the host ([Host p
 | `gog-support` | L2 GOG support overlay | Carmageddon TDR 2000 (1146738698) has `ASSETS/options.txt` from the depot's `gog-support` overlay, so it reaches its first-run dialog instead of `Abort at File.cpp:73` |
 | `signing` | launcher seal, Gatekeeper | the launcher verifies `--deep --strict` in the guest and a quarantined launch gets the "could not verify" prompt, not "damaged" (#53) |
 | `teardown-term` | launcher teardown (#42) | `SIGTERM` to the launcher leaves no Wine process behind |
-| `teardown-kill` | launcher teardown (#42, #103) | `SIGKILL` of the launcher: its watchdog tears down, nothing left after 15 s |
+| `teardown-kill` | launcher teardown (#42, #103) | `SIGKILL` of the launcher: its watchdog tears down, nothing left after 20 s |
 | `runtime-cx` | L0 runtime (#62, #83) | the default `winecx26` engine and its `Frameworks/` start TAG in a clean guest: no missing dylibs, no microphone prompt |
 | `renderer-l1-ddraw` | L1 renderer (#70) | Pharaoh Gold (1207659046) imports only `ddraw`: setup gives it cnc-ddraw (`renderer` = `cnc-ddraw/…`). On `winecx26` the guest shows no window (see *Known VM limitations*); the window is judged on the host |
 | `renderer-l1-wined3d` | L1 renderer (#70) | TAG's legacy Direct3D keeps wined3d on the base `winecx26` runtime |
@@ -397,7 +397,8 @@ rm -rf "$GOGO_HOME"; unset GOGO_HOME
    harness does) and whether a permission or Gatekeeper prompt is up.
    `--screenshot` adds `screencapture -x`. Terminal needs Screen Recording for that, and
    macOS asks once.
-5. Teardown: `SIGTERM` to the launcher (its own #42 teardown), up to `--kill-wait`
+5. Teardown: `SIGTERM` to the launcher (it asks the game to close, #220, then its own
+   #42 teardown), up to `--kill-wait`
    (20 s). Anything of the game still alive, or the prefix's `wineserver` (found by its
    cwd, as the launcher does), counts as a leftover. Leftovers go to
    `WINEPREFIX=<prefix> wineserver -k`, then `SIGKILL`, so nothing is left running.

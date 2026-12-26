@@ -27,6 +27,21 @@ printf '%s\n' "$*" >> "{log}"
 printf 'ENV:%s\n' "$WINEPREFIX" >> "{log}"
 printf 'CWD:%s\n' "$(pwd)" >> "{log}"
 if [ "$1" = "--version" ]; then echo "wine-9.0-fake"; exit 0; fi
+# The environment, to compare the game's with the close request's: all of it but
+# WINEDLLOVERRIDES as a checksum, and that one as it is.
+env_sum() {{ printf '%s ' "$(env | grep -v -E '^(_|SHLVL|WINEDLLOVERRIDES)=' | sort | cksum)"; env | grep '^WINEDLLOVERRIDES=' || echo unset; }}
+# #220: the launcher asks the game to close. FAKE_CLOSE=works: it does; =hang:
+# the request itself never returns; =slow: works after 2 s; else the game ignores it.
+if [ "$*" = "wineboot --end-session" ]; then
+  printf 'CLOSEENV:%s %s\n' "$0" "$(env_sum)" >> "{log}"
+  case "${{FAKE_CLOSE:-}}" in
+    works|slow)
+      if [ "$FAKE_CLOSE" = slow ]; then echo $$ > "$FAKE_WINESERVER.asker"; sleep 2; fi
+      kill -KILL -- "-$(cat "$FAKE_WINE_HANG.group")" "$(cat "$FAKE_WINESERVER.pid")";;
+    hang) trap '' TERM; echo $$ > "$FAKE_WINESERVER.asker"; exec sleep 300;;
+  esac
+  exit 0
+fi
 if [ "$1" = "wineboot" ]; then
   mkdir -p "$WINEPREFIX/drive_c" "$WINEPREFIX/dosdevices"
   ln -sfn ../drive_c "$WINEPREFIX/dosdevices/c:"
@@ -58,10 +73,24 @@ case "$1" in
     [ -z "${{GOGO_LAUNCHER_STARTED:-}}" ] || echo "the mark's path leaked" >> "{log}"
     env | grep -E '^(VK|MVK)_' | sort | sed 's/^/VKENV:/' >> "{log}"
     printf 'VARS:%s\n' "$(env | sed -n -e '/^DYLD_/{{p;d;}}' -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')" >> "{log}"
+    printf 'GAMEENV:%s %s\n' "$0" "$(env_sum)" >> "{log}"
+    # FAKE_WINESERVER=<a binary of that name>: runs as this prefix's server, in
+    # a process group and a directory of its own as Wine's does (#220).
+    if [ -n "${{FAKE_WINESERVER:-}}" ]; then
+      SRV="$(dirname "$FAKE_WINESERVER")/.wine-$(id -u)/server-$(printf '%x-%x' $(/usr/bin/stat -f '%d %i' "$WINEPREFIX"))"
+      mkdir -p "$SRV"
+      set -m
+      (cd "$SRV" && exec "$FAKE_WINESERVER" 300) </dev/null >/dev/null 2>&1 &
+      echo $! > "$FAKE_WINESERVER.pid"
+      set +m
+      echo $$ > "$FAKE_WINE_HANG.group"
+    fi
     if [ -n "${{FAKE_WINE_HANG:-}}" ]; then
       (trap '' TERM; exec sleep 300) &
       # Renamed into place: the test reads it as soon as it exists.
       echo $! > "$FAKE_WINE_HANG.tmp" && mv "$FAKE_WINE_HANG.tmp" "$FAKE_WINE_HANG"
+      # A launcher exe: the game goes on without it.
+      [ -z "${{FAKE_WINE_LEAVES:-}}" ] || exit 0
       sleep 300
     fi
     # FAKE_WINE_EXIT=<n>: chatter on both streams, then exit n (#77 run log).
@@ -102,6 +131,10 @@ exit 0
     let ws = format!(
         r#"#!/bin/sh
 echo "wineserver $*" >> "{log}"
+if [ -n "${{FAKE_WINESERVER:-}}" ]; then
+  if [ "$1" = "-k" ]; then kill -KILL "$(cat "$FAKE_WINESERVER.pid")"; fi
+  if [ "$1" = "-w" ]; then while kill -0 "$(cat "$FAKE_WINESERVER.pid")"; do sleep 0.1; done 2>/dev/null; fi
+fi
 if [ "$1" = "-k" ]; then exit 0; fi
 if [ "$1" = "-p" ]; then exit 3; fi
 exit 0
@@ -3117,6 +3150,12 @@ fn v2_launcher_watchdog_spares_a_later_launch() {
             .unwrap()
             .contains("wineserver -k")
     );
+    // #220: a game that quits by itself isn't asked to.
+    assert!(
+        !std::fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains("--end-session")
+    );
 
     std::fs::write(&wine_log, "").unwrap();
     let (mut first, d1) =
@@ -3164,6 +3203,417 @@ fn v2_launcher_watchdog_spares_a_later_launch() {
     );
     unsafe { std::env::remove_var("GOGO_HOME") };
     drop(guard);
+}
+
+/// A built bundle whose fake game hangs with a wineserver of its own (#220).
+struct CloseRig {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    tmp: tempfile::TempDir,
+    home: std::path::PathBuf,
+    app: std::path::PathBuf,
+    server: std::path::PathBuf,
+}
+
+impl CloseRig {
+    fn new() -> Self {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        // SAFETY: env mutation under ENV_LOCK.
+        unsafe { std::env::set_var("GOGO_HOME", &home) };
+        let opts = v2_opts(tmp.path(), &tmp.path().join("no-such-gogo"));
+        let plan = macapp::plan(&opts, None, &mut |_| {}).unwrap();
+        macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).unwrap();
+        std::fs::write(tmp.path().join("wine.log"), "").unwrap();
+        // A process called `wineserver`. macOS kills a copy of its own binary
+        // until it is signed again.
+        let server = tmp.path().join("srv/wineserver");
+        std::fs::create_dir_all(server.parent().unwrap()).unwrap();
+        std::fs::copy("/bin/sleep", &server).unwrap();
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "-s", "-"])
+            .arg(&server)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+        CloseRig {
+            app: tmp.path().join("out/Treasure Adventure Game.app"),
+            _guard: guard,
+            tmp,
+            home,
+            server,
+        }
+    }
+
+    /// The launcher, once its game and the watchdog are up.
+    fn launch(&self, env: &[(&str, &str)]) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let child =
+            std::process::Command::new(self.app.join("Contents/MacOS/Treasure Adventure Game"))
+                .env_clear()
+                .env("HOME", &self.home)
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("FAKE_WINE_HANG", self.hang())
+                .env("FAKE_WINESERVER", &self.server)
+                .env("GOGO_LAUNCHER_STARTED", self.mark())
+                .env("GOGO_LAUNCHER_NO_DIALOG", "1")
+                .envs(env.iter().copied())
+                // A group of its own, as a shell gives it.
+                .process_group(0)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+        assert!(
+            wait_until(10, || self.hang().exists()
+                && self.launch_log().contains("guard armed")),
+            "{}",
+            self.launch_log()
+        );
+        // Its pid is written before the subshell has become `wineserver`, the
+        // name the launcher looks for.
+        assert!(wait_until(10, || {
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "comm=", "-p", &self.server_pid().to_string()])
+                .output()
+                .unwrap();
+            let comm = String::from_utf8_lossy(&ps.stdout);
+            comm.trim().ends_with("wineserver")
+        }));
+        child
+    }
+
+    fn hang(&self) -> std::path::PathBuf {
+        self.tmp.path().join("daemon.pid")
+    }
+
+    fn mark(&self) -> std::path::PathBuf {
+        self.tmp.path().join("started")
+    }
+
+    fn pid_in(path: &std::path::Path) -> i32 {
+        let pid = std::fs::read_to_string(path).unwrap();
+        pid.trim().parse().unwrap()
+    }
+
+    fn server_pid(&self) -> i32 {
+        Self::pid_in(&self.server.with_extension("pid"))
+    }
+
+    fn game_pid(&self) -> i32 {
+        Self::pid_in(&self.hang())
+    }
+
+    fn launch_log(&self) -> String {
+        std::fs::read_to_string(self.home.join("Library/Logs/gogo/1207659013/launch.log"))
+            .unwrap_or_default()
+    }
+
+    fn wine_log(&self) -> String {
+        std::fs::read_to_string(self.tmp.path().join("wine.log")).unwrap()
+    }
+
+    fn asked(&self) -> bool {
+        self.wine_log().contains("CLOSEENV:")
+    }
+
+    /// What every signalled run ends with, whatever became of the request.
+    fn assert_ended(&self, mut launcher: std::process::Child, sig: &str, code: i32) {
+        assert_eq!(launcher.wait().unwrap().code(), Some(code));
+        assert!(wait_until(5, || !running(self.game_pid())), "the game");
+        let log = self.launch_log();
+        assert!(log.contains(&format!("got SIG{sig}\n")), "{log}");
+        assert!(log.contains("teardown done"), "{log}");
+        let run = self.home.join("Library/Logs/gogo/1207659013/latest.log");
+        let run = std::fs::read_to_string(run).unwrap();
+        assert!(
+            run.contains(&format!("# exit: {code} (SIG{sig})\n")),
+            "{run}"
+        );
+        assert!(!self.mark().exists(), "a stopped game leaves no mark");
+        let live = self.home.join("games/1207659013/.launchers");
+        let own = live.join(launcher.id().to_string());
+        assert!(!own.exists(), "the launcher's record");
+        let macos = self.app.join("Contents/MacOS").display().to_string();
+        assert!(
+            wait_until(5, || procs_matching(&macos).is_empty()),
+            "{:?}",
+            procs_matching(&macos)
+        );
+    }
+}
+
+impl Drop for CloseRig {
+    fn drop(&mut self) {
+        // Nothing outlives a failed test.
+        for file in ["pid", "asker"] {
+            if let Ok(pid) = std::fs::read_to_string(self.server.with_extension(file)) {
+                send("KILL", pid.trim());
+            }
+        }
+        if let Ok(group) = std::fs::read_to_string(self.tmp.path().join("daemon.pid.group")) {
+            send("KILL", &format!("-{}", group.trim()));
+        }
+        unsafe { std::env::remove_var("GOGO_HOME") };
+    }
+}
+
+fn send(sig: &str, pid: &str) {
+    std::process::Command::new("kill")
+        .args([&format!("-{sig}"), "--", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+}
+
+/// #220: a signalled launcher asks the game to close, with the game's own Wine
+/// and environment, and a game that does isn't torn down by force. One started by
+/// a launcher exe that has exited is asked too. The one difference: the request
+/// has no Mac driver, so that Wine's "End Task" dialog doesn't cover the game.
+#[test]
+fn v2_launcher_asks_the_game_to_close_first() {
+    for leaves in [false, true] {
+        let rig = CloseRig::new();
+        let mut env = vec![("FAKE_CLOSE", "works"), ("GOGO_CLOSE_GRACE_SECS", "x")];
+        if leaves {
+            env.push(("FAKE_WINE_LEAVES", "1"));
+            env.push(("WINEDLLOVERRIDES", "dinput8=n,b"));
+        }
+        let launcher = rig.launch(&env);
+        if leaves {
+            assert!(wait_until(5, || rig.launch_log().contains("wine exited 0")));
+        }
+        let t0 = std::time::Instant::now();
+        send("TERM", &launcher.id().to_string());
+        rig.assert_ended(launcher, "TERM", 143);
+        assert!(t0.elapsed().as_secs() < 9, "{:?}", t0.elapsed());
+        let log = rig.launch_log();
+        // A grace that isn't a number is the default.
+        assert!(
+            log.contains("asked the game to close (wineboot --end-session, 10s)"),
+            "{log}"
+        );
+        assert!(log.contains("closed by itself after "), "{log}");
+        assert!(!log.contains("reaped"), "{log}");
+        let wine = rig.wine_log();
+        let env_of = |tag: &str| {
+            let mut lines = wine.lines().filter_map(|l| l.strip_prefix(tag));
+            let line = lines.next().map(str::to_string);
+            assert!(line.is_some() && lines.next().is_none(), "{tag} {wine}");
+            line.unwrap()
+        };
+        let game = env_of("GAMEENV:");
+        let want = match game.strip_suffix(" unset") {
+            Some(rest) => format!("{rest} WINEDLLOVERRIDES=winemac.drv="),
+            None => format!("{game};winemac.drv="),
+        };
+        assert_eq!(game.ends_with(" unset"), !leaves, "both cases: {game}");
+        assert!(!game.contains("winemac"), "{game}");
+        assert_eq!(env_of("CLOSEENV:"), want);
+    }
+}
+
+/// #220: a game that ignores the request, or a request that hangs, holds the
+/// launcher for the grace only.
+#[test]
+fn v2_launcher_tears_down_a_game_that_does_not_close() {
+    for (mode, sig, code) in [("ignored", "TERM", 143), ("hang", "HUP", 129)] {
+        let rig = CloseRig::new();
+        let launcher = rig.launch(&[("FAKE_CLOSE", mode), ("GOGO_CLOSE_GRACE_SECS", "04")]);
+        let t0 = std::time::Instant::now();
+        send(sig, &launcher.id().to_string());
+        rig.assert_ended(launcher, sig, code);
+        assert!(t0.elapsed().as_secs() >= 3, "{mode}: {:?}", t0.elapsed());
+        assert!(rig.asked(), "{mode}");
+        assert!(!running(rig.server_pid()), "{mode}: the wineserver");
+        let log = rig.launch_log();
+        assert!(log.contains("didn't close in 4s: TERM"), "{mode}: {log}");
+        assert!(log.contains("reaped (SIGKILL)"), "{mode}: {log}");
+        if mode == "hang" {
+            let asker = CloseRig::pid_in(&rig.server.with_extension("asker"));
+            assert!(!running(asker), "the request {asker}");
+        }
+    }
+}
+
+/// #220: a second TERM or INT ends the wait at once, also after a HUP. The exit
+/// code stays the first signal's.
+#[test]
+fn v2_launcher_second_signal_ends_the_close_wait() {
+    for (first, second, code) in [
+        ("TERM", "TERM", 143),
+        ("INT", "INT", 130),
+        ("HUP", "TERM", 129),
+        ("HUP", "INT", 129),
+        ("TERM", "INT", 143),
+        ("INT", "TERM", 130),
+    ] {
+        let rig = CloseRig::new();
+        let launcher = rig.launch(&[("GOGO_CLOSE_GRACE_SECS", "30")]);
+        let pid = launcher.id().to_string();
+        send(first, &pid);
+        assert!(wait_until(10, || rig.asked()), "{first}+{second}");
+        // Further HUPs change nothing: neither the wait nor what ends it.
+        for _ in 0..2 {
+            send("HUP", &pid);
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
+        assert!(
+            !rig.launch_log().contains("not waiting"),
+            "{first}+HUP: {}",
+            rig.launch_log()
+        );
+        let t0 = std::time::Instant::now();
+        send(second, &pid);
+        rig.assert_ended(launcher, first, code);
+        assert!(
+            t0.elapsed().as_secs() < 15,
+            "{first}+{second}: {:?}",
+            t0.elapsed()
+        );
+        let log = rig.launch_log();
+        assert!(log.contains("not waiting for the game to close"), "{log}");
+        assert!(!log.contains("didn't close in"), "{log}");
+        assert!(!running(rig.server_pid()), "{first}+{second}");
+    }
+}
+
+/// #220: a terminal that closes can send HUP several times, after another signal
+/// too, and to the launcher's whole process group with all it runs: the game is
+/// still asked and gets its time, and the launcher doesn't take it for gone. The
+/// game is in a group of its own.
+#[test]
+fn v2_launcher_further_hups_do_not_end_the_close_wait() {
+    for (first, code, leaves) in [
+        ("HUP", 129, false),
+        ("HUP", 129, true),
+        ("TERM", 143, false),
+        ("INT", 130, false),
+    ] {
+        let rig = CloseRig::new();
+        let mut env = vec![("FAKE_CLOSE", "slow"), ("GOGO_CLOSE_GRACE_SECS", "30")];
+        if leaves {
+            env.push(("FAKE_WINE_LEAVES", "1"));
+        }
+        let mut launcher = rig.launch(&env);
+        if leaves {
+            assert!(wait_until(5, || rig.launch_log().contains("wine exited 0")));
+        }
+        let what = format!("{first}, leaves: {leaves}");
+        send(first, &launcher.id().to_string());
+        // Of two signals that come at once, bash takes the lower number first.
+        if first != "HUP" {
+            let got = format!("got SIG{first}\n");
+            assert!(wait_until(10, || rig.launch_log().contains(&got)), "{what}");
+        }
+        // Until the request is done: the game takes 2 s to close.
+        let group = rustix::process::Pid::from_child(&launcher);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+        let mut hups = 0;
+        while launcher.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::HUP);
+            if !rig.asked() {
+                assert!(
+                    running(rig.game_pid()),
+                    "{what}: the game survives the HUPs"
+                );
+            }
+            hups += 1;
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        assert!(hups > 20, "{what}: {hups}");
+        rig.assert_ended(launcher, first, code);
+        let log = rig.launch_log();
+        assert!(rig.asked(), "{what}: {log}");
+        assert!(log.contains("closed by itself after "), "{what}: {log}");
+        assert!(!log.contains("reaped"), "{what}: {log}");
+    }
+}
+
+/// #220: no request with a grace of 0, or without a wineserver, which Wine would
+/// start; the teardown is the same.
+#[test]
+fn v2_launcher_does_not_ask_without_a_grace_or_a_wineserver() {
+    for (grace, server) in [("0", true), ("30", false)] {
+        let rig = CloseRig::new();
+        let launcher = rig.launch(&[("FAKE_CLOSE", "works"), ("GOGO_CLOSE_GRACE_SECS", grace)]);
+        if !server {
+            send("KILL", &rig.server_pid().to_string());
+            assert!(wait_until(5, || !running(rig.server_pid())));
+        }
+        let t0 = std::time::Instant::now();
+        send("TERM", &launcher.id().to_string());
+        rig.assert_ended(launcher, "TERM", 143);
+        assert!(t0.elapsed().as_secs() < 15, "{:?}", t0.elapsed());
+        assert!(!rig.asked(), "{}", rig.wine_log());
+        assert_eq!(
+            rig.launch_log().contains("no wineserver of this prefix"),
+            !server
+        );
+    }
+}
+
+/// #220: the request goes to every window of the prefix, so it isn't sent while
+/// another launcher of the game runs, one from before versions included (its
+/// record is in its own locale and zone).
+#[test]
+fn v2_launcher_does_not_ask_beside_another_launch() {
+    let rig = CloseRig::new();
+    let env = [("LANG", "fr_FR.UTF-8"), ("TZ", "Asia/Tokyo")];
+    let mut old = std::process::Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .unwrap();
+    let start = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &old.id().to_string()])
+        .env_remove("LC_ALL")
+        .envs(env)
+        .output()
+        .unwrap();
+    let live = rig.home.join("games/1207659013/.launchers");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(
+        live.join(old.id().to_string()),
+        String::from_utf8_lossy(&start.stdout).trim_end_matches('\n'),
+    )
+    .unwrap();
+
+    let launcher = rig.launch(&[env[0], env[1], ("FAKE_CLOSE", "works")]);
+    send("TERM", &launcher.id().to_string());
+    let other = old.id();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rig.assert_ended(launcher, "TERM", 143)
+    }));
+    old.kill().unwrap();
+    old.wait().unwrap();
+    ended.unwrap();
+    assert!(!rig.asked(), "{}", rig.wine_log());
+    assert!(running(rig.server_pid()), "the other game's wineserver");
+    let log = rig.launch_log();
+    assert!(
+        log.contains(&format!(
+            "launcher {other} of this game is running: not asking"
+        )),
+        "{log}"
+    );
+}
+
+/// #220: the watchdog guards the wait too: a launcher killed while the game is
+/// asked to close leaves nothing behind.
+#[test]
+fn v2_launcher_killed_during_the_close_wait_is_torn_down() {
+    let rig = CloseRig::new();
+    let mut launcher = rig.launch(&[("GOGO_CLOSE_GRACE_SECS", "60")]);
+    send("TERM", &launcher.id().to_string());
+    assert!(wait_until(10, || rig.asked()));
+    launcher.kill().unwrap();
+    launcher.wait().unwrap();
+    assert!(
+        wait_until(20, || rig.launch_log().contains("watchdog done")),
+        "{}",
+        rig.launch_log()
+    );
+    assert!(!running(rig.game_pid()) && !running(rig.server_pid()));
 }
 
 /// #77: each launcher run writes `<ts>-<pid>.log` under the game's log dir
