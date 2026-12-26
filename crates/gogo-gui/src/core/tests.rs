@@ -1713,6 +1713,17 @@ async fn the_doctor_asks_for_the_sign_in_only_for_a_linux_game() {
         Arc::clone(&account) as _,
         Arc::new(Checked::default()),
     );
+    // The app asks too, when it reads the play sessions as it starts. Nothing else runs
+    // after that.
+    let started = Instant::now();
+    while !matches!(rig.engine.passes_ended(), (1.., false)) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "it never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(account.0.load(Ordering::SeqCst), 1);
     for (game, asks) in [(11, false), (10, true)] {
         let before = account.0.load(Ordering::SeqCst);
         assert!(rig.engine.start_checking());
