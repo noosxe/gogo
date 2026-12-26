@@ -39,7 +39,12 @@ fn open_with(path: &Path, more: rustix::fs::OFlags) -> io::Result<(std::fs::File
 /// The file at `path`: an error for a link, for anything but a regular file and for one
 /// larger than [`MAX_CONFIG`].
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-    whole(open(path)?.0, MAX_CONFIG)
+    read_up_to(path, MAX_CONFIG)
+}
+
+/// [`read`], with a limit of its own.
+pub fn read_up_to(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    whole(open(path)?.0, max)
 }
 
 /// The file at `path`, or the one it links to: a player may keep a game's files

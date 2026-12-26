@@ -80,13 +80,20 @@ fn usable(v: Option<serde_json::Value>) -> Result<Option<String>, String> {
     }
 }
 
+/// How a file is read: whole, or with limits ([`crate::macapp::guarded`]).
+pub(crate) type ReadFile = fn(&Path) -> std::io::Result<Vec<u8>>;
+
 /// Read the info file at `path`.
 pub fn read_info(path: &Path) -> InfoId {
+    read_info_by(path, |p| std::fs::read(p))
+}
+
+pub(crate) fn read_info_by(path: &Path, read: ReadFile) -> InfoId {
     let bad = |reason: String| InfoId::Bad {
         path: path.to_path_buf(),
         reason,
     };
-    let raw = match std::fs::read(path) {
+    let raw = match read(path) {
         Ok(r) => strip_bom(r),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return InfoId::Absent,
         Err(e) => return bad(format!("can't be read ({e})")),
@@ -113,7 +120,11 @@ pub fn info_id(layout: &Layout, gogid: u64) -> InfoId {
 /// The `clientId` field of game dir `root`'s kept `build-manifest.json`, when
 /// it has a usable one. Nothing else of the manifest is parsed.
 pub fn kept_manifest_id(root: &Path) -> Option<String> {
-    let raw = strip_bom(std::fs::read(crate::gog::build_manifest::path(root)).ok()?);
+    kept_manifest_id_by(root, |p| std::fs::read(p))
+}
+
+pub(crate) fn kept_manifest_id_by(root: &Path, read: ReadFile) -> Option<String> {
+    let raw = strip_bom(read(&crate::gog::build_manifest::path(root)).ok()?);
     let m: ManifestIds = serde_json::from_slice(&raw).ok()?;
     let m = m.manifest?;
     usable(
