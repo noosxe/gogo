@@ -72,6 +72,7 @@ case "$1" in
     printf 'DLLOV:%s\n' "${{WINEDLLOVERRIDES:-}}" >> "{log}"
     [ -z "${{GOGO_LAUNCHER_STARTED:-}}" ] || echo "the mark's path leaked" >> "{log}"
     env | grep -E '^(VK|MVK)_' | sort | sed 's/^/VKENV:/' >> "{log}"
+    [ -z "${{FAKE_ENV:-}}" ] || env | sed 's/^/ALL:/' >> "{log}"
     printf 'VARS:%s\n' "$(env | sed -n -e '/^DYLD_/{{p;d;}}' -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')" >> "{log}"
     printf 'GAMEENV:%s %s\n' "$0" "$(env_sum)" >> "{log}"
     # FAKE_WINESERVER=<a binary of that name>: runs as this prefix's server, in
@@ -6354,6 +6355,109 @@ fn a_vulkan_game_gets_the_driver_and_the_users_variables_win() {
     set("");
     std::fs::remove_file(&driver).unwrap();
     assert!(vk(&[]).is_empty());
+    unsafe { std::env::remove_var("GOGO_HOME") };
+    drop(guard);
+}
+
+/// #797: the environment the desktop app shows of a Mac game is the one its launcher
+/// starts Wine with, the user's own values and a portable app included.
+#[test]
+fn the_environment_shown_is_what_the_launcher_sets() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let player = tmp.path().join("player");
+    // Where a portable launcher keeps its state, and here every other one too.
+    let home = player.join("Library/Application Support/gogo");
+    let log = tmp.path().join("wine.log");
+    // SAFETY: env mutation under ENV_LOCK.
+    unsafe { std::env::set_var("GOGO_HOME", &home) };
+    vulkan_store(&home, &log, &[]);
+
+    let same = |app: &std::path::Path, gogid: &str, refused: &[&str]| {
+        let all = launch_and_grep(app, &player, &log, &[("FAKE_ENV", "1")], "ALL:");
+        let mut got: std::collections::BTreeMap<_, _> =
+            all.iter().map(|l| l.split_once('=').unwrap()).collect();
+        for name in ["_", "FAKE_ENV", "GOGO_LAUNCHER_NO_DIALOG", "OLDPWD"] {
+            got.remove(name);
+        }
+        for name in ["HOME", "PATH", "PWD", "SHLVL"] {
+            got.remove(name).unwrap();
+        }
+        let vars = macapp::on_disk::env(gogid).unwrap().unwrap();
+        let mut shown: std::collections::BTreeMap<_, _> = vars
+            .iter()
+            .map(|v| (&*v.name, v.value.as_deref().unwrap()))
+            .collect();
+        for name in refused {
+            assert!(shown.remove(name).is_some(), "{name}");
+        }
+        // macOS strips it when the fake's /bin/sh starts, unless system integrity
+        // protection is off (CI).
+        let dylibs = "DYLD_FALLBACK_LIBRARY_PATH";
+        let theirs = shown.remove(dylibs).unwrap();
+        if let Some(value) = got.remove(dylibs) {
+            assert_eq!(theirs, value);
+        }
+        assert_eq!(shown, got);
+        shown.len()
+    };
+
+    let gogid = "1000000797";
+    let tree = depot_game(tmp.path(), gogid, "Env Game", true, &["vulkan-1.dll"]);
+    let opts = vulkan_opts(tmp.path(), tree, macapp::RendererChoice::Auto);
+    let plan = macapp::plan(&opts, None, &mut |_| {}).expect("plan");
+    macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).expect("execute");
+    let app = tmp.path().join("out/Env Game.app");
+    let set = |table: &str| {
+        std::fs::create_dir_all(home.join("compat")).unwrap();
+        std::fs::write(home.join(format!("compat/{gogid}.toml")), on_this_os(table)).unwrap();
+        macapp::setup::setup(gogid, None).unwrap();
+    };
+    assert_eq!(same(&app, gogid, &[]), 3);
+    set("dll_overrides = { ddraw = \"n,b\", dsound = \"b\" }\n\
+         env = { PLAIN = \"it's = a 'b'\", EMPTY = \"\", MVK_CONFIG_LOG_LEVEL = \"3\" }\n");
+    assert_eq!(same(&app, gogid, &[]), 6);
+    let mine = tmp.path().join("mine");
+    std::os::unix::fs::symlink(home.join(format!("games/{gogid}/prefix")), &mine).unwrap();
+    set(&format!(
+        "dll_overrides = {{ ddraw = \"n,b\" }}\nenv = {{ WINEPREFIX = \"{}\", \
+         WINEDLLOVERRIDES = \"mine=n\", VK_ICD_FILENAMES = \"\" }}\n",
+        mine.display()
+    ));
+    assert_eq!(same(&app, gogid, &[]), 3);
+    // The launcher's shell refuses the name, so the game doesn't get it.
+    set("env = { \"my.name\" = \"1\", PLAIN = \"1\" }\n");
+    assert_eq!(same(&app, gogid, &["my.name"]), 4);
+    // The driver file is gone.
+    set("");
+    let driver = home.join("runtimes/winecx26/1/Frameworks/MoltenVK_icd.json");
+    std::fs::remove_file(&driver).unwrap();
+    assert_eq!(same(&app, gogid, &[]), 1);
+    // An app built before the launcher knew the driver.
+    set("");
+    assert!(driver.is_file());
+    let launcher = app.join("Contents/MacOS/Env Game");
+    let script = std::fs::read_to_string(&launcher).unwrap();
+    std::fs::write(&launcher, script.replace("MoltenVK_icd.json", "none.json")).unwrap();
+    assert_eq!(same(&app, gogid, &[]), 1);
+
+    let gogid = "1000000798";
+    let tree = depot_game(tmp.path(), gogid, "Env Portable", true, &["vulkan-1.dll"]);
+    let mut opts = vulkan_opts(tmp.path(), tree, macapp::RendererChoice::Auto);
+    opts.portable = true;
+    opts.gogo_path = None;
+    set("");
+    std::fs::write(
+        home.join(format!("compat/{gogid}.toml")),
+        on_this_os("dll_overrides = { ddraw = \"n,b\" }\nenv = { PLAIN = \"1\" }\n"),
+    )
+    .unwrap();
+    let plan = macapp::plan(&opts, None, &mut |_| {}).expect("plan");
+    macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).expect("execute");
+    let app = tmp.path().join("out/Env Portable.app");
+    launch_and_grep(&app, &player, &log, &[], "ALL:");
+    assert_eq!(same(&app, gogid, &[]), 5);
+
     unsafe { std::env::remove_var("GOGO_HOME") };
     drop(guard);
 }

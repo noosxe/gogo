@@ -187,6 +187,7 @@ built-in skin does, as the runner and environment cards carry what a player acts
 In `game.runner`, `galaxy.setting` is the game's own and `galaxy.on` is whether the next
 launch runs Comet: false when none is installed, as a launch downloads none.
 `galaxy.state` `signed_in` means a GOG session is stored, not that it was checked.
+When `platform` is `mac`, `display.mode` is always `x11` and means nothing.
 
 ### 3.4 Jobs
 

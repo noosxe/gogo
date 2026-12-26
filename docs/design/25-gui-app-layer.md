@@ -548,7 +548,9 @@ skin has, not one trick at a time:
   value never reaches the app, so there is nothing to show but the mask, which AccessKit
   reads as "hidden value". Names and values are never capitalised by a style, and each is
   one line, cut with `…`.
-- With no rows it says "No variables set"; with no list to read, "Nothing to show".
+- With no rows it says "No variables set"; with no list to read, "Nothing to show". Off
+  Linux and for a Mac build no rows say "Nothing to show" too: a Mac app's launcher
+  always sets some, so none means that they aren't known.
 - Its controls are the app's own: Edit on every row gogo doesn't set itself, Unset on a
   row the user's own layer sets (`own`, from the report's lines of that layer), and Add in the header (`env.edit` without a
   name). Off Linux and for a Mac build it has none of them, nor Reveal: the rows are there
@@ -980,7 +982,14 @@ As built (PR F1, `CoreBackend`, read-only):
   beats; a name that is secret by `is_secret` has no value at all (the app never reads
   it). Display switches count as `override`, `gogo-launch.toml`'s as `compat`.
   `compat.items` are the effective values with their layers; secrets are hidden,
-  addresses and folders outside home are not shown. On a Mac, `compat` is of a built game
+  addresses and folders outside home are not shown. On a Mac, `env` is of a built game
+  only, and is what its launcher exports: the environment `mac-app setup` applied last, or
+  the one built into a portable app, not what an edit since then asks for. There the
+  game's own variables win over the launcher's `WINEPREFIX`, `WINEDLLOVERRIDES`,
+  `DYLD_FALLBACK_LIBRARY_PATH` and Vulkan driver, the reverse of Linux. A name or value
+  with a line break makes the source unreadable. An applied value counts as `override` when the
+  override file has the same one, else as `compat` when the app was built with it, else as
+  `launcher`. Every row is `locked`. On a Mac, `compat` too is of a built game
   only, with the layers of `mac-app compat`; a portable app's values are those it was built
   with, and their source says "built into the app". So does the
   renderer an app was built with, unless the override file or the compat entry names it:
