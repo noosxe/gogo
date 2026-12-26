@@ -100,6 +100,13 @@ pub(crate) struct Shelved {
     pub used_by: Vec<u64>,
 }
 
+impl Built {
+    /// Whether the doctor can look at it: a Mac app only on a Mac.
+    pub fn checkable(&self) -> bool {
+        self.linux || cfg!(target_os = "macos")
+    }
+}
+
 /// What the doctor found for one game: the counts by how bad, and each check.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Checks {
@@ -275,10 +282,10 @@ pub(crate) trait Local: Send + Sync {
     /// is left empty. Reads the disk: call it off the runtime's workers.
     fn read(&self, products: &[u64]) -> Result<Machine, UnreadRecords>;
 
-    /// `linux-app doctor` on the built game `id`; `None` if it could not run. It
-    /// starts processes and walks the game's folders: only for a check the user asked
-    /// for, off the runtime's workers.
-    fn doctor(&self, _id: u64, _signed_in: bool) -> Option<Checks> {
+    /// `linux-app doctor` on the built game `id`, or `mac-app doctor` when it isn't
+    /// `linux`; `None` if it could not run. It starts processes and walks the game's
+    /// folders: only for a check the user asked for, off the runtime's workers.
+    fn doctor(&self, _id: u64, _linux: bool, _signed_in: bool) -> Option<Checks> {
         None
     }
 
@@ -365,7 +372,12 @@ impl Local for ThisMachine {
         Ok(machine)
     }
 
-    fn doctor(&self, id: u64, signed_in: bool) -> Option<Checks> {
+    fn doctor(&self, id: u64, linux: bool, signed_in: bool) -> Option<Checks> {
+        if !linux {
+            use gogo::macapp::doctor::{Host, Limits, check};
+            let report = check(&id.to_string(), &Host::detect(), Limits::default()).ok()?;
+            return Some(Checks::of(&report.findings));
+        }
         use gogo::linuxapp::doctor::{Host, doctor};
         let mut host = Host::detect();
         // The app knows already: the token store is not asked again.
