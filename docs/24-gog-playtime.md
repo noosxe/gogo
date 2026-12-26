@@ -394,7 +394,7 @@ don't always tell the timeout kinds apart reliably, so the design keeps **every*
 
 ### 8.5 Record sessions locally
 
-- `launch.sh` (and later the Mac launcher) appends to a per-game session file outside the run
+- `launch.sh` and the Mac launcher append to a per-game session file outside the run
   logs. The file is **never pruned or rewritten** by anyone: a line is a few dozen bytes, and
   years of play stay small.
 - **One record per line, one write.** Each record is a single `\n`-terminated line written
@@ -415,6 +415,10 @@ don't always tell the timeout kinds apart reliably, so the design keeps **every*
 **As built (launcher 20).** The session file is `logs/<gogid>/sessions` and its records
 are in design 18 §7.3; gogo's state of each session is `sessions.json` (design 06 §3). The
 GUI reads the files when it starts and after a game ends.
+**On macOS (launcher 2, #1065)** the file is `~/Library/Logs/gogo/<gogid>/sessions`, with the
+same records (design 16 §8). A Mac app has to be rebuilt to record: it keeps the launcher it
+was built with. gogo sends none of these sessions (#1200): they count as played on this
+machine only.
 The checks on a session (design 06 §3) are plausibility checks against clock trouble
 and crashes: a session shorter than a minute isn't kept, and one over 24 h, with clocks
 that can't be compared, or overlapping one of the same game counts nothing.
@@ -424,7 +428,7 @@ that can't be compared, or overlapping one of the same game counts nothing.
 - `session_date` is the **wall clock** (Unix seconds, UTC) at the start record: it is what GOG
   receives.
 - The duration comes from a **monotonic clock that stops in suspend** (Linux
-  `CLOCK_MONOTONIC`), so a laptop suspended overnight with the game open doesn't log 8 h. The
+  `CLOCK_MONOTONIC`; macOS `CLOCK_UPTIME_RAW`, since `CLOCK_MONOTONIC` goes on there), so a laptop suspended overnight with the game open doesn't log 8 h. The
   run log's duration today uses bash `$SECONDS`, which follows the wall clock, so the session
   line needs its own source; which helper `launch.sh` uses is an implementation choice.
 - **Sanity checks** at ingest, each → `skipped` with a reason, not counted (§8.2): a duration

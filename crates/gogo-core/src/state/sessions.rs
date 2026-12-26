@@ -10,8 +10,10 @@
 //! - `E <run> <clock>:<secs>`: it ended. The duration is the two clock readings apart.
 //! - `X <run>`: it never ran (a wrapper that didn't start it).
 //!
-//! `<clock>` is `mono` (CLOCK_MONOTONIC from `gogo __clock`, which stops in suspend) or
-//! `boot` (`/proc/uptime`, which doesn't), whichever the launcher could read.
+//! `<clock>` is `mono` (a clock that stops in suspend: CLOCK_MONOTONIC from `gogo __clock`
+//! on Linux, CLOCK_UPTIME_RAW on macOS) or `boot` (Linux's `/proc/uptime`, which doesn't
+//! stop), whichever the launcher could read. `<pid start>` is `/proc`'s start time on Linux
+//! and `ps -o lstart=` on macOS, with `_` for each space.
 //!
 //! [`Sessions::ingest`] reads every set-up game's file into `<state_dir>/sessions.json`,
 //! keyed by `<gogid>/<run>`. While reporting is off every session is ingested as
@@ -139,7 +141,7 @@ impl State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClockKind {
-    /// CLOCK_MONOTONIC: stops in suspend.
+    /// CLOCK_MONOTONIC, or macOS's CLOCK_UPTIME_RAW: stops in suspend.
     Mono,
     /// CLOCK_BOOTTIME: counts suspend.
     Boot,
@@ -810,9 +812,7 @@ impl Sessions {
     /// comes after is sent; with it off, the marks go and so does every session still
     /// waiting to be sent (D2). Sessions are otherwise never changed here.
     pub fn ingest(&self, signed_in: Signed, report: bool) -> anyhow::Result<Ingested> {
-        self.ingest_with(signed_in, report, unix_now(), &|pid, start| {
-            crate::linuxapp::game::alive_since(pid, start)
-        })
+        self.ingest_with(signed_in, report, unix_now(), &launcher_alive)
     }
 
     fn ingest_with(
@@ -1007,6 +1007,16 @@ impl Sessions {
             }
         }
         Some((read.from + first_open.unwrap_or(used) as u64, read.file))
+    }
+}
+
+/// Is the launcher of a start record, process `pid` started at `start`, still running?
+/// Each launcher says when it started as its system does.
+fn launcher_alive(pid: u32, start: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        crate::macapp::doctor::alive_since(pid, start.replace('_', " ").trim())
+    } else {
+        crate::linuxapp::game::alive_since(pid, start)
     }
 }
 
@@ -1246,6 +1256,10 @@ fn valid_install_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+#[path = "sessions/records.rs"]
+mod records;
+pub(crate) use records::RECORDS_SH;
 
 #[path = "sessions/send.rs"]
 mod send;

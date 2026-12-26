@@ -3225,6 +3225,7 @@ impl CloseRig {
         let plan = macapp::plan(&opts, None, &mut |_| {}).unwrap();
         macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).unwrap();
         std::fs::write(tmp.path().join("wine.log"), "").unwrap();
+        patient_perl(&tmp.path().join("out/Treasure Adventure Game.app"));
         // A process called `wineserver`. macOS kills a copy of its own binary
         // until it is signed again.
         let server = tmp.path().join("srv/wineserver");
@@ -3356,6 +3357,20 @@ impl Drop for CloseRig {
         }
         unsafe { std::env::remove_var("GOGO_HOME") };
     }
+}
+
+/// Change the launcher's script in `app`: what can't be faked from outside.
+fn patch_launcher(app: &std::path::Path, from: &str, to: &str) {
+    let path = app.join("Contents/MacOS/Treasure Adventure Game");
+    let script = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(script.matches(from).count(), 1, "{from}");
+    std::fs::write(&path, script.replace(from, to)).unwrap();
+}
+
+/// The launcher in `app` waits longer for its clock (#1065): on a busy machine a
+/// reading may take more than its 1 s.
+fn patient_perl(app: &std::path::Path) {
+    patch_launcher(app, "alarm 1 }", "alarm 60 }");
 }
 
 fn send(sig: &str, pid: &str) {
@@ -3616,6 +3631,319 @@ fn v2_launcher_killed_during_the_close_wait_is_torn_down() {
     assert!(!running(rig.game_pid()) && !running(rig.server_pid()));
 }
 
+impl CloseRig {
+    fn sessions_file(&self) -> std::path::PathBuf {
+        self.home.join("Library/Logs/gogo/1207659013/sessions")
+    }
+
+    /// The play session records so far, as fields.
+    fn records(&self) -> Vec<Vec<String>> {
+        std::fs::read_to_string(self.sessions_file())
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.split(' ').map(String::from).collect())
+            .collect()
+    }
+
+    /// One session: its start, and one end that is `end` (`E` with a reading, or `X`).
+    fn assert_one_session(&self, end: &str) {
+        let r = self.records();
+        assert_eq!(r.len(), 2, "{r:?}\n{}", self.launch_log());
+        assert_eq!((r[0][0].as_str(), r[1][0].as_str()), ("S", end), "{r:?}");
+        assert_eq!(r[0][1], r[1][1], "{r:?}");
+        if end == "E" {
+            let secs = |f: &str| f.strip_prefix("mono:").unwrap().parse::<u64>().unwrap();
+            assert!(secs(&r[1][2]) >= secs(&r[0][6]), "{r:?}");
+        }
+    }
+
+    /// gogo's reader, on this rig's files.
+    fn reader(&self) -> gogo::state::sessions::Sessions {
+        gogo::state::sessions::Sessions::at(
+            self.home.join("sessions.json"),
+            self.home.join("Library/Logs/gogo"),
+            self.home.join("games"),
+        )
+    }
+
+    fn patch(&self, from: &str, to: &str) {
+        patch_launcher(&self.app, from, to);
+    }
+
+    /// From when the returned file exists, perl hangs before it has read the clock, and
+    /// has the launcher's own 1 s.
+    fn hang_perl(&self) -> std::path::PathBuf {
+        let flag = self.tmp.path().join("hang-perl");
+        self.patch(
+            "use Time::HiRes; ",
+            &format!("use Time::HiRes; sleep 60 if -e \"{}\"; ", flag.display()),
+        );
+        self.patch(
+            "alarm 60 }",
+            &format!("alarm(-e \"{}\" ? 1 : 60) }}", flag.display()),
+        );
+        flag
+    }
+
+    /// A run that ends by itself.
+    fn run(&self) {
+        let out = run_launcher(&self.app, &self.home, &[]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(self.wine_log().contains("GAMEENV:"), "the game ran");
+    }
+}
+
+/// #1065: a run is recorded as on Linux (design 18 §7.3), and gogo reads it.
+#[test]
+fn v2_launcher_records_a_play_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = CloseRig::new();
+    std::fs::write(rig.home.join("account-id"), "42\n").unwrap();
+    // perl's own variables don't reach it.
+    let out = run_launcher(
+        &rig.app,
+        &rig.home,
+        &[
+            ("PERL5OPT", std::path::Path::new("-Mno::such::module")),
+            ("PERL5LIB", std::path::Path::new("/nowhere")),
+        ],
+    );
+    assert!(out.status.success());
+    rig.assert_one_session("E");
+    let start = rig.records().remove(0);
+    let id = std::fs::read_to_string(rig.home.join("games/1207659013/.install-id")).unwrap();
+    let (wall, pid) = (&start[2], &start[3]);
+    assert_eq!(start[1], format!("{}-{wall}-{pid}", id.trim()));
+    assert_eq!(start.len(), 8, "{start:?}");
+    // `Sat_Dec_26_17:59:23_2026`, a day under 10 with two `_` before it.
+    assert_eq!(start[4].trim_end_matches('_').len(), 24, "{start:?}");
+    assert_eq!((start[5].as_str(), start[7].as_str()), ("42", "-"));
+    let mode = rig.sessions_file().metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // The clock is the one that stops in sleep.
+    let secs: i64 = start[6].strip_prefix("mono:").unwrap().parse().unwrap();
+    let raw = std::process::Command::new("/usr/bin/python3")
+        .args([
+            "-c",
+            "import time; print(int(time.clock_gettime(time.CLOCK_UPTIME_RAW)))",
+        ])
+        .output()
+        .unwrap();
+    if raw.status.success() {
+        let now: i64 = String::from_utf8_lossy(&raw.stdout).trim().parse().unwrap();
+        assert!((0..60).contains(&(now - secs)), "{secs} {now}");
+    }
+
+    // The same record of an hour that ended just now.
+    let from = wall.parse::<i64>().unwrap() - 3600;
+    let text = std::fs::read_to_string(rig.sessions_file()).unwrap();
+    let text = text.replace(wall.as_str(), &from.to_string());
+    let end = text.rfind("mono:").unwrap();
+    std::fs::write(
+        rig.sessions_file(),
+        format!("{}mono:{}\n", &text[..end], secs + 3600),
+    )
+    .unwrap();
+    use gogo::state::sessions::{Signed, Skip, State};
+    let reader = rig.reader();
+    // Reporting is on, and still it isn't kept to be sent.
+    assert_eq!(reader.ingest(Signed::In(7), true).unwrap().new, 1);
+    let kept = reader.all().into_values().next().unwrap();
+    assert_eq!((kept.secs, kept.account), (3600, Some(42)));
+    assert_eq!(kept.state, State::Skipped(Skip::ReportingOff));
+}
+
+/// #1065: however a run is ended, its session has one end.
+#[test]
+fn v2_launcher_ends_a_play_session_once() {
+    for (sig, code, close) in [
+        ("TERM", 143, "works"),
+        ("INT", 130, "works"),
+        ("HUP", 129, "works"),
+        ("TERM", 143, "ignored"),
+    ] {
+        let rig = CloseRig::new();
+        let launcher = rig.launch(&[("FAKE_CLOSE", close), ("GOGO_CLOSE_GRACE_SECS", "2")]);
+        assert_eq!(rig.records().len(), 1, "{:?}", rig.records());
+        send(sig, &launcher.id().to_string());
+        rig.assert_ended(launcher, sig, code);
+        rig.assert_one_session("E");
+    }
+}
+
+/// #1065: a launcher exe that hands over to the game: the session goes on until the
+/// prefix is idle.
+#[test]
+fn v2_launcher_records_past_a_launcher_exe() {
+    let rig = CloseRig::new();
+    let mut launcher = rig.launch(&[("FAKE_WINE_LEAVES", "1")]);
+    assert!(wait_until(5, || rig.launch_log().contains("wine exited 0")));
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(rig.records().len(), 1, "{:?}", rig.records());
+    send("KILL", &rig.server_pid().to_string());
+    assert_eq!(launcher.wait().unwrap().code(), Some(0));
+    rig.assert_one_session("E");
+    send("KILL", &rig.game_pid().to_string());
+}
+
+/// #1065: a game being played is not taken for one whose launcher crashed, and the
+/// watchdog ends the session of a killed launcher.
+#[test]
+fn v2_launcher_play_session_while_it_runs_and_after_a_kill() {
+    use gogo::state::sessions::Signed;
+    let rig = CloseRig::new();
+    let mut launcher = rig.launch(&[]);
+    let found = rig.reader().ingest(Signed::In(7), false).unwrap();
+    assert_eq!((found.live, found.open, found.new), (1, 1, 0), "{found:?}");
+    launcher.kill().unwrap();
+    launcher.wait().unwrap();
+    assert!(
+        wait_until(20, || rig.launch_log().contains("watchdog done")),
+        "{}",
+        rig.launch_log()
+    );
+    rig.assert_one_session("E");
+    let found = rig.reader().ingest(Signed::In(7), false).unwrap();
+    assert_eq!((found.live, found.open), (0, 0), "{found:?}");
+}
+
+/// #1065: two launchers of one game at once each record their own session; gogo counts
+/// one of two that overlap (`state::sessions`).
+#[test]
+fn v2_launcher_two_at_once_record_a_session_each() {
+    let rig = CloseRig::new();
+    let mut first = rig.launch(&[("GOGO_CLOSE_GRACE_SECS", "0")]);
+    rig.run();
+    send("TERM", &first.id().to_string());
+    assert_eq!(first.wait().unwrap().code(), Some(143));
+    let r = rig.records();
+    let kinds: Vec<&str> = r.iter().map(|f| f[0].as_str()).collect();
+    assert_eq!(kinds, ["S", "S", "E", "E"], "{r:?}");
+    assert_ne!(r[0][1], r[1][1]);
+    assert_eq!((&r[2][1], &r[3][1]), (&r[1][1], &r[0][1]), "{r:?}");
+}
+
+/// #1065: a launcher stopped before it started the game says that it never ran.
+#[test]
+fn v2_launcher_stopped_before_the_game_records_no_play() {
+    let rig = CloseRig::new();
+    rig.patch("\nrecord_start\n", "\nrecord_start\nsleep 2\n");
+    let launcher =
+        std::process::Command::new(rig.app.join("Contents/MacOS/Treasure Adventure Game"))
+            .env_clear()
+            .env("HOME", &rig.home)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("GOGO_LAUNCHER_NO_DIALOG", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    let mut launcher = launcher.unwrap();
+    assert!(wait_until(10, || rig.records().len() == 1));
+    send("TERM", &launcher.id().to_string());
+    assert_eq!(launcher.wait().unwrap().code(), Some(143));
+    rig.assert_one_session("X");
+    assert!(!rig.wine_log().contains("GAMEENV:"), "{}", rig.wine_log());
+}
+
+/// #1065: a perl that hangs or isn't there costs the record, never the game's start.
+#[test]
+fn v2_launcher_starts_the_game_without_a_clock() {
+    for missing in [true, false] {
+        let rig = CloseRig::new();
+        if missing {
+            rig.patch("/usr/bin/perl", "/usr/bin/no-such-perl");
+        } else {
+            std::fs::write(rig.hang_perl(), "").unwrap();
+        }
+        let t0 = std::time::Instant::now();
+        rig.run();
+        assert!(t0.elapsed().as_secs() < 15, "{:?}", t0.elapsed());
+        assert!(rig.records().is_empty(), "{:?}", rig.records());
+        let log = rig.launch_log();
+        assert!(log.contains("perl gave no clock reading"), "{log}");
+        assert!(log.contains("no clock: this run is not recorded"), "{log}");
+    }
+}
+
+/// #1065: nor does it cost the teardown, and a second signal still ends the wait
+/// (#220). The end has no reading, so gogo doesn't count the session.
+#[test]
+fn v2_launcher_tears_down_without_a_clock() {
+    let rig = CloseRig::new();
+    let hang = rig.hang_perl();
+    let launcher = rig.launch(&[("GOGO_CLOSE_GRACE_SECS", "60")]);
+    std::fs::write(&hang, "").unwrap();
+    let pid = launcher.id().to_string();
+    send("TERM", &pid);
+    assert!(wait_until(10, || rig.asked()));
+    let t0 = std::time::Instant::now();
+    send("HUP", &format!("-{pid}"));
+    send("INT", &pid);
+    rig.assert_ended(launcher, "TERM", 143);
+    assert!(t0.elapsed().as_secs() < 15, "{:?}", t0.elapsed());
+    assert!(!running(rig.server_pid()));
+    let r = rig.records();
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert_eq!((r[1][0].as_str(), r[1][2].as_str()), ("E", "-"), "{r:?}");
+}
+
+/// #1065: what can't be recorded is said in `launch.log`, and the game runs. A refused
+/// launch records nothing.
+#[test]
+fn v2_launcher_runs_the_game_when_it_cannot_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = CloseRig::new();
+    let file = rig.sessions_file();
+    std::fs::create_dir_all(&file).unwrap();
+    rig.run();
+    assert!(
+        rig.launch_log()
+            .contains("sessions is not a file: this run is not recorded")
+    );
+    std::fs::remove_dir(&file).unwrap();
+
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    rig.run();
+    std::fs::remove_file(&file).unwrap();
+
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    rig.run();
+    assert!(
+        rig.launch_log().contains("could not write"),
+        "{}",
+        rig.launch_log()
+    );
+    assert!(rig.records().is_empty());
+    std::fs::remove_file(&file).unwrap();
+
+    let id = rig.home.join("games/1207659013/.install-id");
+    std::fs::remove_file(&id).unwrap();
+    rig.run();
+    assert!(
+        rig.launch_log().contains("no install id in "),
+        "{}",
+        rig.launch_log()
+    );
+    assert!(!file.exists());
+
+    // Setup gives it one, and a later setup or a rebuild keeps it.
+    macapp::setup::setup("1207659013", None).unwrap();
+    let first = std::fs::read_to_string(&id).unwrap();
+    macapp::setup::setup("1207659013", None).unwrap();
+    let opts = v2_opts(rig.tmp.path(), &rig.tmp.path().join("no-such-gogo"));
+    let plan = macapp::plan(&opts, None, &mut |_| {}).unwrap();
+    macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).unwrap();
+    assert_eq!(std::fs::read_to_string(&id).unwrap(), first);
+
+    std::fs::remove_file(rig.tmp.path().join("runtime/bin/wine")).unwrap();
+    assert!(!run_launcher(&rig.app, &rig.home, &[]).status.success());
+    assert!(!file.exists(), "{:?}", rig.records());
+}
+
 /// #77: each launcher run writes `<ts>-<pid>.log` under the game's log dir
 /// (header, Wine's output, exit code and duration), `latest.log` points at
 /// it, and only the newest 10 run logs are kept.
@@ -3781,6 +4109,7 @@ sed -i.bak 1d "{answers}"
         .map(|l| format!("{l}\n"))
         .collect();
     std::fs::write(g.join("launch.conf"), conf).unwrap();
+    patient_perl(&app);
 
     let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display());
     let mark = tmp.path().join("started");
@@ -3798,6 +4127,20 @@ sed -i.bak 1d "{answers}"
     assert_eq!(out.status.code(), Some(1));
     // The relaunch cleared the first run's mark and made its own (#986).
     assert!(mark.is_file());
+
+    // Under the same pid, and still a session each (#1065).
+    let sessions = home.join("Library/Logs/gogo/1207659013/sessions");
+    let sessions = std::fs::read_to_string(sessions).unwrap();
+    let records: Vec<(&str, &str)> = sessions
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| (&l[..1], l.split(' ').nth(1).unwrap()))
+        .collect();
+    let [(s1, a), (e1, b), (s2, c), (e2, d)] = records[..] else {
+        panic!("{sessions}");
+    };
+    assert_eq!([s1, e1, s2, e2], ["S", "E", "S", "E"], "{sessions}");
+    assert!(a == b && c == d && a != c, "{sessions}");
 
     // L4 now names the next renderer, written by gogo.
     let l4 = std::fs::read_to_string(home.join("compat/1207659013.toml")).unwrap();

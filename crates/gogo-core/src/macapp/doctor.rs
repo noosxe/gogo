@@ -1043,7 +1043,7 @@ pub fn registered(game_root: &Path, pid: u32) -> bool {
 /// differs is also compared in this process's, which a launcher it started
 /// shares. A record in yet another never matches: it can't make a game look
 /// running for good, and [`prefix_procs`] still finds one that is.
-fn alive_since(pid: u32, start: &str) -> bool {
+pub(crate) fn alive_since(pid: u32, start: &str) -> bool {
     let is = |fixed: bool| {
         let mut ps = Command::new("ps");
         ps.args(["-o", "stat=,lstart=", "-p", &pid.to_string()]);

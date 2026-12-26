@@ -1029,3 +1029,61 @@ fn the_claims_a_cut_off_pass_left_become_maybe_sent() {
     assert_eq!(f.get("8/r1").state, State::Sending);
     assert_eq!(f.get("9/r1").state, State::Pending);
 }
+
+/// What a command that loads the account does while a game has been played for over
+/// 10 minutes: the launcher still runs, so its start waits, and the session counts
+/// whole once it has ended. Reporting is off: nothing goes to GOG.
+#[tokio::test]
+async fn a_command_during_play_does_not_settle_the_session() {
+    let f = fixture();
+    let now = unix_now();
+    let (from, pid) = (now - 3600, std::process::id());
+    let run = format!("a-{from}-{pid}");
+    f.write(
+        7,
+        &format!("S {run} {from} {pid} {} {ME} mono:100 -\n", my_start()),
+    );
+    f.touch(7, from);
+    let http = crate::gog::http().unwrap();
+    let tokens = Tokens::new(&["t"]);
+    let read = async || {
+        let (read, sent) = f.sessions.read_and_send(&http, &tokens, false, None).await;
+        read.unwrap();
+        assert!(sent.sent.is_empty());
+    };
+    read().await;
+    assert!(f.sessions.all().is_empty(), "{:?}", f.sessions.all());
+    f.append(7, &format!("E {run} mono:3700\n"));
+    read().await;
+    let kept = f.get(&format!("7/{run}"));
+    assert_eq!((kept.secs, kept.state.counts()), (3600, true), "{kept:?}");
+}
+
+/// Where a process can't be told apart (macOS), what waits is neither claimed nor sent.
+#[tokio::test]
+async fn without_a_holder_nothing_is_claimed_or_sent() {
+    #[cfg(target_os = "macos")]
+    assert_eq!(Holder::this_process(), None);
+    let f = fixture();
+    f.seed(
+        &[("7/a-1-1", session(7, NOW - 3600, 600, State::Pending))],
+        &[],
+    );
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let target = Target {
+        base: &uri,
+        timeout: std::time::Duration::from_secs(5),
+        until: None,
+    };
+    let http = crate::gog::http().unwrap();
+    let tokens = Tokens::new(&["t"]);
+    let (read, sent) = f
+        .sessions
+        .read_and_send_with(&http, &tokens, true, &target, None, NOW, launcher_alive)
+        .await;
+    read.unwrap();
+    assert!(sent.sent.is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(f.get("7/a-1-1").state, State::Pending);
+}
