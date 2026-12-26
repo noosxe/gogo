@@ -30,7 +30,7 @@
 #   --runtimes share|copy  store runtimes as read-only virtiofs shares (default,
 #                       nothing copied) or streamed with tar like the game state
 #   --kill term|kill    #42 teardown check: after --secs, signal the launcher,
-#                       wait --kill-wait N (default 15) s, assert no Wine left
+#                       wait --kill-wait N (default 20) s, assert no Wine left
 #   --grep REGEX        record matching wine/launcher log lines as log_grep
 #   --click X,Y         click there (System Events) after launch; repeatable
 #   --osascript FILE    run this AppleScript in the guest after launch
@@ -336,7 +336,7 @@ state_units() { # app mode
 
 cmd_run() {
     local app="" secs=30 out="$REPO/target/vm-test" name="" quar=1 strict=0 keep=0 waits=1800
-    local state=auto rtmode=share kill_sig="" kill_wait=15 grep_re="" hook_osa="" hook_delay=10 clicks=()
+    local state=auto rtmode=share kill_sig="" kill_wait=20 grep_re="" hook_osa="" hook_delay=10 clicks=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --secs) secs="$2"; shift 2 ;;

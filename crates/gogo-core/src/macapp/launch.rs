@@ -1278,6 +1278,64 @@ register_launch() {
 unregister_launch() {
     if [ "$(cat "$LIVE_DIR/$$" 2>/dev/null)" = "$ME_START" ]; then rm -f "$LIVE_DIR/$$"; fi
 }
+
+# #220: asking the game to close, before the teardown: a Unix TERM never
+# reaches a Windows program as a close request, so it dies unsaved. `wineboot
+# --end-session` sends every window of the prefix WM_QUERYENDSESSION and
+# WM_ENDSESSION. It is the game's own Wine with the game's environment, so it
+# reaches the game's wineserver. The game then has CLOSE_GRACE_SECS to end; 0
+# doesn't ask. (At logout macOS asks the game itself, through Wine.)
+CLOSE_GRACE_SECS=10
+case "${GOGO_CLOSE_GRACE_SECS:-}" in
+    "" | *[!0-9]* | ?????*) ;;
+    *) CLOSE_GRACE_SECS=$((10#$GOGO_CLOSE_GRACE_SECS)) ;;
+esac
+SKIP_WAIT=""
+close_game() {
+    [ -n "$WPID" ] && [ "$CLOSE_GRACE_SECS" -gt 0 ] || return 0
+    local t0=$SECONDS bpid other
+    # The request goes to the whole prefix: it would close the game of
+    # another launch too.
+    other="$(other_launcher)"
+    if [ -n "$other" ]; then
+        log "launcher $other of this game is running: not asking the game to close"
+        return 0
+    fi
+    # Without a wineserver, wineboot would start one.
+    if [ -z "$(prefix_server_pid)" ]; then
+        log "no wineserver of this prefix: not asking the game to close"
+        return 0
+    fi
+    # In the background: it can hang on a game that hangs. Without the Mac
+    # driver, for this process only: after 5 s with no answer wineboot shows an
+    # "End Task" dialog, which takes the focus and covers the game's own "Save
+    # before quitting?".
+    WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemac.drv=" \
+        "$WINE_BIN" wineboot --end-session </dev/null >>"$LOG" 2>&1 3>&- 4>&- &
+    bpid=$!
+    log "asked the game to close (wineboot --end-session, ${CLOSE_GRACE_SECS}s)"
+    while :; do
+        if [ -n "$SKIP_WAIT" ]; then
+            log "second signal after $((SECONDS - t0))s: not waiting for the game to close"
+            break
+        fi
+        # The first process may have started the real game and exited: the
+        # wineserver ends with the last one. A launch that came since keeps it.
+        # kill -0: bash has reaped it by then.
+        if ! kill -0 "$WPID" 2>/dev/null && { [ -z "$(prefix_server_pid)" ] || [ -n "$(other_launcher)" ]; }; then
+            log "closed by itself after $((SECONDS - t0))s"
+            break
+        fi
+        if [ $((SECONDS - t0)) -ge "$CLOSE_GRACE_SECS" ]; then
+            log "didn't close in ${CLOSE_GRACE_SECS}s: TERM"
+            break
+        fi
+        sleep 0.25
+    done
+    kill -KILL "$bpid" 2>/dev/null
+    wait "$bpid" 2>/dev/null
+}
+
 start_watchdog() {
     set -m
     (
@@ -1308,13 +1366,34 @@ stop_watchdog() {
     wait "$WATCHDOG" 2>/dev/null
     WATCHDOG=""
 }
+# A second TERM or INT ends the wait in close_game. macOS's bash 3.2 doesn't
+# run a signal's trap again until it has returned, and not reliably if it
+# exited. So while the game runs the trap returns, and a DEBUG trap stops the
+# run before the next command. Without a game to ask there is no wait to end.
+SIG_NAME=""
+SIG_CODE=""
 on_signal() {
+    [ -z "$SIG_NAME" ] || return 0
+    # A terminal that closes can send several HUPs, to the launcher's whole
+    # process group. Ignored, not trapped: what this starts from here on (ps,
+    # lsof, the request) ignores them too, and would die of them otherwise.
+    trap '' HUP
+    SIG_NAME="$1"
+    SIG_CODE="$2"
     log "got SIG$1"
+    if [ -n "$WPID" ] && [ -n "$RUN_LOG" ]; then trap stop_run DEBUG; else stop_run; fi
+}
+stop_run() {
+    trap - DEBUG
+    trap 'log "got another signal"; SKIP_WAIT=1' INT TERM
+    # The watchdog stays armed while the game is asked: a launcher killed
+    # meanwhile is still torn down.
+    close_game
     stop_watchdog
     teardown
     unregister_launch
-    end_run_log "$2" "SIG$1"
-    exit "$2"
+    end_run_log "$SIG_CODE" "SIG$SIG_NAME"
+    exit "$SIG_CODE"
 }
 trap 'on_signal INT 130' INT
 trap 'on_signal TERM 143' TERM
