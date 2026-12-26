@@ -1,0 +1,9 @@
+exit 7
+--- stdout
+--- stderr
+gogo: compat file ~/gogo/compat/1000000001.toml: TOML parse error at line 1, column 5
+  |
+1 | not toml
+  |     ^
+key with no value, expected `=`
+

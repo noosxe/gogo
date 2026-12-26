@@ -1,0 +1,15 @@
+exit 0
+--- stdout
+status: untested
+renderer: a build flag (the layers below pick wined3d); last applied by setup: wined3d
+renderer = "dxmt/v0.80"  (flags)
+verbs += "corefonts"  (L1 auto)
+variant = "Nope"  (L4 user override)
+variants (`*` runs; pick one with `variant = "<name>"` in the L4 file):
+    "Play"  C:\GOG\Game\game.exe -one  (default)
+    "Editor"  C:\GOG\Game\bin\edit.exe -a b c
+    "Plain"  C:\GOG\Game\plain.exe
+L4 override file: ~/gogo/compat/1000000001.toml
+(L0–L2 are computed when the bundle is built; L1 verbs show once it is, and the renderer line traces the bundle's choice)
+--- stderr
+error: unknown variant "Nope"; available: "Play", "Editor", "Plain"

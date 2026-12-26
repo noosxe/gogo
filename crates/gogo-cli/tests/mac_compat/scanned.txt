@@ -1,0 +1,9 @@
+exit 0
+--- stdout
+status: untested
+renderer: import scan failed (~/gogo/games/1000000001/prefix/drive_c/GOG/Game/game.exe is not a Windows PE executable); last applied by setup: wined3d
+renderer = "wined3d"  (L1 auto)
+verbs += "corefonts"  (L1 auto)
+L4 override file: ~/gogo/compat/1000000001.toml
+(L0–L2 are computed when the bundle is built; L1 verbs show once it is, and the renderer line traces the bundle's choice)
+--- stderr

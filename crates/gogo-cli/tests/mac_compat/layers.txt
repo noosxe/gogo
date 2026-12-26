@@ -1,0 +1,21 @@
+exit 0
+--- stdout
+status: known to play
+renderer: your override file; last applied by setup: wined3d
+renderer = "wined3d"  (L4 user override)
+verbs += "d3dx9"  (L3 compat DB)
+env.FROM_DB = "db"  (L3 compat DB)
+env.MADE_UP_TOKEN = <hidden>  (L4 user override)
+env.PLAIN = "x y"  (L4 user override)
+variant = "Editor"  (L4 user override)
+status = Plays  (L3 compat DB)
+notes = "fine"  (L3 compat DB)
+variants (`*` runs; pick one with `variant = "<name>"` in the L4 file):
+    "Play"  C:\GOG\Game\game.exe -one  (default)
+  * "Editor"  C:\GOG\Game\bin\edit.exe -a b c
+    "Plain"  C:\GOG\Game\plain.exe
+L4 override file: ~/gogo/compat/1000000001.toml
+(L0–L2 are computed when the bundle is built; L1 verbs show once it is, and the renderer line traces the bundle's choice)
+--- stderr
+warning: compat DB: unknown key made_up_db
+warning: ~/gogo/compat/1000000001.toml: unknown key made_up

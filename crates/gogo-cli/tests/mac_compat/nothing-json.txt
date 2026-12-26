@@ -1,0 +1,4 @@
+exit 0
+--- stdout
+{"effective":{"dll_overrides":{},"env":{},"verbs":[]},"gogid":"1000000001","portable_bundle":null,"renderer_applied":null,"renderer_reason":null,"status_line":"untested","user_file":"~/gogo/compat/1000000001.toml","variant_error":null,"variants":[],"warnings":[]}
+--- stderr

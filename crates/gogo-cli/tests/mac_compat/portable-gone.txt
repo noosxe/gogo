@@ -1,0 +1,8 @@
+exit 0
+--- stdout
+portable bundle: ~/out/Game.app (its config was baked whole at build; the L3/L4 lines below are what a rebuild would use, not what it runs)
+status: untested
+renderer = "wined3d"  (L4 user override)
+L4 override file: ~/gogo/compat/1000000001.toml
+(L0–L2 are computed when the bundle is built; L1 verbs show once it is, and the renderer line traces the bundle's choice)
+--- stderr

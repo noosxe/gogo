@@ -1,0 +1,4 @@
+exit 0
+--- stdout
+{"effective":{"dll_overrides":{},"env":{},"renderer":{"layer":"flags","value":"dxmt/v0.80"},"verbs":[{"layer":"L1","value":"corefonts"}]},"gogid":"1000000001","portable_bundle":null,"renderer_applied":"wined3d","renderer_reason":"a build flag (the layers below pick wined3d)","status_line":"untested","user_file":"~/gogo/compat/1000000001.toml","variant_error":null,"variants":[],"warnings":[]}
+--- stderr
