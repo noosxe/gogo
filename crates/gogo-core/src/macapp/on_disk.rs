@@ -3,15 +3,17 @@
 //! an app can be anyone's, so each is read with a size limit, and never through a link
 //! but for the user's own override file.
 
+use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::compat::{self, CompatEntry, EffectiveItem, Layer, Os, Sourced};
 use super::error::MacAppError;
 use super::launch::{GameDirs, GameState, LaunchToml};
 use super::moved::{self, Located};
 use super::portable::{self, Marker};
-use super::{bundle, guarded};
+use super::{bundle, guarded, vulkan};
+use crate::linuxapp::envargs::EnvSource;
 use crate::linuxapp::game::ConfValues;
 
 /// More names and values in a file than this are nobody's; gogo's own are a few dozen.
@@ -45,12 +47,29 @@ pub struct Setting {
     pub source: &'static str,
 }
 
+/// One variable the game gets from its launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Var {
+    pub name: String,
+    /// `None` for a secret.
+    pub value: Option<String>,
+    pub source: EnvSource,
+    /// What it is set by too, without effect.
+    pub beats: Vec<EnvSource>,
+}
+
+/// An app and the config in it.
+struct Built {
+    app: PathBuf,
+    toml: LaunchToml,
+}
+
 /// How a game is set up here.
 enum Found {
     /// A portable app: what it runs with was built into it.
-    Portable(LaunchToml),
+    Portable(GameDirs, Built),
     /// By `mac-app setup`; `None` when its app isn't found, or is in two places.
-    SetUp(GameDirs, Option<LaunchToml>),
+    SetUp(GameDirs, Option<Built>),
 }
 
 fn unreadable(what: &str) -> MacAppError {
@@ -112,7 +131,7 @@ fn find(gogid: &str) -> Result<Option<Found>, MacAppError> {
             let raw = guarded::read(&toml)?;
             let baked = LaunchToml::parse(&String::from_utf8_lossy(&raw), &toml)?;
             checked(baked.as_compat(), "the app's config")?;
-            Some(baked)
+            Some(Built { app, toml: baked })
         }
         Located::Twice(..) | Located::Nowhere => {
             // Built again as a portable app in the place of the one set up: what that one
@@ -125,9 +144,35 @@ fn find(gogid: &str) -> Result<Option<Found>, MacAppError> {
         }
     };
     Ok(match baked {
-        Some(baked) if baked.portable.is_some() => Some(Found::Portable(baked)),
+        Some(baked) if baked.toml.portable.is_some() => Some(Found::Portable(dirs, baked)),
         baked => state.map(|_| Found::SetUp(dirs, baked)),
     })
+}
+
+/// The config setup applied last. One with a line break in a value is refused: the shell
+/// reads it, but [`ConfValues`] goes line by line, and would take a part for the whole.
+fn applied_conf(dirs: &GameDirs) -> Result<ConfValues, MacAppError> {
+    let raw = guarded::read(&dirs.launch_conf)?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut lines = text.lines().filter(|line| !line.starts_with('#'));
+    if lines.any(ends_quoted) {
+        return Err(unreadable("the applied config"));
+    }
+    Ok(ConfValues::parse(&text))
+}
+
+/// Whether `line` ends inside a single-quoted word.
+fn ends_quoted(line: &str) -> bool {
+    let mut quoted = false;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => quoted = !quoted,
+            '\\' if !quoted => drop(chars.next()),
+            _ => {}
+        }
+    }
+    quoted
 }
 
 /// What the launcher of `gogid` starts it with: a portable app's own config, else the one
@@ -136,14 +181,13 @@ fn find(gogid: &str) -> Result<Option<Found>, MacAppError> {
 pub fn runs(gogid: &str) -> Result<Option<Runs>, MacAppError> {
     let runs = match find(gogid)? {
         None => return Ok(None),
-        Some(Found::Portable(baked)) => Runs {
+        Some(Found::Portable(_, Built { toml: baked, .. })) => Runs {
             renderer: baked.renderer,
             runtime: baked.runtime,
             args: baked.args,
         },
         Some(Found::SetUp(dirs, _)) => {
-            let raw = guarded::read(&dirs.launch_conf)?;
-            let mut conf = ConfValues::parse(&String::from_utf8_lossy(&raw));
+            let mut conf = applied_conf(&dirs)?;
             Runs {
                 renderer: conf.get("RENDERER").to_string(),
                 runtime: conf.get("RUNTIME").to_string(),
@@ -167,13 +211,161 @@ pub fn runs(gogid: &str) -> Result<Option<Runs>, MacAppError> {
     Ok(Some(runs))
 }
 
+/// What the launcher works a game's environment out from.
+struct Inputs {
+    prefix: PathBuf,
+    frameworks: Option<PathBuf>,
+    dlls: String,
+    env: BTreeMap<String, String>,
+    /// It points the game at the Vulkan driver, if there is one.
+    vulkan: bool,
+}
+
+/// The variables the launcher of `gogid` starts it with, by name: like [`runs`], the ones
+/// setup applied last, or those built into a portable app. What the launcher itself is
+/// started with isn't known here. `None` as for [`runs`]; no secret value is returned.
+pub fn env(gogid: &str) -> Result<Option<Vec<Var>>, MacAppError> {
+    let vars = match find(gogid)? {
+        None => return Ok(None),
+        Some(Found::Portable(dirs, Built { app, toml })) => {
+            let portable = toml.portable.as_ref();
+            let dlls = toml.dll_overrides.iter().map(|(k, v)| format!("{k}={v}"));
+            let inputs = Inputs {
+                prefix: dirs.prefix,
+                frameworks: portable
+                    .and_then(|p| p.frameworks.as_ref())
+                    .filter(|f| !f.is_empty())
+                    .map(|f| app.join("Contents/Resources").join(f)),
+                dlls: dlls.collect::<Vec<_>>().join(";"),
+                env: toml.env,
+                vulkan: portable.is_some_and(|p| p.vulkan),
+            };
+            exported(inputs, |_, _| (EnvSource::Baked, Vec::new()))
+        }
+        Some(Found::SetUp(dirs, built)) => {
+            let inputs = applied(&dirs, built.as_ref())?;
+            let user = user(gogid)?.env;
+            let baked = built.map(|b| b.toml.env).unwrap_or_default();
+            exported(inputs, |name, value| {
+                let is = |env: &BTreeMap<String, String>| env.get(name).is_some_and(|v| v == value);
+                if is(&user) {
+                    let beats = baked.contains_key(name).then_some(EnvSource::Baked);
+                    let source = EnvSource::Layer { layer: Layer::User };
+                    (source, beats.into_iter().collect())
+                } else if is(&baked) {
+                    (EnvSource::Baked, Vec::new())
+                } else {
+                    // Its file has changed since setup: only the launcher still says it.
+                    (EnvSource::Launcher, Vec::new())
+                }
+            })
+        }
+    };
+    let texts = || {
+        let vars = vars.iter();
+        vars.flat_map(|v| std::iter::once(&v.name).chain(&v.value))
+    };
+    // A line break would be drawn as a space.
+    if !fits(texts()) || texts().any(|text| text.contains(['\n', '\r'])) {
+        return Err(unreadable("the game's environment"));
+    }
+    let hide = |var: Var| Var {
+        value: var.value.filter(|_| !compat::is_secret(&var.name)),
+        ..var
+    };
+    Ok(Some(vars.into_iter().map(hide).collect()))
+}
+
+/// What setup applied last.
+fn applied(dirs: &GameDirs, built: Option<&Built>) -> Result<Inputs, MacAppError> {
+    let bad = || unreadable("the applied config");
+    let mut conf = applied_conf(dirs)?;
+    let pairs = conf.arrays.remove("ENV").ok_or_else(bad)?;
+    let pairs = pairs.iter().map(|pair| {
+        let (name, value) = pair.split_once('=').ok_or_else(bad)?;
+        Ok((name.to_string(), value.to_string()))
+    });
+    // As the launcher does with a path that isn't absolute.
+    let path = |key: &str| {
+        let value = conf.get(key);
+        (!value.is_empty()).then(|| crate::state::data_root().join(value))
+    };
+    let mut vulkan = !conf.get("VULKAN").is_empty();
+    // An app from before #1194 ignores the switch.
+    if let Some(built) = built.filter(|_| vulkan) {
+        let script = bundle::executable(&built.app).ok_or_else(|| unreadable("the app"))?;
+        let script = guarded::read(&script)?;
+        vulkan = String::from_utf8_lossy(&script).contains(vulkan::DRIVER_FILE);
+    }
+    Ok(Inputs {
+        prefix: path("PREFIX").ok_or_else(bad)?,
+        frameworks: path("FRAMEWORKS"),
+        dlls: conf.get("DLL_OVERRIDES").to_string(),
+        env: pairs.collect::<Result<_, MacAppError>>()?,
+        vulkan,
+    })
+}
+
+/// What the launcher exports, in its order: its own variables, the game's `env` over
+/// them, then the Vulkan driver unless `env` has one. `source` says where a value of
+/// `env` comes from, and what it wins over there.
+fn exported(
+    inputs: Inputs,
+    source: impl Fn(&str, &str) -> (EnvSource, Vec<EnvSource>),
+) -> Vec<Var> {
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let mut own = BTreeMap::from([("WINEPREFIX", text(&inputs.prefix))]);
+    if let Some(dir) = &inputs.frameworks {
+        own.insert("DYLD_FALLBACK_LIBRARY_PATH", text(dir));
+    }
+    if !inputs.dlls.is_empty() {
+        own.insert("WINEDLLOVERRIDES", inputs.dlls);
+    }
+    let driver = inputs.frameworks.map(|dir| dir.join(vulkan::DRIVER_FILE));
+    // Those of `env` that keep the launcher's driver out, an empty one too.
+    let mut chosen = Vec::new();
+    if let Some(driver) = driver.filter(|d| inputs.vulkan && d.is_file()) {
+        chosen.extend(["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"]);
+        chosen.retain(|name| inputs.env.contains_key(*name));
+        if chosen.is_empty() {
+            own.insert("VK_DRIVER_FILES", text(&driver));
+            own.insert("MVK_CONFIG_LOG_LEVEL", "1".into());
+        }
+    }
+    let mut vars: BTreeMap<String, Var> = BTreeMap::new();
+    for (name, value) in inputs.env {
+        let (source, mut beats) = source(&name, &value);
+        let replaces = own.remove(&*name).is_some() || chosen.contains(&&*name);
+        if replaces && source != EnvSource::Launcher {
+            beats.push(EnvSource::Launcher);
+        }
+        let var = Var {
+            name: name.clone(),
+            value: Some(value),
+            source,
+            beats,
+        };
+        vars.insert(name, var);
+    }
+    for (name, value) in own {
+        let var = Var {
+            name: name.into(),
+            value: Some(value),
+            source: EnvSource::Launcher,
+            beats: Vec::new(),
+        };
+        vars.insert(name.into(), var);
+    }
+    vars.into_values().collect()
+}
+
 /// The compat values of `gogid` as `gogo mac-app compat` merges them, but for a portable
 /// app those it was built with: an edit since then doesn't reach it. `None` as for
 /// [`runs`]. Secret `env` values are hidden.
 pub fn settings(gogid: &str) -> Result<Option<Vec<Setting>>, MacAppError> {
     let items = match find(gogid)? {
         None => return Ok(None),
-        Some(Found::Portable(baked)) => {
+        Some(Found::Portable(_, Built { toml: baked, .. })) => {
             let mut entry = baked.as_compat();
             entry.vulkan = baked.portable.map(|p| p.vulkan);
             compat::merge(&[(Layer::Flags, &entry)])
@@ -183,7 +375,7 @@ pub fn settings(gogid: &str) -> Result<Option<Vec<Setting>>, MacAppError> {
                 .collect()
         }
         Some(Found::SetUp(_, baked)) => merged(
-            baked.as_ref(),
+            baked.as_ref().map(|b| &b.toml),
             &compat::db_entry_for(gogid, Os::Macos).entry,
             &user(gogid)?,
         ),
@@ -474,6 +666,185 @@ mod tests {
         assert!(!said.contains("CANARY"), "{said}");
     }
 
+    fn env_of() -> Vec<(String, Option<String>, String)> {
+        let word = |source: &EnvSource| match source {
+            EnvSource::Launcher => "launcher",
+            EnvSource::Baked => "built in",
+            EnvSource::Layer { layer: Layer::User } => "user",
+            other => panic!("{other:?}"),
+        };
+        let vars = env(ID).unwrap().unwrap().into_iter();
+        vars.map(|v| {
+            let from: Vec<_> = std::iter::once(&v.source).chain(&v.beats).collect();
+            let from: Vec<_> = from.into_iter().map(word).collect();
+            (v.name, v.value, from.join(" > "))
+        })
+        .collect()
+    }
+
+    /// One row as [`env_of`] gives it.
+    fn var(name: &str, value: &str, from: &str) -> (String, Option<String>, String) {
+        (name.into(), Some(value.into()), from.into())
+    }
+
+    #[test]
+    fn a_variable_says_who_set_it_and_what_it_beats() {
+        let home = Home::new();
+        assert_eq!(env(ID).unwrap(), None);
+        let map = |vars: &[(&str, &str)]| -> BTreeMap<String, String> {
+            let vars = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            vars.collect()
+        };
+        let baked = home.bake(|t| t.env = map(&[("BAKED", "1"), ("BOTH", "1"), ("WAS", "1")]));
+        let applied = [
+            ("BAKED", "1"),
+            ("BOTH", "2"),
+            ("MINE", "a=b"),
+            ("MY_TOKEN", "CANARY"),
+            ("WAS", "2"),
+            ("WINEPREFIX", "/mine"),
+        ];
+        home.set_up(&LaunchToml {
+            env: map(&applied),
+            dll_overrides: map(&[("ddraw", "n,b")]),
+            ..baked
+        });
+        let conf = home.dir.path().join("home/games/10/launch.conf");
+        let whole = std::fs::read_to_string(&conf).unwrap();
+        let whole = format!("{whole}PREFIX='games/10/prefix'\n");
+        std::fs::write(&conf, &whole).unwrap();
+        // Changed since: what was applied is still what the game gets.
+        let user = "[env]\nBOTH = \"2\"\nMINE = \"a=b\"\nMY_TOKEN = \"CANARY\"\n\
+                    WAS = \"3\"\nNEW = \"1\"\nWINEPREFIX = \"/mine\"\n";
+        let user = home.write("home/compat/10.toml", user);
+        let mut want = vec![
+            var("BAKED", "1", "built in"),
+            var("BOTH", "2", "user > built in"),
+            var("MINE", "a=b", "user"),
+            ("MY_TOKEN".into(), None, "user".into()),
+            var("WAS", "2", "launcher"),
+            var("WINEDLLOVERRIDES", "ddraw=n,b", "launcher"),
+            var("WINEPREFIX", "/mine", "user > launcher"),
+        ];
+        assert_eq!(env_of(), want);
+        // Without its app, what was built in isn't known.
+        let app = home.dir.path().join("away");
+        std::fs::rename(home.app(), &app).unwrap();
+        want[0] = var("BAKED", "1", "launcher");
+        want[1] = var("BOTH", "2", "user");
+        assert_eq!(env_of(), want);
+        std::fs::rename(&app, home.app()).unwrap();
+
+        // Its own file no longer says so: nobody is named, and nothing replaces itself.
+        let edited = std::fs::read_to_string(&user).unwrap();
+        std::fs::write(&user, edited.replace("/mine", "/other")).unwrap();
+        want[0] = var("BAKED", "1", "built in");
+        want[1] = var("BOTH", "2", "user > built in");
+        want[6] = var("WINEPREFIX", "/mine", "launcher");
+        assert_eq!(env_of(), want);
+
+        let plain = whole.replace("'WINEPREFIX=/mine'", "");
+        std::fs::write(&conf, &plain).unwrap();
+        let prefix = home.dir.path().join("home/games/10/prefix");
+        want[6] = var("WINEPREFIX", &prefix.to_string_lossy(), "launcher");
+        assert_eq!(env_of()[6], want[6]);
+
+        // Nothing is guessed from what can't be read, and no value is in what it says.
+        let fails = || {
+            let said = env(ID).unwrap_err().to_string();
+            assert!(!said.contains("CANARY"), "{said}");
+        };
+        let long = "x".repeat(MAX_VALUE + 1);
+        for bad in [
+            whole.replace("ENV=(", "OTHER=("),
+            format!("{whole}ENV=('CANARY')\n"),
+            whole.replace("'BAKED=1'", "'BAKED=CANARY\n2'"),
+            // Its first line alone would read as the whole list.
+            whole.replace("'BAKED=1'", "'BAKED=it'\\''s)\nCANARY'"),
+            whole.replace("ddraw=n,b", "ddraw=n\nCANARY"),
+            whole.replace("'BAKED=1'", "'BAKED=1\r'"),
+            format!("{whole}ENV=('A={long}')\n"),
+            format!("{whole}DLL_OVERRIDES='{long}'\n"),
+            format!("{whole}PREFIX=''\n"),
+        ] {
+            std::fs::write(&conf, bad).unwrap();
+            fails();
+        }
+        std::fs::write(&conf, &whole).unwrap();
+        std::fs::write(&user, "[env]\nMY_TOKEN = \"CANARY\n").unwrap();
+        fails();
+        std::fs::remove_file(user).unwrap();
+        // The launcher is read only when it matters whether it knows the driver.
+        let launcher = bundle::executable(&home.app()).unwrap();
+        std::fs::write(&launcher, "x".repeat(guarded::MAX_CONFIG as usize + 1)).unwrap();
+        env(ID).unwrap().unwrap();
+        std::fs::write(&conf, format!("{whole}VULKAN='1'\n")).unwrap();
+        fails();
+    }
+
+    #[test]
+    fn a_portable_apps_variables_are_those_built_in() {
+        let home = Home::new();
+        home.bake(|t| {
+            portable(t);
+            t.env.insert("PLAIN".into(), "1".into());
+            t.dll_overrides = [("a", "n"), ("b", "")]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into();
+            t.portable.as_mut().unwrap().frameworks = Some("fw".into());
+        });
+        let marker = format!("stamp=s\nbundle={}\n", home.app().display());
+        home.write("home/games/10/portable", &marker);
+        home.write("home/compat/10.toml", "[env]\nPLAIN = \"2\"\nNEW = \"2\"\n");
+        let frameworks = home.app().join("Contents/Resources/fw");
+        let driver = frameworks.join(vulkan::DRIVER_FILE);
+        let prefix = home.dir.path().join("home/games/10/prefix");
+        let own = |name: &str, value: &Path| var(name, &value.to_string_lossy(), "launcher");
+        let mut want = vec![
+            ("API_TOKEN".into(), None, "built in".into()),
+            own("DYLD_FALLBACK_LIBRARY_PATH", &frameworks),
+            var("PLAIN", "1", "built in"),
+            var("WINEDLLOVERRIDES", "a=n;b=", "launcher"),
+            own("WINEPREFIX", &prefix),
+        ];
+        assert_eq!(env_of(), want);
+        std::fs::create_dir_all(&frameworks).unwrap();
+        std::fs::write(&driver, "{}").unwrap();
+        want.insert(2, var("MVK_CONFIG_LOG_LEVEL", "1", "launcher"));
+        want.insert(4, own("VK_DRIVER_FILES", &driver));
+        assert_eq!(env_of(), want);
+
+        // A driver of the game's own keeps the launcher's out, and says so.
+        for name in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"] {
+            let is_there = |t: &mut LaunchToml| {
+                t.env.retain(|k, _| !k.starts_with("VK_"));
+                t.env.insert(name.into(), String::new());
+            };
+            home.bake(is_there);
+            let row = |from| var(name, "", from);
+            assert!(env_of().contains(&row("built in > launcher")), "{name}");
+            assert!(env_of().iter().all(|v| v.0 != "MVK_CONFIG_LOG_LEVEL"));
+            std::fs::rename(&driver, frameworks.join("away")).unwrap();
+            assert!(env_of().contains(&row("built in")), "{name}");
+            std::fs::rename(frameworks.join("away"), &driver).unwrap();
+        }
+
+        let good = home.bake(|_| {});
+        let map = |k: &str, v: &str| BTreeMap::from([(k.to_string(), v.to_string())]);
+        for (vars, dlls) in [
+            (map("A", "x)\ny"), map("a", "n")),
+            (map("A", "x\ry"), map("a", "n")),
+            (map("A\nB", "1"), map("a", "n")),
+            (map("A", "1"), map("a", "n\nb")),
+        ] {
+            home.bake(|t| (t.env, t.dll_overrides) = (vars, dlls));
+            assert!(env(ID).is_err());
+        }
+        home.bake(|t| *t = good);
+        std::fs::remove_dir_all(home.app()).unwrap();
+        assert_eq!(env(ID).unwrap(), None);
+    }
+
     #[test]
     fn what_a_game_or_an_app_wrote_is_read_with_care() {
         let home = Home::new();
@@ -489,6 +860,7 @@ mod tests {
         let whole = std::fs::read_to_string(&conf).unwrap();
         fails(&conf, "RENDERER='wined3d'\nRUNTIME='wine/1'\n");
         fails(&conf, "RUNTIME='wine/1'\nARGS=()\n");
+        fails(&conf, &whole.replace("ARGS=(", "ARGS=('x)\ny' "));
         let long = "x".repeat(guarded::MAX_CONFIG as usize);
         fails(&conf, &format!("{whole}# {long}"));
         let many = "'a' ".repeat(MAX_ITEMS + 1);

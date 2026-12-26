@@ -405,7 +405,13 @@ impl<'a> Binder<'a> {
             return self.note(&table, frame, &frame_key, "Nothing to show", cx);
         };
         if rows.is_empty() {
-            return self.note(&table, frame, &frame_key, "No variables set", cx);
+            // Where nothing can be set, no rows means that none are known: a Mac app's
+            // launcher always sets some.
+            let none = match table.changes {
+                true => "No variables set",
+                false => "Nothing to show",
+            };
+            return self.note(&table, frame, &frame_key, none, cx);
         }
         let mut seen = BTreeSet::new();
         for row in rows.iter().take(MAX_ROWS).filter_map(Row::of) {

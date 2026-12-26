@@ -300,9 +300,10 @@ pub(crate) trait Local: Send + Sync {
         Ok(None)
     }
 
-    /// `linux-app env list` of `id`, built or not, with no secret value read.
-    fn env(&self, _id: u64) -> Result<Vec<EnvVar>, Unread> {
-        Ok(Vec::new())
+    /// `linux-app env list` of `id`, built or not, or what the launcher of the Mac app
+    /// `id` sets when it isn't `linux`. No secret value is read.
+    fn env(&self, _id: u64, _linux: bool) -> Result<Option<Vec<EnvVar>>, Unread> {
+        Ok(None)
     }
 
     /// `linux-app compat` of `id`, built or not, or the settings of the Mac app `id` when
@@ -398,8 +399,11 @@ impl Local for ThisMachine {
         super::reads::runner(id)
     }
 
-    fn env(&self, id: u64) -> Result<Vec<EnvVar>, Unread> {
-        super::reads::env(id)
+    fn env(&self, id: u64, linux: bool) -> Result<Option<Vec<EnvVar>>, Unread> {
+        if !linux {
+            return super::reads::mac_env(id);
+        }
+        super::reads::env(id).map(Some)
     }
 
     fn compat(&self, id: u64, linux: bool) -> Result<Option<Compat>, Unread> {

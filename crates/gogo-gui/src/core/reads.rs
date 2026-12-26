@@ -141,6 +141,26 @@ pub(super) fn env(id: u64) -> Result<Vec<EnvVar>, Unread> {
     Ok(vars_of(report))
 }
 
+/// [`env`] of a game built as a Mac app. Nothing of it can be changed here.
+pub(super) fn mac_env(id: u64) -> Result<Option<Vec<EnvVar>>, Unread> {
+    let home = errors::home();
+    let vars = on_disk::env(&id.to_string()).map_err(|_| Unread)?;
+    let row = |var: on_disk::Var| EnvVar {
+        value: var
+            .value
+            .filter(|_| !text::is_secret_name(&var.name))
+            .map(|value| text::shown(&value, home.as_deref())),
+        source: env_source(&var.source),
+        beats: var.beats.iter().map(env_source).collect(),
+        locked: true,
+        own: false,
+        stray: envargs::check_key(&var.name).is_err(),
+        stored: String::new(),
+        name: shown_name(&var.name),
+    };
+    Ok(vars.map(|vars| vars.into_iter().map(row).collect()))
+}
+
 /// The rows of `report`, one per key.
 fn vars_of(report: envargs::EnvReport) -> Vec<EnvVar> {
     // What the user's own layer sets, as the report says: only that can be unset.

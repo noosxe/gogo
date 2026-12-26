@@ -333,3 +333,54 @@ fn the_setup_tab_says_linux_on_linux_only() {
         }
     }
 }
+
+/// `game.env` as the app reads it for a Mac game is only there to read, and with no rows
+/// the table doesn't say that the game has none: its launcher always sets some.
+#[test]
+fn a_mac_games_variables_have_no_control() {
+    let row = |name: &str, value: Value, source: &str, beats: &[&str], stray| {
+        let fields = [
+            ("name", Value::str(name)),
+            ("value", value),
+            ("source", Value::str(source)),
+            (
+                "beats",
+                Value::List(beats.iter().map(|b| Value::str(*b)).collect()),
+            ),
+            ("locked", Value::Bool(true)),
+            ("own", Value::Bool(false)),
+            ("stray", Value::Bool(stray)),
+            ("stored", Value::str("")),
+        ];
+        Value::Map(fields.map(|(k, v)| (k.to_owned(), v)).into())
+    };
+    let rows = Value::List(vec![
+        row("MY_TOKEN", Value::Masked, "compat", &[], false),
+        row(
+            "WINEPREFIX",
+            Value::str("~/p"),
+            "override",
+            &["launcher"],
+            false,
+        ),
+        row("my\\u{2e}name", Value::str("1"), "launcher", &[], true),
+    ]);
+    for skin in gogo_skins::builtin() {
+        for (rows, wants) in [
+            (rows.clone(), &["MY_TOKEN", "WINEPREFIX", "~/p"][..]),
+            (Value::List(Vec::new()), &["Nothing to show"]),
+        ] {
+            let mut shown = 0;
+            for (what, page) in pages(*skin, &|scope| {
+                scope.set_call("game.env", GAME_ID, rows.clone());
+            }) {
+                let mut offered = offered(&page).into_iter();
+                assert!(offered.all(|name| !name.starts_with("env.")), "{what}");
+                assert!(page.reveals.is_empty(), "{what}: a Reveal");
+                assert!(!has_text(&page, "No variables set"), "{what}");
+                shown += usize::from(wants.iter().all(|text| has_text(&page, text)));
+            }
+            assert!(shown > 0, "{}: {wants:?}", skin.name);
+        }
+    }
+}

@@ -81,29 +81,42 @@ impl Engine {
 
     pub(super) async fn env(&self, id: u64) -> Read {
         let name = "game.env";
-        match self.of_linux(name, id, move |local| local.env(id)).await {
-            Ok(vars) => (list(vars.iter().map(env_value)), Vec::new()),
+        let read = move |local: &dyn Local, linux| local.env(id, linux);
+        match self.of_linux_or_app(name, id, read).await {
+            Ok(Some(vars)) => (list(vars.iter().map(env_value)), Vec::new()),
+            Ok(None) => (values::nothing(name), Vec::new()),
             Err(errors) => (values::nothing(name), errors),
         }
     }
 
     pub(super) async fn compat(&self, id: u64) -> Read {
         let name = "game.compat";
-        let read = if cfg!(target_os = "linux") {
-            self.of_linux(name, id, move |local| local.compat(id, true))
-                .await
-        } else {
-            let of_app = move |local: &dyn Local, linux| match linux {
-                true => Ok(None),
-                false => local.compat(id, false),
-            };
-            self.of_either(name, id, of_app).await
-        };
-        match read {
+        let read = move |local: &dyn Local, linux| local.compat(id, linux);
+        match self.of_linux_or_app(name, id, read).await {
             Ok(Some(compat)) => (compat_value(&compat), Vec::new()),
             Ok(None) => (values::nothing(name), Vec::new()),
             Err(errors) => (values::nothing(name), errors),
         }
+    }
+
+    /// `read` of the game `id`, built or not, on Linux; elsewhere of a Mac app only. It is
+    /// told whether it is on Linux.
+    async fn of_linux_or_app<T: Send + 'static>(
+        &self,
+        source: &'static str,
+        id: u64,
+        read: impl FnOnce(&dyn Local, bool) -> Result<Option<T>, Unread> + Send + 'static,
+    ) -> Result<Option<T>, Vec<ErrorView>> {
+        if cfg!(target_os = "linux") {
+            return self
+                .of_linux(source, id, move |local| read(local, true))
+                .await;
+        }
+        let of_app = move |local: &dyn Local, linux| match linux {
+            true => Ok(None),
+            false => read(local, false),
+        };
+        self.of_either(source, id, of_app).await
     }
 
     /// `read` of the built Linux game `id`, off the runtime's workers. Any other game

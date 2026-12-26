@@ -242,3 +242,63 @@ async fn a_mac_games_settings_name_their_layer_and_hide_secrets() {
     let nothing = super::values::nothing("game.compat");
     assert_eq!(read("game.compat").await, (nothing, true));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mac_games_variables_are_the_launchers_and_only_to_read() {
+    if !isolated("a_mac_games_variables_are_the_launchers_and_only_to_read") {
+        return;
+    }
+    set_up("");
+    let home = std::env::var("HOME").expect("set for the child");
+    let conf = |env: &str| {
+        write(
+            game("launch.conf"),
+            &format!("PREFIX='{home}/p'\nFRAMEWORKS='/elsewhere/fw'\nENV=({env})\n"),
+        );
+    };
+    conf("'MY_TOKEN=CANARY' 'MY_TO\u{200b}KEN=CANARY' 'my.name=1' 'WINEPREFIX=/elsewhere/a b'");
+    write(
+        root().join("compat/10.toml"),
+        "[env]\nMY_TOKEN = \"CANARY\"\nWINEPREFIX = \"/elsewhere/a b\"\n",
+    );
+    let row = |name: &str, value: Option<&str>, source: &str, beats: &[&str]| {
+        super::values::map([
+            ("name", Value::str(name)),
+            ("value", value.map_or(Value::Masked, Value::str)),
+            ("source", Value::str(source)),
+            (
+                "beats",
+                super::values::list(beats.iter().map(|b| Value::str(*b))),
+            ),
+            ("locked", Value::Bool(true)),
+            ("own", Value::Bool(false)),
+            (
+                "stray",
+                Value::Bool(name.contains('.') || name.contains('\\')),
+            ),
+            ("stored", Value::str("")),
+        ])
+    };
+    let dylibs = |value| row("DYLD_FALLBACK_LIBRARY_PATH", Some(value), "launcher", &[]);
+    let want = [
+        dylibs("custom path"),
+        row("MY_TOKEN", None, "override", &[]),
+        row("MY_TO\\u{200b}KEN", None, "launcher", &[]),
+        row("WINEPREFIX", Some("custom path"), "override", &["launcher"]),
+        row("my\\u{2e}name", Some("1"), "launcher", &[]),
+    ];
+    assert_eq!(read("game.env").await, (super::values::list(want), false));
+    conf("");
+    let want = [
+        dylibs("custom path"),
+        row("WINEPREFIX", Some("~/p"), "launcher", &[]),
+    ];
+    assert_eq!(read("game.env").await, (super::values::list(want), false));
+
+    write(game("launch.conf"), "ENV=('CANARY')\n");
+    let nothing = super::values::nothing("game.env");
+    assert_eq!(read("game.env").await, (nothing.clone(), true));
+    // A game that isn't built here has none, and that is no error.
+    std::fs::remove_dir_all(root().join("games")).expect("removed");
+    assert_eq!(read("game.env").await, (nothing, false));
+}
