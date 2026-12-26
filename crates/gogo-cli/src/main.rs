@@ -3536,136 +3536,44 @@ fn print_findings(findings: &[gogo::macapp::doctor::Finding]) {
 #[cfg(target_os = "macos")]
 /// `gogo mac-app <sub>` (no build).
 fn mac_app_sub(sub: crate::cli::MacAppSub) -> Result<i32, AppError> {
-    use gogo::macapp::compat;
     match sub {
         crate::cli::MacAppSub::Compat { gogid, json } => {
-            compat::validate_gogid(&gogid)?;
-            let db = compat::db_entry(&gogid);
-            let user = compat::load_user(&gogid)?;
-            // L1: the verbs the built bundle baked (the only L1 field shown
-            // here; the rest of L0–L2 lives in the bundle TOML).
-            let auto = compat::CompatEntry {
-                verbs: gogo::macapp::verbs::baked(&gogid),
-                ..Default::default()
-            };
-            let eff = compat::merge(&[
-                (compat::Layer::Auto, &auto),
-                (compat::Layer::Db, &db.entry),
-                (compat::Layer::User, &user.entry),
-            ]);
-            let warnings: Vec<String> = db
-                .warnings
-                .iter()
-                .map(|w| format!("compat DB: {w}"))
-                .chain(
-                    user.warnings
-                        .iter()
-                        .map(|w| format!("{}: {w}", compat::user_path(&gogid).display())),
-                )
-                .collect();
-            // The renderer setup applies and why (#70): L4, else what the
-            // bundle baked, traced back to its layer.
-            let mut eff = eff;
-            let mut renderer_why = None;
-            // The bundle's `[[variant]]`s (#85): which one runs, and an
-            // unknown `variant` name (setup refuses it).
-            let mut variants: Vec<serde_json::Value> = Vec::new();
-            let mut variant_error = None;
-            let dirs = gogo::macapp::launch::GameDirs::for_game(&gogid)?;
-            // The bundle setup recorded, else a portable one (#84) whose
-            // launcher set this game up: its config was baked whole at
-            // build, so L3/L4 edits since then don't reach it.
-            let portable = gogo::macapp::portable::portable_target(&gogid);
-            let source = match gogo::macapp::launch::GameState::load(&dirs.state_toml)? {
-                Some(state) => Some((state.bundle_now(), Some(state.renderer))),
-                None => portable.clone().map(|b| (b, None)),
-            };
-            if let Some((bundle, applied)) = source {
-                let toml = bundle.join("Contents/Resources/gogo-launch.toml");
-                if let Ok(raw) = std::fs::read_to_string(&toml)
-                    && let Ok(baked) = gogo::macapp::launch::LaunchToml::parse(&raw, &toml)
-                {
-                    let game = baked
-                        .tree_name()
-                        .map(|n| dirs.prefix.join("drive_c/GOG").join(n));
-                    let exe = gogo::macapp::launch::windows_to_unix(&dirs.prefix, &baked.exe);
-                    match &applied {
-                        Some(applied) => {
-                            let (r, why) = gogo::macapp::renderer::explain(
-                                &gogid,
-                                &baked.renderer,
-                                game.as_deref().filter(|g| g.is_dir()),
-                                exe.as_deref().filter(|e| e.is_file()),
-                            );
-                            eff.renderer = Some(r);
-                            renderer_why = Some((why, applied.clone()));
-                        }
-                        None => {
-                            renderer_why = Some((
-                                format!("{} (baked into the portable bundle)", baked.renderer),
-                                baked.renderer.clone(),
-                            ));
-                        }
-                    }
-                    let default = baked.default_variant().map(|v| v.name.clone());
-                    let selected = match eff.variant.as_ref().filter(|_| applied.is_some()) {
-                        Some(name) => match baked.select_variant(&name.value) {
-                            Ok(_) => Some(name.value.clone()),
-                            Err(e) => {
-                                variant_error = Some(e);
-                                None
-                            }
-                        },
-                        None => default.clone(),
-                    };
-                    variants = baked
-                        .variants
-                        .iter()
-                        .map(|v| {
-                            serde_json::json!({
-                                "name": v.name,
-                                "exe": v.exe,
-                                "workdir": v.workdir,
-                                "args": v.args,
-                                "default": default.as_deref() == Some(v.name.as_str()),
-                                "selected": selected.as_deref() == Some(v.name.as_str()),
-                            })
-                        })
-                        .collect();
-                }
-            }
+            let r = gogo::macapp::manage::compat(&gogid)?;
             if json {
                 let out = serde_json::json!({
                     "gogid": gogid,
-                    "user_file": compat::user_path(&gogid),
-                    "effective": eff,
-                    "status_line": eff.status_line(),
-                    "renderer_reason": renderer_why.as_ref().map(|(w, _)| w),
-                    "renderer_applied": renderer_why.as_ref().map(|(_, a)| a),
-                    "variants": variants,
-                    "variant_error": variant_error,
-                    "portable_bundle": portable,
-                    "warnings": warnings,
+                    "user_file": r.user_file,
+                    "effective": r.effective,
+                    "status_line": r.effective.status_line(),
+                    "renderer_reason": r.renderer.as_ref().map(|l| &l.reason),
+                    "renderer_applied": r.renderer.as_ref().map(|l| &l.applied),
+                    "variants": r.variants,
+                    "variant_error": r.variant_error,
+                    "portable_bundle": r.portable,
+                    "warnings": r.warnings,
                 });
                 println!("{out}");
                 return Ok(cli::exit::OK);
             }
-            for w in &warnings {
+            for w in &r.warnings {
                 eprintln!("warning: {w}");
             }
-            if let Some(b) = &portable {
+            if let Some(b) = &r.portable {
                 println!(
                     "portable bundle: {} (its config was baked whole at build; the L3/L4 \
                      lines below are what a rebuild would use, not what it runs)",
                     b.display()
                 );
             }
-            let lines = eff.display_lines();
-            println!("status: {}", eff.status_line());
-            match (&renderer_why, &portable) {
-                (Some((why, _)), Some(_)) => println!("renderer: {why}"),
-                (Some((why, applied)), None) => {
-                    println!("renderer: {why}; last applied by setup: {applied}")
+            let lines = r.effective.display_lines();
+            println!("status: {}", r.effective.status_line());
+            match (&r.renderer, &r.portable) {
+                (Some(l), Some(_)) => println!("renderer: {}", l.reason),
+                (Some(l), None) => {
+                    println!(
+                        "renderer: {}; last applied by setup: {}",
+                        l.reason, l.applied
+                    )
                 }
                 (None, _) => {}
             }
@@ -3678,42 +3586,32 @@ fn mac_app_sub(sub: crate::cli::MacAppSub) -> Result<i32, AppError> {
                     println!("{line}");
                 }
             }
-            if !variants.is_empty() {
+            if !r.variants.is_empty() {
                 println!(
                     "variants (`*` runs; pick one with `variant = \"<name>\"` in the L4 file):"
                 );
-                for v in &variants {
-                    let args: Vec<&str> = v["args"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|a| a.as_str())
-                        .collect();
+                for v in &r.variants {
                     println!(
                         "  {} {:?}  {}{}{}",
-                        if v["selected"] == true { "*" } else { " " },
-                        v["name"].as_str().unwrap_or_default(),
-                        v["exe"].as_str().unwrap_or_default(),
-                        if args.is_empty() {
+                        if v.selected { "*" } else { " " },
+                        v.name,
+                        v.exe,
+                        if v.args.is_empty() {
                             String::new()
                         } else {
-                            format!(" {}", args.join(" "))
+                            format!(" {}", v.args.join(" "))
                         },
-                        if v["default"] == true {
-                            "  (default)"
-                        } else {
-                            ""
-                        },
+                        if v.default { "  (default)" } else { "" },
                     );
                 }
             }
-            if let Some(e) = &variant_error {
+            if let Some(e) = &r.variant_error {
                 eprintln!("error: {e}");
             }
             println!(
                 "L4 override file: {}\n(L0–L2 are computed when the bundle is built; L1 verbs \
                  show once it is, and the renderer line traces the bundle's choice)",
-                compat::user_path(&gogid).display()
+                r.user_file.display()
             );
             Ok(cli::exit::OK)
         }

@@ -22,6 +22,7 @@ use serde_json::Value;
 pub mod catalog;
 pub mod ddraw;
 pub mod lutris;
+pub mod manage;
 pub mod moved;
 pub mod pe;
 pub mod portable;
