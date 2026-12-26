@@ -16,6 +16,7 @@ use gogo::linuxapp::{exes as play, game, manage, setup};
 use gogo::macapp::catalog;
 use gogo::macapp::compat::{DisplayMode, Hdr, Layer, Os};
 use gogo::macapp::launch::GameDirs;
+use gogo::macapp::on_disk;
 use gogo::macapp::renderer::Renderer;
 use gogo::snapshot::{Kind, Presence, State, Store};
 
@@ -71,6 +72,7 @@ pub(super) fn runner(id: u64) -> Result<Option<Runner>, Unread> {
             .and_then(|c| DisplayMode::from_key(c.get("DISPLAY_MODE")))
     });
     Ok(Some(Runner {
+        platform: "linux",
         renderer,
         renderer_options,
         runtime_id,
@@ -97,6 +99,39 @@ pub(super) fn runner(id: u64) -> Result<Option<Runner>, Unread> {
             .as_ref()
             .map(|a| text::words(&a.value))
             .unwrap_or_default(),
+    }))
+}
+
+/// [`runner`] of a game built as a Mac app: its renderer, runtime and arguments, with no
+/// other choice than the current one.
+pub(super) fn mac_runner(id: u64) -> Result<Option<Runner>, Unread> {
+    let Some(runs) = on_disk::runs(&id.to_string()).map_err(|_| Unread)? else {
+        return Ok(None);
+    };
+    let home = errors::home();
+    let shown = |name: &str| text::shown(name, home.as_deref());
+    let renderer = shown(&reference(&runs.renderer).0);
+    let (mut runtime_id, mut version) = reference(&runs.runtime);
+    // A portable app made from a Wine outside the store has that one's version alone.
+    if version.is_none()
+        && runtime_id != CUSTOM
+        && !catalog::entries().iter().any(|e| e.id == runtime_id)
+    {
+        version = Some(std::mem::replace(&mut runtime_id, CUSTOM.to_string()));
+    }
+    let runtime_id = shown(&runtime_id);
+    // A runtime made for a renderer is `<version>+<renderer>-<its version>`.
+    let version = version.unwrap_or_default();
+    let version = version.split_once('+').map_or(&*version, |(base, _)| base);
+    Ok(Some(Runner {
+        platform: "mac",
+        renderer_options: vec![renderer.clone()],
+        renderer,
+        runtime_options: vec![runtime_id.clone()],
+        runtime_id,
+        runtime_version: shown(version),
+        args: text::words(&runs.args),
+        ..Runner::default()
     }))
 }
 
@@ -186,23 +221,9 @@ pub(super) fn env_source(source: &EnvSource) -> &'static str {
 pub(super) fn compat(id: u64) -> Result<Option<Compat>, Unread> {
     let report = manage::compat(&id.to_string()).map_err(|_| Unread)?;
     let home = errors::home();
-    let items = report
-        .effective
-        .items()
-        .into_iter()
-        .map(|item| {
-            let value = match item.key.as_str() {
-                "args" | "extra_args" | "wrapper" => text::words(&item.words).join(" "),
-                key if key
-                    .split_once('.')
-                    .is_some_and(|(_, name)| text::is_secret_name(name)) =>
-                {
-                    text::HIDDEN.to_string()
-                }
-                _ => text::prose(&item.words.join(" "), home.as_deref()),
-            };
-            (text::line(&item.key), value, item.layer.describe())
-        })
+    let items = report.effective.items().into_iter();
+    let items = items
+        .map(|i| compat_item(&i.key, &i.words, i.layer.describe(), home.as_deref()))
         .collect();
     Ok(Some(Compat {
         items,
@@ -211,6 +232,42 @@ pub(super) fn compat(id: u64) -> Result<Option<Compat>, Unread> {
             .and_then(|s| s.module)
             .map(|m| text::prose(&m, home.as_deref())),
     }))
+}
+
+/// [`compat`] of a game built as a Mac app.
+pub(super) fn mac_compat(id: u64) -> Result<Option<Compat>, Unread> {
+    let home = errors::home();
+    let settings = on_disk::settings(&id.to_string()).map_err(|_| Unread)?;
+    Ok(settings.map(|settings| Compat {
+        items: settings
+            .iter()
+            .map(|s| compat_item(&s.key, &s.words, s.source, home.as_deref()))
+            .collect(),
+        protonfix: None,
+    }))
+}
+
+/// One compat value as a skin may see it.
+fn compat_item(
+    key: &str,
+    words: &[String],
+    source: &'static str,
+    home: Option<&str>,
+) -> (String, String, &'static str) {
+    let value = match key {
+        "args" | "extra_args" | "wrapper" => text::words(words).join(" "),
+        key if key
+            .split_once('.')
+            .is_some_and(|(_, name)| text::is_secret_name(name)) =>
+        {
+            text::HIDDEN.to_string()
+        }
+        // Word by word, a folder with a space in its name would leave its tail.
+        "exe" | "renderer" | "runtime" => text::shown(&words.join(" "), home),
+        key if key.starts_with("env.") => text::shown(&words.join(" "), home),
+        _ => text::prose(&words.join(" "), home),
+    };
+    (text::line(key), value, source)
 }
 
 /// The store's own listing: `linuxapp::snapshots::list` would first settle a pending
@@ -336,6 +393,28 @@ mod name_tests {
     use super::{shown_name, vars_of};
     use gogo::linuxapp::envargs::{EnvLine, EnvReport, EnvSource, EnvState};
     use gogo::macapp::compat::Layer;
+
+    #[test]
+    fn a_folder_with_a_space_leaves_no_tail_in_a_setting() {
+        let shown = |key: &str, value: &str| {
+            super::compat_item(key, &[value.to_string()], "L", Some("/home/me")).1
+        };
+        for key in ["runtime", "renderer"] {
+            assert_eq!(shown(key, "path:/media/Some Disk/wine"), "custom path");
+            assert_eq!(shown(key, "path:/home/me/My Wine"), "path:~/My Wine");
+            assert_eq!(shown(key, "dxmt/v0.80"), "dxmt/v0.80");
+        }
+        assert_eq!(
+            shown("env.SOME_DIR", "/media/Some Disk/shaders"),
+            "custom path"
+        );
+        assert_eq!(shown("env.HUD", "fps, memory"), "fps, memory");
+        assert_eq!(shown("exe", r"D:\Some Disk\g.exe"), "custom path");
+        assert_eq!(
+            shown("exe", r"C:\GOG\Some Game\g.exe"),
+            r"C:\GOG\Some Game\g.exe"
+        );
+    }
 
     #[test]
     fn a_row_with_an_odd_name_is_spelt_out_locked_and_not_unsettable() {
