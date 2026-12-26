@@ -1045,9 +1045,9 @@ impl Engine {
         Ok(installed)
     }
 
-    pub(super) async fn check(&self, id: u64, signed_in: bool) -> Option<Checks> {
+    pub(super) async fn check(&self, id: u64, linux: bool, signed_in: bool) -> Option<Checks> {
         let local = Arc::clone(&self.parts.local);
-        tokio::task::spawn_blocking(move || local.doctor(id, signed_in))
+        tokio::task::spawn_blocking(move || local.doctor(id, linux, signed_in))
             .await
             .ok()
             .flatten()

@@ -22,6 +22,8 @@ mod installed;
 mod local;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod local_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests;
 #[cfg(test)]
 mod machine_tests;
 mod meter;

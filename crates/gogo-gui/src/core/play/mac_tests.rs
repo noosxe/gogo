@@ -20,7 +20,7 @@ fn isolated(test: &str) -> bool {
     isolated_in("core::play::mac_tests", test, false)
 }
 
-fn game(path: &str) -> PathBuf {
+pub(in crate::core) fn game(path: &str) -> PathBuf {
     root().join("games/10").join(path)
 }
 
@@ -28,13 +28,13 @@ fn app(path: &str) -> PathBuf {
     root().with_file_name("Made Up.app").join(path)
 }
 
-fn write(path: PathBuf, text: &str) {
+pub(in crate::core) fn write(path: PathBuf, text: &str) {
     std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
     std::fs::write(path, text).expect("a file");
 }
 
 /// A game built as a Mac app whose launcher, never run, is of `version`.
-fn set_up(version: &str) {
+pub(in crate::core) fn set_up(version: &str) {
     write(app(LAUNCHER), &format!("#!/bin/bash\n{version}\nexit 99\n"));
     plist("Made Up");
     let toml = format!(

@@ -35,7 +35,7 @@ use super::errors;
 use super::install::Installs;
 
 #[cfg(all(test, target_os = "macos"))]
-mod mac_tests;
+pub(super) mod mac_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 

@@ -1443,7 +1443,18 @@ async fn a_game_page_says_when_the_install_records_cannot_be_read() {
 
 /// Counts the doctor runs it is asked for.
 #[derive(Default)]
-struct Checked(std::sync::Mutex<Vec<(u64, bool)>>, AtomicBool, AtomicUsize);
+struct Checked(
+    std::sync::Mutex<Vec<(u64, bool, bool)>>,
+    AtomicBool,
+    AtomicUsize,
+);
+
+/// Of [`Two`]: the Linux game, and on a Mac the Mac games too.
+const CHECKED: &[(u64, bool, bool)] = if cfg!(target_os = "macos") {
+    &[(10, true, false), (11, false, false), (13, false, false)]
+} else {
+    &[(10, true, false)]
+};
 
 impl Local for Checked {
     fn installed(&self) -> Result<Installed, Unreadable> {
@@ -1458,8 +1469,8 @@ impl Local for Checked {
         Ok(Machine::default())
     }
 
-    fn doctor(&self, id: u64, signed_in: bool) -> Option<Checks> {
-        self.0.lock().expect("runs").push((id, signed_in));
+    fn doctor(&self, id: u64, linux: bool, signed_in: bool) -> Option<Checks> {
+        self.0.lock().expect("runs").push((id, linux, signed_in));
         Some(Checks {
             warn: 1,
             rows: vec![Check {
@@ -1481,7 +1492,8 @@ async fn the_doctor_runs_only_when_asked() {
     assert!(items(&value(&mut rig.model, "doctor.all", &[]).await).is_empty());
     assert!(local.0.lock().expect("runs").is_empty());
 
-    let run = Invocation::new(actions::action("doctor.run").expect("an action"));
+    let run = Invocation::new(actions::action("doctor.run").expect("an action"))
+        .arg("id", Value::str("10"));
     rig.model.invoke(&run, InputEvent(1));
 
     let key = SourceKey::new("doctor.all", &[]).expect("a source");
@@ -1496,13 +1508,12 @@ async fn the_doctor_runs_only_when_asked() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
     assert_shape("doctor.all", &Value::List(rows.clone()));
-    // Only the Linux game has a doctor.
     let [row] = rows.as_slice() else {
         panic!("{rows:?}");
     };
     assert_eq!(field(field(row, "game"), "id"), &Value::str("10"));
     assert_eq!(field(field(row, "summary"), "warn"), &Value::Num(1.0));
-    assert_eq!(*local.0.lock().expect("runs"), [(10, false)]);
+    assert_eq!(*local.0.lock().expect("runs"), [(10, true, false)]);
 
     // The game's own report is the same run's, and reading it runs nothing more.
     let doctor = value(&mut rig.model, "game.doctor", &["10"]).await;
@@ -1515,6 +1526,21 @@ async fn the_doctor_runs_only_when_asked() {
     assert_eq!(local.0.lock().expect("runs").len(), 1);
     let other = value(&mut rig.model, "game.doctor", &["11"]).await;
     assert_eq!(other, super::values::nothing("game.doctor"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doctor_checks_linux_games_and_on_a_mac_mac_games() {
+    let server = MockServer::start().await;
+    let local = Arc::new(Checked::default());
+    let rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::clone(&local) as _);
+    assert!(rig.engine.start_checking());
+    rig.engine.run_doctor(None, || {}).await.expect("a run");
+    assert_eq!(*local.0.lock().expect("runs"), CHECKED);
+    let all = rig.engine.doctor_all().await.expect("the results");
+    assert_eq!(items(&all).len(), CHECKED.len());
+    let mac = rig.engine.game_doctor(11).await;
+    let nothing = super::values::nothing("game.doctor");
+    assert_eq!(mac == nothing, CHECKED.len() == 1, "{mac:?}");
 }
 
 /// What reads only the installed games doesn't fail for the download records.
@@ -1537,13 +1563,13 @@ async fn the_doctor_and_the_update_check_do_not_need_the_download_records() {
     let started = Instant::now();
     loop {
         rig.model.pump();
-        if !local.0.lock().expect("runs").is_empty() {
+        if local.0.lock().expect("runs").len() == CHECKED.len() {
             break;
         }
         assert!(started.elapsed() < Duration::from_secs(20), "no doctor run");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(*local.0.lock().expect("runs"), [(10, false)]);
+    assert_eq!(*local.0.lock().expect("runs"), CHECKED);
     // Signed out, the update check stops before it reads anything.
     let ended = rig.engine.check_updates(|| {}).await;
     assert_eq!(
@@ -1586,7 +1612,7 @@ impl Local for Removed {
         Ok(Machine::default())
     }
 
-    fn doctor(&self, _: u64, _: bool) -> Option<Checks> {
+    fn doctor(&self, _: u64, _: bool, _: bool) -> Option<Checks> {
         Some(Checks {
             warn: 1,
             ..Checks::default()
@@ -1608,6 +1634,52 @@ async fn what_the_doctor_found_goes_with_the_game() {
     rig.engine.forget_installed();
     let gone = rig.engine.game_doctor(10).await;
     assert_eq!(gone, super::values::nothing("game.doctor"));
+}
+
+/// Signed out, and counts how often it is asked.
+#[derive(Default)]
+struct Asked(AtomicUsize);
+
+#[async_trait]
+impl Account for Asked {
+    async fn session(&self) -> Result<Option<Arc<dyn TokenProvider>>, AuthError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }
+
+    async fn username(&self, _: &dyn TokenProvider) -> Result<Option<String>, AuthError> {
+        Ok(None)
+    }
+
+    async fn login(&self, _: zeroize::Zeroizing<String>) -> Result<(), AuthError> {
+        Err(AuthError::LoginAborted)
+    }
+
+    async fn sign_out(&self) -> Result<(), AuthError> {
+        Ok(())
+    }
+}
+
+/// The keychain may prompt for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doctor_asks_for_the_sign_in_only_for_a_linux_game() {
+    let server = MockServer::start().await;
+    let account = Arc::new(Asked::default());
+    let rig = rig_on(
+        &server,
+        Arc::clone(&account) as _,
+        Arc::new(Checked::default()),
+    );
+    for (game, asks) in [(11, false), (10, true)] {
+        let before = account.0.load(Ordering::SeqCst);
+        assert!(rig.engine.start_checking());
+        rig.engine
+            .run_doctor(Some(game), || {})
+            .await
+            .expect("a run");
+        let asked = account.0.load(Ordering::SeqCst) > before;
+        assert_eq!(asked, asks, "{game}");
+    }
 }
 
 /// Signed in; saving a refreshed sign-in fails while `failing` is set, with a store
