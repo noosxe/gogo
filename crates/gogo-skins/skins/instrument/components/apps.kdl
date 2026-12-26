@@ -24,7 +24,7 @@ component "app-entry" params="entry" {
                 menu "More" style="button small" label="More actions for {title}" {
                     item "Open folder" action="game.open_folder" args="{id} game" label="Open folder of {title}"
                     item "Verify" action="game.verify" args="{id}" label="Verify {title}" when="{not busy}"
-                    item "Run setup" action="game.setup" args="{id}" label="Run setup for {title}" when="{not busy}"
+                    item "Run setup" action="game.setup" args="{id}" label="Run setup for {title}" when="{not busy and app.os == linux and entry.entry_kind != app_bundle}"
                     item "Move…" action="game.move" args="{id} chosen" label="Move {title}" when="{not busy}"
                     item "Move to default folder" action="game.move" args="{id} default" label="Move to default folder: {title}" when="{not busy}"
                 }

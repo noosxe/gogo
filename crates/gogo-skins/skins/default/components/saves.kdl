@@ -1,13 +1,18 @@
 // One game of the `saves` route.
 
 component "saves-intro" params="entry" {
-    let s="{game.saves(entry.id)}"
-    text "Pull downloads your saves from GOG. Uploading (Push and Sync) isn't switched on yet." style="hint" when="{not s.cloud_writes}"
-    text "Pull downloads your saves from GOG." style="hint" when="{s.cloud_writes}"
+    let s="{game.saves(entry.id)}" installed="{apps | where game.id == entry.id | first}"
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and installed?.entry_kind != app_bundle}"
+    text "Pull downloads your saves from GOG. Uploading (Push and Sync) isn't switched on yet." style="hint" when="{here and not s.cloud_writes}"
+    text "Pull downloads your saves from GOG." style="hint" when="{here and s.cloud_writes}"
+    text "Cloud saves aren't available for Mac games yet." style="hint" when="{not here}"
 }
 
 component "game-cloud-saves" params="entry" {
-    let s="{game.saves(entry.id)}"
+    let s="{game.saves(entry.id)}" installed="{apps | where game.id == entry.id | first}"
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and installed?.entry_kind != app_bundle}"
     column style="panel" {
         row gap=@space.3 {
             text "{entry.title}" style="tile-title" grow=1
@@ -38,11 +43,11 @@ component "game-cloud-saves" params="entry" {
             part "row" style="snap-row"
         }
         row gap=6 wrap=#true {
-            button "Check now" style="small" action="saves.check" args="{entry.id}" label="Check now: saves of {entry.title}"
-            button "Pull" style="small" action="saves.pull" args="{entry.id}" label="Pull saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
-            button "Push" style="small" action="saves.push" args="{entry.id}" label="Push saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
-            button "Sync" style="small" action="saves.sync" args="{entry.id}" label="Sync saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
-            button "Back up cloud saves" style="small" action="saves.backup" args="{entry.id}" label="Back up cloud saves of {entry.title}" when="{s.state != disabled and s.state != no_remote_config}"
+            button "Check now" style="small" action="saves.check" args="{entry.id}" label="Check now: saves of {entry.title}" when="{here}"
+            button "Pull" style="small" action="saves.pull" args="{entry.id}" label="Pull saves of {entry.title}" when="{here and s.state != disabled and s.state != no_remote_config and s.state != unchecked}"
+            button "Push" style="small" action="saves.push" args="{entry.id}" label="Push saves of {entry.title}" when="{here and s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
+            button "Sync" style="small" action="saves.sync" args="{entry.id}" label="Sync saves of {entry.title}" when="{here and s.state != disabled and s.state != no_remote_config and s.state != unchecked and s.cloud_writes}"
+            button "Back up cloud saves" style="small" action="saves.backup" args="{entry.id}" label="Back up cloud saves of {entry.title}" when="{here and s.state != disabled and s.state != no_remote_config}"
             button "Open folder" style="small ghost" action="game.open_folder" args="{entry.id} saves" label="Open folder: saves of {entry.title}" when="{app.os == linux}"
         }
     }

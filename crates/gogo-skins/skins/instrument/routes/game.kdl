@@ -1,5 +1,7 @@
 route "game" {
     let g="{game($id)}" snaps="{game.snapshots($id)}"
+    // Whether the app can change the game here: a Linux build, on Linux.
+    let here="{app.os == linux and g.lane != mac_app}"
     // What the facts have so far, so a part that is missing leaves no separator (design 27 §7).
     let named="{g.genre or g.year > 0}" played="{g.genre or g.year > 0 or g.playtime != null}" seen="{g.genre or g.year > 0 or g.playtime != null or g.last_played != null}"
     let compact="{app.width < 800 or app.height < 500}"
@@ -14,7 +16,7 @@ route "game" {
                 art "{g.art.cover}" h=280 fit="cover" style="cover" label="{g.title} cover"
             }
             // An update is said once, by the card above the tabs.
-            column when="{g.status != update_available or not g.update}" { use "status-chip" status="{g.status}" }
+            column when="{g.status != update_available or not g.update or not here}" { use "status-chip" status="{g.status}" }
             use "game-install"
             use "game-play"
             row gap=8 wrap=#true padding="0 0 4 0" {
@@ -27,7 +29,7 @@ route "game" {
                 use "stat" number="{fmt.hours(g.playtime)}" label="Played" when="{g.playtime != null}"
                 use "stat" number="{fmt.ago(g.last_played)}" label="Last played" when="{g.last_played != null}"
                 use "stat" number="{fmt.bytes(g.size_on_disk)}" label="On disk" when="{g.size_on_disk != null}"
-                use "stat" number="{snaps.items | len}" label="Snapshots"
+                use "stat" number="{snaps.items | len}" label="Snapshots" when="{here}"
                 row gap=6 {
                     each "p" in="{g.platforms}" { badge "{p}" }
                 }
@@ -43,7 +45,7 @@ route "game" {
                 }
                 column gap=8 grow=1 min-w=0 {
                     text "{g.title}" style="h1" font-size=24 id="title-compact"
-                    text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{g.playtime != null ? 'Played ' : ''}{fmt.hours(g.playtime)}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}{g.size_on_disk != null ? ' on disk' : ''}{seen or g.size_on_disk != null ? ' · ' : ''}snapshots: {snaps.items | len}" style="meta" id="facts-line"
+                    text "{g.genre}{g.year > 0 and g.genre ? ' · ' : ''}{g.year > 0 ? g.year : ''}{g.playtime != null and named ? ' · ' : ''}{g.playtime != null ? 'Played ' : ''}{fmt.hours(g.playtime)}{g.last_played != null and played ? ' · ' : ''}{g.last_played != null ? 'last played ' : ''}{fmt.ago(g.last_played)}{g.size_on_disk != null and seen ? ' · ' : ''}{fmt.bytes(g.size_on_disk)}{g.size_on_disk != null ? ' on disk' : ''}{here and (seen or g.size_on_disk != null) ? ' · ' : ''}{here ? 'snapshots: ' : ''}{here ? (snaps.items | len) : ''}" style="meta" id="facts-line" when="{here or seen or g.size_on_disk != null}"
                     row gap=8 wrap=#true padding="0 0 4 0" id="actions" {
                         use "game-install"
                         use "game-play"
@@ -53,8 +55,8 @@ route "game" {
                     }
                 }
             }
-            row style="lcd" wrap=#true id="chips" when="{g.status != update_available or not g.update or g.runs_via}" {
-                text "{status.word(g.status)}" grow=1 when="{g.status != update_available or not g.update}"
+            row style="lcd" wrap=#true id="chips" when="{g.status != update_available or not g.update or not here or g.runs_via}" {
+                text "{status.word(g.status)}" grow=1 when="{g.status != update_available or not g.update or not here}"
                 text "Windows build · Linux via {g.runs_via}" when="{g.runs_via}"
             }
 

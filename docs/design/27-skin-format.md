@@ -371,7 +371,8 @@ going back returns to it; one outside, such as a sidebar, keeps one position eve
 - Every element with an action needs an accessible name (S14), and so does every `art` and
   `image`. The name is the element's own text, a non-empty `label=` or `title=`, or an
   enclosing `field "<label>"`. A `card` or `module` with `link-action` needs `link=` text.
-  `tabs` is named by its sections.
+  `tabs` is named by its sections. The app writes each tab's title: `setup` reads "Linux setup" on
+  Linux and "Setup" on a Mac.
 - **`a11y-hidden=#true`** (S14) keeps a `text`, `badge` or `image` from screen readers; it
   changes nothing that is drawn. It is `#true` or `#false`, never an expression, and on any
   other element it is an unknown property. An `image` with it needs no `label`. The engine

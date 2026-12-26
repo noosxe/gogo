@@ -291,6 +291,7 @@ impl<'a> Binder<'a> {
                 id: slot.id,
                 at: n.span,
                 game: gogo_contract::Value::Null,
+                changes: false,
                 menu: false,
                 safe: false,
             };
