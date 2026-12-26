@@ -963,12 +963,15 @@ As built (PR F1, `CoreBackend`, read-only):
   `galaxy.setting` is the game's own, `galaxy.on` whether the next launch runs Comet
   (never without one installed). `wrapper`
   and `args` (the extra args only) hide the value of anything named like a secret, and a
-  folder outside home reads "custom path". A game that isn't built, and a Mac build,
-  get the neutral value: the built-in skins hide their cards about the setup unless
+  folder outside home reads "custom path". A game that isn't built gets
+  the neutral value: the built-in skins hide their cards about the setup unless
   `lane` is `linux_app` or `mac_app`, and "Runs with" while `renderer` is empty. Off Linux
   and for a Mac build (#797) they show "Runs with" as text (renderer, runtime, arguments)
   and leave out what the app refuses there: snapshots, setup, the cloud-save actions and,
-  on the game page, Update. It is
+  on the game page, Update. A Mac build has its `renderer`, `runtime` and `args` alone,
+  each the only option, from the `launch.conf` that setup applied last: its launcher keeps
+  to that until another setup succeeds, whatever the override file asks for since. A
+  portable app has those it was built with. It is
   read again, with `game`, when the game page is opened. A word of `wrapper` or `args`
   with a space in it is hidden whole. A game that can't be read raises one error screen,
   not one for each source or each visit.
@@ -977,8 +980,15 @@ As built (PR F1, `CoreBackend`, read-only):
   beats; a name that is secret by `is_secret` has no value at all (the app never reads
   it). Display switches count as `override`, `gogo-launch.toml`'s as `compat`.
   `compat.items` are the effective values with their layers; secrets are hidden,
-  addresses and folders outside home are not shown. `env-table` draws the rows (#745,
-  "As built: the env table").
+  addresses and folders outside home are not shown. On a Mac, `compat` is of a built game
+  only, with the layers of `mac-app compat`; a portable app's values are those it was built
+  with, and their source says "built into the app". So does the
+  renderer an app was built with, unless the override file or the compat entry names it:
+  nothing records whether gogo or a build flag picked it. What a Mac game or its app can
+  write is read with a size limit and never through a link. A file with a value over 4 KiB,
+  or with names and values that together are over 64 KiB or more than 500, counts as
+  unreadable, and one that can't be parsed is not quoted. `env-table` draws the rows
+  (#745, "As built: the env table").
 - **`game.snapshots` and `game.exes`** (#624, #627) are of built Linux games. Snapshots
   come from the store's own listing, never `linuxapp::snapshots::list`, which settles a
   pending rollback first: only finished snapshots that exist (or whose drive is away),

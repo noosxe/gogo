@@ -178,9 +178,12 @@ pub(crate) struct UnreadRecords;
 #[error("This game's files or settings could not be read.")]
 pub(crate) struct Unread;
 
-/// How a built Linux game runs, with nothing in it a skin may not see.
+/// How a built game runs, with nothing in it a skin may not see. A Mac app has only its
+/// renderer, runtime and arguments: nothing can be chosen for it here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Runner {
+    /// `linux` or `mac`.
+    pub platform: &'static str,
     pub renderer: String,
     pub renderer_options: Vec<String>,
     pub runtime_id: String,
@@ -196,7 +199,7 @@ pub(crate) struct Runner {
     /// Comet is here without a download.
     pub comet: bool,
     pub wrapper: Vec<String>,
-    /// The game's `extra_args`.
+    /// The game's `extra_args`; all the arguments of a Mac app.
     pub args: Vec<String>,
 }
 
@@ -289,10 +292,11 @@ pub(crate) trait Local: Send + Sync {
         None
     }
 
-    /// `linux-app compat`, `galaxy`, `display`, `wrapper` and `args` of the built Linux
-    /// game `id`; `None` when it isn't one. It reads the game's folders and may walk
-    /// them: call it off the runtime's workers.
-    fn runner(&self, _id: u64) -> Result<Option<Runner>, Unread> {
+    /// `linux-app compat`, `galaxy`, `display`, `wrapper` and `args` of the built game
+    /// `id`, or what a Mac app runs with when it isn't `linux`; `None` when it isn't
+    /// known. It reads the game's folders and may walk them: call it off the runtime's
+    /// workers.
+    fn runner(&self, _id: u64, _linux: bool) -> Result<Option<Runner>, Unread> {
         Ok(None)
     }
 
@@ -301,8 +305,9 @@ pub(crate) trait Local: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// `linux-app compat` of `id`, built or not.
-    fn compat(&self, _id: u64) -> Result<Option<Compat>, Unread> {
+    /// `linux-app compat` of `id`, built or not, or the settings of the Mac app `id` when
+    /// it isn't `linux`.
+    fn compat(&self, _id: u64, _linux: bool) -> Result<Option<Compat>, Unread> {
         Ok(None)
     }
 
@@ -386,7 +391,10 @@ impl Local for ThisMachine {
         Some(Checks::of(&report.findings))
     }
 
-    fn runner(&self, id: u64) -> Result<Option<Runner>, Unread> {
+    fn runner(&self, id: u64, linux: bool) -> Result<Option<Runner>, Unread> {
+        if !linux {
+            return super::reads::mac_runner(id);
+        }
         super::reads::runner(id)
     }
 
@@ -394,7 +402,10 @@ impl Local for ThisMachine {
         super::reads::env(id)
     }
 
-    fn compat(&self, id: u64) -> Result<Option<Compat>, Unread> {
+    fn compat(&self, id: u64, linux: bool) -> Result<Option<Compat>, Unread> {
+        if !linux {
+            return super::reads::mac_compat(id);
+        }
         super::reads::compat(id)
     }
 

@@ -89,7 +89,17 @@ impl Engine {
 
     pub(super) async fn compat(&self, id: u64) -> Read {
         let name = "game.compat";
-        match self.of_linux(name, id, move |local| local.compat(id)).await {
+        let read = if cfg!(target_os = "linux") {
+            self.of_linux(name, id, move |local| local.compat(id, true))
+                .await
+        } else {
+            let of_app = move |local: &dyn Local, linux| match linux {
+                true => Ok(None),
+                false => local.compat(id, false),
+            };
+            self.of_either(name, id, of_app).await
+        };
+        match read {
             Ok(Some(compat)) => (compat_value(&compat), Vec::new()),
             Ok(None) => (values::nothing(name), Vec::new()),
             Err(errors) => (values::nothing(name), errors),
@@ -178,7 +188,8 @@ impl Engine {
 
     pub(super) async fn runner(&self, id: u64) -> Read {
         let name = "game.runner";
-        match self.of_built(name, id, move |local| local.runner(id)).await {
+        let read = move |local: &dyn Local, linux| local.runner(id, linux);
+        match self.of_either(name, id, read).await {
             Ok(Some(runner)) => {
                 // Only Comet signs in, so only then is the token store asked.
                 let signed_in = runner.comet && self.session().await.ok().flatten().is_some();
@@ -284,7 +295,7 @@ fn runner_value(r: &Runner, signed_in: bool) -> Value {
         None => "default",
     };
     map([
-        ("platform", str("linux")),
+        ("platform", str(r.platform)),
         ("renderer", line(&r.renderer)),
         ("renderer_options", texts(&r.renderer_options)),
         (

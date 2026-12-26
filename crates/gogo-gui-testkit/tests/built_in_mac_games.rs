@@ -141,6 +141,68 @@ fn a_linux_build_still_offers_them() {
     }
 }
 
+/// `game.runner` as the app reads it for a Mac game: only the current renderer and
+/// runtime, and everything that is Linux's at rest.
+fn runs(scope: &mut FixtureScope) {
+    let map = |fields: &[(&str, Value)]| {
+        let fields = fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone()));
+        Value::Map(fields.collect())
+    };
+    let (text, one) = (Value::str, |w: &str| Value::List(vec![Value::str(w)]));
+    let (off, none) = (Value::Bool(false), Value::List(Vec::new()));
+    let display = [
+        ("mode", text("x11")),
+        ("hdr", off.clone()),
+        ("monitor", Value::Null),
+    ];
+    let galaxy = [
+        ("setting", text("default")),
+        ("state", text("not_installed")),
+        ("on", off),
+    ];
+    let runner = map(&[
+        ("platform", text("mac")),
+        ("renderer", text("dxmt")),
+        ("renderer_options", one("dxmt")),
+        (
+            "runtime",
+            map(&[("id", text("winecx")), ("version", text("24.0.7_7"))]),
+        ),
+        ("runtime_options", one("winecx")),
+        ("display", map(&display)),
+        ("galaxy", map(&galaxy)),
+        ("wrapper", none),
+        ("args", one("-windowed")),
+    ]);
+    scope.edit_call("game.runner", GAME_ID, |value| *value = runner);
+}
+
+/// With the real data of a Mac game nothing hidden comes back.
+#[test]
+fn what_a_mac_game_runs_with_brings_no_control_back() {
+    for skin in gogo_skins::builtin() {
+        let mut shown = 0;
+        for (what, page) in pages(*skin, &runs) {
+            let bad: Vec<_> = offered(&page)
+                .into_iter()
+                .filter(|name| REFUSED.iter().any(|r| name.starts_with(r)))
+                .collect();
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert!(page.reveals.is_empty(), "{what}: a Reveal");
+            if has_text(&page, "Runs with") {
+                shown += 1;
+                for text in ["dxmt", "winecx 24.0.7_7", "-windowed"] {
+                    assert!(has_text(&page, text), "{what}: {text}");
+                }
+                for text in ["Display mode", "Galaxy (Comet)", "Wrapper…", "Arguments…"] {
+                    assert!(!has_text(&page, text), "{what}: {text}");
+                }
+            }
+        }
+        assert!(shown > 0, "{}", skin.name);
+    }
+}
+
 #[test]
 fn what_a_mac_game_runs_with_is_text() {
     let words = |w: &[&str]| Value::List(w.iter().map(|w| Value::str(*w)).collect());
