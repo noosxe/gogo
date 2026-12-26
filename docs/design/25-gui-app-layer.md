@@ -551,7 +551,8 @@ skin has, not one trick at a time:
 - With no rows it says "No variables set"; with no list to read, "Nothing to show".
 - Its controls are the app's own: Edit on every row gogo doesn't set itself, Unset on a
   row the user's own layer sets (`own`, from the report's lines of that layer), and Add in the header (`env.edit` without a
-  name; not shown off Linux or for a Mac build). With `row-actions="menu"` a row's two are
+  name). Off Linux and for a Mac build it has none of them, nor Reveal: the rows are there
+  to read, and a secret stays masked. With `row-actions="menu"` a row's two are
   behind one button that opens the app's menu. The binder enters each call in the action
   table beside the skin's own, so a press is checked and identified the same way.
 - **The table is a guarded widget** ("Guarded widgets" above): its frame is lifted and its
@@ -964,7 +965,10 @@ As built (PR F1, `CoreBackend`, read-only):
   and `args` (the extra args only) hide the value of anything named like a secret, and a
   folder outside home reads "custom path". A game that isn't built, and a Mac build,
   get the neutral value: the built-in skins hide their cards about the setup unless
-  `lane` is `linux_app` or `mac_app`, and "Runs with" while `renderer` is empty. It is
+  `lane` is `linux_app` or `mac_app`, and "Runs with" while `renderer` is empty. Off Linux
+  and for a Mac build (#797) they show "Runs with" as text (renderer, runtime, arguments)
+  and leave out what the app refuses there: snapshots, setup, the cloud-save actions and,
+  on the game page, Update. It is
   read again, with `game`, when the game page is opened. A word of `wrapper` or `args`
   with a space in it is hidden whole. A game that can't be read raises one error screen,
   not one for each source or each visit.
@@ -981,7 +985,8 @@ As built (PR F1, `CoreBackend`, read-only):
   with the space as last measured. `exes` are the play tasks of `linux-app exes`, with a
   file name where a task has no name.
 - **`game.saves`** (#623) reads this machine alone: the sync record's `last_sync`, and
-  `disabled` when the cached cloud configuration says so. Anything else is `unchecked`,
+  `disabled` when the cached cloud configuration says so, for a Mac build too, whose files
+  are read with a size limit and never through a link. Anything else is `unchecked`,
   with no counts, files or check time, until `saves.check` has compared the game with the
   cloud. A game with no cloud saves reads `unchecked` until then, as a 404 is not cached.
 - **`saves.check`** (#800) is `saves status` in the background: the remote config, the

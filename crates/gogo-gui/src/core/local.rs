@@ -101,7 +101,7 @@ pub(crate) struct Shelved {
 }
 
 impl Built {
-    /// Whether the doctor can look at it: a Mac app only on a Mac.
+    /// Whether this machine can look into it: a Mac app only on a Mac.
     pub fn checkable(&self) -> bool {
         self.linux || cfg!(target_os = "macos")
     }
@@ -319,7 +319,7 @@ pub(crate) trait Local: Send + Sync {
 
     /// The sync record and the cached cloud configuration of the built game `id`.
     /// Nothing is asked of the cloud.
-    fn saves(&self, _id: u64) -> Result<Option<Saves>, Unread> {
+    fn saves(&self, _id: u64, _linux: bool) -> Result<Option<Saves>, Unread> {
         Ok(None)
     }
 
@@ -406,7 +406,10 @@ impl Local for ThisMachine {
         super::reads::exes(id).map(Some)
     }
 
-    fn saves(&self, id: u64) -> Result<Option<Saves>, Unread> {
+    fn saves(&self, id: u64, linux: bool) -> Result<Option<Saves>, Unread> {
+        if !linux {
+            return super::reads::mac_saves(id);
+        }
         super::reads::saves(id)
     }
 

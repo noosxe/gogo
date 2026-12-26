@@ -24,7 +24,8 @@ use super::art::ArtStore;
 use super::browser::Browser;
 use super::engine::PAGES_KEPT;
 use super::local::{
-    Built, Check, Checks, Installed, Local, Machine, Shelved, UnreadRecords, Unreadable,
+    Built, Check, Checks, Installed, Local, Machine, Saves, Shelved, Snapshots, Unread,
+    UnreadRecords, Unreadable,
 };
 use super::play::{Ended, Launcher, Started};
 use super::{CoreBackend, Engine, Parts};
@@ -1481,6 +1482,48 @@ impl Local for Checked {
             }],
             ..Checks::default()
         })
+    }
+}
+
+/// [`Two`], where every game asked about has snapshots and saves.
+struct Kept;
+
+impl Local for Kept {
+    fn installed(&self) -> Result<Installed, Unreadable> {
+        Two.installed()
+    }
+
+    fn read(&self, _: &[u64]) -> Result<Machine, UnreadRecords> {
+        Ok(Machine::default())
+    }
+
+    fn snapshots(&self, _: u64) -> Result<Option<Snapshots>, Unread> {
+        Ok(Some(Snapshots {
+            auto: true,
+            items: Vec::new(),
+        }))
+    }
+
+    fn saves(&self, _: u64, linux: bool) -> Result<Option<Saves>, Unread> {
+        Ok(Some(Saves {
+            disabled: false,
+            last_sync: Some(if linux { 1.0 } else { 2.0 }),
+        }))
+    }
+}
+
+/// 10 is a Linux build and 11 a Mac app: its saves are read on a Mac, nothing else is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mac_app_has_saves_on_a_mac_and_no_snapshots() {
+    let server = MockServer::start().await;
+    let mut rig = rig_on(&server, Arc::new(SignedIn(false)), Arc::new(Kept));
+    let mac = cfg!(target_os = "macos").then_some(2.0);
+    for (id, auto, synced) in [("10", true, Some(1.0)), ("11", false, mac)] {
+        let snapshots = value(&mut rig.model, "game.snapshots", &[id]).await;
+        assert_eq!(field(&snapshots, "auto"), &Value::Bool(auto), "{id}");
+        let saves = value(&mut rig.model, "game.saves", &[id]).await;
+        let synced = synced.map_or(Value::Null, Value::Num);
+        assert_eq!(field(&saves, "last_sync"), &synced, "{id}");
     }
 }
 

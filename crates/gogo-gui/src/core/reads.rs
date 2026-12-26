@@ -293,9 +293,22 @@ pub(super) fn saves(id: u64) -> Result<Option<Saves>, Unread> {
         disabled,
         last_sync: record
             .and_then(|r| r.last_sync)
-            .and_then(|at| at.to_string().parse::<jiff::Timestamp>().ok())
-            .map(|at| at.as_second() as f64),
+            .and_then(|at| seconds(&at.to_string())),
     }))
+}
+
+/// [`saves`] of a game built as a Mac app.
+pub(super) fn mac_saves(id: u64) -> Result<Option<Saves>, Unread> {
+    let found = gogo::cloud::on_disk::of_mac_game(id).map_err(|_| Unread)?;
+    Ok(found.map(|s| Saves {
+        disabled: s.disabled,
+        last_sync: s.last_sync.as_deref().and_then(seconds),
+    }))
+}
+
+fn seconds(at: &str) -> Option<f64> {
+    let at = at.parse::<jiff::Timestamp>().ok()?;
+    Some(at.as_second() as f64)
 }
 
 /// A `<id>[/<version>]` ref taken apart; a folder of the user's own has no name.
