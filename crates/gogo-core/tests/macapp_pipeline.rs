@@ -6609,3 +6609,271 @@ fn installer_failure_reports_the_inno_log() {
     }
     drop(guard);
 }
+
+/// What the desktop app's [`macapp::doctor::check`] says of the game of
+/// [`doctor_game`], programs stopped after `secs`: each finding by its check.
+fn app_check(
+    host: &macapp::doctor::Host,
+    secs: u64,
+) -> std::collections::BTreeMap<&'static str, (macapp::doctor::Level, String)> {
+    let limit = std::time::Duration::from_secs(secs);
+    let limits = macapp::doctor::Limits {
+        codesign: limit,
+        wine: limit,
+    };
+    let r = macapp::doctor::check("1000000001", host, limits).unwrap();
+    r.findings
+        .into_iter()
+        .map(|f| (f.check, (f.level, f.message)))
+        .collect()
+}
+
+/// A scratch home with [`doctor_game`] in it, for the tests of [`app_check`]: the
+/// scratch dir, the home, the app and a host.
+fn app_check_game(
+    t: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf, macapp::doctor::Host) {
+    let home = t.join("home");
+    // SAFETY: env mutation under the caller's ENV_LOCK.
+    unsafe {
+        std::env::set_var("GOGO_HOME", &home);
+        std::env::set_var("GOGO_CONFIG", t.join("config.toml"));
+        std::env::remove_var("GOGO_COMPAT_DIR");
+        std::env::set_var(
+            "GOGO_TEST_APPLICATIONS",
+            std::env::join_paths([t.join("apps"), t.join("own-apps")]).unwrap(),
+        );
+    }
+    let app = doctor_game(t, &home);
+    (home, app, doctor_host(t, true))
+}
+
+fn app_check_done(guard: std::sync::MutexGuard<'_, ()>) {
+    // SAFETY: env mutation under ENV_LOCK.
+    unsafe {
+        std::env::remove_var("GOGO_HOME");
+        std::env::remove_var("GOGO_CONFIG");
+        std::env::remove_var("GOGO_TEST_APPLICATIONS");
+        std::env::remove_var("WINEPREFIX");
+    }
+    drop(guard);
+}
+
+/// #797: the desktop app's check finds what the command does, changes nothing and gives
+/// Wine no prefix.
+#[test]
+fn the_apps_check_reads_only_and_says_no_place_of_the_app() {
+    use macapp::doctor::Level;
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (home, app, host) = app_check_game(t);
+    // As if the app itself had been started with one.
+    // SAFETY: env mutation under ENV_LOCK.
+    unsafe { std::env::set_var("WINEPREFIX", t.join("not-a-prefix")) };
+    std::fs::remove_file(t.join("wine.log")).unwrap();
+    let before = tree_digest(&home);
+
+    let found = app_check(&host, 60);
+    assert!(found.values().all(|(l, _)| *l == Level::Ok), "{found:#?}");
+    assert_eq!(found.len(), 10, "{found:#?}");
+    assert_eq!(found["bundle"].1, "Rebel.app (Rebel)");
+    assert_eq!(tree_digest(&home), before);
+    assert!(!t.join("not-a-prefix").exists());
+    let log = std::fs::read_to_string(t.join("wine.log")).unwrap();
+    assert!(log.starts_with("--version\nENV:\n"), "{log}");
+    assert!(!log.contains("wineserver"), "{log}");
+
+    // codesign names the app by its path.
+    let bad = app_check(&doctor_host(t, false), 60);
+    assert_eq!(
+        bad["codesign"],
+        (
+            Level::Fail,
+            "codesign --verify failed: Rebel.app: a sealed resource is missing or invalid".into()
+        )
+    );
+
+    // An override that doesn't parse, with a secret on the bad line.
+    let user = macapp::compat::user_path("1000000001");
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "[env]\nMY_TOKEN = \"CANARY\n").unwrap();
+    let found = app_check(&host, 60);
+    assert_eq!(found["compat"].0, Level::Fail);
+    assert!(!format!("{found:?}").contains("CANARY"), "{found:#?}");
+    std::fs::remove_file(&user).unwrap();
+
+    // A run log longer than what is read of it, and one that is elsewhere.
+    let logs = host.logs.join("1000000001");
+    std::fs::create_dir_all(&logs).unwrap();
+    let log = format!(
+        "# started: then\n# ---\n{}# ---\n# exit: 53\n# duration: 1s\n",
+        "noise\n".repeat(100_000)
+    );
+    std::fs::write(logs.join("20261023-120000-42.log"), &log).unwrap();
+    let latest = logs.join("latest.log");
+    std::os::unix::fs::symlink("20261023-120000-42.log", &latest).unwrap();
+    assert_eq!(
+        app_check(&host, 60)["log"],
+        (Level::Warn, "last run (then) exited 53 after 1s".into())
+    );
+    std::fs::write(t.join("elsewhere.log"), &log).unwrap();
+    std::fs::remove_file(&latest).unwrap();
+    std::os::unix::fs::symlink(t.join("elsewhere.log"), &latest).unwrap();
+    let elsewhere = &app_check(&host, 60)["log"].1;
+    assert!(elsewhere.ends_with("unreadable"), "{elsewhere}");
+    assert!(app.is_dir());
+
+    app_check_done(guard);
+}
+
+/// #797: a program that takes too long is stopped, and its check is neither good nor bad.
+#[test]
+fn the_apps_check_stops_what_takes_too_long() {
+    use macapp::doctor::Level;
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (home, _, mut host) = app_check_game(t);
+    let pids = t.join("pids");
+    let slow = format!(
+        "#!/bin/sh\necho $$ >> '{}'\nexec sleep 300\n",
+        pids.display()
+    );
+    let codesign = t.join("codesign-slow");
+    write_exec(&codesign, &slow);
+    host.codesign = Some(codesign);
+    write_exec(
+        &home.join("runtimes/winecx/24.0.7_7/engine/bin/wine"),
+        &slow,
+    );
+
+    let found = app_check(&host, 2);
+    // DXMT needs the runtime: not checked either, so not good.
+    let late: Vec<_> = found
+        .iter()
+        .filter(|(_, (l, _))| *l != Level::Ok)
+        .map(|(check, (l, message))| (*check, *l, message.as_str()))
+        .collect();
+    assert_eq!(
+        late,
+        [
+            (
+                "codesign",
+                Level::Warn,
+                "not finished: `codesign --verify` took too long and was stopped"
+            ),
+            ("renderer", Level::Warn, "DXMT: not checked (no runtime)"),
+            (
+                "runtime",
+                Level::Warn,
+                "not finished: `wine --version` of winecx/24.0.7_7 took too long and was stopped"
+            ),
+        ]
+    );
+    let pids = std::fs::read_to_string(&pids).unwrap();
+    assert_eq!(pids.lines().count(), 2);
+    for pid in pids.lines() {
+        let pid = rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap();
+        assert!(rustix::process::test_kill_process(pid).is_err(), "{pid:?}");
+    }
+
+    app_check_done(guard);
+}
+
+/// #797: an app that isn't there, is there twice or can't be trusted is one failed check,
+/// and nothing of it is run.
+#[test]
+fn the_apps_check_looks_only_into_an_app_play_would_start() {
+    use macapp::doctor::Level;
+    use std::os::unix::fs::PermissionsExt as _;
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (home, app, host) = app_check_game(t);
+    let bundle = |what: &str| {
+        std::fs::write(t.join("wine.log"), "").unwrap();
+        let found = app_check(&host, 60);
+        let (level, message) = &found["bundle"];
+        assert_eq!(*level, Level::Fail, "{what}: {message}");
+        assert!(message.contains(what), "{what}: {message}");
+        assert!(!message.contains('/'), "{message}");
+        assert!(!found.contains_key("codesign"), "{found:#?}");
+        assert!(!found.contains_key("runtime"), "{found:#?}");
+        assert_eq!(std::fs::read_to_string(t.join("wine.log")).unwrap(), "");
+    };
+
+    let mode = |m| std::fs::set_permissions(&app, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o777);
+    bundle("writable by anyone");
+    mode(0o755);
+    let toml = app.join("Contents/Resources/gogo-launch.toml");
+    let good = std::fs::read(&toml).unwrap();
+    std::fs::write(&toml, [&good[..], &[b'\n'; 2 << 20]].concat()).unwrap();
+    bundle("can't be used");
+    std::fs::remove_file(&toml).unwrap();
+    std::fs::write(t.join("elsewhere.toml"), &good).unwrap();
+    std::os::unix::fs::symlink(t.join("elsewhere.toml"), &toml).unwrap();
+    bundle("a link");
+    std::fs::remove_file(&toml).unwrap();
+    std::fs::write(&toml, &good).unwrap();
+
+    // Moved: found in one Applications folder, not chosen between two.
+    for dir in ["apps", "own-apps"] {
+        std::fs::create_dir_all(t.join(dir)).unwrap();
+    }
+    let (one, two) = (t.join("apps/Rebel.app"), t.join("own-apps/Rebel.app"));
+    std::fs::rename(&app, &one).unwrap();
+    assert_eq!(
+        app_check(&host, 60)["bundle"],
+        (Level::Ok, "Rebel.app (Rebel)".into())
+    );
+    let copied = std::process::Command::new("cp")
+        .arg("-Rp")
+        .args([&one, &two])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    bundle("in two places");
+    std::fs::remove_dir_all(&two).unwrap();
+    std::fs::rename(&one, t.join("aside")).unwrap();
+    bundle("nor in an Applications folder");
+    std::fs::rename(t.join("aside"), &app).unwrap();
+
+    // A portable app whose config names a program outside it.
+    let outside = home.join("runtimes/winecx/24.0.7_7/engine/bin/wine");
+    let portable = format!(
+        "{}\n[portable]\nwine = '{}'\ngame = \"game/Rebel\"\n",
+        String::from_utf8(good.clone()).unwrap(),
+        outside.display()
+    );
+    std::fs::write(&toml, portable).unwrap();
+    std::fs::write(t.join("wine.log"), "").unwrap();
+    assert_eq!(
+        app_check(&host, 60)["runtime"],
+        (Level::Fail, "the bundled Wine is not in the bundle".into())
+    );
+    assert_eq!(std::fs::read_to_string(t.join("wine.log")).unwrap(), "");
+    std::fs::write(&toml, &good).unwrap();
+
+    // Pipes nobody writes to, where the game's own files are looked for: with its exe
+    // gone, the info files too. The check still ends.
+    let game = home.join("games/1000000001/prefix/drive_c/GOG/Rebel");
+    std::fs::remove_file(game.join("Game.exe")).unwrap();
+    for pipe in ["ddraw.ini", "ddraw.dll", "goggame-0.info"] {
+        let made = std::process::Command::new("mkfifo")
+            .arg(game.join(pipe))
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    assert_eq!(app_check(&host, 60)["bundle"].0, Level::Ok);
+
+    // The game's state: a link isn't followed.
+    let state = home.join("games/1000000001/state.toml");
+    std::fs::rename(&state, t.join("state.toml")).unwrap();
+    std::os::unix::fs::symlink(t.join("state.toml"), &state).unwrap();
+    assert_eq!(app_check(&host, 60)["stamp"].0, Level::Fail);
+
+    app_check_done(guard);
+}

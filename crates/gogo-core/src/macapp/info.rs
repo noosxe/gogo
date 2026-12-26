@@ -42,6 +42,15 @@ impl GogGameInfo {
     }
 }
 
+/// The largest `.info` file that is read; GOG's are a few KiB.
+const MAX_INFO: u64 = 16 << 20;
+
+/// The text of the info file at `path`, or of the one it links to. `None` for what isn't
+/// a regular file: a pipe would never end.
+fn read_info(path: &Path) -> Option<String> {
+    String::from_utf8(super::guarded::read_linked(path, MAX_INFO).ok()?).ok()
+}
+
 /// Every readable `goggame-*.info` in `dir` (and one level down), with its
 /// path (task paths are relative to its dir), sorted by path.
 pub fn read_info_files(dir: &Path) -> Vec<(PathBuf, GogGameInfo)> {
@@ -50,7 +59,7 @@ pub fn read_info_files(dir: &Path) -> Vec<(PathBuf, GogGameInfo)> {
     paths
         .into_iter()
         .filter_map(|p| {
-            let info = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+            let info = serde_json::from_str(&read_info(&p)?).ok()?;
             Some((p, info))
         })
         .collect()
@@ -68,7 +77,7 @@ pub fn read_infos(dir: &Path) -> Vec<(String, GogGameInfo)> {
                 .strip_prefix("goggame-")?
                 .strip_suffix(".info")?
                 .to_string();
-            let info = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+            let info = serde_json::from_str(&read_info(p)?).ok()?;
             Some((id, info))
         })
         .collect();
@@ -136,7 +145,7 @@ pub fn root_game_id(dir: &Path) -> Option<String> {
     collect_info_files(dir, 0)
         .iter()
         .find_map(|p| {
-            let info: GogGameInfo = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+            let info: GogGameInfo = serde_json::from_str(&read_info(p)?).ok()?;
             info.root_game_id
         })
         .or_else(|| gog_game_ids(dir).into_iter().next())
@@ -148,7 +157,7 @@ pub fn root_game_id(dir: &Path) -> Option<String> {
 pub fn game_name(dir: &Path) -> Option<String> {
     let mut infos: Vec<GogGameInfo> = collect_info_files(dir, 0)
         .iter()
-        .filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok())
+        .filter_map(|p| serde_json::from_str(&read_info(p)?).ok())
         .filter(|i: &GogGameInfo| i.name.is_some())
         .collect();
     infos.sort_by_key(|i| {
@@ -174,7 +183,7 @@ pub fn find_entry_point(dir: &Path) -> Result<PathBuf, MacAppError> {
     let mut game: Option<PathBuf> = None;
     let mut fallback: Option<PathBuf> = None;
     for info_path in &infos {
-        let Ok(raw) = std::fs::read_to_string(info_path) else {
+        let Some(raw) = read_info(info_path) else {
             continue;
         };
         let Ok(info) = serde_json::from_str::<GogGameInfo>(&raw) else {
@@ -222,7 +231,7 @@ pub fn play_variants(dir: &Path) -> Vec<PlayVariant> {
     infos.sort();
     let mut out: Vec<PlayVariant> = Vec::new();
     for info_path in &infos {
-        let Ok(raw) = std::fs::read_to_string(info_path) else {
+        let Some(raw) = read_info(info_path) else {
             continue;
         };
         let Ok(info) = serde_json::from_str::<GogGameInfo>(&raw) else {
@@ -371,6 +380,33 @@ fn collect_info_files(dir: &Path, depth: u8) -> Vec<PathBuf> {
 #[cfg(test)]
 mod task_path_tests {
     use super::*;
+
+    #[test]
+    fn an_info_file_is_a_file_of_a_sane_size_or_a_link_to_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        std::fs::write(game.join("game.exe"), "MZ").unwrap();
+        let info = r#"{"gameId":"1","name":"T","playTasks":[
+            {"type":"FileTask","category":"game","isPrimary":true,"path":"game.exe"}]}"#;
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::write(&elsewhere, info).unwrap();
+        // Read plainly, a pipe nobody writes to never answers.
+        let pipe = game.join("goggame-0.info");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let large = std::fs::File::create(game.join("goggame-2.info")).unwrap();
+        std::io::Write::write_all(&mut &large, info.as_bytes()).unwrap();
+        std::io::Write::write_all(&mut &large, &vec![b' '; MAX_INFO as usize]).unwrap();
+        assert!(find_entry_point(&game).is_err());
+        assert!(read_info_files(&game).is_empty() && read_infos(&game).is_empty());
+        assert!(play_variants(&game).is_empty() && game_name(&game).is_none());
+
+        std::os::unix::fs::symlink(&elsewhere, game.join("goggame-1.info")).unwrap();
+        assert_eq!(find_entry_point(&game).unwrap(), game.join("game.exe"));
+        assert_eq!(read_info_files(&game).len(), 1);
+        assert_eq!(game_name(&game).as_deref(), Some("T"));
+    }
 
     #[test]
     fn task_path_ignores_case_like_windows() {

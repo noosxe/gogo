@@ -5,8 +5,11 @@
 //! only thing it changes is, with [`DoctorOptions::stop_leftovers`], Wine
 //! processes a dead launcher left running in this game's prefix (#103).
 
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -17,7 +20,7 @@ use super::compat;
 use super::error::MacAppError;
 use super::launch::{self, GameDirs, GameState, LaunchToml};
 use super::renderer::{self, Renderer, RendererRef};
-use super::{catalog, d3dmetal, ddraw, installer, store};
+use super::{bundle, catalog, d3dmetal, ddraw, guarded, installer, moved, store};
 
 /// How bad a finding is. Only [`Level::Fail`] fails the command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -143,13 +146,144 @@ impl Report {
     }
 }
 
+/// How long the programs a [`check`] starts may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// `codesign`, which reads the whole bundle: several GB for a portable one.
+    pub codesign: Duration,
+    /// `wine --version`: a runtime's first run can wait for Rosetta to translate it.
+    pub wine: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            codesign: Duration::from_secs(120),
+            wine: Duration::from_secs(30),
+        }
+    }
+}
+
+/// What the desktop app is told by [`check`], beyond the checks themselves.
+struct How<'a> {
+    host: &'a Host,
+    stop_leftovers: bool,
+    /// `None`: the command, which waits, and trusts the files it was pointed at.
+    limits: Option<Limits>,
+}
+
+impl How<'_> {
+    /// A file of the bundle or the game's dir.
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match self.limits {
+            None => std::fs::read(path),
+            Some(_) => guarded::read(path),
+        }
+    }
+
+    /// Run `cmd`, for at most what `limit` picks.
+    fn run(&self, cmd: &mut Command, limit: fn(&Limits) -> Duration) -> io::Result<Output> {
+        match &self.limits {
+            None => cmd.output(),
+            // `wine --version` ends before it looks at a prefix. It gets none anyway.
+            Some(limits) => guarded::output(cmd.env_remove("WINEPREFIX"), limit(limits)),
+        }
+    }
+}
+
+/// `what` ran out of time: neither good nor bad.
+fn not_finished(check: &'static str, what: &str, gogid: &str) -> Finding {
+    Finding::warn(
+        check,
+        format!("not finished: {what} took too long and was stopped"),
+        format!("`gogo mac-app doctor {gogid}` in a terminal waits for it"),
+    )
+}
+
+/// [`doctor`] for the desktop app: nothing of the user's is stopped, `codesign` and
+/// `wine --version` get a time limit, the bundle's and the game's files are read with a
+/// size limit and not through links, and a bundle [`bundle::launcher_of`] would not run
+/// is not looked into. No message says where the bundle is, nor quotes an override file,
+/// which may hold secrets.
+pub fn check(gogid: &str, host: &Host, limits: Limits) -> Result<Report, MacAppError> {
+    compat::validate_gogid(gogid)?;
+    let how = How {
+        host,
+        stop_leftovers: false,
+        limits: Some(limits),
+    };
+    let mut report = examine(gogid, &how)?;
+    if let Some(app) = &report.bundle {
+        let (path, name) = (app.to_string_lossy(), app_name(app));
+        for f in &mut report.findings {
+            f.message = f.message.replace(&*path, &name);
+        }
+    }
+    Ok(report)
+}
+
+fn app_name(app: &Path) -> Cow<'_, str> {
+    app.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// Why [`check`] doesn't look into `app`, where the game's app is now or was last.
+fn unusable(app: &Path, gogid: &str) -> Option<Finding> {
+    let rebuild = rebuild_hint(gogid);
+    match moved::locate(app, gogid) {
+        moved::Located::Twice(..) => Some(Finding::fail(
+            "bundle",
+            format!(
+                "{} is not where it was, and is in two places: this Mac's Applications folder \
+                 and your own",
+                app_name(app)
+            ),
+            "remove the one you don't use",
+        )),
+        moved::Located::Nowhere => Some(Finding::fail(
+            "bundle",
+            format!(
+                "{} is not where it was, nor in an Applications folder",
+                app_name(app)
+            ),
+            format!("put it back, or {rebuild}"),
+        )),
+        moved::Located::At(app) => bundle::launcher_of(&app, gogid).is_none().then(|| {
+            Finding::fail(
+                "bundle",
+                format!(
+                    "{} can't be used: a file of it is missing, broken, a link or writable by \
+                     anyone, or it is another game's app",
+                    app_name(&app)
+                ),
+                rebuild,
+            )
+        }),
+    }
+}
+
 /// Run every check for `target`, a gogid or a v2 bundle path. Errors only
 /// when the target names no game at all; everything else is a finding.
 pub fn doctor(target: &str, opts: &DoctorOptions) -> Result<Report, MacAppError> {
+    let how = How {
+        host: &opts.host,
+        stop_leftovers: opts.stop_leftovers,
+        limits: None,
+    };
+    examine(target, &how)
+}
+
+fn examine(target: &str, how: &How<'_>) -> Result<Report, MacAppError> {
     let given_bundle = (!is_gogid(target)).then(|| launch::absolute(Path::new(target)));
     let gogid = super::setup::target_gogid(target)?;
     let dirs = GameDirs::for_game(&gogid)?;
-    let state = GameState::load(&dirs.state_toml);
+    let state = match how.limits {
+        None => GameState::load(&dirs.state_toml),
+        Some(_) => match guarded::read(&dirs.state_toml) {
+            Ok(raw) => GameState::parse(&String::from_utf8_lossy(&raw), &dirs.state_toml).map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        },
+    };
     let mut f = Vec::new();
     f.extend(check_location(&gogid, &dirs));
 
@@ -164,15 +298,19 @@ pub fn doctor(target: &str, opts: &DoctorOptions) -> Result<Report, MacAppError>
                 .map(GameState::bundle_now)
         })
         .or_else(|| super::portable::portable_target(&gogid));
+    let refused = bundle
+        .as_deref()
+        .filter(|_| how.limits.is_some())
+        .and_then(|b| unusable(b, &gogid));
     let toml_raw = bundle
         .as_ref()
         .map(|b| b.join("Contents/Resources/gogo-launch.toml"))
-        .map(|p| {
-            std::fs::read(&p)
-                .map(|raw| (p.clone(), raw))
-                .map_err(|e| (p, e))
-        });
+        .map(|p| how.read(&p).map(|raw| (p.clone(), raw)).map_err(|e| (p, e)));
     let baked = match &toml_raw {
+        _ if refused.is_some() => {
+            f.extend(refused);
+            None
+        }
         None => {
             f.push(Finding::fail(
                 "bundle",
@@ -208,12 +346,12 @@ pub fn doctor(target: &str, opts: &DoctorOptions) -> Result<Report, MacAppError>
         },
     };
     if let (Some(b), Some(_)) = (&bundle, &baked) {
-        f.push(check_codesign(&opts.host, b, &gogid));
+        f.push(check_codesign(how, b, &gogid));
     }
     if let (Some(b), Some((t, raw))) = (&bundle, &baked)
         && let Some(p) = &t.portable
     {
-        portable_checks(b, t, p, raw, &dirs, &gogid, opts, &mut f);
+        portable_checks(b, t, p, raw, &dirs, &gogid, how, &mut f);
         return Ok(Report {
             gogid,
             bundle,
@@ -231,7 +369,11 @@ pub fn doctor(target: &str, opts: &DoctorOptions) -> Result<Report, MacAppError>
     if let Err(e) = &l4 {
         f.push(Finding::fail(
             "compat",
-            e.to_string(),
+            match how.limits {
+                None => e.to_string(),
+                // The error quotes the line.
+                Some(_) => "your override file for this game can't be read".to_string(),
+            },
             format!("fix or remove {}", compat::user_path(&gogid).display()),
         ));
     }
@@ -264,8 +406,11 @@ pub fn doctor(target: &str, opts: &DoctorOptions) -> Result<Report, MacAppError>
     };
 
     if let Some(eff) = &eff {
-        let rt = check_runtime(&eff.runtime, &gogid, &mut f);
-        check_renderer(&eff.renderer, rt.as_ref(), eff, &dirs, &gogid, &mut f);
+        let rt = check_runtime(&eff.runtime, &gogid, how, &mut f);
+        let rt = rt.as_ref().map_err(|level| *level);
+        let conf = how.read(&dirs.launch_conf).unwrap_or_default();
+        let conf = String::from_utf8_lossy(&conf);
+        check_renderer(&eff.renderer, rt, eff, &dirs, &conf, &gogid, &mut f);
         check_d3dmetal(&eff.renderer, state.as_ref(), eff, &dirs, &mut f);
     }
     if let Some((_, raw)) = &baked {
@@ -279,16 +424,16 @@ pub fn doctor(target: &str, opts: &DoctorOptions) -> Result<Report, MacAppError>
     }
     f.push(check_links(&dirs, &gogid));
     f.push(check_rosetta(
-        &opts.host,
+        how.host,
         eff.as_ref().map(|e| e.runtime.as_str()),
     ));
     f.push(check_processes(
         &dirs,
         state.as_ref(),
-        opts.stop_leftovers,
+        how.stop_leftovers,
         &gogid,
     ));
-    f.push(check_log(&opts.host.logs.join(&gogid)));
+    f.push(how.check_log(&gogid));
 
     Ok(Report {
         gogid,
@@ -309,7 +454,7 @@ fn portable_checks(
     raw: &[u8],
     dirs: &GameDirs,
     gogid: &str,
-    opts: &DoctorOptions,
+    how: &How<'_>,
     f: &mut Vec<Finding>,
 ) {
     let res = bundle.join("Contents/Resources");
@@ -322,13 +467,31 @@ fn portable_checks(
     f.push(compat);
 
     let wine = res.join(&p.wine);
-    if wine.is_file() {
+    // Its config could name any program.
+    let inside = || {
+        let (wine, res) = (wine.canonicalize(), res.canonicalize());
+        wine.is_ok_and(|w| res.is_ok_and(|r| w.starts_with(r)))
+    };
+    if how.limits.is_some() && wine.is_file() && !inside() {
+        f.push(Finding::fail(
+            "runtime",
+            "the bundled Wine is not in the bundle",
+            rebuild.clone(),
+        ));
+    } else if wine.is_file() {
         let mut cmd = Command::new(&wine);
         cmd.arg("--version");
         if let Some(fw) = &p.frameworks {
             cmd.env("DYLD_FALLBACK_LIBRARY_PATH", res.join(fw));
         }
-        match cmd.output() {
+        match how.run(&mut cmd, |l| l.wine) {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                f.push(not_finished(
+                    "runtime",
+                    "the bundled `wine --version`",
+                    gogid,
+                ));
+            }
             Ok(out) if out.status.success() => {
                 let v = String::from_utf8_lossy(&out.stdout);
                 f.push(Finding::ok(
@@ -443,9 +606,9 @@ fn portable_checks(
         }
     });
     f.push(check_links(dirs, gogid));
-    f.push(check_rosetta(&opts.host, None));
-    f.push(check_processes(dirs, None, opts.stop_leftovers, gogid));
-    f.push(check_log(&opts.host.logs.join(gogid)));
+    f.push(check_rosetta(how.host, None));
+    f.push(check_processes(dirs, None, how.stop_leftovers, gogid));
+    f.push(how.check_log(gogid));
 }
 
 fn is_gogid(s: &str) -> bool {
@@ -458,15 +621,16 @@ fn rebuild_hint(gogid: &str) -> String {
 
 // — the checks —
 
-fn check_codesign(host: &Host, bundle: &Path, gogid: &str) -> Finding {
-    let Some(codesign) = &host.codesign else {
+fn check_codesign(how: &How<'_>, bundle: &Path, gogid: &str) -> Finding {
+    let Some(codesign) = &how.host.codesign else {
         return Finding::ok("codesign", "skipped: no codesign on this host");
     };
-    match Command::new(codesign)
-        .args(["--verify", "--deep", "--strict"])
-        .arg(bundle)
-        .output()
-    {
+    let mut cmd = Command::new(codesign);
+    cmd.args(["--verify", "--deep", "--strict"]).arg(bundle);
+    match how.run(&mut cmd, |l| l.codesign) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            not_finished("codesign", "`codesign --verify`", gogid)
+        }
         Ok(out) if out.status.success() => Finding::ok("codesign", "signature valid"),
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -501,9 +665,28 @@ fn check_compat(gogid: &str, lane: Option<compat::Lane>) -> Finding {
 }
 
 /// The effective runtime is resolvable and probes; a `path:` one (a host
-/// Wine, #125) works but warns.
-fn check_runtime(r: &str, gogid: &str, f: &mut Vec<Finding>) -> Option<super::runtime::Runtime> {
-    match launch::resolve_ref(r) {
+/// Wine, #125) works but warns. Without one, how bad it is that what needs it
+/// can't be checked: that a runtime is broken is said once.
+fn check_runtime(
+    r: &str,
+    gogid: &str,
+    how: &How<'_>,
+    f: &mut Vec<Finding>,
+) -> Result<super::runtime::Runtime, Level> {
+    let late = Cell::new(false);
+    let run = |cmd: &mut Command| {
+        how.run(cmd, |l| l.wine)
+            .inspect_err(|e| late.set(e.kind() == io::ErrorKind::TimedOut))
+    };
+    match launch::resolve_ref_by(r, &run) {
+        Err(_) if late.get() => {
+            f.push(not_finished(
+                "runtime",
+                &format!("`wine --version` of {r}"),
+                gogid,
+            ));
+            Err(Level::Warn)
+        }
         Ok(rt) if r.starts_with("path:") => {
             f.push(Finding::warn(
                 "runtime",
@@ -514,11 +697,11 @@ fn check_runtime(r: &str, gogid: &str, f: &mut Vec<Finding>) -> Option<super::ru
                 ),
                 format!("gogo mac-app --retarget {gogid} --runtime winecx"),
             ));
-            Some(rt)
+            Ok(rt)
         }
         Ok(rt) => {
             f.push(Finding::ok("runtime", format!("{r} ({})", rt.version)));
-            Some(rt)
+            Ok(rt)
         }
         Err(e) => {
             let hint = match r.strip_prefix("path:") {
@@ -534,7 +717,7 @@ fn check_runtime(r: &str, gogid: &str, f: &mut Vec<Finding>) -> Option<super::ru
                 }
             };
             f.push(Finding::fail("runtime", format!("{r}: {e}"), hint));
-            None
+            Err(Level::Ok)
         }
     }
 }
@@ -553,9 +736,10 @@ fn ddrawcompat_loaded(fix: String) -> Finding {
 /// (DXMT, D3DMetal), or `ddraw.dll` beside the exe (cnc-ddraw).
 fn check_renderer(
     r: &str,
-    rt: Option<&super::runtime::Runtime>,
+    rt: Result<&super::runtime::Runtime, Level>,
     eff: &LaunchToml,
     dirs: &GameDirs,
+    launch_conf: &str,
     gogid: &str,
     f: &mut Vec<Finding>,
 ) {
@@ -568,7 +752,7 @@ fn check_renderer(
             .dll_overrides
             .get("ddraw")
             .is_some_and(|v| v.starts_with('n'))
-            || std::fs::read_to_string(&dirs.launch_conf).is_ok_and(|c| c.contains("ddraw=n")))
+            || launch_conf.contains("ddraw=n"))
     {
         f.push(ddrawcompat_loaded(format!(
             "drop ddraw from dll_overrides in {}, then {setup}",
@@ -611,12 +795,16 @@ fn check_renderer(
         )),
         Renderer::Dxmt | Renderer::D3dMetal => {
             let name = rref.renderer.name();
-            let Some(rt) = rt else {
-                f.push(Finding::ok(
-                    "renderer",
-                    format!("{name}: not checked (no runtime)"),
-                ));
-                return;
+            let rt = match rt {
+                Ok(rt) => rt,
+                Err(level) => {
+                    f.push(Finding::new(
+                        "renderer",
+                        level,
+                        format!("{name}: not checked (no runtime)"),
+                    ));
+                    return;
+                }
             };
             if !rt.is_crossover() {
                 f.push(Finding::fail(
@@ -1142,7 +1330,33 @@ fn cwds() -> Vec<(u32, String, PathBuf)> {
 
 // — the last launch (#77) —
 
+/// How much of each end of a run log [`check`] reads: gogo's lines are there.
+const LOG_ENDS: u64 = 64 << 10;
+
+impl How<'_> {
+    fn check_log(&self, gogid: &str) -> Finding {
+        let dir = self.host.logs.join(gogid);
+        if self.limits.is_none() {
+            return check_log(&dir);
+        }
+        check_log_by(&dir, |run| {
+            // `latest.log` is a link to a run beside it.
+            let run = match std::fs::read_link(run) {
+                Ok(to) if to.components().count() == 1 => dir.join(to.file_name()?),
+                Ok(_) => return None,
+                Err(_) => run.to_path_buf(),
+            };
+            let raw = guarded::read_ends(&run, LOG_ENDS).ok()?;
+            Some(String::from_utf8_lossy(&raw).into_owned())
+        })
+    }
+}
+
 pub(crate) fn check_log(dir: &Path) -> Finding {
+    check_log_by(dir, |run| std::fs::read_to_string(run).ok())
+}
+
+fn check_log_by(dir: &Path, read: impl Fn(&Path) -> Option<String>) -> Finding {
     let latest = dir.join("latest.log");
     let run = if latest.is_file() {
         Some(latest)
@@ -1164,7 +1378,7 @@ pub(crate) fn check_log(dir: &Path) -> Finding {
     let Some(run) = run else {
         return Finding::ok("log", "no launches yet");
     };
-    let Ok(raw) = std::fs::read_to_string(&run) else {
+    let Some(raw) = read(&run) else {
         return Finding::ok("log", format!("{} unreadable", run.display()));
     };
     let field = |k: &str| {
@@ -1271,7 +1485,7 @@ mod tests {
         let eff = LaunchToml::parse(eff, Path::new("t")).unwrap();
         let check = |r: &str| {
             let mut f = Vec::new();
-            check_renderer(r, Some(&rt), &eff, &dirs, "1", &mut f);
+            check_renderer(r, Ok(&rt), &eff, &dirs, "", "1", &mut f);
             let f = f.pop().unwrap();
             (f.message, f.hint.unwrap_or_default())
         };

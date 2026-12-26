@@ -144,8 +144,9 @@ pub fn is_ddrawcompat(game_dir: &Path) -> bool {
 
 /// Is the file at `path` DDrawCompat, by its log strings, whatever its name?
 pub fn is_ddrawcompat_file(path: &Path) -> bool {
-    // DDrawCompat is a few MB; a big DLL beside the exe isn't it, and isn't read.
-    if std::fs::metadata(path).map_or(true, |m| m.len() > 64 << 20) {
+    // DDrawCompat is a few MB; a big DLL beside the exe isn't it, and isn't read. Nor
+    // is a pipe, which would never end.
+    if std::fs::metadata(path).map_or(true, |m| !m.is_file() || m.len() > 64 << 20) {
         return false;
     }
     std::fs::read(path).is_ok_and(|bytes| {
@@ -249,7 +250,7 @@ pub fn is_games(game_dir: &Path) -> bool {
 /// Is the `ddraw.dll` in `game_dir` the one [`apply`] put there (its
 /// `ddraw.ini` is gogo's)?
 pub fn is_gogo(game_dir: &Path) -> bool {
-    std::fs::read_to_string(game_dir.join("ddraw.ini")).is_ok_and(|s| s.starts_with("; gogo:"))
+    super::guarded::starts_with(&game_dir.join("ddraw.ini"), b"; gogo:")
 }
 
 /// Undo [`apply`] when the game moves to another renderer: remove
@@ -356,6 +357,29 @@ mod stand_in_tests {
         // A DDrawCompat named ddraw.dll is #199's case, not this one.
         std::fs::rename(game.join("xdd.dll"), game.join("ddraw.dll")).unwrap();
         assert_eq!(ddrawcompat_import(&game, &imports(&["ddraw.dll"])), None);
+    }
+
+    #[test]
+    fn only_the_start_of_a_regular_ini_says_it_is_gogos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ini = tmp.path().join("ddraw.ini");
+        assert!(!is_gogo(tmp.path()));
+        std::fs::write(&ini, "; go").unwrap();
+        assert!(!is_gogo(tmp.path()));
+        std::fs::write(&ini, DDRAW_INI).unwrap();
+        assert!(is_gogo(tmp.path()));
+        // Oversized (sparse), and not text at its end: a read of it all would say no.
+        let mut file = std::fs::File::options().write(true).open(&ini).unwrap();
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(1 << 30)).unwrap();
+        std::io::Write::write_all(&mut file, &[0xff]).unwrap();
+        assert!(is_gogo(tmp.path()));
+        std::fs::remove_file(&ini).unwrap();
+        // Read plainly, a pipe nobody writes to never answers.
+        let made = std::process::Command::new("mkfifo")
+            .args([&ini, &tmp.path().join("ddraw.dll")])
+            .status();
+        assert!(made.unwrap().success());
+        assert!(!is_gogo(tmp.path()) && !is_ddrawcompat(tmp.path()));
     }
 
     #[test]

@@ -112,7 +112,12 @@ pub fn executable(app: &Path) -> Option<PathBuf> {
         &resources.join("gogo-launch.toml"),
         &resources.join("launch.conf"),
     ];
-    if !dirs.iter().all(|d| ours(d, true)) || !configs.iter().all(|f| ours(f, false)) {
+    // They are read whole.
+    let small = |f: &Path| {
+        f.metadata()
+            .is_ok_and(|m| m.len() <= super::guarded::MAX_CONFIG)
+    };
+    if !dirs.iter().all(|d| ours(d, true)) || !configs.iter().all(|f| ours(f, false) && small(f)) {
         return None;
     }
     let plist = std::fs::read_to_string(info).ok()?;

@@ -824,15 +824,18 @@ pub struct GameState {
 impl GameState {
     pub fn load(path: &Path) -> Result<Option<GameState>, MacAppError> {
         match std::fs::read_to_string(path) {
-            Ok(raw) => toml::from_str(&raw)
-                .map(Some)
-                .map_err(|e| MacAppError::Compat {
-                    path: path.to_path_buf(),
-                    reason: e.to_string(),
-                }),
+            Ok(raw) => GameState::parse(&raw, path).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// The state in `raw`, the text of the file at `path`.
+    pub fn parse(raw: &str, path: &Path) -> Result<GameState, MacAppError> {
+        toml::from_str(raw).map_err(|e| MacAppError::Compat {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
+        })
     }
 }
 
@@ -872,12 +875,13 @@ pub fn runtime_ref(rt: &Runtime) -> String {
 
 /// Resolve a runtime reference to a runnable runtime (probed).
 pub fn resolve_ref(r: &str) -> Result<Runtime, MacAppError> {
+    resolve_ref_by(r, &std::process::Command::output)
+}
+
+/// [`resolve_ref`], its probe run by `run`.
+pub fn resolve_ref_by(r: &str, run: runtime::Run<'_>) -> Result<Runtime, MacAppError> {
     if let Some(dir) = r.strip_prefix("path:") {
-        return runtime::resolve(&runtime::RuntimeOptions {
-            mode: RuntimeMode::Path,
-            runtime_path: Some(PathBuf::from(dir)),
-            version: None,
-        });
+        return runtime::resolve_explicit(Some(Path::new(dir)), "path", RuntimeMode::Path, run);
     }
     let (id, ver) = match r.split_once('/') {
         Some((id, ver)) => (id, Some(ver)),
@@ -886,7 +890,7 @@ pub fn resolve_ref(r: &str) -> Result<Runtime, MacAppError> {
     let (m, _) = super::store::installed(id, ver).ok_or_else(|| MacAppError::RuntimeNotFound {
         tried: format!("runtime `{r}` is not in the store (`gogo runtimes install {id}`)"),
     })?;
-    runtime::from_store(&m)
+    runtime::from_store_by(&m, run)
 }
 
 /// `wineserver` next to the runtime's wine binary.
