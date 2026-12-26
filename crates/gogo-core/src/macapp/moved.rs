@@ -118,14 +118,14 @@ pub fn record(gogid: &str, was: &Path, app: &Path) -> Result<(), MacAppError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::macapp::launch;
     use std::os::unix::fs::PermissionsExt as _;
 
     const ID: &str = "1207659013";
 
-    fn build(app: &Path, gogid: &str) {
+    pub(in crate::macapp) fn build(app: &Path, gogid: &str) {
         let (dir, name) = (app.parent().unwrap(), app.file_stem().unwrap());
         let b = bundle::layout(dir, name.to_str().unwrap());
         bundle::create_layout(&b).unwrap();
