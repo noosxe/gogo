@@ -276,9 +276,10 @@ is bounded, so a huge file can't fill memory or hold the lock).
   "carry": { "42/1207658930": 12 } }
 ```
 
-- gogo's state of each play session a Linux game launcher recorded (design 18 §7.3), keyed
-  by `<gogid>/<run id>`. A frontend reads the `logs/<gogid>/sessions` file of every
-  set-up Linux game into it when it starts and after a game ends; a session is added once.
+- gogo's state of each play session a game launcher recorded (design 18 §7.3, on macOS
+  design 16 §8), keyed by `<gogid>/<run id>`. A frontend reads the
+  `<logs>/<gogid>/sessions` file of every set-up game (`<logs>` is `~/Library/Logs/gogo`
+  on macOS) into it when it starts and after a game ends; a session is added once.
   A read changes a kept session only when reporting is off: a `pending` one becomes
   `skipped` (`reporting_off`).
 - `games`: per game, where the last read left its file. `offset` is the byte before
@@ -289,6 +290,7 @@ is bounded, so a huge file can't fill memory or hold the lock).
 - `account` is the start record's, else the one signed in at the read
   (`account_inferred: true`); `null` when no one is signed in. When the token store
   doesn't answer, such a session waits for a later read.
+- Whether a start's launcher still runs is asked of `/proc` on Linux and of `ps` on macOS.
 - A start the game is still playing, or whose account isn't known yet, waits. A start
   whose launcher is gone, with no end, waits until its file has been still for 10 min,
   then is kept as `orphan`, counting nothing.
@@ -342,7 +344,8 @@ is bounded, so a huge file can't fill memory or hold the lock).
 - To start again: look at the file, then remove it. A new store reads the launchers'
   files from their start and takes every session in them again, as `reporting_off`: it
   has no marks yet, so none of them is sent (D5).
-- Clocks. The duration comes from the start's clock kind: `mono` stops in suspend,
+- Clocks. The duration comes from the start's clock kind: `mono` (`CLOCK_MONOTONIC`, on
+  macOS `CLOCK_UPTIME_RAW`) stops in suspend,
   `boot` doesn't, so a `boot` session left open across a suspend counts the time
   suspended. A wall clock that was ahead at a start, then set right, makes that session
   end ahead of the clock: it is not kept at that read, never counted twice.

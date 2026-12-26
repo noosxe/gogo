@@ -1546,7 +1546,8 @@ default; L4 `env` can set it.
 
 **Play sessions** (launcher 20, `docs/24-gog-playtime.md` §8.5–§8.7). Beside the run logs,
 `sessions` gets one `\n`-ended line per record, each written by one `printf` and never
-rewritten or pruned. Each record also starts with a `\n`, so one written after a torn
+rewritten or pruned. The Mac's launcher writes the same records; what differs there is in
+design 16 §8. Each record also starts with a `\n`, so one written after a torn
 line is read whole; gogo skips the empty lines:
 
 ```text

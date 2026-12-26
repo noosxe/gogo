@@ -674,7 +674,8 @@ both the same way.
 
 ## 8. Launcher contract (#66)
 
-In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascript`:
+In order, in bash, with no other dependencies than `/usr/bin/shasum`, `osascript` and
+`/usr/bin/perl` (the clock for play sessions):
 
 1. `source Resources/launch.conf`, then `games/<gogid>/launch.conf` if present (for a game in
    a library, the dir `<state>/game-locations/<gogid>` names: design 18 §6.1).
@@ -766,7 +767,8 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
   be helped: a launcher from before that reads a newer one's record as stale, so when it
   tears down it ends the newer one's game too, until its bundle is rebuilt. Stale files (a dead pid, or a reused
   pid with another start time) are ignored and removed.
-- *#986 launcher version.* The script has a `LAUNCHER_VERSION=` line (1), which
+- *#986 launcher version.* The script has a `LAUNCHER_VERSION=` line (2: since then it
+  records play sessions), which
   `launch.log` and the run log's header name. A bundle is signed, so it keeps the
   launcher it was built with; one built before this has no version, until a rebuild.
 - *#986 what the caller learns.* A caller that sets `GOGO_LAUNCHER_STARTED=<path>` gets
@@ -778,6 +780,28 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum` and `osascr
   the game didn't run. The launcher removes both when it starts, takes the variable out
   of the game's environment (a "Try next renderer" relaunch gets it back), and refuses
   a file or link put there since. Not set: nothing is written.
+- *#1065 play sessions.* Each run is recorded in `~/Library/Logs/gogo/<gogid>/sessions`,
+  in the format and with the shell code of the Linux launcher (design 18 §7.3; the shared
+  part is `RECORDS_SH` in `state/sessions/records.rs`, the rest is each launcher's own).
+  The log pruning doesn't touch the file.
+  - `S` is written after every refusal, right before Wine starts. `E` once the prefix is
+    idle (so the seconds Wine's server lingers after the game count), after `close_game`
+    on a signal, or by the watchdog of a killed launcher. `X` when a signal came after
+    `S` and before Wine started. A run can have a second end, as when a launcher
+    is killed right after writing its own and the watchdog adds one: gogo takes the first.
+  - The clock is `CLOCK_UPTIME_RAW`, which stops while the Mac sleeps. macOS's
+    `CLOCK_MONOTONIC` doesn't, so `gogo __clock` is no help here. `/usr/bin/perl` reads it,
+    in an empty environment, ignoring the launcher's signals and with an alarm of 1 s:
+    bash can't act on a signal while it waits for perl. No reading at the start: the run
+    isn't recorded. None at the end: gogo doesn't count it. Both are lines in `launch.log`,
+    and neither holds up the game or the teardown.
+  - The install id is `games/<gogid>/.install-id`. Setup writes it once, so also every
+    build, and a rebuild or a moved bundle keeps it. Without one (a portable bundle of a
+    game gogo hasn't set up on this Mac) nothing is recorded, and `launch.log` says so.
+  - The start time in `S` is the one in `.launchers/<pid>`, with `_` for each space.
+  - The reporting field is always `-`: gogo sends no sessions from a Mac (#1200). They
+    count as played and are never sent, later either.
+  - A bundle from before launcher 2 records nothing until it is rebuilt.
 - Logs go to `~/Library/Logs/gogo/<gogid>/`: `launch.log` and one run log per launch
   (§8.1, #77).
 
@@ -812,7 +836,7 @@ A run log is a `# key: value` header, then Wine's stdout and stderr, then a foot
 ```text
 # gogo run log: Treasure Adventure Game (1207659013)
 # started: 2026-10-23 14:25:01 +0200
-# launcher: 1
+# launcher: 2
 # runtime: winecx/24.0.7_7
 # runtime_dir: runtimes/winecx/24.0.7_7+dxmt-v0.80/…
 # renderer: dxmt
@@ -1027,6 +1051,11 @@ no other prefix and nothing else in the state dir.
   (stale stamp; with D3DMetal without consent; with a `path:` runtime). A stub Wine
   process (a copy of the test binary named `wine-stub`, cwd in the prefix) is reported,
   spared while a live launcher record exists, and stopped by `--stop-leftovers`.
+- Integration (#1065): the fake Wine again. One session with one end for a normal quit, a
+  launcher exe, each signal (closed on request or torn down), a killed launcher, two
+  launchers at once and a relaunch; `X` for a signal before the game; gogo's reader on
+  the records, while the game runs too. A perl that is missing or hangs, a `sessions`
+  that can't be written and a missing install id change nothing but the record.
 - VM (#68): `scripts/vm-test.sh` gains a store and state-dir seeding step, since a v2
   bundle alone isn't enough to launch.
 - Integration (#84, `portable_bundle_carries_everything_and_sets_up_outside`): a portable

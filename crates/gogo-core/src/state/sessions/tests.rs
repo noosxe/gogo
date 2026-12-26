@@ -1063,3 +1063,58 @@ fn a_base_is_kept_per_account_and_product_and_dropped() {
 
 #[path = "send_tests.rs"]
 mod send;
+
+/// This process's start time, as its system's launcher records it: on macOS `ps`'s,
+/// with `_` for each space.
+fn my_start() -> String {
+    let me = std::process::id();
+    if cfg!(target_os = "macos") {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "lstart=", "-p", &me.to_string()])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .output()
+            .unwrap();
+        let start = String::from_utf8(ps.stdout).unwrap();
+        start.trim_end_matches('\n').replace(' ', "_")
+    } else {
+        crate::linuxapp::game::proc_start(me).unwrap()
+    }
+}
+
+/// A start record's launcher is found by what its system says of it.
+#[test]
+fn a_running_launcher_is_told_from_a_reused_pid() {
+    let (me, start) = (std::process::id(), my_start());
+    assert!(launcher_alive(me, &start), "{start}");
+    assert!(!launcher_alive(me, "Thu_Jan__1_00:00:00_1970"));
+    assert!(!launcher_alive(me, "1"));
+    assert!(!launcher_alive(me, "-"));
+}
+
+/// A Mac launcher's record: the start time has 24 characters, and nothing in it is
+/// ever sent.
+#[test]
+fn a_mac_launchers_records_are_read() {
+    let f = fixture();
+    let from = NOW - 7200;
+    let text = format!(
+        "\nS a-{from}-9 {from} 9 Sat_Dec__6_17:59:23_2026 42 mono:100 -\n\nE a-{from}-9 mono:3700\n"
+    );
+    f.write(7, &text);
+    let seen = std::cell::RefCell::new(String::new());
+    let still = format!("\nS a-{NOW}-8 {NOW} 8 Sat_Dec__6_17:59:23_2026 42 mono:100 -\n");
+    f.write(8, &still);
+    let found = f
+        .sessions
+        .ingest_with(Signed::Out, true, NOW, &|_, start| {
+            seen.replace(start.to_string());
+            true
+        })
+        .unwrap();
+    assert_eq!((found.new, found.live), (1, 1));
+    assert_eq!(*seen.borrow(), "Sat_Dec__6_17:59:23_2026");
+    let kept = f.sessions.all().into_values().next().unwrap();
+    assert_eq!((kept.secs, kept.account), (3600, Some(42)));
+    assert_eq!(kept.state, State::Skipped(Skip::ReportingOff));
+}

@@ -169,7 +169,7 @@ impl Sessions {
             &target,
             Holder::this_process(),
             unix_now(),
-            crate::linuxapp::game::alive_since,
+            launcher_alive,
         )
         .await
     }

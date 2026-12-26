@@ -242,6 +242,14 @@ pub fn setup(gogid: &str, bundle: Option<&Path>) -> Result<SetupOutcome, MacAppE
         &dirs.state_toml,
         &toml::to_string(&state).expect("GameState always serializes"),
     )?;
+    // Tells the play sessions of this game dir from those of a copy of it. A failure
+    // doesn't stop the setup: the launcher then records none, and says so in its log.
+    if let Err(e) = crate::state::sessions::ensure_install_id(&dirs.root) {
+        tracing::warn!(
+            "the game dir's install id could not be written: {}",
+            e.kind()
+        );
+    }
     Ok(SetupOutcome {
         state,
         prefix_created,
