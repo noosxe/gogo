@@ -970,7 +970,9 @@ As built (PR F1, `CoreBackend`, read-only):
   `lane` is `linux_app` or `mac_app`, and "Runs with" while `renderer` is empty. Off Linux
   and for a Mac build (#797) they show "Runs with" as text (renderer, runtime, arguments)
   and leave out what the app refuses there: snapshots, setup, the cloud-save actions and,
-  on the game page, Update. A Mac build has its `renderer`, `runtime` and `args` alone,
+  on the game page, Update. The Library, Updates and Installed apps pages leave out Update,
+  Update all, Move and Remove the same way (#1210), and off Linux also Check for updates
+  and Remove orphaned; `apps` says how each game was built. A Mac build has its `renderer`, `runtime` and `args` alone,
   each the only option, from the `launch.conf` that setup applied last: its launcher keeps
   to that until another setup succeeds, whatever the override file asks for since. A
   portable app has those it was built with. It is
