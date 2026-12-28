@@ -276,6 +276,33 @@ fn is_revision_word(t: &str) -> bool {
         .any(|w| t.eq_ignore_ascii_case(w))
 }
 
+/// The most bytes in an app's name. A file name has room for 255: the rest is for `.app`
+/// and what a rebuild adds (`.old-<time>`, `.gogo-new`).
+const NAME_BYTES: usize = 200;
+
+/// `title`, which can be any text, as the name of an app: one plain file name (#1230).
+/// Finder shows `:` as `/`, and a path with one can't be in a list of library folders. A
+/// name that starts with a dot is hidden.
+pub fn safe_name(title: &str) -> String {
+    let name: String = title
+        .replace(" : ", " - ")
+        .replace(": ", " - ")
+        .chars()
+        .filter_map(|c| match c {
+            '/' | ':' => Some('-'),
+            c if !crate::fmt::acts(c) => Some(c),
+            c => c.is_whitespace().then_some(' '),
+        })
+        .collect();
+    let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    let name = name[..name.floor_char_boundary(NAME_BYTES)].trim_end();
+    let unseen = |c: char| c.is_whitespace() || matches!(c, '.' | '\u{200c}' | '\u{200d}');
+    match name.chars().all(unseen) {
+        true => "Game".to_string(),
+        false => name.to_string(),
+    }
+}
+
 /// Slug: lowercase, non-alphanumerics → `-`, collapsed, trimmed (design 10 §5).
 /// Drives the bundle identifier and the Windows install dir — deterministic,
 /// no spaces.
@@ -912,12 +939,13 @@ pub fn plan(
     // Design 15 §1: depot display name prefers the goggame info's own name.
     let display = match (opts.game_tree.as_ref(), opts.name.as_deref()) {
         (Some(_), Some(n)) => n.to_string(),
-        (Some(tree), None) => info::game_name(tree).unwrap_or_else(|| {
+        (Some(tree), None) => safe_name(&info::game_name(tree).unwrap_or_else(|| {
             tree.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Game".to_string())
-        }),
-        (None, _) => display_name(opts.installer.as_ref().unwrap(), opts.name.as_deref()),
+                .unwrap_or_default()
+        })),
+        (None, Some(n)) => display_name(opts.installer.as_ref().unwrap(), Some(n)),
+        (None, None) => safe_name(&display_name(opts.installer.as_ref().unwrap(), None)),
     };
     let slug = slugify(&display);
     // #84: refused before anything long runs. Apple's licence keeps
@@ -2103,6 +2131,46 @@ mod name_tests {
 
     fn name(file: &str) -> String {
         display_name(Path::new(file), None)
+    }
+
+    #[test]
+    fn a_title_becomes_one_plain_file_name() {
+        for same in [
+            "Game",
+            "Portal 2",
+            "What? A \"Game\"* <1>",
+            "G.U. Vol.1",
+            "-X-  Y\\Z",
+            "正常なタイトル",
+            "Heroes® & Co. – It's",
+            "👩\u{200d}🚀 می\u{200c}خواهم",
+        ] {
+            assert_eq!(safe_name(same), same);
+        }
+        for (title, name) in [
+            ("/tmp/X", "-tmp-X"),
+            ("../../X", "-..-X"),
+            ("A: B", "A - B"),
+            ("A : B:C", "A - B-C"),
+            (".X", "X"),
+            (" A\nB\u{1b}[31m\u{202e}\0 ", "A B[31m"),
+            ("", "Game"),
+            (".", "Game"),
+            ("..", "Game"),
+            ("\u{7}", "Game"),
+            ("A\u{200b}B\u{2060}\u{feff}", "AB"),
+            ("\u{200d}\u{200c} \u{200d}", "Game"),
+            ("\u{200b}", "Game"),
+        ] {
+            assert_eq!(safe_name(title), name, "{title:?}");
+            assert_eq!(safe_name(name), name);
+        }
+        // Cut between characters, with room for what a rebuild adds.
+        let long = safe_name(&"字".repeat(100));
+        assert_eq!(long, "字".repeat(66));
+        assert!(format!(".{long}.gogo-new.failed-20260102T030405-99.app").len() < 255);
+        // The game's folder in the prefix keeps its name.
+        assert_eq!(slugify(&safe_name("A: B")), slugify("A: B"));
     }
 
     #[test]

@@ -24,8 +24,8 @@ pub struct Place {
 
 /// Where the app of `gogid` goes, given `--out` and `--name`. No id (a portable build,
 /// or an installer that names its game only once it ran) is as a first build: `out`, else
-/// the folder gogo runs in, `here`. An error if the game has two apps or the folder can't
-/// be written. Changes nothing.
+/// the folder gogo runs in, `here`. An error if the game has two apps, the folder can't be
+/// written or `name` isn't a file name. Changes nothing.
 pub fn place(
     gogid: Option<&str>,
     out: Option<&Path>,
@@ -36,21 +36,22 @@ pub fn place(
     let built = gogid
         .filter(|_| !matches!(found, Found::Never))
         .map(str::to_string);
-    let name = name.map(str::to_string);
-    let (folder, name, note) = match (out, found) {
-        (None, Found::App(app)) => (folder_of(&app), name.or_else(|| Some(name_of(&app))), None),
-        (Some(out), Found::App(app)) if same_folder(out, &folder_of(&app)) => (
-            out.to_path_buf(),
-            name.or_else(|| Some(name_of(&app))),
-            None,
-        ),
-        (Some(out), _) => (out.to_path_buf(), name, None),
+    let (folder, current, note) = match (out, found) {
+        (None, Found::App(app)) => (folder_of(&app), Some(name_of(&app)), None),
+        (Some(out), Found::App(app)) if same_folder(out, &folder_of(&app)) => {
+            (out.to_path_buf(), Some(name_of(&app)), None)
+        }
+        (Some(out), _) => (out.to_path_buf(), None, None),
         (None, found) => {
             let note = found.why().map(|why| {
                 format!("{why}. Building in the current folder; `--out <folder>` builds in another")
             });
-            (here.to_path_buf(), name, note)
+            (here.to_path_buf(), None, note)
         }
+    };
+    let name = match name {
+        Some(name) if current.as_deref() != Some(name) => Some(typed_name(name, &folder)?),
+        _ => current,
     };
     refuse_unwritable(&folder)?;
     Ok(Place {
@@ -59,6 +60,29 @@ pub fn place(
         note,
         built,
     })
+}
+
+/// The `--name` for an app in `folder`. Any name that an app there already has will do:
+/// [`command`] says those.
+fn typed_name(name: &str, folder: &Path) -> Result<String, MacAppError> {
+    let there = |name: &str| {
+        let app = folder.join(format!("{name}.app"));
+        !name.contains('/') && app.symlink_metadata().is_ok()
+    };
+    let trimmed = name.trim();
+    let safe = super::safe_name(trimmed);
+    if there(name) {
+        return Ok(name.to_string());
+    }
+    if safe == trimmed || there(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    Err(MacAppError::Apps(format!(
+        "`--name={}` can't be used: it becomes a file name, so it can't be empty or very long, \
+         start with a dot, or have `/`, `:` or invisible characters. `--name={}` would work",
+        sh_quote(&visible(name)),
+        sh_quote(&safe)
+    )))
 }
 
 /// The app a game has.
@@ -341,6 +365,44 @@ mod tests {
             let e = place(Some(ID), out.as_deref(), None, &h.at("here")).unwrap_err();
             assert!(e.to_string().contains("in two places"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_typed_name_is_a_file_name_or_one_an_app_there_has() {
+        let h = Home::new();
+        let typed = |name| place(None, None, Some(name), &h.at("here"));
+        assert_eq!(typed(" It's 50% ? ").unwrap().name.unwrap(), "It's 50% ?");
+        let long = "x".repeat(201);
+        let outside = h.at("out/X");
+        for bad in [
+            "",
+            " ",
+            "..",
+            ".x",
+            "a/b",
+            "../X",
+            "A: B",
+            "a\nb",
+            "a\u{200b}",
+            "\u{200d}",
+            &long,
+        ]
+        .into_iter()
+        .chain(outside.to_str())
+        {
+            let Err(e) = typed(bad) else { panic!("{bad}") };
+            let e = e.to_string();
+            assert!(e.contains("can't be used: it becomes a file name"), "{e}");
+            assert_eq!(visible(&e), e);
+        }
+        let e = typed("A: B").err().unwrap().to_string();
+        assert!(e.ends_with("`--name='A - B'` would work"), "{e}");
+
+        // An app from before names were checked keeps its name, but never by a path.
+        build(&h.at("here/A: B.app"), ID);
+        build(&h.at("out/X.app"), ID);
+        assert_eq!(typed("A: B").unwrap().name.unwrap(), "A: B");
+        assert!(typed("../out/X").is_err());
     }
 
     #[test]

@@ -225,7 +225,8 @@ A first build puts the `.app` in the current folder, or in `--out`. A rebuild
 replaces the game's `.app` where it is, in an Applications folder too, under its
 current name; it needs `--yes` for that. Something else of that name (another game's
 app, one gogo didn't make, or one from an early gogo) is replaced only when both
-`--out` and `--name` are given too. With another `--out` or `--name` it makes a
+`--out` and `--name` are given too. The name comes from the game's title, with what a
+file name can't hold replaced (`A: B` becomes `A - B`). With another `--out` or `--name` it makes a
 second `.app` and leaves the first alone: both use the same game files and saves. If
 the `.app` isn't where gogo knows it, the current folder is used, and gogo says so.
 From a `setup_*.exe` that gogo didn't download, it can't know the game until it is

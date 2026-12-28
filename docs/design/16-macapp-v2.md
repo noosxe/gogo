@@ -661,6 +661,10 @@ is `macapp/rebuild.rs`.
 **Where the app goes** (`macapp/place.rs`), settled before anything is downloaded and
 shown in the plan (with `--yes`, in a line before the build):
 
+- The name of a new app is the game's title as one plain file name (`safe_name`): `/` and `:`
+  replaced, control, text direction and zero-width characters (not the joiners) and leading dots dropped, cut to 200 bytes,
+  `Game` when nothing is left. A `--name` that would change that way is refused, unless an app
+  in the folder has that name already.
 - Without `--out`: the folder of the game's app, and its current name unless `--name` gives
   another. That is the app `state.toml` names, or the one of that name in an Applications
   folder when it was moved there; it must be a real folder whose config names this game.
