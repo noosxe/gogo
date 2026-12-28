@@ -236,11 +236,11 @@ A rebuild keeps the prefix, with the saves in it, and brings along the saves,
 settings and mods in the game's own folder. When you changed a file and the new
 build has another copy of it (a new version, or the same one downloaded again), the
 new build's is used and yours is put aside in `saves-aside/<gogid>/<time>`. So is a
-file gogo can't tell about, which can be a save in a game built by an earlier gogo:
-if one is missing, look there. The old game files stay whole in
-`games/<gogid>/game.old-<time>`. A rebuild from an offline installer brings nothing
-along: it starts with a new prefix, and the old one stays as `prefix.old-<time>`.
-Delete what you don't need any more.
+file gogo can't tell about, because it didn't download it itself or an earlier gogo
+built the game: that can be a save, so if one is missing, look there. The old game files
+stay whole in `games/<gogid>/game.old-<time>`. A rebuild from an offline installer
+brings nothing along: it starts with a new prefix, and the old one stays as
+`prefix.old-<time>`. Delete what you don't need any more.
 
 **No questions asked.** Compatibility comes in layers, each overriding the one
 below (docs/19 §6):

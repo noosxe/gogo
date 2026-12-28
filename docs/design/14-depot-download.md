@@ -57,7 +57,17 @@ network 4, depot failure 7 (conversion/download). (Until #175 Linux exited 2 wit
   (`otherLanguages`, #389) with a `languagesScanned` flag once those are known (#391,
   design 19 §3.3), and every file and link under the root (game tree and `gog-support/`),
   sorted, relative; not gog-warp's leftovers (`.gog-warp-build`, `!Temp`, `*.download`,
-  `*.state`) or `.DS_Store`. When the record can't be written the download still counts
+  `*.state`) or `.DS_Store`. `fetched` (#1246) names the files gogo's downloads themselves
+  wrote, each with size, modification and change time: the other list also has what was there
+  before, which can be a player's save. A run compares the root before and after, so it needs
+  nothing from GOG, and notes what it wrote in `.gogo-fetched.json`, also when it fails or is
+  cancelled; the next finished download's record takes that over with the last record's
+  entries, each only while the file still matches, and removes it. A run that was killed or lost
+  power notes nothing: its files are found in place by the next one and stay out of `fetched`.
+  Neither does a run that couldn't read everything there when it began. A file something else
+  writes there while a download runs, its checking pass included, does get in. Only `mac-app` uses
+  the list (design 16 §6.1), and it never decides what a download fetches, checks or keeps.
+  When the record can't be written the download still counts
   and the cache is just unrecorded. A build that reuses a cached tree (`mac-app`/`linux-app
   <game>`, default cache root only) checks it first. All there: reused. Some gone, or no
   record (an older gogo, or a download that never finished): it says so and downloads

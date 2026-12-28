@@ -7030,6 +7030,8 @@ struct Rebuilds {
     opts: MacAppOptions,
     /// `--out` and `--name` were both given.
     any: bool,
+    /// What is in the depot cache was all downloaded there by gogo, before each build.
+    downloads: bool,
     id: &'static str,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
@@ -7045,6 +7047,11 @@ impl Rebuilds {
         }
         let mut opts = v2_opts(tmp.path(), &tmp.path().join("no-such-gogo"));
         let mut id = "1207659013";
+        // Where gogo downloads it to.
+        let depot = tmp.path().join("home/cache/depot").join(id);
+        std::fs::create_dir_all(depot.parent().unwrap()).unwrap();
+        std::fs::rename(tmp.path().join("depot"), &depot).unwrap();
+        opts.game_tree = Some(depot.join("Treasure Adventure Game"));
         if installer {
             let setup = tmp.path().join("setup_test_1.0.exe");
             std::fs::write(&setup, b"MZ").unwrap();
@@ -7057,6 +7064,7 @@ impl Rebuilds {
             tmp,
             opts,
             any: false,
+            downloads: true,
             id,
             _guard: guard,
         }
@@ -7064,6 +7072,10 @@ impl Rebuilds {
 
     fn root(&self) -> std::path::PathBuf {
         self.tmp.path().join("home/games").join(self.id)
+    }
+
+    fn cache(&self) -> std::path::PathBuf {
+        self.tmp.path().join("home/cache/depot/1207659013")
     }
 
     fn app(&self) -> std::path::PathBuf {
@@ -7080,9 +7092,34 @@ impl Rebuilds {
             .join(format!("home/compat/{}.toml", self.id))
     }
 
+    /// gogo downloads into the depot cache: `work` writes the files.
+    fn download(&self, work: impl FnOnce()) {
+        let cache = self.cache();
+        let work = async {
+            work();
+            Ok::<_, ()>(())
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(gogo::gog::depot::written(&cache, cache.parent(), work))
+            .unwrap();
+        gogo::gog::depot::write_record(&cache, "1", "en-US", &[]).unwrap();
+    }
+
+    /// All that is in the depot cache now was downloaded there.
+    fn downloaded(&self) {
+        let away = self.tmp.path().join("cache-away");
+        std::fs::rename(self.cache(), &away).unwrap();
+        self.download(|| std::fs::rename(&away, self.cache()).unwrap());
+    }
+
     /// Build, stopped `at` (`fail:<step>`, `kill:<step>`, or not): the result and
     /// what it said.
     fn build(&self, at: &str) -> (Result<u64, String>, String) {
+        if self.downloads {
+            self.downloaded();
+        }
         // SAFETY: env mutation under ENV_LOCK, held by `self`.
         unsafe { std::env::set_var("GOGO_TEST_REBUILD", at) };
         let said = std::sync::Mutex::new(String::new());
@@ -7525,7 +7562,7 @@ fn a_game_started_while_its_files_are_copied_is_not_switched() {
     r.build("").0.unwrap();
     std::fs::write(r.root().join("game/save.dat"), "mine").unwrap();
     // The overlay is merged between the copy and the switch, and says so.
-    let overlay = r.tmp.path().join("depot/gog-support/1/1/app");
+    let overlay = r.cache().join("gog-support/1/1/app");
     std::fs::create_dir_all(&overlay).unwrap();
     std::fs::write(overlay.join("extra.dat"), "x").unwrap();
     let launchers = r.root().join(".launchers");
@@ -7768,7 +7805,7 @@ fn an_app_whose_own_prefix_is_in_use_is_left_alone() {
 fn a_stopped_rebuild_leaves_the_disk_unmapped() {
     let r = Rebuilds::new(false);
     // The support installer needs `z:`, so it is mapped from there on.
-    let support = r.tmp.path().join("depot/gog-support/galaxy_support.exe");
+    let support = r.cache().join("gog-support/galaxy_support.exe");
     std::fs::create_dir_all(support.parent().unwrap()).unwrap();
     std::fs::write(support, "MZ").unwrap();
     r.build("").0.unwrap();
@@ -7929,7 +7966,7 @@ fn a_linked_folder_doesnt_stop_an_installer_rebuilds_undo() {
 fn a_folder_linked_during_the_copy_is_not_switched() {
     let r = Rebuilds::new(false);
     r.build("").0.unwrap();
-    let overlay = r.tmp.path().join("depot/gog-support/1/1/app");
+    let overlay = r.cache().join("gog-support/1/1/app");
     std::fs::create_dir_all(&overlay).unwrap();
     std::fs::write(overlay.join("extra.dat"), "x").unwrap();
     let away = r.tmp.path().join("away");
@@ -7955,7 +7992,7 @@ fn a_folder_linked_during_the_copy_is_not_switched() {
 #[test]
 fn a_linked_dosdevices_is_left_alone() {
     let r = Rebuilds::new(false);
-    let support = r.tmp.path().join("depot/gog-support/galaxy_support.exe");
+    let support = r.cache().join("gog-support/galaxy_support.exe");
     std::fs::create_dir_all(support.parent().unwrap()).unwrap();
     std::fs::write(support, "MZ").unwrap();
     r.build("").0.unwrap();
@@ -8365,7 +8402,7 @@ impl Rebuilds {
 
     /// GOG's support installer is there, and does `script` in the game's folder.
     fn support(&self, script: &str) {
-        let dir = self.tmp.path().join("depot/gog-support/1/1");
+        let dir = self.cache().join("gog-support/1/1");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("galaxy_1.exe"), "MZ").unwrap();
         // SAFETY: env mutation under ENV_LOCK, held by `self`.
@@ -8959,4 +8996,127 @@ fn a_kill_at_the_very_end_has_named_what_was_put_aside() {
     assert!(said.contains(&*r.asides().to_string_lossy()), "{said}");
     r.ok();
     r.assert_settled();
+}
+
+/// A folder the game was played in, and what the player has there.
+fn played(r: &Rebuilds) -> std::path::PathBuf {
+    let dir = r.tmp.path().join("played");
+    macapp::bundle::clone_tree(r.opts.game_tree.as_ref().unwrap(), &dir).unwrap();
+    for (name, text) in [
+        ("slot1.sav", "one"),
+        ("slot2.sav", "two"),
+        ("set.ini", "mine"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn saves_in_the_folder_a_game_was_built_from_are_not_taken_for_the_games() {
+    let mut r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    let depot = r.opts.game_tree.replace(played(&r));
+    r.ok();
+    std::fs::write(r.game("slot1.sav"), "played on").unwrap();
+    r.opts.game_tree = depot;
+    let said = r.ok();
+    assert_eq!(r.read("slot1.sav"), "played on");
+    assert_eq!(r.read("set.ini"), "v1");
+    let aside = pairs(&[("unsure/set.ini", "mine"), ("unsure/slot2.sav", "two")]);
+    assert_eq!(r.aside(), aside);
+    assert!(said.contains("put 2 files aside in"), "{said}");
+    assert!(
+        said.contains("gogo can't tell whether they are yours"),
+        "{said}"
+    );
+    // Built from the depot now: as quiet as ever, also for a file that goes.
+    std::fs::remove_file(r.depot("set.ini")).unwrap();
+    std::fs::write(r.depot("Game.exe"), "MZ, version 2").unwrap();
+    let said = r.ok();
+    assert!(!r.game("set.ini").exists());
+    assert!(!said.contains("aside"), "{said}");
+    assert_eq!(r.aside(), aside);
+}
+
+#[test]
+fn a_record_that_doesnt_say_what_gog_shipped_proves_nothing() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("dlc.pak"), "v1").unwrap();
+    r.ok();
+    // As the first gogo that wrote one did.
+    let path = r.game(".gogo-files.json");
+    let old = std::fs::read_to_string(&path).unwrap();
+    let old = old.replace(",\"shipped\":true", "");
+    assert!(!old.contains("shipped"));
+    std::fs::write(&path, &old).unwrap();
+    use sha2::Digest as _;
+    let seals = r.journal().with_file_name(format!("{}.records", r.id));
+    std::fs::write(seals, format!("{:x}", sha2::Sha256::digest(&old))).unwrap();
+    std::fs::write(r.game("one.sav"), "mine").unwrap();
+    std::fs::remove_file(r.depot("dlc.pak")).unwrap();
+    r.ok();
+    assert_eq!(r.read("one.sav"), "mine");
+    assert_eq!(r.aside(), pairs(&[("unsure/dlc.pak", "v1")]));
+}
+
+#[test]
+fn what_is_in_the_depot_cache_but_wasnt_downloaded_is_not_the_games() {
+    let mut r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    // Played right there, or a whole folder put there by hand.
+    r.downloads = false;
+    std::fs::write(r.depot("slot.sav"), "mine").unwrap();
+    let record = r.cache().join(gogo::gog::depot::RECORD);
+    std::fs::write(r.depot("set.ini"), "changed").unwrap();
+    r.ok();
+    std::fs::remove_file(r.depot("slot.sav")).unwrap();
+    std::fs::write(r.depot("set.ini"), "version 2").unwrap();
+    r.ok();
+    let mut aside = pairs(&[("unsure/set.ini", "changed"), ("unsure/slot.sav", "mine")]);
+    assert_eq!(r.aside(), aside);
+
+    // A stopped switch to another build leaves the files of both.
+    for stopped in [true, false] {
+        std::fs::write(r.depot("dlc.pak"), "v1").unwrap();
+        r.downloaded();
+        let text = std::fs::read_to_string(&record).unwrap();
+        let text = text.replacen('{', r#"{"upgrading":{"from":"1","to":"2"},"#, 1);
+        match stopped {
+            true => std::fs::write(&record, text).unwrap(),
+            false => std::fs::remove_file(&record).unwrap(),
+        }
+        r.ok();
+        std::fs::remove_file(r.depot("dlc.pak")).unwrap();
+        r.ok();
+        aside.push(("unsure/dlc.pak".into(), "v1".into()));
+        aside.sort();
+        assert_eq!(r.aside(), aside, "{stopped}");
+    }
+}
+
+#[test]
+fn a_save_in_a_cache_that_a_download_completed_is_not_the_games() {
+    let mut r = Rebuilds::new(false);
+    r.downloads = false;
+    let clean = r.tmp.path().join("clean");
+    std::fs::write(r.depot("dlc.pak"), "v1").unwrap();
+    macapp::bundle::clone_tree(&r.cache(), &clean).unwrap();
+    // A folder the game was played in, put there by hand, with a file missing.
+    std::fs::write(r.depot("slot1.sav"), "one").unwrap();
+    std::fs::remove_file(r.depot("dlc.pak")).unwrap();
+    r.download(|| std::fs::write(r.depot("dlc.pak"), "v1").unwrap());
+    // Played there, and another download.
+    std::fs::write(r.depot("slot2.sav"), "two").unwrap();
+    r.download(|| ());
+    r.ok();
+    // The cache is cleared, and the next version downloaded.
+    std::fs::remove_dir_all(r.cache()).unwrap();
+    std::fs::write(clean.join("Treasure Adventure Game/dlc.pak"), "version 2").unwrap();
+    r.download(|| macapp::bundle::clone_tree(&clean, &r.cache()).unwrap());
+    let said = r.ok();
+    let saves = [("unsure/slot1.sav", "one"), ("unsure/slot2.sav", "two")];
+    assert_eq!(r.aside(), pairs(&saves));
+    assert!(said.contains("put 2 files aside in"), "{said}");
 }
