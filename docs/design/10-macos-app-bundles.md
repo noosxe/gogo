@@ -30,7 +30,8 @@ gogo mac-app <installer-path> [--name <title>] [--runtime <auto|brew|gptk|path>]
   `Heroes3 gold`); a trailing dotted version, `(64bit)`/`(32bit)` and `(<build>)`
   are dropped too (`setup_cyberpunk_2077_2.31a_(64bit)_(85116).exe` → `Cyberpunk 2077`); slug rules in §5.
 - `--runtime` — Wine source (§3). Default `auto`.
-- `--out` — output directory for `Title.app` (default: cwd).
+- `--out` — output directory for `Title.app` (default: cwd; a rebuild replaces the
+  game's app where it is, design 16 §6.1).
 - `--yes` — skip the size confirmation (13 §4: bundles land at
   hundreds of MB; without `--yes` on a TTY, print the plan and confirm, mirroring
   the `download --all` rule, 03 §3).

@@ -161,6 +161,17 @@ pub fn downloaded_installer(
         .map(|r| root.join(&r.path))
 }
 
+/// The game whose downloaded installer `file` is: [`downloaded_installer`] backwards.
+pub fn installer_game(records: &[InstallRecord], file: &Path, root: &Path) -> Option<u64> {
+    let file = file.canonicalize().ok()?;
+    records
+        .iter()
+        .filter(|r| r.dlc_id.is_none() && r.kind == "installer")
+        .filter(|r| r.path.file_name() == file.file_name())
+        .find(|r| root.join(&r.path).canonicalize().is_ok_and(|p| p == file))
+        .map(|r| r.product_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +221,20 @@ mod tests {
                 installer: downloaded_installer(&self.records, id, self.root.path()),
             }
         }
+    }
+
+    #[test]
+    fn a_downloaded_installer_names_its_game() {
+        let mut c = FakeCatalog::new(&[]);
+        let file = c.download(7, "setup_a_1.0.exe", "2026-01-01T00:00:00Z");
+        c.download(8, "setup_b_1.0.exe", "2026-01-01T00:00:00Z");
+        let game = |f: &Path| installer_game(&c.records, f, c.root.path());
+        assert_eq!(game(&file), Some(7));
+        // The same name elsewhere is another file.
+        let copy = c.root.path().join("setup_a_1.0.exe");
+        std::fs::write(&copy, "").unwrap();
+        assert_eq!(game(&copy), None);
+        assert_eq!(game(&c.root.path().join("none.exe")), None);
     }
 
     #[test]

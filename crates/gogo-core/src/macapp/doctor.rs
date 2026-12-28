@@ -20,7 +20,7 @@ use super::compat;
 use super::error::MacAppError;
 use super::launch::{self, GameDirs, GameState, LaunchToml};
 use super::renderer::{self, Renderer, RendererRef};
-use super::{bundle, catalog, d3dmetal, ddraw, guarded, installer, moved, store};
+use super::{bundle, catalog, d3dmetal, ddraw, guarded, installer, moved, place, store};
 
 /// How bad a finding is. Only [`Level::Fail`] fails the command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -176,9 +176,27 @@ impl How<'_> {
     /// A file of the bundle or the game's dir.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         match self.limits {
-            None => std::fs::read(path),
+            // Whatever its size, but not a pipe.
+            None => guarded::read_linked(path, u64::MAX - 1),
             Some(_) => guarded::read(path),
         }
+    }
+
+    /// How to rebuild the app at `app` where it is.
+    fn rebuild(&self, gogid: &str, app: &Path, portable: bool) -> String {
+        self.rebuild_with(gogid, app, portable, "")
+    }
+
+    /// [`Self::rebuild`], with `flags` in the command.
+    fn rebuild_with(&self, gogid: &str, app: &Path, portable: bool, flags: &str) -> String {
+        let app = match self.limits {
+            None => Some(app),
+            // A rebuild finds the app it replaces.
+            Some(_) if !portable && place::is_of(app, gogid) => None,
+            Some(_) => return ask_a_terminal(gogid),
+        };
+        let (command, note) = place::command(gogid, app, portable);
+        format!("rebuild the bundle: {command}{flags}{note}")
     }
 
     /// Run `cmd`, for at most what `limit` picks.
@@ -226,9 +244,16 @@ fn app_name(app: &Path) -> Cow<'_, str> {
     app.file_name().unwrap_or_default().to_string_lossy()
 }
 
+/// An app [`bundle::launcher_of`] would not run.
+fn cant_be_used(app: &str) -> String {
+    format!(
+        "{app} can't be used: a file of it is missing, broken, a link or writable by anyone, or \
+         it is another game's app"
+    )
+}
+
 /// Why [`check`] doesn't look into `app`, where the game's app is now or was last.
 fn unusable(app: &Path, gogid: &str) -> Option<Finding> {
-    let rebuild = rebuild_hint(gogid);
     match moved::locate(app, gogid) {
         moved::Located::Twice(..) => Some(Finding::fail(
             "bundle",
@@ -245,17 +270,13 @@ fn unusable(app: &Path, gogid: &str) -> Option<Finding> {
                 "{} is not where it was, nor in an Applications folder",
                 app_name(app)
             ),
-            format!("put it back, or {rebuild}"),
+            format!("put it back, or rebuild the bundle: gogo mac-app {gogid} --yes"),
         )),
         moved::Located::At(app) => bundle::launcher_of(&app, gogid).is_none().then(|| {
             Finding::fail(
                 "bundle",
-                format!(
-                    "{} can't be used: a file of it is missing, broken, a link or writable by \
-                     anyone, or it is another game's app",
-                    app_name(&app)
-                ),
-                rebuild,
+                cant_be_used(&app_name(&app)),
+                ask_a_terminal(gogid),
             )
         }),
     }
@@ -319,30 +340,38 @@ fn examine(target: &str, how: &How<'_>) -> Result<Report, MacAppError> {
             f.push(Finding::fail(
                 "bundle",
                 format!("cannot read {}: {e}", p.display()),
-                format!("rebuild the bundle: gogo mac-app {gogid} --yes"),
+                how.rebuild(&gogid, bundle.as_deref().expect("read"), false),
             ));
             None
         }
         Some(Ok((p, raw))) => match LaunchToml::parse(&String::from_utf8_lossy(raw), p) {
             Ok(t) => {
-                f.push(Finding::ok(
-                    "bundle",
-                    format!("{} ({})", bundle.as_ref().expect("read").display(), t.title),
-                ));
+                let app = bundle.as_deref().expect("read");
+                f.push(match bundle::launcher_of(app, &gogid) {
+                    Some(_) => Finding::ok("bundle", format!("{} ({})", app.display(), t.title)),
+                    None => Finding::fail(
+                        "bundle",
+                        cant_be_used(&app.to_string_lossy()),
+                        match app.is_symlink() {
+                            true => "put the app itself there, not a link to it".into(),
+                            false => how.rebuild(&gogid, app, t.portable.is_some()),
+                        },
+                    ),
+                });
                 Some((t, raw.clone()))
             }
             Err(e) => {
                 f.push(Finding::fail(
                     "bundle",
                     e.to_string(),
-                    format!("rebuild the bundle: gogo mac-app {gogid} --yes"),
+                    how.rebuild(&gogid, bundle.as_deref().expect("read"), false),
                 ));
                 None
             }
         },
     };
-    if let (Some(b), Some(_)) = (&bundle, &baked) {
-        f.push(check_codesign(how, b, &gogid));
+    if let (Some(b), Some((t, _))) = (&bundle, &baked) {
+        f.push(check_codesign(how, b, &gogid, t.portable.is_some()));
     }
     if let (Some(b), Some((t, raw))) = (&bundle, &baked)
         && let Some(p) = &t.portable
@@ -454,7 +483,7 @@ fn portable_checks(
     f: &mut Vec<Finding>,
 ) {
     let res = bundle.join("Contents/Resources");
-    let rebuild = format!("rebuild it: gogo mac-app {gogid} --portable --yes");
+    let rebuild = how.rebuild(gogid, bundle, true);
     let mut compat = check_compat(gogid, Some(t.built_from()));
     compat.message.push_str(
         " (portable: the compat DB and your override were baked in at build; a change to \
@@ -561,7 +590,7 @@ fn portable_checks(
         Ok(Renderer::D3dMetal) => f.push(Finding::fail(
             "renderer",
             "d3dmetal in a portable bundle: gogo never puts D3DMetal into one",
-            format!("{rebuild} --renderer dxmt"),
+            how.rebuild_with(gogid, bundle, true, " --renderer dxmt"),
         )),
         // `RendererRef::parse` has only the macOS ids.
         Ok(r @ (Renderer::Dxvk | Renderer::Vkd3dProton | Renderer::D7vk)) => f.push(Finding::fail(
@@ -611,13 +640,14 @@ fn is_gogid(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn rebuild_hint(gogid: &str) -> String {
-    format!("rebuild the bundle: gogo mac-app {gogid} --yes")
+/// For the desktop app, whose lines say no folder, where the command needs one.
+fn ask_a_terminal(gogid: &str) -> String {
+    format!("`gogo mac-app doctor {gogid}` in a terminal says how to rebuild it")
 }
 
 // — the checks —
 
-fn check_codesign(how: &How<'_>, bundle: &Path, gogid: &str) -> Finding {
+fn check_codesign(how: &How<'_>, bundle: &Path, gogid: &str, portable: bool) -> Finding {
     let Some(codesign) = &how.host.codesign else {
         return Finding::ok("codesign", "skipped: no codesign on this host");
     };
@@ -634,7 +664,7 @@ fn check_codesign(how: &How<'_>, bundle: &Path, gogid: &str) -> Finding {
             Finding::fail(
                 "codesign",
                 format!("codesign --verify failed: {}", last.trim()),
-                rebuild_hint(gogid),
+                how.rebuild(gogid, bundle, portable),
             )
         }
         Err(e) => Finding::warn(

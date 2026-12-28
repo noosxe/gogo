@@ -209,9 +209,10 @@ runtimes in `runtimes/`, and per game in `games/<gogid>/` the Wine prefix (saves
 included), the game files (an APFS clone of the depot tree) and `state.toml`.
 gogo sets up the prefix at build time; at launch the launcher re-runs
 `gogo mac-app setup <gogid>` only when the config changed or the prefix is gone.
-Deleting the `.app` keeps the game and its saves (rebuild to get a launcher
-back); deleting `games/<gogid>/` removes the game, prefix and saves, and the
-`.app` needs a rebuild. `gogo apps` does that bookkeeping for you:
+Deleting the `.app` keeps the game and its saves (rebuild with `--out <folder>`
+to get a launcher back there); deleting `games/<gogid>/` removes the game, prefix
+and saves, and the `.app` needs a rebuild. `gogo apps` does that bookkeeping for
+you:
 
 ```sh
 gogo apps list                   # every game: its .app (present/missing), runtime, size, last launch
@@ -219,6 +220,16 @@ gogo apps show 1207659013        # where its state, prefix, logs and override fi
 gogo apps remove 1207659013      # state, prefix, saves and logs (asks first; --keep-override)
 gogo apps prune --orphaned       # every game whose .app isn't found (asks first)
 ```
+
+A first build puts the `.app` in the current folder, or in `--out`. A rebuild
+replaces the game's `.app` where it is, in an Applications folder too, under its
+current name; it needs `--yes` for that. Something else of that name (another game's
+app, one gogo didn't make, or one from an early gogo) is replaced only when both
+`--out` and `--name` are given too. With another `--out` or `--name` it makes a
+second `.app` and leaves the first alone: both use the same game files and saves. If
+the `.app` isn't where gogo knows it, the current folder is used, and gogo says so.
+From a `setup_*.exe` that gogo didn't download, it can't know the game until it is
+installed: pass `--out`.
 
 A rebuild keeps the prefix, with the saves in it, and puts the old game files aside
 in `games/<gogid>/game.old-<time>`. A game that saves in its own folder starts
@@ -280,8 +291,8 @@ install and the game itself go inside it (hundreds of MB). Its launcher sets the
 prefix up on whatever Mac it runs on, under
 `~/Library/Application Support/gogo/games/<gogid>/`, and needs no gogo there.
 The config is baked in at build, so `--retarget` and *Try next renderer* refuse
-a portable bundle: rebuild it instead. D3DMetal and the GPTK never go into one
-(Apple's licence).
+a portable bundle: rebuild it instead (into the current folder, or `--out`).
+D3DMetal and the GPTK never go into one (Apple's licence).
 
 ```sh
 gogo mac-app pharaoh --portable --out ~/Desktop
@@ -292,7 +303,7 @@ menus on a terminal; bare `--recipe` or `--runtime` asks for just that one.
 Lutris recipes (`--recipe auto|<slug>|<file.json>`) are applied step by step,
 unsupported steps are skipped with a note; `gogo recipes list|show` inspects
 them without building anything. Pass `--out` for the output directory and
-`--name` to override the bundle title.
+`--name` for the bundle title.
 
 Runtimes and renderers are managed explicitly too, with the same verbs:
 

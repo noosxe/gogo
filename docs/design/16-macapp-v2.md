@@ -658,6 +658,31 @@ saves that survive a bundle rebuild.
 Many older games save in their own folder, so a rebuild deletes no old game files. The code
 is `macapp/rebuild.rs`.
 
+**Where the app goes** (`macapp/place.rs`), settled before anything is downloaded and
+shown in the plan (with `--yes`, in a line before the build):
+
+- Without `--out`: the folder of the game's app, and its current name unless `--name` gives
+  another. That is the app `state.toml` names, or the one of that name in an Applications
+  folder when it was moved there; it must be a real folder whose config names this game.
+- With `--out`: there. In the app's own folder it keeps the app's current name.
+- When that makes another app, the first is left alone, and the output says that both use
+  the same game files and saves.
+- The recorded app is gone (its disk may not be connected), or isn't this game's: the
+  current folder, with a line saying why. Nothing is made at the recorded path.
+- Two apps, or a folder that can't be written: refused.
+- A first build, and `--portable`: the current folder. An installer names its game only
+  after installing, so a rebuild from one that gogo didn't download is as a first build
+  here, and says afterwards that another app is left alone.
+- An app is replaced only with `--yes`. Without it the plan is shown, then the build is
+  refused.
+- What isn't this game's app is replaced only when `--out` and `--name` were both given, on
+  a first build too: another game's app, one whose config is missing or can't be read (so
+  also one from before this design), a link, a file. It is checked before anything
+  changes and again once the build has the game's id: an installer names it only then,
+  unless gogo downloaded it and the game was built before.
+
+What it then does:
+
 1. Refused before anything changes: the game or a Wine process in its prefix runs (or one
    in the prefix inside an old app), its app is in two places, `game/`, `state.toml` or
    `launch.conf` is a link (or, for a depot build, `drive_c` or `drive_c/GOG` in the
@@ -681,7 +706,9 @@ copied by hand, and deleting them is the player's decision.
 **A failure** puts the app, the game files (or the installer's prefix), the override file,
 `state.toml` and `launch.conf` back. The new files or prefix, which may have been played,
 become `*.failed-<time>`. Only a depot build's game files that no app could have run are
-deleted; an installer's prefix is always kept. The override file goes back only when the
+deleted, and an installer's prefix is kept, but for one case: a build refused because the
+installer turned out to be of another game than the app it would replace deletes its own
+staging folder, with the new prefix and the installer's logs. The override file goes back only when the
 build wrote it and it still has that text. None of the renames needs disk space, so a full
 disk doesn't stop them. A depot build's prefix isn't put back: it was changed in place
 (registry, verbs, an engine update), and an older copy could lose a newer save. When the
@@ -1046,7 +1073,7 @@ findings as objects). Exit 1 when a check fails; warnings don't fail it.
 
 | check | fails / warns when | hint |
 |---|---|---|
-| `bundle` | fail: no state and no bundle path, or `gogo-launch.toml` unreadable | rebuild |
+| `bundle` | fail: no state and no bundle path, `gogo-launch.toml` unreadable, or an app gogo would not run (another game's, a link, writable by anyone) | rebuild, with the app's folder and name quoted for a shell. `--yes` is in it only for this game's app, or when nothing is at the path, and names with characters that can't be shown are left out. The desktop app's check names no folder |
 | `codesign` | fail: `codesign --verify --deep --strict` on the `.app` | rebuild |
 | `compat` | warn: the game's status is broken (#74/#75); else the status line. An entry's `lane` (#56) scopes its status to the build lane it was seen on: a depot-only "broken" reads "untested from the offline installer (…)" on an installer-built bundle; a `[lanes.<lane>]` table wins for its lane | `mac-app compat` |
 | `runtime` | fail: the effective runtime (bundle TOML + L4, as setup resolves it) isn't in the store or doesn't probe (`wine --version`). warn: a `path:` host Wine, Homebrew or GPTK (#125) | `runtimes install`, `--retarget --runtime winecx` |

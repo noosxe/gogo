@@ -319,12 +319,15 @@ fn execute_refuses_to_clobber_existing_bundle() {
         gogo::macapp::MacAppError::BundleExists { .. }
     ));
 
-    // plan() without overwrite also refuses on an existing bundle.
+    // Without overwrite too, for one that was there when planning.
     let opts2 = MacAppOptions {
         overwrite: false,
         ..opts
     };
-    let err = macapp::plan(&opts2, None, &mut |_| {}).unwrap_err();
+    let mut plan = macapp::plan(&opts2, None, &mut |_| {}).expect("plan");
+    assert!(plan.replaces);
+    plan.replace_any = true;
+    let err = macapp::execute(&plan, CodesignPolicy::Skip, &mut |_| {}).unwrap_err();
     assert!(matches!(
         err,
         gogo::macapp::MacAppError::BundleExists { .. }
@@ -7013,6 +7016,8 @@ fn register_as_launcher(launchers: &std::path::Path) {
 struct Rebuilds {
     tmp: tempfile::TempDir,
     opts: MacAppOptions,
+    /// `--out` and `--name` were both given.
+    any: bool,
     id: &'static str,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
@@ -7039,6 +7044,7 @@ impl Rebuilds {
         Rebuilds {
             tmp,
             opts,
+            any: false,
             id,
             _guard: guard,
         }
@@ -7074,7 +7080,8 @@ impl Rebuilds {
             }
         };
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let plan = macapp::plan(&self.opts, None, &mut emit)?;
+            let mut plan = macapp::plan(&self.opts, None, &mut emit)?;
+            plan.replace_any = self.any;
             macapp::execute(&plan, CodesignPolicy::Skip, &mut emit)
         }));
         unsafe { std::env::remove_var("GOGO_TEST_REBUILD") };
@@ -7327,6 +7334,8 @@ fn an_installer_rebuild_names_the_depot_builds_files() {
 #[test]
 fn an_app_with_its_prefix_inside_is_never_deleted() {
     let mut r = Rebuilds::new(false);
+    // From before an app said whose it is.
+    r.any = true;
     let save = r.app().join("Contents/Resources/prefix/drive_c/save.dat");
     std::fs::create_dir_all(save.parent().unwrap()).unwrap();
     std::fs::write(&save, "mine").unwrap();
@@ -7695,7 +7704,9 @@ fn an_app_that_comes_back_is_not_replaced_without_yes() {
 
 #[test]
 fn an_app_whose_own_prefix_is_in_use_is_left_alone() {
-    let r = Rebuilds::new(false);
+    let mut r = Rebuilds::new(false);
+    // From before an app said whose it is.
+    r.any = true;
     let drive = r.app().join("Contents/Resources/prefix/drive_c");
     std::fs::create_dir_all(&drive).unwrap();
     let stub = r.tmp.path().join("wine-stub");
@@ -7927,4 +7938,294 @@ fn a_linked_dosdevices_is_left_alone() {
     std::os::unix::fs::symlink("/", away.join("z:")).unwrap();
     r.build("fail:app").0.unwrap_err();
     assert!(away.join("z:").is_symlink());
+}
+
+/// Where the next build goes when it is told no folder.
+fn replace_in_place(r: &mut Rebuilds) {
+    let here = r.tmp.path().join("here");
+    std::fs::create_dir_all(&here).unwrap();
+    let place = macapp::place::place(Some(r.id), None, None, &here).unwrap();
+    assert_eq!(place.note, None);
+    (r.opts.out_dir, r.opts.name) = (place.folder, place.name);
+}
+
+#[test]
+fn a_rebuild_without_a_folder_replaces_the_renamed_app_where_it_is() {
+    for installer in [false, true] {
+        let mut r = Rebuilds::new(installer);
+        r.build("").0.unwrap();
+        // Renamed, and gogo was told.
+        let app = r.opts.out_dir.join("Mine.app");
+        std::fs::rename(r.app(), &app).unwrap();
+        macapp::setup::setup(r.id, Some(&app)).unwrap();
+        std::fs::write(app.join("old"), "").unwrap();
+        for kill in ["kill:old-app-aside", "kill:app-in-place", ""] {
+            replace_in_place(&mut r);
+            assert_eq!(r.opts.name.as_deref(), Some("Mine"), "{kill}");
+            let (out, said) = r.build(kill);
+            assert_eq!(out.is_ok(), kill.is_empty(), "{said}");
+            assert!(!said.contains("left alone"), "{said}");
+        }
+        r.assert_settled();
+        assert!(!app.join("old").exists());
+        let apps = std::fs::read_dir(&r.opts.out_dir).unwrap().count();
+        assert_eq!(apps, 1);
+    }
+}
+
+#[test]
+fn a_killed_rebuild_of_a_moved_app_goes_on_where_it_was() {
+    let mut r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    let apps = r.tmp.path().join("apps");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::rename(r.app(), apps.join(r.app().file_name().unwrap())).unwrap();
+    // SAFETY: env mutation under ENV_LOCK, held by `r`.
+    unsafe { std::env::set_var("GOGO_TEST_APPLICATIONS", &apps) };
+    for kill in ["kill:old-app-aside", ""] {
+        replace_in_place(&mut r);
+        assert_eq!(
+            r.opts.out_dir.canonicalize().unwrap(),
+            apps.canonicalize().unwrap(),
+            "{kill}"
+        );
+        assert_eq!(r.build(kill).0.is_ok(), kill.is_empty());
+    }
+    unsafe { std::env::remove_var("GOGO_TEST_APPLICATIONS") };
+    r.assert_settled();
+    assert!(r.app().is_dir());
+}
+
+#[test]
+fn an_app_built_elsewhere_leaves_the_first_alone_and_says_so() {
+    for installer in [false, true] {
+        let mut r = Rebuilds::new(installer);
+        r.build("").0.unwrap();
+        let first = r.app();
+        let before = tree_digest(&first);
+        r.opts.out_dir = r.tmp.path().join("other");
+        let (out, said) = r.build("");
+        out.unwrap();
+        assert!(tree_digest(&first) == before);
+        let line = format!("{} is left alone", first.display());
+        assert_eq!(said.matches(&line).count(), 1, "{said}");
+        // The second is the game's app now.
+        let (_, said) = r.build("");
+        assert!(!said.contains("left alone"), "{said}");
+    }
+}
+
+/// #1224: the hint has the app's folder and name; the desktop app's has neither.
+#[test]
+fn doctors_rebuild_hints_name_the_apps_folder() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (_, app, _) = app_check_game(t);
+    let host = doctor_host(t, false);
+    let hint = |check: &str| {
+        let opts = macapp::doctor::DoctorOptions {
+            host: doctor_host(t, false),
+            stop_leftovers: false,
+        };
+        let limit = std::time::Duration::from_secs(60);
+        let limits = macapp::doctor::Limits {
+            codesign: limit,
+            wine: limit,
+        };
+        [
+            macapp::doctor::doctor("1000000001", &opts).unwrap(),
+            macapp::doctor::check("1000000001", &host, limits).unwrap(),
+        ]
+        .map(|r| {
+            let f = r.findings.into_iter().find(|f| f.check == check);
+            f.unwrap().hint.unwrap()
+        })
+    };
+    let out = t.join("out").canonicalize().unwrap();
+    let to = format!("--out='{}' --name='Rebel'", out.display());
+    let whole = format!("rebuild the bundle: gogo mac-app 1000000001 {to} --yes");
+    let plain = "rebuild the bundle: gogo mac-app 1000000001 --yes";
+    assert_eq!(hint("codesign"), [&*whole, plain]);
+
+    let toml = app.join("Contents/Resources/gogo-launch.toml");
+    let good = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, "no").unwrap();
+    let ask = "`gogo mac-app doctor 1000000001` in a terminal says how to rebuild it";
+    let shown = out.join("Rebel.app").display().to_string();
+    let unknown = format!(
+        "rebuild the bundle: gogo mac-app 1000000001 {to}. gogo can't tell what {shown} is: this \
+         would replace it"
+    );
+    assert_eq!(hint("bundle"), [&*unknown, ask]);
+    std::fs::remove_file(&toml).unwrap();
+    assert_eq!(hint("bundle"), [&*unknown, ask]);
+
+    // What the desktop app sends people here for, the command finds too.
+    std::fs::write(&toml, good.replace("1000000001", "7")).unwrap();
+    let other =
+        format!("rebuild the bundle: gogo mac-app 1000000001. {shown} is another game's app");
+    assert_eq!(hint("bundle"), [&*other, ask]);
+    std::fs::write(t.join("elsewhere.toml"), &good).unwrap();
+    std::fs::remove_file(&toml).unwrap();
+    std::os::unix::fs::symlink(t.join("elsewhere.toml"), &toml).unwrap();
+    assert_eq!(hint("bundle"), [&*unknown, ask]);
+    std::fs::remove_file(&toml).unwrap();
+    std::fs::write(&toml, &good).unwrap();
+    let mode = |m| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o777);
+    assert_eq!(hint("bundle"), [&*whole, ask]);
+    mode(0o755);
+    std::fs::rename(&app, t.join("real.app")).unwrap();
+    std::os::unix::fs::symlink(t.join("real.app"), &app).unwrap();
+    let link = "put the app itself there, not a link to it";
+    assert_eq!(hint("bundle"), [link, ask]);
+    std::fs::remove_file(&app).unwrap();
+    std::fs::rename(t.join("real.app"), &app).unwrap();
+
+    let portable = "[portable]\nwine = \"no\"\ngame = \"game/Rebel\"\n";
+    std::fs::write(&toml, format!("{good}\n{portable}")).unwrap();
+    let rebuild = format!("rebuild the bundle: gogo mac-app 1000000001 --portable {to} --yes");
+    assert_eq!(hint("codesign"), [&*rebuild, ask]);
+    assert_eq!(hint("renderer"), [&*rebuild, ask]);
+    app_check_done(guard);
+}
+
+#[test]
+fn an_app_that_is_not_the_games_is_not_replaced() {
+    let toml = |app: &std::path::Path| app.join("Contents/Resources/gogo-launch.toml");
+    for installer in [false, true] {
+        for built in [false, true] {
+            let mut r = Rebuilds::new(installer);
+            let app = r.app();
+            r.build("").0.unwrap();
+            let good = std::fs::read_to_string(toml(&app)).unwrap();
+            let away = r.tmp.path().join("away.app");
+            if !built {
+                std::fs::remove_dir_all(r.root()).unwrap();
+            }
+            for what in [
+                "another game's",
+                "no config",
+                "unreadable",
+                "a link",
+                "a file",
+            ] {
+                match what {
+                    "another game's" => {
+                        let text = good.replace(&format!("\"{}\"", r.id), "\"777\"");
+                        assert_ne!(text, good);
+                        std::fs::write(toml(&app), text).unwrap();
+                    }
+                    "no config" => std::fs::remove_file(toml(&app)).unwrap(),
+                    "unreadable" => std::fs::write(toml(&app), "no").unwrap(),
+                    "a link" => {
+                        std::fs::write(toml(&app), &good).unwrap();
+                        std::fs::rename(&app, &away).unwrap();
+                        std::os::unix::fs::symlink(&away, &app).unwrap();
+                    }
+                    _ => {
+                        std::fs::remove_file(&app).unwrap();
+                        std::fs::write(&app, "mine").unwrap();
+                    }
+                }
+                let before = tree_digest(r.tmp.path().join("out").as_path());
+                let state = std::fs::read(r.root().join("state.toml")).ok();
+                let (out, said) = r.build("");
+                let e = out.unwrap_err();
+                assert!(e.contains("so it isn't replaced"), "{what}: {e} {said}");
+                assert!(e.contains("give both `--out` and `--name`"), "{e}");
+                let now = tree_digest(r.tmp.path().join("out").as_path());
+                assert!(now == before, "{what}");
+                assert_eq!(std::fs::read(r.root().join("state.toml")).ok(), state);
+                let games = r.root().parent().unwrap().to_path_buf();
+                let left = std::fs::read_dir(games).unwrap().flatten();
+                let left: Vec<_> = left.map(|e| e.file_name()).collect();
+                assert!(
+                    !left
+                        .iter()
+                        .any(|n| n.to_string_lossy().starts_with(".build-")),
+                    "{what}: {left:?}"
+                );
+            }
+            // Told to.
+            r.any = true;
+            r.build("").0.unwrap();
+            assert!(app.join("Contents/Info.plist").is_file());
+        }
+    }
+}
+
+#[test]
+fn a_refused_build_does_not_call_another_games_files_its_own() {
+    let mut r = Rebuilds::new(true);
+    r.build("").0.unwrap();
+    // The app and an old version of game 777, with a save.
+    let toml = r.app().join("Contents/Resources/gogo-launch.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("gogid = \"1\"", "gogid = \"777\"")).unwrap();
+    let old = r.root().with_file_name("777").join("game.old-1");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("save.dat"), "theirs").unwrap();
+    let (out, said) = r.build("");
+    assert!(out.unwrap_err().contains("so it isn't replaced"));
+    assert!(
+        !said.contains("game.old-1") && !said.contains("Delete"),
+        "{said}"
+    );
+    // The build that is told to names its own.
+    r.any = true;
+    let (out, said) = r.build("fail:app");
+    out.unwrap_err();
+    assert!(!said.contains("game.old-1"), "{said}");
+    assert!(old.join("save.dat").is_file());
+}
+
+/// An app put there while a build ran, by someone else.
+#[test]
+fn an_app_swapped_during_a_build_is_not_replaced() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    let toml = r.app().join("Contents/Resources/gogo-launch.toml");
+    let plan = macapp::plan(&r.opts, None, &mut |_| {}).unwrap();
+    let e = macapp::execute(&plan, CodesignPolicy::Skip, &mut |ev| {
+        if matches!(ev, ProgressEvent::PrefixStaged) {
+            std::fs::write(&toml, "no").unwrap();
+        }
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("so it isn't replaced"), "{e}");
+    assert_eq!(std::fs::read(&toml).unwrap(), b"no");
+    r.assert_settled();
+}
+
+#[test]
+fn a_killed_rebuild_replaces_no_other_app_when_it_goes_on() {
+    let conf = "Contents/Resources/gogo-launch.toml";
+    // The app became something else meanwhile: refused before the stopped one is settled.
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    r.build("kill:switched").0.unwrap_err();
+    std::fs::write(r.app().join(conf), "no").unwrap();
+    let (out, said) = r.build("");
+    assert!(out.unwrap_err().contains("so it isn't replaced"));
+    assert!(!said.contains("starting again"), "{said}");
+    assert!(r.journal().is_file());
+    drop(r);
+
+    // It comes back from its hidden name, and is refused before the build begins.
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    r.build("kill:old-app-aside").0.unwrap_err();
+    let hidden = r
+        .app()
+        .with_file_name(".Treasure Adventure Game.gogo-old.app");
+    std::fs::write(hidden.join(conf), "no").unwrap();
+    let (out, said) = r.build("");
+    assert!(out.unwrap_err().contains("so it isn't replaced"));
+    assert!(!said.contains("keeping the Wine prefix"), "{said}");
+    assert_eq!(std::fs::read(r.app().join(conf)).unwrap(), b"no");
 }
