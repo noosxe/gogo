@@ -102,7 +102,7 @@ pub struct LinuxAppPlan {
     pub state: GameDirs,
     /// The checked `library.dir`, for the installer lane's final place.
     pub library: Option<launch::Library>,
-    /// A depot rebuild: `game/` is replaced, the prefix and saves stay.
+    /// A depot rebuild: `game/` is replaced (the old one is kept), the prefix stays.
     pub rebuild: bool,
     pub umu_mode: UmuMode,
     /// The plan's umu line (#168): what runs, and any download.
@@ -1038,7 +1038,7 @@ fn run(
         if setup::is_prefix(&dirs.prefix) {
             emit(&ProgressEvent::Warn {
                 message: format!(
-                    "reusing the existing prefix {} (saves kept)",
+                    "reusing the existing prefix {}, with the saves in it",
                     dirs.prefix.display()
                 ),
             });

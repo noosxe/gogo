@@ -133,10 +133,14 @@ fn refuse(kind: RefusalKind, message: String) -> Refusal {
     }
 }
 
+/// What a rebuild keeps in place, for the commands that suggest one.
+pub(crate) const KEEPS: &str =
+    "keeps the prefix and L4; saves in the game's folder stay with the old files";
+
 /// The rebuild that updates `gogid` to `build` instead (design 18 §6): it keeps the
-/// prefix, saves and L4, and the recorded DLC.
+/// prefix, L4 and the recorded DLC.
 pub fn rebuild_hint(gogid: &str, build: &str) -> String {
-    format!("gogo linux-app {gogid} --build {build} --yes (keeps the prefix, saves and L4)")
+    format!("gogo linux-app {gogid} --build {build} --yes ({KEEPS})")
 }
 
 /// An installer-lane game is updated by a re-download and a rebuild (§6, §11 Q5).
@@ -145,9 +149,9 @@ pub fn installer_refusal(gogid: &str) -> Refusal {
         RefusalKind::InstallerLane,
         format!(
             "{gogid} was built from GOG's offline installer, which comes in the newest version \
-         only and isn't patched in place: update it with a re-download and a rebuild \
-         (keeps the prefix, saves and L4): `gogo update {gogid}`, then `gogo linux-app \
-         {gogid} --yes`"
+         only and isn't patched in place: update it with a re-download and a rebuild (into a \
+         new prefix; the old one is kept, with its saves): `gogo update {gogid}`, then \
+         `gogo linux-app {gogid} --yes`"
         ),
     )
 }

@@ -359,6 +359,21 @@ included), the game files, `gogo-launch.toml` (what the build chose),
 `launch.conf` (what the launcher runs) and `state.toml`. `gogo linux-app setup
 <gogid>` brings that up to date after you change the override file.
 
+**Rebuilding** (`gogo linux-app <gogid>` again) deletes none of the game's old files. A
+depot build keeps the prefix and renames the old `game/` to `game.old-<time>`; an offline
+installer build makes a new prefix and renames the old one to `prefix.old-<time>`. **The new
+game starts without what was saved or changed in the renamed folder:** the build names it,
+so you can copy your saves over. These folders stay until you delete them (`gogo apps show`
+lists them, and `gogo apps remove` deletes them with the game). A rebuild refuses a running
+game, and a depot rebuild refuses, before it changes anything, when the new files can't fit
+beside the old ones. A rebuild that doesn't finish is undone: a failed one at once, a
+killed one by the game's next `setup`, `--retarget`, `next-renderer`, build, `update`,
+`dlc add` or `remove`, `move` or `snapshot` command, or the same from the desktop app. Until
+then the game doesn't start and `saves pull`, `push` and `sync` refuse it; `gogo linux-app
+setup <gogid>` undoes it, with no network and no free space needed. What
+the unfinished build had made may stay in a `*.failed-<time>` folder. A depot build's Wine
+prefix is changed in place, so it isn't put back.
+
 **The launcher.** The build adds the game to your desktop's menu:
 `~/.local/share/applications/gogo-<gogid>.desktop`, with the game's icon,
 runs `games/<gogid>/launch.sh`. You can also run that script from a terminal
@@ -415,7 +430,8 @@ backed up until the add is done. If an add stops while laying files (Ctrl-C, a
 crash), the game won't start until `dlc add` runs again: it finishes the add,
 or undoes it if the fetched files are gone. If GOG no longer serves the
 installed build, the add is refused, and the update is a rebuild:
-`gogo linux-app <gogid> --dlc ...` keeps the prefix and saves.
+`gogo linux-app <gogid> --dlc ...` keeps the prefix, and the old game files are kept as
+under **Rebuilding**.
 
 `dlc remove` takes the DLC's own files out of the game (each only while it's
 still the file the DLC laid: one you changed stays, with a warning) and puts

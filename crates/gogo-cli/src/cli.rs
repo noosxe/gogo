@@ -306,8 +306,9 @@ pub enum Command {
         /// value still wins). Same as a bare `--runtime`.
         #[arg(long, conflicts_with = "retarget")]
         interactive: bool,
-        /// Skip the confirmation; rebuild an existing game's files (its
-        /// prefix and saves stay).
+        /// Skip the confirmation. A rebuild deletes none of an existing
+        /// game's old files: they are kept and named, and the new game starts
+        /// without what was saved in them.
         #[arg(long)]
         yes: bool,
         /// Include this DLC (product id or title; repeatable). It must be

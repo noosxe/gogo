@@ -207,7 +207,7 @@ pub struct BuildRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct BuildPreview {
     pub dirs: GameDirs,
-    /// The game is there: its files are replaced, the prefix and saves stay.
+    /// The game is there: its files are replaced. A depot build keeps the prefix.
     pub rebuild: bool,
     pub prefix_exists: bool,
     /// Bytes under `tree`.

@@ -513,10 +513,16 @@ fn build_card(asked: &Asked, preview: &BuildPreview, build: &Build) -> (Plan, Ve
         steps.push(step(StepKind::Info, "No DLC", None));
     }
     let dir = errors::path(&preview.dirs.root.display().to_string());
+    let installer = matches!(source.files, Files::Installer(_));
     if preview.rebuild {
+        let kept = if installer {
+            "a new Wine prefix takes the old one's place, which is kept with its saves"
+        } else {
+            "the old ones are kept, and what was saved in them isn't carried over"
+        };
         steps.push(step(
             StepKind::Replace,
-            format!("The game files in {dir}"),
+            format!("The game files in {dir}: {kept}"),
             None,
         ));
         steps.push(step(
@@ -537,7 +543,7 @@ fn build_card(asked: &Asked, preview: &BuildPreview, build: &Build) -> (Plan, Ve
         let text = format!("winetricks verbs: {}", preview.verbs.join(", "));
         steps.push(step(StepKind::Info, text, None));
     }
-    if preview.prefix_exists {
+    if preview.prefix_exists && !installer {
         steps.push(step(
             StepKind::Info,
             "Keeps the game's Wine prefix, with its saves",

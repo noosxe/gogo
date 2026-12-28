@@ -68,13 +68,15 @@ fn again(message: &str) -> ErrorView {
 /// Core's refusal in the app's words: its own name commands and folders.
 pub(super) fn refusal(r: &Refusal) -> ErrorView {
     tracing::info!("{CANT}: {}", errors::log_line(&r.message));
-    const KEEPS: &str = "Setting it up again updates it and keeps the prefix and saves.";
+    const KEEPS: &str = "Setting it up again updates it and keeps the prefix. Saves in the \
+                          game's own folder stay with the old files.";
     let rebuild = |why: &str| again(&format!("{why} {KEEPS}"));
     match r.kind {
         RefusalKind::InstallerLane => usage(
             "Not updated in place",
             "This game was set up from GOG's offline installer. Download the new \
-             installers, then set the game up again.",
+             installers, then set the game up again. It starts without your saves, which \
+             stay with the old files.",
         ),
         RefusalKind::UnknownInstalledBuild => rebuild("The installed build isn't recorded."),
         RefusalKind::DlcPending => usage(

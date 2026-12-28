@@ -46,6 +46,8 @@ use super::super::errors;
 #[derive(Debug)]
 pub(crate) enum Failed {
     Pipeline(MacAppError),
+    /// The game runs, so it isn't set up again.
+    Running(MacAppError),
     /// The game files could not be had.
     Files(DepotError),
     /// The game is set up; installing Comet afterwards was not.
@@ -809,6 +811,10 @@ impl Pipelines for Core {
         answers: &Answers,
         emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
+        // Said in the app's words; core refuses it too.
+        let gogid = build.product.to_string();
+        let dirs = gogo::macapp::launch::GameDirs::for_game(&gogid).map_err(Failed::Pipeline)?;
+        game::refuse_running(&gogid, &dirs.root, &dirs.prefix).map_err(Failed::Running)?;
         answers.store(&Config::path()).map_err(Failed::Pipeline)?;
         let (installer, game_tree, depot_content) = match &build.source.files {
             Files::Installer(exe) => (Some(exe.clone()), None, None),
