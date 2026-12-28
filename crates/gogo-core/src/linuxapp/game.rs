@@ -160,15 +160,17 @@ pub fn live_one_off(game_root: &Path) -> Option<u32> {
 /// `apps remove` and `linux-app move` both can't work around.
 pub fn refuse_running(gogid: &str, root: &Path, prefix: &Path) -> Result<(), MacAppError> {
     if let Some(pid) = live_launcher(root) {
+        let record = root.join(".launchers").join(pid.to_string());
         return Err(MacAppError::Apps(format!(
-            "{gogid} is running (launcher {pid}): quit it first"
+            "{gogid} is running (launcher {pid}, recorded in {}): quit it first",
+            crate::fmt::visible(&record.to_string_lossy())
         )));
     }
     let procs = prefix_procs(prefix);
     if !procs.is_empty() {
         let pids: Vec<String> = procs
             .iter()
-            .map(|p| format!("{} ({})", p.pid, p.name))
+            .map(|p| format!("{} ({})", p.pid, crate::fmt::visible(&p.name)))
             .collect();
         return Err(MacAppError::Apps(format!(
             "{} process(es) still running in {gogid}'s prefix: {} — quit the game or stop \
