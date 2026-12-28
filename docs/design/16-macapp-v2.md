@@ -710,16 +710,28 @@ The output names every `*.old-*` and `*.failed-*` folder still there: deleting t
 player's decision.
 
 **The player's files** (a depot build). Before anything is brought along, the build writes
-`.gogo-files.json` into `game.new`: for each file size, modification and change time, and
-size and modification time of the file it was copied from. What GOG's support installer
-wrote is added later, in a list of its own. After a kill beside it, everything new is in a
-third list, as it can be the installer's or the player's, but for the names of files that
-were brought along: those stay the player's. The next rebuild compares the old `game/` with
-it:
+`.gogo-files.json` into `game.new`: for each file size, modification and change time, and size
+and modification time of the file it was copied from, and whether GOG shipped it. That is so
+only for a file in gogo's own depot cache that gogo's own download wrote and that is exactly as
+that download left it, by size, modification and change time (`fetched` in the download's
+record, design 14 §2; no build switch under way). A build can also be made from any folder, and
+the cache can hold a folder put there by hand, or be played in: saves from there are recorded
+without that mark (#1246), and so is everything a gogo from before the mark recorded. The one
+exception: whatever is written into the cache while a download runs there, the time it checks
+the files included, counts as the download's. GOG's own
+files lack it too when gogo didn't download them there itself: found in place by a download that
+only completed them, downloaded before the record had `fetched`, in a cache copied to another
+disk or restored from a backup (every change time is new), when the game's folder in the
+cache is a link, when something there couldn't be read as the download began, and for good when
+the download's record can't be written (a full disk, say). That only means more files put aside. What GOG's support installer wrote is
+added later, in a list of its own. After a kill beside it, everything new is in a third list,
+as it can be the installer's or the player's, but for the names of files that were brought
+along: those stay the player's. The next rebuild compares the old `game/` with it:
 
 | Old file | What happens |
 |---|---|
-| recorded, unchanged | nothing: it is the build's |
+| recorded as shipped, unchanged | nothing: it is the build's |
+| recorded without that mark, unchanged | nothing when the new build has the same content, else put aside: it can be a save from the folder the game was built from |
 | changed or not recorded, and the new build has no such file | brought along |
 | changed, and the new build has the same original | brought along |
 | changed, and the new build's original differs (by size or time: also when the same build was downloaded again), or nobody knows | the new build's is used, the old one put aside |
@@ -751,7 +763,7 @@ A game without a record (built before there was one):
 - A file locked in Finder is brought along, but the copy isn't locked: a locked one could be
   neither replaced nor deleted by a later build.
 - Put aside is `<data_root>/saves-aside/<gogid>/<time>/`: `game/` for files with another version
-  in the game, `unsure/` for those nobody can tell about, `overwritten/` for what the support
+  in the game, `unsure/` for those nobody can tell about (also with a record that lacks the mark), `overwritten/` for what the support
   installer had written over a file that was brought along. When something else has a name there
   already, the folder gets a number (`game.2/`). gogo never deletes them once the files are
   switched.

@@ -21,6 +21,7 @@ use super::{
 use crate::carry::{self, Carried, Later, Put, Record};
 use crate::engine::events::ProgressEvent;
 use crate::fmt::{human_size, visible};
+use crate::gog::depot;
 use crate::gog::lay::write_json_durably;
 use crate::gog::materialize::remove_tree;
 
@@ -833,7 +834,12 @@ impl Rebuild {
     pub fn carry_over(&mut self, new: &Path, sources: &[PathBuf]) -> Result<(), MacAppError> {
         let (gogid, dirs) = self.game.as_ref().expect("a depot build knows its game");
         let seals = seals_path(gogid);
-        self.record = Record::of(new, sources)?;
+        // By their real places: gogo's depot cache can be reached through a link.
+        let real = |p: &PathBuf| p.canonicalize();
+        let sources = sources.iter().map(real).collect::<io::Result<Vec<_>>>()?;
+        let cache = sources.first().and_then(|tree| depot::Downloaded::of(tree));
+        let shipped = |file: &Path| cache.as_ref().is_some_and(|c| c.has(file));
+        self.record = Record::of(new, &sources, &shipped)?;
         self.record.write(new, &seals)?;
         step("recorded")?;
         let aside = crate::linuxapp::rollback::aside_dir(gogid, None);

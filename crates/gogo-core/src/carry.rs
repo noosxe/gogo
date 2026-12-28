@@ -60,6 +60,10 @@ struct Laid {
     stat: Stat,
     /// Size and time of the file it was copied from: whether two builds ship the same one.
     source: Option<(u64, Time)>,
+    /// GOG shipped it: it was copied from what gogo downloaded. A folder the build was
+    /// made from can have saves in it. Records from before this was told lack it (#1246).
+    #[serde(default)]
+    shipped: bool,
 }
 
 /// What a build put in the game's folder, by [`key`].
@@ -312,22 +316,34 @@ fn clear(at: &Path, aside: &Path, rel: &str) -> io::Result<Option<usize>> {
 
 impl Record {
     /// What is in `game`, just laid there from `sources`, the later ones over the earlier.
-    pub fn of(game: &Path, sources: &[PathBuf]) -> io::Result<Record> {
+    /// `shipped`: whether a file of theirs is as GOG ships it.
+    pub fn of(
+        game: &Path,
+        sources: &[PathBuf],
+        shipped: &dyn Fn(&Path) -> bool,
+    ) -> io::Result<Record> {
         let source = |rel: &str| {
-            let find = |s: &PathBuf| s.join(rel).symlink_metadata().ok();
-            let stat = Stat::of(&sources.iter().rev().find_map(find)?);
-            Some((stat.size, stat.mtime))
+            let find = |s: &PathBuf| {
+                s.join(rel)
+                    .symlink_metadata()
+                    .ok()
+                    .map(|m| (s.join(rel), m))
+            };
+            let (path, m) = sources.iter().rev().find_map(find)?;
+            let stat = Stat::of(&m);
+            Some(((stat.size, stat.mtime), shipped(&path)))
         };
         let laid = walk(game)?
             .into_iter()
             .filter(|e| e.kind == Kind::File)
             .map(|e| {
-                let source = source(&e.rel);
+                let from = source(&e.rel);
                 (
                     key(&e.rel),
                     Laid {
                         stat: e.stat,
-                        source,
+                        source: from.map(|(stat, _)| stat),
+                        shipped: from.is_some_and(|(_, shipped)| shipped),
                     },
                 )
             })
@@ -498,10 +514,19 @@ fn compare(old: &Old<'_>, new: &Path, record: &Record) -> io::Result<Plan> {
             continue;
         }
         let laid = known.as_ref().and_then(|r| r.laid.get(&k));
-        if laid.is_some_and(|l| l.stat.untouched(&e.stat, !vouched)) {
+        let at_new = names.0.get(&k).map(|n| new.join(n));
+        if let Some(l) = laid.filter(|l| l.stat.untouched(&e.stat, !vouched)) {
+            // Else it can be a save that was in the folder the game was built from.
+            let known = l.shipped
+                || match &at_new {
+                    Some(p) => same(&old.dir.join(&e.rel), p)?,
+                    None => false,
+                };
+            if !known {
+                plan.unsure.push(e.rel);
+            }
             continue;
         }
-        let at_new = names.0.get(&k).map(|n| new.join(n));
         let source = laid.and_then(|l| l.source);
         let same_original =
             source.is_some() && source == record.laid.get(&k).and_then(|l| l.source);
@@ -746,14 +771,14 @@ mod tests {
 
         /// Record the old folder, as its build did.
         fn recorded(self) -> Rig {
-            let record = Record::of(&self.at("old"), &[self.at("old")]).unwrap();
+            let record = Record::of(&self.at("old"), &[self.at("old")], &|_| true).unwrap();
             record.write(&self.at("old"), &self.at("seals")).unwrap();
             self
         }
 
         /// Carried over, and put back with no support installer in between.
         fn carry(&mut self) -> (Carried, Vec<String>) {
-            self.record = Record::of(&self.at("new"), &[self.at("depot")]).unwrap();
+            self.record = Record::of(&self.at("new"), &[self.at("depot")], &|_| true).unwrap();
             let old = Old {
                 dir: &self.at("old"),
                 seals: &self.at("seals"),
@@ -913,7 +938,7 @@ mod tests {
         std::os::unix::fs::symlink(r.at("old"), r.at("depot")).unwrap();
         let source = fs::metadata(r.at("old/a.sav")).unwrap();
         let time = source.modified().unwrap();
-        r.record = Record::of(&r.at("new"), &[r.at("old")]).unwrap();
+        r.record = Record::of(&r.at("new"), &[r.at("old")], &|_| true).unwrap();
         r.put("old/a.sav", "lower");
         r.put("old/A.sav", "upper");
         fs::remove_file(r.at("depot")).unwrap();

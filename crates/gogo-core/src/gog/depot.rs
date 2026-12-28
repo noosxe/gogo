@@ -8,6 +8,7 @@
 //! is the library's; this module owns selection, layout, events, and limits.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -20,6 +21,7 @@ use gog_warp::content_system::types::{Build, Manifest, Platform};
 
 use super::dlc::{self, DlcSelectError, DlcSet, Lane, Licence};
 use super::materialize::MaterializePlan;
+use crate::macapp::guarded;
 
 /// Progress surface for the depot lane (design 14 D4); NDJSON under
 /// `--json-progress`.
@@ -970,9 +972,8 @@ pub async fn fetch_into(
     }
 
     stop_if_cancelled(cancel)?;
-    let before = Snapshot::take(spec.install_root);
-    downloader.download().await.map_err(DepotError::library)?;
-    Ok(Snapshot::take(spec.install_root).fetched_since(&before))
+    let work = async { downloader.download().await.map_err(DepotError::library) };
+    written(spec.install_root, depot_dir().as_deref(), work).await
 }
 
 /// A hold on download root `root`: shared while gog-warp writes into it
@@ -998,6 +999,10 @@ pub fn hold_root(root: &Path, exclusive: bool) -> std::io::Result<Option<std::fs
 /// left there. A reused cache is checked against it, so a tree that lost
 /// files since (a part of `gog-support/` deleted, say) isn't taken as whole.
 pub const RECORD: &str = ".gogo-depot.json";
+/// What downloads wrote since the last [`RECORD`], which takes it over.
+const FETCHED: &str = ".gogo-fetched.json";
+/// The largest of either that is read: a few hundred bytes for each file of a game.
+const MAX_RECORD: u64 = 256 << 20;
 
 /// gog-warp's own marker of a download in progress; gone when one finishes.
 const WARP_MARKER: &str = ".gog-warp-build";
@@ -1161,6 +1166,10 @@ struct Record {
     /// A new record keeps the last one's flag; the first record of a cache hasn't it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     languages_scanned: bool,
+    /// What gogo's own downloads wrote and nothing changed since: GOG's files for sure.
+    /// `files` also lists what was there before, which can be a save (#1246).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fetched: Marks,
     /// Paths relative to the cache root, `/`-separated, sorted.
     files: Vec<String>,
 }
@@ -1272,6 +1281,96 @@ impl Record {
     }
 }
 
+/// The files in gogo's depot cache that its own downloads wrote.
+pub struct Downloaded {
+    root: PathBuf,
+    fetched: Marks,
+}
+
+impl Downloaded {
+    /// Of the cache root the game tree `tree`, a real path, is in. `None`: nothing
+    /// vouches for the files there. A copy of a root says nothing: its change times differ.
+    pub fn of(tree: &Path) -> Option<Downloaded> {
+        let root = tree.parent()?;
+        let rec = load_record(root).filter(|r| r.upgrading.is_none())?;
+        Some(Downloaded {
+            root: root.to_path_buf(),
+            fetched: rec.fetched,
+        })
+    }
+
+    /// Whether `file` is one of them, exactly as the download left it: someone may have
+    /// played there.
+    pub fn has(&self, file: &Path) -> bool {
+        let rel = file.strip_prefix(&self.root).ok().and_then(Path::to_str);
+        let left = rel.and_then(|rel| self.fetched.get(rel));
+        left.is_some() && left == mark(file).as_ref()
+    }
+}
+
+/// Files by their path in the cache root, each with its [`mark`].
+type Marks = BTreeMap<String, String>;
+
+/// The file `path` as it is now: size, modification and change time.
+fn mark(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = path.symlink_metadata().ok()?;
+    let (mtime, ctime) = ((m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec()));
+    Some(format!(
+        "{} {}.{:09} {}.{:09}",
+        m.len(),
+        mtime.0,
+        mtime.1,
+        ctime.0,
+        ctime.1
+    ))
+}
+
+/// Where gogo downloads games to, each into a root of its own.
+fn depot_dir() -> Option<PathBuf> {
+    Some(default_cache_dir()?.join("depot"))
+}
+
+/// Whether `root` is really a folder of `cache`, and not a link to somewhere else.
+fn is_in(root: &Path, cache: Option<&Path>) -> bool {
+    let real = |p: &Path| p.canonicalize().ok();
+    let cache = cache.and_then(real);
+    cache.is_some() && real(root).as_deref().and_then(Path::parent) == cache.as_deref()
+}
+
+/// Run the download `work` into `root`: `(files, bytes)` it wrote. In `cache`, the
+/// folder of gogo's downloads, those files are noted in [`FETCHED`], also when it fails
+/// or is cancelled: the next run finds them there and doesn't write them again. When not
+/// everything there could be read before, none are: what was missed can be a save.
+pub async fn written<E>(
+    root: &Path,
+    cache: Option<&Path>,
+    work: impl Future<Output = Result<(), E>>,
+) -> Result<(u64, u64), E> {
+    let new = matches!(root.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound);
+    let (before, whole) = Snapshot::look(root, false);
+    let done = work.await;
+    let after = Snapshot::take(root);
+    if (whole || new) && is_in(root, cache) {
+        let mut noted = load_fetched(root);
+        for file in Snapshot::look(root, true).0.changed_since(&before) {
+            if let Some(mark) = mark(&root.join(&file)) {
+                noted.insert(file, mark);
+            }
+        }
+        // Without it, those files only aren't known to be GOG's.
+        let _ = super::lay::write_json_durably(&root.join(FETCHED), &noted);
+    }
+    done.map(|()| after.fetched_since(&before))
+}
+
+fn load_fetched(root: &Path) -> Marks {
+    let raw = guarded::read_up_to(&root.join(FETCHED), MAX_RECORD);
+    raw.ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
 /// What a cache root's record says about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheCheck {
@@ -1357,7 +1456,10 @@ pub fn write_record_build(
     let mut dlcs = dlcs.to_vec();
     dlcs.sort();
     dlcs.dedup();
-    let prior = load_record(root);
+    let mut prior = load_record(root);
+    let mut fetched = (prior.as_mut()).map_or_else(Marks::new, |p| std::mem::take(&mut p.fetched));
+    fetched.extend(load_fetched(root));
+    fetched.retain(|file, left| mark(&root.join(file)).as_ref() == Some(left));
     let same_build = prior.as_ref().filter(|p| p.build_id == build_id);
     let version = stamp
         .version
@@ -1382,9 +1484,12 @@ pub fn write_record_build(
         products,
         other_languages,
         languages_scanned,
+        fetched,
         files,
     };
-    save_record(root, &rec)
+    save_record(root, &rec)?;
+    let _ = std::fs::remove_file(root.join(FETCHED));
+    Ok(())
 }
 
 /// Pure: what a new record in `language` of `build_id` keeps of the last one
@@ -1675,14 +1780,25 @@ fn record_dlcs(
 
 /// Files and links under `dir`, relative to `root`; links aren't followed.
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
+    walk_on(root, dir, out, false)
+}
+
+/// [`walk`]; `on`: past a folder that can't be read, not only up to it.
+fn walk_on(root: &Path, dir: &Path, out: &mut Vec<String>, on: bool) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(_) if on => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
         let entry = entry?;
         let path = entry.path();
         let rel = path.strip_prefix(root).expect("under root");
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if dir == root && (name == RECORD || name == WARP_MARKER || name == format!("{RECORD}.tmp"))
-        {
+        let own = [RECORD, FETCHED]
+            .iter()
+            .any(|f| name.strip_suffix(".tmp").unwrap_or(&name) == *f);
+        if dir == root && (own || name == WARP_MARKER) {
             continue;
         }
         // gog-warp's scratch, at the root or in the game tree's dir.
@@ -1694,7 +1810,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
             continue;
         }
         if entry.file_type()?.is_dir() {
-            walk(root, &path, out)?;
+            walk_on(root, &path, out, on)?;
         } else {
             let parts: Vec<String> = rel
                 .components()
@@ -1715,17 +1831,21 @@ pub struct Snapshot(std::collections::HashMap<String, (u64, Option<std::time::Sy
 impl Snapshot {
     /// An unreadable or missing root is empty.
     pub fn take(root: &Path) -> Self {
+        Self::look(root, false).0
+    }
+
+    /// With whether it is all there is: nothing was unreadable. `on` as in [`walk_on`].
+    fn look(root: &Path, on: bool) -> (Self, bool) {
         let mut files = Vec::new();
-        let _ = walk(root, root, &mut files);
-        Self(
-            files
-                .into_iter()
-                .filter_map(|f| {
-                    let meta = root.join(&f).symlink_metadata().ok()?;
-                    Some((f, (meta.len(), meta.modified().ok())))
-                })
-                .collect(),
-        )
+        let walked = walk_on(root, root, &mut files, on).is_ok();
+        let found = files.len();
+        let read = files.into_iter().filter_map(|f| {
+            let meta = root.join(&f).symlink_metadata().ok()?;
+            Some((f, (meta.len(), meta.modified().ok())))
+        });
+        let files = Self(read.collect());
+        let whole = walked && files.0.len() == found;
+        (files, whole)
     }
 
     /// `(files, bytes)` in `self` that `before` lacks or had otherwise.
@@ -1825,8 +1945,8 @@ pub fn read_record(root: &Path) -> Option<RecordSummary> {
 }
 
 fn load_record(root: &Path) -> Option<Record> {
-    let text = std::fs::read_to_string(root.join(RECORD)).ok()?;
-    serde_json::from_str(&text).ok()
+    let raw = guarded::read_up_to(&root.join(RECORD), MAX_RECORD).ok()?;
+    serde_json::from_slice(&raw).ok()
 }
 
 /// Check the cache root `root` against its record and `want`. An unreadable
@@ -2252,6 +2372,157 @@ mod tests {
         );
     }
 
+    /// A download into `root`, a folder of gogo's cache, that writes `files`.
+    async fn fetch(root: &Path, files: &[&str], done: Result<(), &str>) {
+        let work = async {
+            for f in files {
+                let tmp = root.join(format!("{f}.download"));
+                std::fs::write(&tmp, "GOG's").unwrap();
+                std::fs::rename(tmp, root.join(f)).unwrap();
+            }
+            done
+        };
+        // File times can be a few milliseconds coarse.
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        tick();
+        let out = written(root, root.parent(), work).await;
+        tick();
+        assert_eq!(
+            out,
+            done.map(|()| (files.len() as u64, 5 * files.len() as u64))
+        );
+    }
+
+    /// Which files are known to be GOG's, of all that are listed.
+    fn known(root: &Path) -> (Vec<String>, usize) {
+        let d = Downloaded::of(&root.join("Game")).unwrap();
+        let files = load_record(root).unwrap().files;
+        let of = |f: &&String| d.has(&root.join(f));
+        (files.iter().filter(of).cloned().collect(), files.len())
+    }
+
+    #[tokio::test]
+    async fn only_what_a_download_wrote_and_left_is_gogs() {
+        let t = tempfile::tempdir().unwrap();
+        let root = &t.path().join("1");
+        // A folder with a save, put there by hand.
+        std::fs::create_dir(root).unwrap();
+        for f in ["slot1.sav", "theirs.exe"] {
+            std::fs::write(root.join(f), "mine").unwrap();
+        }
+        fetch(root, &["a.pak", "b.pak", "set.ini"], Ok(())).await;
+        write_record(root, "b1", "en-US", &[]).unwrap();
+        assert_eq!(known(root), (ids(&["a.pak", "b.pak", "set.ini"]), 5));
+        assert!(!root.join(FETCHED).exists());
+
+        // Played there. One file is changed and back to its size and time.
+        std::fs::write(root.join("slot2.sav"), "mine").unwrap();
+        std::fs::write(root.join("set.ini"), "mine!").unwrap();
+        let b = std::fs::File::options()
+            .write(true)
+            .open(root.join("b.pak"))
+            .unwrap();
+        let time = b.metadata().unwrap().modified().unwrap();
+        std::io::Write::write_all(&mut &b, b"mine!").unwrap();
+        b.set_modified(time).unwrap();
+        assert_eq!(known(root).0, ["a.pak"]);
+        // And another download, of another build.
+        fetch(root, &["c.pak"], Ok(())).await;
+        write_record(root, "b2", "en-US", &[]).unwrap();
+        assert_eq!(known(root), (ids(&["a.pak", "c.pak"]), 7));
+        // One that gets GOG's version again.
+        fetch(root, &["set.ini"], Ok(())).await;
+        write_record(root, "b2", "en-US", &[]).unwrap();
+        assert_eq!(known(root).0, ["a.pak", "c.pak", "set.ini"]);
+        // The same file with another change time, as in a copy of the cache.
+        let a = root.join("a.pak");
+        std::fs::set_permissions(&a, a.metadata().unwrap().permissions()).unwrap();
+        assert_eq!(known(root).0, ["c.pak", "set.ini"]);
+        // While a switch is under way nothing is.
+        mark_upgrading(root, "b3").unwrap();
+        assert!(Downloaded::of(&root.join("Game")).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_resumed_download_knows_what_the_stopped_ones_wrote() {
+        let t = tempfile::tempdir().unwrap();
+        let root = &t.path().join("1");
+        std::fs::create_dir(root).unwrap();
+        fetch(root, &["a.pak", "set.ini"], Err("stopped")).await;
+        // Played before it is resumed.
+        std::fs::write(root.join("slot.sav"), "mine").unwrap();
+        std::fs::write(root.join("set.ini"), "mine!").unwrap();
+        fetch(root, &["b.pak"], Err("stopped")).await;
+        fetch(root, &["c.pak"], Ok(())).await;
+        write_record(root, "b1", "en-US", &[]).unwrap();
+        assert_eq!(known(root), (ids(&["a.pak", "b.pak", "c.pak"]), 5));
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cant_be_read_for_a_while_vouches_for_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let t = tempfile::tempdir().unwrap();
+        let root = &t.path().join("1");
+        let mode = |mode| {
+            let to = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(root.join("saves"), to).unwrap();
+        };
+        std::fs::create_dir_all(root.join("saves")).unwrap();
+        for f in ["saves/slot.sav", "a.sav", "b.sav", "c.sav"] {
+            std::fs::write(root.join(f), "mine").unwrap();
+        }
+        mode(0o000);
+        if std::fs::read_dir(root.join("saves")).is_ok() {
+            return; // Root can read everything.
+        }
+        // Not to be listed, then its files not to be looked at.
+        for unreadable in [0o000, 0o444] {
+            mode(unreadable);
+            let work = async {
+                mode(0o755);
+                std::fs::write(root.join("a.pak"), "GOG's")
+            };
+            written(root, root.parent(), work).await.unwrap();
+            assert!(!root.join(FETCHED).exists());
+        }
+        // Afterwards only that folder is missed, not what comes after it.
+        let files = ["d.pak", "e.pak", "f.pak", "g.pak"];
+        let work = async {
+            for f in files {
+                std::fs::write(root.join(f), "GOG's")?;
+            }
+            mode(0o000);
+            std::io::Result::Ok(())
+        };
+        written(root, root.parent(), work).await.unwrap();
+        mode(0o755);
+        write_record(root, "b1", "en-US", &[]).unwrap();
+        assert_eq!(known(root), (ids(&files), 9));
+    }
+
+    #[tokio::test]
+    async fn a_download_to_elsewhere_or_an_older_one_vouches_for_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let (cache, real) = (t.path().join("depot"), t.path().join("real"));
+        for dir in [&cache, &real] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let link = cache.join("1");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for root in [&real, &link] {
+            let work = async { std::fs::write(root.join("a.pak"), "GOG's") };
+            written(root, Some(&cache), work).await.unwrap();
+            assert!(!root.join(FETCHED).exists());
+            // As one from before this: nothing says what the download wrote.
+            write_record(root, "b1", "en-US", &[]).unwrap();
+            assert_eq!(known(root), (vec![], 1));
+        }
+        // A record that is a link is not gogo's.
+        std::fs::rename(real.join(RECORD), t.path().join("record")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("record"), real.join(RECORD)).unwrap();
+        assert!(load_record(&real).is_none());
+    }
+
     #[test]
     fn snapshot_counts_new_and_rewritten_files() {
         let t = tempfile::tempdir().unwrap();
@@ -2426,6 +2697,7 @@ mod tests {
             products: None,
             other_languages: BTreeMap::new(),
             languages_scanned: false,
+            fetched: Marks::new(),
             files: vec![],
         };
         let est =
@@ -2664,6 +2936,7 @@ mod tests {
             products: None,
             other_languages: BTreeMap::new(),
             languages_scanned: false,
+            fetched: Marks::new(),
             files: vec![],
         };
         let other = CacheCheck::OtherLanguage;
