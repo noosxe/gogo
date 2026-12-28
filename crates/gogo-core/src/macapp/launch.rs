@@ -864,7 +864,7 @@ pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<(), MacAppErro
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, contents)?;
+    crate::gog::lay::create_tmp(&tmp)?.write_all(contents.as_bytes())?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

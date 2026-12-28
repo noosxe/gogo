@@ -92,7 +92,7 @@ pub fn run_silent(
     }
     Err(MacAppError::InstallerFailed {
         exit: status.code().unwrap_or(-1),
-        bundle: bundle.to_path_buf(),
+        bundle: Some(bundle.to_path_buf()),
         tail: log_tail(&inno_log, 8),
         logs: log_dir,
     })

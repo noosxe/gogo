@@ -469,6 +469,11 @@ const LOCK: &str = ".lock";
 /// with this in it is ever deleted as a leftover.
 const MARKER: &str = ".gogo-moved";
 
+/// `game-moves/`: locks, and the journals of what was changing a game.
+pub(super) fn moves_dir() -> PathBuf {
+    crate::state::data_root().join(JOURNAL_DIR)
+}
+
 fn journal_path(gogid: &str) -> PathBuf {
     crate::state::data_root().join(JOURNAL_DIR).join(gogid)
 }

@@ -5560,7 +5560,7 @@ fn doctor_all_green_then_each_check_fails_in_turn() {
         std::env::set_var("GOGO_CONFIG", t.join("config.toml"));
         std::env::remove_var("GOGO_COMPAT_DIR");
     }
-    let app = doctor_game(t, &home);
+    let app = doctor_game(t, &home).canonicalize().unwrap();
     let host = doctor_host(t, true);
     let gogid = "1000000001";
     let g = home.join("games").join(gogid);
@@ -6980,4 +6980,951 @@ fn the_apps_check_looks_only_into_an_app_play_would_start() {
     assert_eq!(app_check(&host, 60)["stamp"].0, Level::Fail);
 
     app_check_done(guard);
+}
+
+// — a rebuild deletes nothing of the player's (#1220) —
+
+const STEPS: [&str; 11] = [
+    "copying",
+    "folder",
+    "old-aside",
+    "new-in-place",
+    "switched",
+    "app",
+    "old-app-aside",
+    "app-in-place",
+    "override",
+    "override-announced",
+    "override-written",
+];
+
+/// This process stands in for the game's launcher.
+fn register_as_launcher(launchers: &std::path::Path) {
+    let me = std::process::id().to_string();
+    let start = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &me])
+        .output()
+        .unwrap();
+    std::fs::create_dir_all(launchers).unwrap();
+    std::fs::write(launchers.join(me), start.stdout).unwrap();
+}
+
+/// A game to rebuild again and again, from the depot or an installer.
+struct Rebuilds {
+    tmp: tempfile::TempDir,
+    opts: MacAppOptions,
+    id: &'static str,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Rebuilds {
+    fn new(installer: bool) -> Rebuilds {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: env mutation under ENV_LOCK.
+        unsafe {
+            std::env::set_var("GOGO_HOME", tmp.path().join("home"));
+            std::env::remove_var("GOGO_TEST_REBUILD");
+        }
+        let mut opts = v2_opts(tmp.path(), &tmp.path().join("no-such-gogo"));
+        let mut id = "1207659013";
+        if installer {
+            let setup = tmp.path().join("setup_test_1.0.exe");
+            std::fs::write(&setup, b"MZ").unwrap();
+            opts.game_tree = None;
+            opts.installer = Some(setup);
+            opts.name = Some("Treasure Adventure Game".into());
+            id = "1";
+        }
+        Rebuilds {
+            tmp,
+            opts,
+            id,
+            _guard: guard,
+        }
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.tmp.path().join("home/games").join(self.id)
+    }
+
+    fn app(&self) -> std::path::PathBuf {
+        self.opts.out_dir.join("Treasure Adventure Game.app")
+    }
+
+    fn journal(&self) -> std::path::PathBuf {
+        macapp::rebuild::journal_path(self.id)
+    }
+
+    fn l4(&self) -> std::path::PathBuf {
+        self.tmp
+            .path()
+            .join(format!("home/compat/{}.toml", self.id))
+    }
+
+    /// Build, stopped `at` (`fail:<step>`, `kill:<step>`, or not): the result and
+    /// what it said.
+    fn build(&self, at: &str) -> (Result<u64, String>, String) {
+        // SAFETY: env mutation under ENV_LOCK, held by `self`.
+        unsafe { std::env::set_var("GOGO_TEST_REBUILD", at) };
+        let said = std::sync::Mutex::new(String::new());
+        let mut emit = |ev: &ProgressEvent| {
+            if let ProgressEvent::Warn { message } = ev {
+                said.lock().unwrap().push_str(&format!("{message}\n"));
+            }
+        };
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let plan = macapp::plan(&self.opts, None, &mut emit)?;
+            macapp::execute(&plan, CodesignPolicy::Skip, &mut emit)
+        }));
+        unsafe { std::env::remove_var("GOGO_TEST_REBUILD") };
+        let out = match out {
+            Ok(r) => r.map_err(|e| e.to_string()),
+            Err(_) => Err("killed".into()),
+        };
+        (out, said.into_inner().unwrap())
+    }
+
+    /// No journal, no half-made copy and no hidden app is left.
+    fn assert_settled(&self) {
+        assert!(!self.journal().exists(), "the journal is left");
+        for dir in [self.root(), self.opts.out_dir.clone()] {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.contains(".new") && !name.contains(".gogo-"),
+                    "{name} is left"
+                );
+            }
+        }
+    }
+
+    /// Every file named `name` under the game's dir, with links not followed.
+    fn find(&self, name: &str) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                match e.file_type().unwrap() {
+                    t if t.is_dir() => stack.push(e.path()),
+                    t if t.is_file() && e.file_name() == name => out.push(e.path()),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Where the game's own folder is, and a save in the prefix.
+    fn folders(&self) -> [std::path::PathBuf; 2] {
+        let prefix = self.root().join("prefix/drive_c");
+        match self.opts.installer {
+            Some(_) => [prefix.join("GOG/treasure-adventure-game"), prefix],
+            None => [self.root().join("game"), prefix],
+        }
+    }
+}
+
+impl Drop for Rebuilds {
+    fn drop(&mut self) {
+        // SAFETY: env mutation under ENV_LOCK, still held.
+        unsafe { std::env::remove_var("GOGO_HOME") };
+    }
+}
+
+fn a_failed_rebuild_changes_nothing(installer: bool) {
+    let mut r = Rebuilds::new(installer);
+    r.build("").0.unwrap();
+    let [game, prefix] = r.folders();
+    std::fs::write(game.join("save.dat"), "mine").unwrap();
+    std::fs::write(game.join("Game.exe"), "patched").unwrap();
+    std::fs::write(prefix.join("save.dat"), "mine").unwrap();
+    std::fs::create_dir_all(r.l4().parent().unwrap()).unwrap();
+    std::fs::write(r.l4(), on_this_os("renderer = \"dxmt\"\n")).unwrap();
+    // The flag is written to the override file, which has to go back too.
+    r.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+    let look = || {
+        (
+            tree_digest(&r.app()),
+            tree_digest(&game),
+            std::fs::read(prefix.join("save.dat")).unwrap(),
+            std::fs::read(r.root().join("state.toml")).unwrap(),
+            std::fs::read(r.root().join("launch.conf")).unwrap(),
+            std::fs::read(r.l4()).unwrap(),
+        )
+    };
+    let before = look();
+    for step in STEPS {
+        if step == "folder" {
+            continue;
+        }
+        let (out, said) = r.build(&format!("fail:{step}"));
+        assert_eq!(out.unwrap_err(), format!("stopped at {step}"));
+        assert!(look() == before, "{step}: {said}");
+        assert!(
+            said.contains("the rebuild failed: the old app and game files are back in place"),
+            "{step}: {said}"
+        );
+        r.assert_settled();
+        // A copy that was in place may have been played: kept and named.
+        for p in macapp::rebuild::kept(&r.root()) {
+            assert!(said.contains(&*p.to_string_lossy()), "{step}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_depot_rebuild_changes_nothing() {
+    a_failed_rebuild_changes_nothing(false);
+}
+
+#[test]
+fn a_failed_installer_rebuild_changes_nothing() {
+    a_failed_rebuild_changes_nothing(true);
+}
+
+fn a_killed_rebuild_loses_no_save(installer: bool) {
+    let mut r = Rebuilds::new(installer);
+    r.build("").0.unwrap();
+    std::fs::create_dir_all(r.l4().parent().unwrap()).unwrap();
+    let l4 = on_this_os("renderer = \"dxmt\"\n");
+    let mut saves = 0;
+    for step in STEPS {
+        if step == "folder" {
+            continue;
+        }
+        std::fs::write(r.l4(), &l4).unwrap();
+        let [game, prefix] = r.folders();
+        std::fs::write(game.join(format!("before-{step}")), "mine").unwrap();
+        std::fs::write(prefix.join(format!("before-{step}")), "mine").unwrap();
+        r.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+        assert_eq!(r.build(&format!("kill:{step}")).0.unwrap_err(), "killed");
+        // Played before the next run; a launch makes what a kill left missing.
+        let live = if installer { &prefix } else { &game };
+        std::fs::create_dir_all(live).unwrap();
+        std::fs::write(live.join(format!("after-{step}")), "mine").unwrap();
+        // What the next run settles first, itself killed on the way once.
+        let old_app = r.app().is_dir().then(|| tree_digest(&r.app()));
+        let failed = || {
+            let kept = macapp::rebuild::kept(&r.root());
+            kept.iter()
+                .filter(|p| p.to_string_lossy().contains(".failed-"))
+                .count()
+        };
+        let had = failed();
+        assert_eq!(r.build("kill:recovering").0.unwrap_err(), "killed");
+        assert_eq!(r.build("kill:started").0.unwrap_err(), "killed");
+        let placed = matches!(
+            step,
+            "app-in-place" | "override" | "override-announced" | "override-written"
+        );
+        if installer && !placed {
+            assert!(prefix.join(format!("before-{step}")).is_file(), "{step}");
+            // The new prefix is kept too, and here so is the one made after the kill.
+            let new = if step == "old-aside" { 2 } else { 1 };
+            assert_eq!(failed() - had, new, "{step}");
+        }
+        let app = tree_digest(&r.app());
+        assert!(old_app.is_none_or(|old| old == app), "{step}");
+        // Without the flag: the override is the player's again.
+        r.opts.renderer = macapp::RendererChoice::Auto;
+        let (out, said) = r.build("");
+        out.unwrap_or_else(|e| panic!("{step}: {e}\n{said}"));
+        assert_eq!(std::fs::read_to_string(r.l4()).unwrap(), l4, "{step}");
+        r.assert_settled();
+        saves += 1;
+        // Every save so far is in a folder the output names, or still in use.
+        let all: Vec<_> = STEPS
+            .iter()
+            .flat_map(|s| r.find(&format!("before-{s}")))
+            .collect();
+        assert_eq!(all.len(), 2 * saves, "{step}: {all:?}");
+        assert_eq!(r.find(&format!("after-{step}")).len(), 1);
+        let named = macapp::rebuild::kept(&r.root());
+        for p in &named {
+            assert!(said.contains(&*p.to_string_lossy()), "{step}: {said}");
+        }
+        for save in all {
+            assert!(
+                named.iter().any(|k| save.starts_with(k))
+                    || save.starts_with(r.root().join("prefix")),
+                "{step}: {} isn't named",
+                save.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_killed_depot_rebuild_loses_no_save() {
+    a_killed_rebuild_loses_no_save(false);
+}
+
+#[test]
+fn a_killed_installer_rebuild_loses_no_save() {
+    a_killed_rebuild_loses_no_save(true);
+}
+
+#[test]
+fn a_depot_rebuild_keeps_an_installers_folder_and_every_old_version() {
+    let r = Rebuilds::new(false);
+    let gog = r.root().join("prefix/drive_c/GOG");
+    let link = gog.join("Treasure Adventure Game");
+    std::fs::create_dir_all(r.root().join("prefix/dosdevices")).unwrap();
+    // As an installer's build left it: its game in the prefix, under this name and
+    // another, and no `game/`.
+    for dir in [&link, &gog.join("treasure")] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("save.dat"), "mine").unwrap();
+    }
+    for step in ["folder", "new-in-place"] {
+        assert!(r.build(&format!("fail:{step}")).0.is_err());
+        assert!(
+            !link.is_symlink() && link.join("save.dat").is_file(),
+            "{step}"
+        );
+    }
+    r.build("kill:folder").0.unwrap_err();
+    r.build("fail:copying").0.unwrap_err();
+    assert!(!link.is_symlink() && link.join("save.dat").is_file());
+
+    let (out, said) = r.build("");
+    out.unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(r.find("save.dat").len(), 2);
+    assert!(said.contains("Treasure Adventure Game.old-"), "{said}");
+    assert!(
+        said.contains("GOG/treasure is from an earlier install"),
+        "{said}"
+    );
+    // A second and a third rebuild: the first one's old files are still named.
+    std::fs::write(r.root().join("game/first.dat"), "mine").unwrap();
+    r.build("").0.unwrap();
+    let (out, said) = r.build("");
+    out.unwrap();
+    let first = r.find("first.dat");
+    assert_eq!(first.len(), 1);
+    let dir = first[0].parent().unwrap();
+    assert!(said.contains(&*dir.to_string_lossy()), "{said}");
+    assert!(said.contains("copy those saves by hand into"), "{said}");
+    assert!(!said.contains("(saves kept)"), "{said}");
+}
+
+#[test]
+fn an_installer_rebuild_names_the_depot_builds_files() {
+    let r = Rebuilds::new(true);
+    std::fs::create_dir_all(r.root().join("game")).unwrap();
+    std::fs::write(r.root().join("game/save.dat"), "mine").unwrap();
+    r.build("").0.unwrap();
+    let (out, said) = r.build("");
+    out.unwrap();
+    assert!(r.root().join("game/save.dat").is_file());
+    let game = r.root().join("game").display().to_string();
+    assert!(said.contains(&format!("are still in {game}")), "{said}");
+    assert!(said.contains("in its old prefix"), "{said}");
+}
+
+#[test]
+fn an_app_with_its_prefix_inside_is_never_deleted() {
+    let mut r = Rebuilds::new(false);
+    let save = r.app().join("Contents/Resources/prefix/drive_c/save.dat");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    std::fs::write(&save, "mine").unwrap();
+    for step in ["copying", "old-app-aside", "app-in-place"] {
+        assert!(r.build(&format!("fail:{step}")).0.is_err());
+        assert!(save.is_file(), "{step}");
+    }
+    r.build("kill:old-app-aside").0.unwrap_err();
+    let (out, said) = r.build("");
+    out.unwrap();
+    let kept = std::fs::read_dir(&r.opts.out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().contains(".old-"))
+        .expect("the old app under another name");
+    assert!(
+        kept.join("Contents/Resources/prefix/drive_c/save.dat")
+            .is_file()
+    );
+    assert!(said.contains(&*kept.to_string_lossy()), "{said}");
+    r.assert_settled();
+    // A portable build replaces only the app, and planning one replaces nothing.
+    r.opts.portable = true;
+    let before = tree_digest(&r.app());
+    macapp::plan(&r.opts, None, &mut |_| {}).unwrap();
+    assert!(r.build("fail:old-app-aside").0.is_err());
+    assert_eq!(tree_digest(&r.app()), before);
+    r.build("").0.unwrap();
+    r.assert_settled();
+}
+
+#[test]
+fn a_rebuild_that_cant_go_well_is_refused_before_it_starts() {
+    let mut r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    let game = r.root().join("game");
+    std::fs::write(game.join("save.dat"), "mine").unwrap();
+    let before = (tree_digest(&r.root()), tree_digest(&r.app()));
+    let refused = |r: &Rebuilds, why: &str| {
+        let (out, said) = r.build("");
+        let e = out.unwrap_err();
+        assert!(e.contains(why), "{e}");
+        assert!(!said.contains("the rebuild failed"), "{said}");
+        r.assert_settled();
+    };
+    // The source is the game's own folder, by its path or through the prefix's link.
+    let tree = r.opts.game_tree.clone();
+    for own in [
+        game.clone(),
+        r.root().join("prefix/drive_c/GOG/Treasure Adventure Game"),
+    ] {
+        r.opts.game_tree = Some(own);
+        refused(&r, "this game's own folder");
+    }
+    r.opts.game_tree = tree;
+    // Two copies of the app, and the recorded one gone.
+    let state = std::fs::read_to_string(r.root().join("state.toml")).unwrap();
+    let folders = ["one", "two"].map(|f| r.tmp.path().join(f));
+    for f in &folders {
+        let to = f.join("Treasure Adventure Game.app");
+        std::fs::create_dir_all(f).unwrap();
+        macapp::bundle::clone_tree(&r.app(), &to).unwrap();
+    }
+    // SAFETY: env mutation under ENV_LOCK, held by `r`.
+    unsafe {
+        std::env::set_var(
+            "GOGO_TEST_APPLICATIONS",
+            std::env::join_paths(&folders).unwrap(),
+        );
+    }
+    let gone = state.replace(&*r.opts.out_dir.to_string_lossy(), "/nonexistent");
+    std::fs::write(r.root().join("state.toml"), gone).unwrap();
+    refused(&r, "is in two places");
+    unsafe { std::env::remove_var("GOGO_TEST_APPLICATIONS") };
+    std::fs::write(r.root().join("state.toml"), state).unwrap();
+    register_as_launcher(&r.root().join(".launchers"));
+    refused(&r, "is running");
+    std::fs::remove_dir_all(r.root().join(".launchers")).unwrap();
+    assert!(before == (tree_digest(&r.root()), tree_digest(&r.app())));
+    // `game/` is a link.
+    let real = r.tmp.path().join("elsewhere");
+    std::fs::rename(&game, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &game).unwrap();
+    refused(&r, "is a link");
+    assert!(real.join("save.dat").is_file());
+}
+
+#[test]
+fn a_failed_rebuild_of_a_game_that_was_started_puts_nothing_back() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    std::fs::write(r.root().join("game/save.dat"), "mine").unwrap();
+    let l4 = r.l4();
+    std::fs::create_dir_all(l4.parent().unwrap()).unwrap();
+    // Started once the files were switched: the launcher's record appears with them.
+    let launchers = r.root().join(".launchers");
+    let (root, dir) = (r.root(), launchers.clone());
+    let starter = std::thread::spawn(move || {
+        while macapp::rebuild::kept(&root).is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        register_as_launcher(&dir);
+    });
+    let (out, said) = r.build("fail:override");
+    starter.join().unwrap();
+    out.unwrap_err();
+    assert!(
+        said.contains("nothing was put back, because the game is in use"),
+        "{said}"
+    );
+    // The old app is still under its hidden name.
+    let old = r
+        .opts
+        .out_dir
+        .canonicalize()
+        .unwrap()
+        .join(".Treasure Adventure Game.gogo-old.app");
+    assert!(old.is_dir());
+    assert!(
+        said.contains(&format!("The old app is {}", old.display())),
+        "{said}"
+    );
+    assert!(!r.root().join("game/save.dat").exists());
+    std::fs::remove_dir_all(&launchers).unwrap();
+    let (out, said) = r.build("");
+    out.unwrap();
+    let kept = r.find("save.dat");
+    assert_eq!(kept.len(), 1);
+    assert!(
+        said.contains(&*kept[0].parent().unwrap().to_string_lossy()),
+        "{said}"
+    );
+    r.assert_settled();
+}
+
+#[test]
+fn a_rebuild_beside_a_killed_one_keeps_an_edited_override() {
+    // An installer names its game late: with no app at the output path yet, the
+    // killed build is found only while this one is making its own app.
+    let mut r = Rebuilds::new(true);
+    r.build("").0.unwrap();
+    r.opts.out_dir = r.tmp.path().join("other");
+    r.build("kill:switched").0.unwrap_err();
+    r.build("").0.unwrap();
+    r.assert_settled();
+    // Edited after the kill: the player's edit stays.
+    std::fs::create_dir_all(r.l4().parent().unwrap()).unwrap();
+    std::fs::write(r.l4(), on_this_os("renderer = \"dxmt\"\n")).unwrap();
+    r.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+    r.build("kill:override-written").0.unwrap_err();
+    let edited = on_this_os("renderer = \"wined3d\"\nenv = { A = \"1\" }\n");
+    std::fs::write(r.l4(), &edited).unwrap();
+    r.opts.renderer = macapp::RendererChoice::Auto;
+    r.build("").0.unwrap();
+    assert_eq!(std::fs::read_to_string(r.l4()).unwrap(), edited);
+}
+
+#[test]
+fn a_game_started_while_its_files_are_copied_is_not_switched() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    std::fs::write(r.root().join("game/save.dat"), "mine").unwrap();
+    // The overlay is merged between the copy and the switch, and says so.
+    let overlay = r.tmp.path().join("depot/gog-support/1/1/app");
+    std::fs::create_dir_all(&overlay).unwrap();
+    std::fs::write(overlay.join("extra.dat"), "x").unwrap();
+    let launchers = r.root().join(".launchers");
+    let plan = macapp::plan(&r.opts, None, &mut |_| {}).unwrap();
+    let e = macapp::execute(&plan, CodesignPolicy::Skip, &mut |ev| {
+        if let ProgressEvent::Warn { message } = ev
+            && message.starts_with("merged GOG support overlay")
+        {
+            register_as_launcher(&launchers);
+        }
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("is running"), "{e}");
+    assert!(r.root().join("game/save.dat").is_file());
+    assert!(macapp::rebuild::kept(&r.root()).is_empty());
+    r.assert_settled();
+}
+
+#[test]
+fn an_override_edited_after_a_kill_stays() {
+    let mut r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    std::fs::create_dir_all(r.l4().parent().unwrap()).unwrap();
+    let mine = on_this_os("renderer = \"dxmt\"\n");
+    let edited = on_this_os("renderer = \"dxmt\"\nenv = { A = \"1\" }\n");
+    // Edited after a kill before the build wrote it.
+    for step in [
+        "copying",
+        "old-aside",
+        "switched",
+        "app",
+        "override-announced",
+    ] {
+        std::fs::write(r.l4(), &mine).unwrap();
+        r.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        assert_eq!(std::fs::read_to_string(r.l4()).unwrap(), mine, "{step}");
+        std::fs::write(r.l4(), &edited).unwrap();
+        r.opts.renderer = macapp::RendererChoice::Auto;
+        r.build("").0.unwrap();
+        assert_eq!(std::fs::read_to_string(r.l4()).unwrap(), edited, "{step}");
+    }
+    // None before, and one made after the kill.
+    std::fs::remove_file(r.l4()).unwrap();
+    r.build("kill:override-written").0.unwrap_err();
+    std::fs::write(r.l4(), &mine).unwrap();
+    r.build("").0.unwrap();
+    assert_eq!(std::fs::read_to_string(r.l4()).unwrap(), mine);
+}
+
+fn a_full_disk_changes_nothing(installer: bool) {
+    let mut r = Rebuilds::new(installer);
+    r.build("").0.unwrap();
+    let [game, prefix] = r.folders();
+    for dir in [&game, &prefix] {
+        std::fs::write(dir.join("save.dat"), "mine").unwrap();
+    }
+    std::fs::create_dir_all(r.l4().parent().unwrap()).unwrap();
+    std::fs::write(r.l4(), on_this_os("renderer = \"dxmt\"\n")).unwrap();
+    r.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+    let look = || {
+        (
+            tree_digest(&r.app()),
+            tree_digest(&game),
+            std::fs::read(prefix.join("save.dat")).unwrap(),
+            std::fs::read(r.l4()).unwrap(),
+        )
+    };
+    let before = look();
+    let stages = ["copying", "switching", "switched", "app", "override"];
+    for stage in stages {
+        let (out, said) = r.build(&format!("full:{stage}"));
+        assert!(out.is_err(), "{stage}");
+        assert!(look() == before, "{stage}: {said}");
+        assert!(
+            said.contains("the old app and game files are back in place"),
+            "{stage}: {said}"
+        );
+        assert!(!said.contains("not everything"), "{stage}: {said}");
+        // It got as far as the stage: what was in place by then is set aside.
+        let switched = matches!(stage, "switched" | "app" | "override");
+        assert_eq!(
+            switched || installer && stage == "switching",
+            said.contains(".failed-20"),
+            "{stage}: {said}"
+        );
+        for p in macapp::rebuild::kept(&r.root()) {
+            std::fs::remove_dir_all(p).unwrap();
+        }
+        r.assert_settled();
+    }
+    // The next build starts from the old ones.
+    r.opts.renderer = macapp::RendererChoice::Auto;
+    let (out, said) = r.build("");
+    out.unwrap();
+    assert!(!said.contains("was stopped"), "{said}");
+    let saves = r.find("save.dat");
+    assert_eq!(saves.len(), 2, "{saves:?}");
+}
+
+#[test]
+fn a_full_disk_changes_nothing_in_a_depot_rebuild() {
+    a_full_disk_changes_nothing(false);
+}
+
+#[test]
+fn a_full_disk_changes_nothing_in_an_installer_rebuild() {
+    a_full_disk_changes_nothing(true);
+}
+
+#[test]
+fn a_journal_that_isnt_gogos_changes_nothing() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    std::fs::write(r.root().join("game/save.dat"), "mine").unwrap();
+    r.build("kill:switched").0.unwrap_err();
+    let raw = std::fs::read_to_string(r.journal()).unwrap();
+    let good: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let before = (tree_digest(&r.root()), tree_digest(&r.app()));
+    let with = |key: &str, value: serde_json::Value| {
+        let mut j = good.clone();
+        j[key] = value;
+        j.to_string()
+    };
+    for (bad, why) in [
+        (with("schema", 2.into()), "schema 2"),
+        (with("old", "../../compat".into()), "unexpected name"),
+        (with("folder", "/etc".into()), "unexpected name"),
+        (with("app", "/tmp/../x.app".into()), "unexpected path"),
+        // What it says isn't sent to the terminal as it is.
+        (with("stage", "\u{1b}[2J".into()), "\\u{1b}[2J"),
+        ("{".into(), "EOF"),
+    ] {
+        std::fs::write(r.journal(), bad).unwrap();
+        let e = r.build("").0.unwrap_err();
+        assert!(e.contains(why) && e.contains("nothing was changed"), "{e}");
+        assert!(!e.contains('\u{1b}'));
+        assert!(before == (tree_digest(&r.root()), tree_digest(&r.app())));
+    }
+    // One in the game's folder is nobody's.
+    std::fs::write(r.root().join("rebuild-journal.json"), "{").unwrap();
+    std::fs::write(r.journal(), raw).unwrap();
+    r.build("").0.unwrap();
+    r.assert_settled();
+}
+
+#[test]
+fn a_failed_first_build_claims_nothing_and_leaves_no_copies() {
+    let r = Rebuilds::new(false);
+    for _ in 0..3 {
+        for step in ["copying", "switched", "app"] {
+            let (out, said) = r.build(&format!("fail:{step}"));
+            out.unwrap_err();
+            assert!(!said.contains("back in place"), "{step}: {said}");
+            assert_eq!(macapp::rebuild::kept(&r.root()).len(), 0, "{step}");
+            assert!(!r.root().join("game").exists());
+        }
+    }
+    r.build("").0.unwrap();
+}
+
+#[test]
+fn a_failure_after_a_stopped_rebuild_says_whose_files_are_back() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    std::fs::write(r.root().join("game/save.dat"), "mine").unwrap();
+    for (kill, back) in [
+        (
+            "switched",
+            "the old app and the stopped rebuild's game files are back in place",
+        ),
+        (
+            "app-in-place",
+            "the stopped rebuild's app and game files are back in place",
+        ),
+    ] {
+        r.build(&format!("kill:{kill}")).0.unwrap_err();
+        let (out, said) = r.build("fail:switched");
+        out.unwrap_err();
+        assert!(said.contains(back), "{kill}: {said}");
+        let save = r.find("save.dat");
+        assert_eq!(save.len(), 1);
+        let dir = save[0].parent().unwrap().to_string_lossy();
+        assert!(dir.contains("game.old-") && said.contains(&*dir), "{said}");
+    }
+}
+
+#[test]
+fn an_app_that_comes_back_is_not_replaced_without_yes() {
+    let mut r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    let app = tree_digest(&r.app());
+    r.build("kill:old-app-aside").0.unwrap_err();
+    assert!(!r.app().exists());
+    r.opts.overwrite = false;
+    let e = r.build("").0.unwrap_err();
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(tree_digest(&r.app()), app);
+    r.assert_settled();
+}
+
+#[test]
+fn an_app_whose_own_prefix_is_in_use_is_left_alone() {
+    let r = Rebuilds::new(false);
+    let drive = r.app().join("Contents/Resources/prefix/drive_c");
+    std::fs::create_dir_all(&drive).unwrap();
+    let stub = r.tmp.path().join("wine-stub");
+    std::fs::copy(std::env::current_exe().unwrap(), &stub).unwrap();
+    let mut child = std::process::Command::new(&stub)
+        .args(["--exact", "stub_wine_process", "--ignored"])
+        .env("GOGO_STUB_WINE", "1")
+        .current_dir(&drive)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let prefix = r.app().join("Contents/Resources/prefix");
+    let seen = wait_until(10, || !macapp::doctor::prefix_procs(&prefix).is_empty());
+    let (out, _) = r.build("");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(seen);
+    let e = out.unwrap_err();
+    assert!(e.contains("still running from"), "{e}");
+    assert!(drive.is_dir());
+    r.build("").0.unwrap();
+}
+
+#[test]
+fn a_stopped_rebuild_leaves_the_disk_unmapped() {
+    let r = Rebuilds::new(false);
+    // The support installer needs `z:`, so it is mapped from there on.
+    let support = r.tmp.path().join("depot/gog-support/galaxy_support.exe");
+    std::fs::create_dir_all(support.parent().unwrap()).unwrap();
+    std::fs::write(support, "MZ").unwrap();
+    r.build("").0.unwrap();
+    let z = r.root().join("prefix/dosdevices/z:");
+    assert!(!z.is_symlink());
+    for step in ["copying", "switched"] {
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        assert!(!z.is_symlink(), "{step}");
+    }
+    // One stopped later has it, until the next build looks at it.
+    std::os::unix::fs::symlink("/", &z).unwrap();
+    assert_eq!(r.build("kill:started").0.unwrap_err(), "killed");
+    assert!(!z.is_symlink());
+    r.build("").0.unwrap();
+    std::os::unix::fs::symlink("/", &z).unwrap();
+    r.build("fail:app").0.unwrap_err();
+    assert!(!z.is_symlink());
+}
+
+#[test]
+fn what_lies_in_the_games_folder_cant_hold_a_rebuild_up() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    let pipe = |at: std::path::PathBuf| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&at);
+        let made = std::process::Command::new("mkfifo").arg(&at).status();
+        assert!(made.unwrap().success());
+    };
+    // Not a launcher's record.
+    let me = std::process::id().to_string();
+    pipe(r.root().join(".launchers").join(me));
+    r.build("").0.unwrap();
+    pipe(r.root().join("launch.conf"));
+    let e = r.build("").0.unwrap_err();
+    assert!(e.contains("launch.conf: not a regular file"), "{e}");
+    pipe(r.root().join("state.toml"));
+    let e = r.build("").0.unwrap_err();
+    assert!(e.contains("state.toml: not a regular file"), "{e}");
+}
+
+#[test]
+fn a_linked_folder_in_the_prefix_is_refused() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    let gog = r.root().join("prefix/drive_c/GOG");
+    let away = r.tmp.path().join("away");
+    std::fs::create_dir_all(away.join("Treasure Adventure Game")).unwrap();
+    std::fs::write(away.join("Treasure Adventure Game/save.dat"), "mine").unwrap();
+    std::fs::remove_dir_all(&gog).unwrap();
+    std::os::unix::fs::symlink(&away, &gog).unwrap();
+    let e = r.build("").0.unwrap_err();
+    assert!(e.contains("is a link"), "{e}");
+    assert!(away.join("Treasure Adventure Game/save.dat").is_file());
+}
+
+#[test]
+fn a_failed_portable_installer_names_no_deleted_folder() {
+    let mut r = Rebuilds::new(true);
+    let setup = r.tmp.path().join("setup_fail_inno.exe");
+    std::fs::write(&setup, b"MZ").unwrap();
+    r.opts.installer = Some(setup);
+    r.opts.portable = true;
+    let e = r.build("").0.unwrap_err();
+    assert!(e.starts_with("installer exited 1\nlast lines"), "{e}");
+    assert!(!e.contains("kept at") && !e.contains(".build-"), "{e}");
+}
+
+#[test]
+fn a_removed_games_stopped_rebuild_is_forgotten() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    r.build("kill:switched").0.unwrap_err();
+    assert!(r.journal().is_file());
+    let game = macapp::apps::get(r.id, &r.tmp.path().join("logs"))
+        .unwrap()
+        .unwrap();
+    macapp::apps::remove(&game, false).unwrap();
+    let (out, said) = r.build("");
+    out.unwrap();
+    assert!(!said.contains("was stopped"), "{said}");
+}
+
+#[test]
+fn a_stopped_rebuild_is_settled_whatever_the_output_path_looks_like() {
+    let mut r = Rebuilds::new(false);
+    let real = r.opts.out_dir.clone();
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(r.tmp.path().join("other")).unwrap();
+    let link = r.tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // From this process's folder up to `/` and down again.
+    let mut relative = std::path::PathBuf::new();
+    for _ in std::env::current_dir().unwrap().components().skip(1) {
+        relative.push("..");
+    }
+    let from_root = real.canonicalize().unwrap();
+    relative.push(from_root.strip_prefix("/").unwrap());
+    assert!(relative.is_relative() && relative.is_dir());
+    let mut saves = 0;
+    for out in [relative, r.tmp.path().join("other/../out"), link] {
+        r.opts.out_dir = out.clone();
+        let app = real.join("Treasure Adventure Game.app");
+        r.build("").0.unwrap();
+        for step in ["copying", "old-aside", "switched", "old-app-aside"] {
+            let save = r.root().join(format!("game/{saves}.dat"));
+            std::fs::write(save, "mine").unwrap();
+            r.build(&format!("kill:{step}")).0.unwrap_err();
+            // The next one names the folder another way.
+            r.opts.out_dir = real.clone();
+            let (built, said) = r.build("");
+            built.unwrap_or_else(|e| panic!("{} {step}: {e}", out.display()));
+            assert!(said.contains("was stopped"), "{said}");
+            assert!(app.is_dir());
+            r.assert_settled();
+            assert_eq!(r.find(&format!("{saves}.dat")).len(), 1);
+            r.opts.out_dir = out.clone();
+            saves += 1;
+        }
+    }
+}
+
+#[test]
+fn a_linked_folder_doesnt_stop_an_installer_rebuilds_undo() {
+    let mut r = Rebuilds::new(true);
+    r.build("").0.unwrap();
+    let gog = r.root().join("prefix/drive_c/GOG");
+    let away = r.tmp.path().join("away");
+    std::fs::rename(&gog, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &gog).unwrap();
+    std::fs::create_dir_all(r.l4().parent().unwrap()).unwrap();
+    std::fs::write(r.l4(), on_this_os("renderer = \"dxmt\"\n")).unwrap();
+    let files = [
+        r.l4(),
+        r.root().join("state.toml"),
+        r.root().join("launch.conf"),
+    ];
+    let look = || files.each_ref().map(|f| std::fs::read(f).unwrap());
+    let before = look();
+    r.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+    for step in ["switched", "override-written"] {
+        let (out, said) = r.build(&format!("fail:{step}"));
+        out.unwrap_err();
+        assert!(!said.contains("not everything"), "{said}");
+        assert!(look() == before, "{step}");
+        assert!(gog.is_symlink());
+        r.assert_settled();
+    }
+    // Stopped in the middle of the switch.
+    r.build("kill:old-aside").0.unwrap_err();
+    r.build("").0.unwrap();
+    r.assert_settled();
+}
+
+#[test]
+fn a_folder_linked_during_the_copy_is_not_switched() {
+    let r = Rebuilds::new(false);
+    r.build("").0.unwrap();
+    let overlay = r.tmp.path().join("depot/gog-support/1/1/app");
+    std::fs::create_dir_all(&overlay).unwrap();
+    std::fs::write(overlay.join("extra.dat"), "x").unwrap();
+    let away = r.tmp.path().join("away");
+    let save = away.join("GOG/Treasure Adventure Game/save.dat");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    std::fs::write(&save, "mine").unwrap();
+    let drive = r.root().join("prefix/drive_c");
+    let plan = macapp::plan(&r.opts, None, &mut |_| {}).unwrap();
+    let e = macapp::execute(&plan, CodesignPolicy::Skip, &mut |ev| {
+        if let ProgressEvent::Warn { message } = ev
+            && message.starts_with("merged GOG support overlay")
+        {
+            std::fs::rename(&drive, drive.with_file_name("was")).unwrap();
+            std::os::unix::fs::symlink(&away, &drive).unwrap();
+        }
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("drive_c is a link"), "{e}");
+    assert!(save.is_file());
+    r.assert_settled();
+}
+
+#[test]
+fn a_linked_dosdevices_is_left_alone() {
+    let r = Rebuilds::new(false);
+    let support = r.tmp.path().join("depot/gog-support/galaxy_support.exe");
+    std::fs::create_dir_all(support.parent().unwrap()).unwrap();
+    std::fs::write(support, "MZ").unwrap();
+    r.build("").0.unwrap();
+    let devices = r.root().join("prefix/dosdevices");
+    let away = r.tmp.path().join("away");
+    std::fs::rename(&devices, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &devices).unwrap();
+    std::os::unix::fs::symlink("/somewhere", away.join("mine")).unwrap();
+    let before = tree_digest(&away);
+    for at in ["fail:app", "kill:app", ""] {
+        let _ = r.build(at);
+        assert!(tree_digest(&away) == before, "{at}");
+    }
+    // Nor is a `z:` in there gogo's to remove.
+    std::os::unix::fs::symlink("/", away.join("z:")).unwrap();
+    r.build("fail:app").0.unwrap_err();
+    assert!(away.join("z:").is_symlink());
 }

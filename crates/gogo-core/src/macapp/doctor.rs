@@ -1201,6 +1201,11 @@ fn teardown(dirs: &GameDirs, state: Option<&GameState>) {
     }
 }
 
+/// What a launcher wrote of its start; the file lies in the game's folder.
+fn launcher_start(record: &Path) -> Option<String> {
+    String::from_utf8(super::guarded::read(record).ok()?).ok()
+}
+
 /// The pid of a running launcher of this game (`.launchers/<pid>` holding
 /// its start time, as the launcher writes it), if any.
 pub fn live_launcher(game_root: &Path) -> Option<u32> {
@@ -1209,7 +1214,7 @@ pub fn live_launcher(game_root: &Path) -> Option<u32> {
         .flatten()
         .find_map(|e| {
             let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let start = std::fs::read_to_string(e.path()).ok()?;
+            let start = launcher_start(&e.path())?;
             alive_since(pid, start.trim()).then_some(pid)
         })
 }
@@ -1217,8 +1222,8 @@ pub fn live_launcher(game_root: &Path) -> Option<u32> {
 /// Has the launcher with process id `pid` registered, and is it still that
 /// process?
 pub fn registered(game_root: &Path, pid: u32) -> bool {
-    std::fs::read_to_string(game_root.join(".launchers").join(pid.to_string()))
-        .is_ok_and(|start| alive_since(pid, start.trim()))
+    launcher_start(&game_root.join(".launchers").join(pid.to_string()))
+        .is_some_and(|start| alive_since(pid, start.trim()))
 }
 
 /// Is `pid` alive, not a zombie, and the process that started at `start`, as

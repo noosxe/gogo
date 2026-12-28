@@ -495,6 +495,10 @@ pub fn clone_tree(src: &Path, dst: &Path) -> Result<(), MacAppError> {
         {
             return Ok(());
         }
+        // What it copied before it failed: the next `cp` would put the tree inside it.
+        if dst.symlink_metadata().is_ok() {
+            crate::gog::materialize::remove_tree(dst)?;
+        }
     }
     let plain = std::process::Command::new("/bin/cp")
         .arg("-Rp")

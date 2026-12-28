@@ -220,6 +220,12 @@ gogo apps remove 1207659013      # state, prefix, saves and logs (asks first; --
 gogo apps prune --orphaned       # every game whose .app isn't found (asks first)
 ```
 
+A rebuild keeps the prefix, with the saves in it, and puts the old game files aside
+in `games/<gogid>/game.old-<time>`. A game that saves in its own folder starts
+without those saves: copy them from there by hand. A rebuild from an offline
+installer starts with a new prefix, and the old one stays as `prefix.old-<time>`.
+Delete what you don't need any more.
+
 **No questions asked.** Compatibility comes in layers, each overriding the one
 below (docs/19 §6):
 

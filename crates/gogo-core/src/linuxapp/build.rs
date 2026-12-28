@@ -1079,7 +1079,7 @@ pub fn execute(
         if !status.success() {
             return Err(MacAppError::InstallerFailed {
                 exit: status.code().unwrap_or(-1),
-                bundle: staging.root.clone(),
+                bundle: Some(staging.root.clone()),
                 tail: installer::log_tail(&inno_log, 8),
                 logs,
             });

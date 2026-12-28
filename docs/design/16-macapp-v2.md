@@ -568,7 +568,8 @@ games/<gogid>/{prefix,game,state.toml,launch.conf}
   that any `games/*/state.toml` references, and it always keeps the previous version
   (N-1) of each runtime id for rollback. There is **no automatic prune**.
 - `games/<gogid>/` is removed only by an explicit command (it holds saves). A rebuild of
-  the same game re-clones `game/` and keeps `prefix/`.
+  the same game makes a new `game/`, puts the old one aside whole and keeps `prefix/`
+  (§6.1).
   *#66:* the installer lane learns the gogid only after installing, so it builds in
   `games/.build-<slug>-<pid>/` and then moves the result into place. If an older
   `prefix/` exists for that game, it's renamed to `prefix.old-<timestamp>`, never
@@ -650,7 +651,59 @@ games/<gogid>/{prefix,game,state.toml,launch.conf}
 
 **Why:** one copy of each engine per Mac (bundles today carry 0.5–0.85 GiB of runtime
 each, docs/19 §5), runtimes swappable in place (the macOS 28 path, docs/19 §7.3), and
-game files and saves that survive a bundle rebuild.
+saves that survive a bundle rebuild.
+
+### 6.1 A rebuild (#1220)
+
+Many older games save in their own folder, so a rebuild deletes no old game files. The code
+is `macapp/rebuild.rs`.
+
+1. Refused before anything changes: the game or a Wine process in its prefix runs (or one
+   in the prefix inside an old app), its app is in two places, `game/`, `state.toml` or
+   `launch.conf` is a link (or, for a depot build, `drive_c` or `drive_c/GOG` in the
+   prefix), the source is inside the game's own dir, a copy doesn't fit on the disk. An
+   installer build knows its game only after installing, so it checks then, before it
+   switches (and at the start when the app it replaces names it).
+2. The new app is made as `.<name>.gogo-new.app` beside the old one, the new files as
+   `game.new` (an installer's prefix comes from its staging dir as `prefix.new`).
+3. The switch, by renames: `game/` → `game.old-<time>`, `game.new` → `game/` (an installer
+   build does the same with `prefix/`). A real dir at `C:\GOG\<name>`, which an installer
+   build left there, becomes `<name>.old-<time>`. Only then does a kept prefix get `z:`
+   back, when the support installer or a recipe needs it; it goes again before the app is
+   made.
+4. The support installer, the finished app in place of the old one, the override file, setup.
+5. The old app is deleted, unless it has a prefix inside (from before this design): that
+   one is renamed `<name>.old-<time>.app`.
+
+The output names every `*.old-*` and `*.failed-*` folder still there: saves in them are
+copied by hand, and deleting them is the player's decision.
+
+**A failure** puts the app, the game files (or the installer's prefix), the override file,
+`state.toml` and `launch.conf` back. The new files or prefix, which may have been played,
+become `*.failed-<time>`. Only a depot build's game files that no app could have run are
+deleted; an installer's prefix is always kept. The override file goes back only when the
+build wrote it and it still has that text. None of the renames needs disk space, so a full
+disk doesn't stop them. A depot build's prefix isn't put back: it was changed in place
+(registry, verbs, an engine update), and an older copy could lose a newer save. When the
+game runs by then, nothing is put back. A game's first build has nothing to go back to.
+
+**A kill** is settled by the game's next build from
+`<data_root>/game-moves/<gogid>.rebuild.json`, synced to disk before the renames it
+announces. It isn't in the game's folder, which can hold anything, and it holds names of the
+form gogo makes, not paths (but for the app's). One with another `schema`, or that says
+anything else, is refused and nothing is changed. The stages:
+
+| Stage | What the next build does first |
+|---|---|
+| copying | deletes `game.new`; `prefix.new` becomes `prefix.failed-<time>` |
+| switching, the new files not in place | puts the old ones back; anything else at their place becomes `*.failed-<time>` |
+| switched, depot | goes on from the new `game/`, which may have been played |
+| switched, installer, the new app not in place | puts the old prefix back, the new one aside |
+| the new app in place | goes on from it |
+
+It puts the old override file back too, if the stopped build wrote it and it wasn't edited
+since, takes `z:` out of the prefix, and puts back an old app whose successor isn't in
+place. A new prefix is never deleted.
 
 ## 7. Decision 7: `--retarget` writes L4, never the bundle
 

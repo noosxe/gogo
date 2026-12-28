@@ -376,13 +376,23 @@ pub fn read_journal(root: &Path) -> io::Result<Option<Journal>> {
         .map_err(|e| io::Error::other(format!("{}: {e}", journal_path(root).display())))
 }
 
+/// A new file at `tmp`, in the place of a leftover: what is there is never written to, nor
+/// what a link there points at.
+pub(crate) fn create_tmp(tmp: &Path) -> io::Result<fs::File> {
+    match fs::remove_file(tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    fs::File::create_new(tmp)
+}
+
 /// Write `value` as JSON to `path` durably: a temp file, fsynced, renamed, the dir
 /// fsynced.
 pub(crate) fn write_json_durably<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = create_tmp(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
     }

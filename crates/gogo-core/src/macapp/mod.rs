@@ -29,6 +29,7 @@ pub mod on_disk;
 pub mod pe;
 pub mod portable;
 pub mod prompt;
+pub mod rebuild;
 pub mod relocate;
 pub mod renderer;
 pub mod runtime;
@@ -55,6 +56,10 @@ use bundle::{Bundle, CodesignPolicy};
 pub struct MacAppPlan {
     pub bundle: Bundle,
     pub bundle_path: PathBuf,
+    /// An app was at `bundle_path` when planning, and `--yes` said to replace it.
+    pub replaces: bool,
+    /// `--yes`.
+    pub overwrite: bool,
     pub display: String,
     pub slug: String,
     pub runtime: runtime::Runtime,
@@ -1019,15 +1024,12 @@ pub fn plan(
         (launch::GameDirs::at(staging), None)
     };
     bundle.prefix = state.prefix.clone();
-    if bundle.root.exists() {
-        if !opts.overwrite {
-            return Err(MacAppError::BundleExists {
-                path: bundle.root.clone(),
-            });
-        }
-        // Overwrite confirmed (--yes): clear the stale bundle so execute()
-        // starts from a clean root instead of refusing it.
-        crate::gog::materialize::remove_tree(&bundle.root)?;
+    // `--yes`: execute() replaces it once the new one is ready (#1220).
+    let replaces = bundle.root.exists();
+    if replaces && !opts.overwrite {
+        return Err(MacAppError::BundleExists {
+            path: bundle.root.clone(),
+        });
     }
 
     let runtime_bytes = if opts.portable {
@@ -1082,6 +1084,8 @@ pub fn plan(
         auto_verbs,
         compat,
         bundle_path: bundle.root.clone(),
+        replaces,
+        overwrite: opts.overwrite,
         display,
         slug,
         runtime,
@@ -1274,19 +1278,41 @@ pub fn execute(
     codesign: CodesignPolicy,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<u64, MacAppError> {
-    // A concurrent conversion writing into the same bundle is a clobber race.
-    if plan.bundle.root.exists() {
-        return Err(MacAppError::BundleExists {
-            path: plan.bundle.root.clone(),
-        });
+    let (mut rebuild, staged) = rebuild::Rebuild::start(plan, emit)?;
+    let mut out = execute_into(&staged, &mut rebuild, codesign, emit);
+    // A portable build has nothing to set up: its app is all there is.
+    if out.is_ok()
+        && plan.portable
+        && let Err(e) = rebuild.place_app()
+    {
+        out = Err(e);
     }
-    let out = execute_into(plan, codesign, emit);
+    match &out {
+        Ok(_) => rebuild.finish(emit),
+        Err(_) => rebuild.undo(plan, emit),
+    }
     // #84: the staging prefix served the build only, whatever happened.
     if plan.portable && plan.state.root.symlink_metadata().is_ok() {
         let _ = installer::stop_wineserver(&plan.runtime, &plan.state.prefix);
         let _ = crate::gog::materialize::remove_tree(&plan.state.root);
+        if let Err(MacAppError::InstallerFailed { bundle, .. }) = &mut out {
+            *bundle = None;
+        }
     }
     out
+}
+
+/// Build steps run unix-path installers through `z:`, which the last setup dropped from
+/// a prefix that is kept; [`finish_v2`] drops it again.
+fn map_disk(prefix: &Path) -> std::io::Result<()> {
+    let devices = prefix.join("dosdevices");
+    let z = devices.join("z:");
+    match z.symlink_metadata() {
+        Ok(_) => Ok(()),
+        // Linked, it is some other folder.
+        Err(_) if !setup::is_real_dir(&devices) => Ok(()),
+        Err(_) => std::os::unix::fs::symlink("/", z),
+    }
 }
 
 /// The warning for a game tree that can't be cloned into a library: another
@@ -1305,32 +1331,24 @@ fn copy_note(tree: &Path, root: &Path) -> Option<String> {
 
 fn execute_into(
     plan: &MacAppPlan,
+    rebuild: &mut rebuild::Rebuild,
     codesign: CodesignPolicy,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<u64, MacAppError> {
-    bundle::create_layout(&plan.bundle)?;
-
     // Design 16: Wine runs from the store and the prefix lives in the state
     // dir (a portable build's staging dir, #84).
     let bundled_wine = plan.runtime.wine.clone();
 
     emit(&ProgressEvent::PrefixStaged);
     // A rebuild keeps the game's prefix (and the saves in it, decision 6);
-    // only `game/` is re-cloned.
+    // only `game/` is new.
     if plan.bundle.prefix.is_dir() {
         emit(&ProgressEvent::Warn {
             message: format!(
-                "reusing the existing prefix {} (saves kept)",
-                plan.bundle.prefix.display()
+                "keeping the Wine prefix {}, with the saves in it",
+                crate::fmt::visible(&plan.bundle.prefix.to_string_lossy())
             ),
         });
-        // Build steps run unix-path installers through z:, which the last
-        // setup dropped; `finish_v2` drops it again.
-        let z = plan.bundle.prefix.join("dosdevices/z:");
-        if z.symlink_metadata().is_err() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink("/", &z)?;
-        }
     } else {
         // Design 16 decision 4 (#67): no links into the builder's home.
         setup::create_prefix(&plan.runtime, &plan.bundle.prefix)?;
@@ -1353,7 +1371,7 @@ fn execute_into(
             install,
             &plan.bundle.prefix,
             &win_target,
-            &plan.bundle_path,
+            &plan.state.root,
             &plan.state.root.join(INSTALL_LOGS),
         )?;
         // Quiesce the prefix before sealing: a lingering wineserver keeps
@@ -1380,21 +1398,22 @@ fn execute_into(
         {
             launch::record_location(id, &dirs.root)?;
         }
-        if dirs.game.symlink_metadata().is_ok() {
-            crate::gog::materialize::remove_tree(&dirs.game)?;
-        }
         if !plan.portable
             && launch::in_library(&dirs.root)
             && let Some(note) = copy_note(tree, &dirs.root)
         {
             emit(&ProgressEvent::Warn { message: note });
         }
-        bundle::clone_tree(tree, &dirs.game)?;
-        let dst = setup::link_game(dirs, &name)?;
+        // Beside the old files, which stay until the new ones are whole (#1220).
+        let new = match plan.portable {
+            true => dirs.game.clone(),
+            false => rebuild.new_game()?,
+        };
+        bundle::clone_tree(tree, &new)?;
         // GOG's support overlay (design 15 §3): files Galaxy merges into the
         // install dir, missing from the depot manifest itself.
         for overlay in locate_support_overlays(tree) {
-            let merged = bundle::merge_overlay(&overlay, &dst)?;
+            let merged = bundle::merge_overlay(&overlay, &new)?;
             if !merged.is_empty() {
                 let mut names: Vec<String> = merged
                     .iter()
@@ -1413,10 +1432,15 @@ fn execute_into(
                 });
             }
         }
+        if !plan.portable {
+            rebuild.switch_game(&name)?;
+        }
+        let dst = setup::link_game(dirs, &name)?;
         // D3 amendment (2026-10-20): GOG's support installer writes the
         // startup config + registry into the clone. Fatal when present but
         // failing — without it the game stalls at its first media check.
         if let Some(support) = locate_support_installer(tree) {
+            map_disk(&plan.bundle.prefix)?;
             // Bootstrap the registry prerequisite the support installer checks
             // (the offline lane's main installer normally writes it).
             if let Some(id) = info::gog_game_ids(tree).first() {
@@ -1459,9 +1483,13 @@ fn execute_into(
                 emit(&ProgressEvent::Warn {
                     message: format!(
                         "GOG support installer declined (install-time config \
-                         not written; logs in {}) — if the game stalls at launch, \
+                         not written{}) — if the game stalls at launch, \
                          re-run mac-app with the offline installer lane",
-                        logs.display()
+                        // A portable build's logs go with its staging dir.
+                        match plan.portable {
+                            true => String::new(),
+                            false => format!("; logs in {}", logs.display()),
+                        }
                     ),
                 });
             }
@@ -1479,6 +1507,9 @@ fn execute_into(
     // continuation instead of aborting into a launcher-less half-bundle
     // (live finding 2026-10-19: "damaged or incomplete" .app). Pinned
     // recipes stay fatal (design 11 §7).
+    if plan.recipe.is_some() {
+        map_disk(&plan.bundle.prefix)?;
+    }
     let pinned = plan.recipe.as_ref().is_some_and(|sel| !sel.from_search);
     let recipe = match run_recipe_phase(plan, &bundled_wine, &install_dir, emit) {
         Ok(outcome) => outcome,
@@ -1562,6 +1593,7 @@ fn execute_into(
     let winetricks_used = recipe.as_ref().is_some_and(|o| o.winetricks_used);
     finish_v2(
         plan,
+        rebuild,
         &plan.state,
         &install_dir,
         &entry,
@@ -1594,6 +1626,7 @@ fn compat_exe(prefix: &Path, game_dir: &Path, exe: &str) -> Option<PathBuf> {
 #[allow(clippy::too_many_arguments)]
 fn finish_v2(
     plan: &MacAppPlan,
+    rebuild: &mut rebuild::Rebuild,
     dirs: &launch::GameDirs,
     install_dir: &Path,
     entry: &Path,
@@ -1710,19 +1743,7 @@ fn finish_v2(
         if let Some(message) = launch::stays_note(&target, plan.library.as_ref()) {
             emit(&ProgressEvent::Warn { message });
         }
-        std::fs::create_dir_all(&target.root)?;
-        launch::record_location(&gogid, &target.root)?;
-        if target.prefix.symlink_metadata().is_ok() {
-            let aside = target.root.join(format!(
-                "prefix.old-{}",
-                jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S")
-            ));
-            std::fs::rename(&target.prefix, &aside)?;
-            emit(&ProgressEvent::Warn {
-                message: format!("previous prefix moved to {}", aside.display()),
-            });
-        }
-        launch::move_tree(&dirs.prefix, &target.prefix)?;
+        rebuild.switch_prefix(&gogid, &target, &dirs.prefix, emit)?;
         // The installer's logs (#56) go along, replacing an older build's.
         let logs = target.root.join(INSTALL_LOGS);
         if dirs.root.join(INSTALL_LOGS).is_dir() {
@@ -1751,15 +1772,16 @@ fn finish_v2(
     bundle::codesign_and_verify(&plan.bundle.root, codesign, true)?;
     emit(&ProgressEvent::Codesigned);
 
-    persist_flags(plan, &gogid, selection, emit)?;
-    let outcome = setup::setup(&gogid, Some(&plan.bundle.root))?;
+    rebuild.place_app()?;
+    persist_flags(plan, &gogid, selection, rebuild, emit)?;
+    let outcome = setup::setup(&gogid, Some(&plan.bundle_path))?;
     for verb in outcome.notes {
         emit(&ProgressEvent::RecipeStep { verb });
     }
     for message in outcome.warnings {
         emit(&ProgressEvent::Warn { message });
     }
-    dir_size(&plan.bundle.root)
+    dir_size(&plan.bundle_path)
 }
 
 /// Flags > L4 (design 16 decision 5, #110): a build-time `--renderer` /
@@ -1772,6 +1794,7 @@ fn persist_flags(
     plan: &MacAppPlan,
     gogid: &str,
     selection: &renderer::Selection,
+    rebuild: &mut rebuild::Rebuild,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<(), MacAppError> {
     let l4 = compat::load_user(gogid)?.entry;
@@ -1786,10 +1809,9 @@ fn persist_flags(
     if l4.runtime.is_some() && plan.runtime_flag {
         updates.push(("runtime", Some(runtime.as_str())));
     }
-    if updates.is_empty() {
-        return Ok(());
-    }
-    for c in compat::set_user_keys(gogid, &updates)? {
+    let (text, changes) = compat::plan_user_keys(gogid, &updates)?.unzip();
+    rebuild.write_override(text.as_deref())?;
+    for c in changes.unwrap_or_default() {
         emit(&ProgressEvent::UserOverrideSet {
             gogid: gogid.to_string(),
             key: c.key,

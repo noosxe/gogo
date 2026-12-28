@@ -366,6 +366,25 @@ pub struct Removed {
     pub snapshots_left: Option<PathBuf>,
 }
 
+/// Refuse to change a Mac game while it, or any Wine process in its prefix, runs.
+pub(super) fn refuse_running(gogid: &str, root: &Path, prefix: &Path) -> Result<(), MacAppError> {
+    // The Mac's launcher records its start from `ps -o lstart`.
+    if let Some(pid) = doctor::live_launcher(root) {
+        return Err(MacAppError::Apps(format!(
+            "{gogid} is running (launcher {pid}): quit it first"
+        )));
+    }
+    let procs = doctor::prefix_procs(prefix);
+    if !procs.is_empty() {
+        return Err(MacAppError::Apps(format!(
+            "{} Wine process(es) still running in {gogid}'s prefix: stop them with \
+             `gogo mac-app doctor {gogid} --stop-leftovers`",
+            procs.len(),
+        )));
+    }
+    Ok(())
+}
+
 /// Delete `app`'s state dir (prefix and saves included), launch logs and,
 /// on Linux, its `.desktop` file, and its override file unless
 /// `keep_override`. Refuses while the game or any Wine process in its
@@ -397,23 +416,7 @@ pub fn remove_with(
         crate::linuxapp::rollback::settle_pending(&app.gogid, backends)?;
         crate::linuxapp::game::refuse_running(&app.gogid, &app.root, &app.prefix)?;
     } else {
-        // The Mac's launcher records its start from `ps -o lstart`.
-        if let Some(pid) = doctor::live_launcher(&app.root) {
-            return Err(MacAppError::Apps(format!(
-                "{} is running (launcher {pid}): quit it first",
-                app.gogid
-            )));
-        }
-        let procs = doctor::prefix_procs(&app.prefix);
-        if !procs.is_empty() {
-            return Err(MacAppError::Apps(format!(
-                "{} Wine process(es) still running in {}'s prefix: stop them with \
-                 `gogo mac-app doctor {} --stop-leftovers`",
-                procs.len(),
-                app.gogid,
-                app.gogid
-            )));
-        }
+        refuse_running(&app.gogid, &app.root, &app.prefix)?;
     }
     let mut out = Removed {
         bytes: app.bytes,
@@ -453,6 +456,7 @@ fn remove_extras(app: &App, keep_override: bool, out: &mut Removed) -> Result<()
         std::fs::remove_file(file)?;
         out.paths.push(file.clone());
     }
+    super::rebuild::forget(&app.gogid)?;
     Ok(())
 }
 
