@@ -145,6 +145,9 @@ pub async fn run(gogid: String, a: Args) -> Result<i32, AppError> {
         None => None,
     };
     let cache_base = depot::default_cache_dir();
+    if !a.dry_run {
+        crate::dlc_cmd::settle_rebuild(&gogid, a.json_progress, a.json)?;
+    }
     let mut game = add::load_game(&gogid, cache_base.as_deref())?;
     if game.content.lane == content::Lane::Installer {
         eprintln!("gogo: {}", update::installer_refusal(&gogid));

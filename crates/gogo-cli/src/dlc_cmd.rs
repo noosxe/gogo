@@ -17,6 +17,21 @@ use crate::{AppError, cli, depot_mode, depot_progress};
 pub async fn run(gogid: String, cmd: cli::LinuxDlcCmd) -> Result<i32, AppError> {
     gogo::macapp::compat::validate_gogid(&gogid)?;
     let cache_base = depot::default_cache_dir();
+    if let cli::LinuxDlcCmd::Add {
+        dry_run: false,
+        json,
+        json_progress,
+        ..
+    }
+    | cli::LinuxDlcCmd::Remove {
+        dry_run: false,
+        json,
+        json_progress,
+        ..
+    } = &cmd
+    {
+        settle_rebuild(&gogid, *json_progress, *json)?;
+    }
     let game = add::load_game(&gogid, cache_base.as_deref())?;
     match cmd {
         cli::LinuxDlcCmd::List { json } => list(game, json).await,
@@ -141,6 +156,17 @@ async fn build_ctx() -> Result<Arc<AppContext>, AppError> {
         .await
         .map_err(crate::build_failed)?;
     Ok(Arc::new(built))
+}
+
+/// Undo a rebuild that was killed before the game's records are read: until then they
+/// are the unfinished build's.
+pub(crate) fn settle_rebuild(gogid: &str, json_progress: bool, json: bool) -> Result<(), AppError> {
+    let (quiet, _) = crate::PROGRESS_FLAGS.get().copied().unwrap_or_default();
+    for message in gogo::linuxapp::rebuild::settle(gogid, false)? {
+        let said = ProgressEvent::Warn { message };
+        emit(&said, json_progress, quiet || json, &|l| eprintln!("{l}"));
+    }
+    Ok(())
 }
 
 /// [`connect`] with the token refresh on a spinner (#422). The context is

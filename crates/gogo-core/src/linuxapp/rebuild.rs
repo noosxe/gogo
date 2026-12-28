@@ -4,9 +4,6 @@
 //! rebuild that doesn't finish is undone, after its switch too: at once when it fails, by
 //! the game's next change when it was killed. Undoing only renames.
 
-// The builds use it from the next change on.
-#![allow(dead_code)]
-
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -248,8 +245,8 @@ fn read_journal(gogid: &str) -> Result<Option<Journal>, MacAppError> {
     })
 }
 
-/// Whether a rebuild of the game stopped part way.
-pub(super) fn pending(gogid: &str) -> bool {
+/// Whether a rebuild of the game is running or stopped part way.
+pub fn pending(gogid: &str) -> bool {
     there(&journal_path(gogid))
 }
 
@@ -1305,6 +1302,18 @@ mod tests {
         fs::remove_dir_all(&h.dirs.root).unwrap();
         drop_orphan(ID, &h.dirs.root).unwrap();
         assert!(!pending(ID));
+    }
+
+    #[test]
+    fn a_kill_while_copying_leaves_a_launcher_that_refuses() {
+        let h = Home::new();
+        h.write(
+            "launch.sh",
+            "#!/bin/sh\n# from before rebuilds were recorded\n",
+        );
+        h.kill("copying", Home::depot);
+        let script = h.read("launch.sh").unwrap();
+        assert!(script.contains(".linux-rebuild.json"), "{script}");
     }
 
     #[test]

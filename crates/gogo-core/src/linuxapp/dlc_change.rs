@@ -572,6 +572,7 @@ fn abandoned(game: &Game, p: &Pending) -> Abandoned {
 /// cache. Under the game's lock, refused while it runs. `None` when nothing is
 /// pending.
 pub fn abandon(game: &mut Game) -> Result<Option<Abandoned>, AbandonError> {
+    dlc::settle_rebuild(game, &mut |_| {})?;
     let Some(p) = pending(game)? else {
         return Ok(None);
     };
@@ -1677,6 +1678,7 @@ pub fn finish_recover(
                 refresh: false,
                 prompt: None,
                 runtime_snapshot: None,
+                rebuilding: false,
             },
             emit,
         )
@@ -1690,6 +1692,7 @@ pub fn finish_recover(
 
 /// Drop the leftover record of a change the game records already.
 pub fn finish_clear(game: &mut Game) -> Result<(), AbandonError> {
+    dlc::settle_rebuild(game, &mut |_| {})?;
     let _lock = relocate::lock_game(&game.gogid)?;
     game::refuse_running(&game.gogid, &game.dirs.root, &game.dirs.prefix)?;
     *game = game.reload()?;

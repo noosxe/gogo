@@ -1826,12 +1826,21 @@ impl Host for LiveHost<'_> {
         let gogid = &self.game.gogid;
         self.lock = Some(crate::macapp::relocate::lock_game(gogid).map_err(refused)?);
         match self.game.layout.lane {
-            super::locations::Lane::Linux => crate::linuxapp::game::refuse_running(
-                gogid,
-                &self.game.root,
-                &self.game.layout.prefix,
-            )
-            .map_err(refused),
+            super::locations::Lane::Linux => {
+                crate::linuxapp::game::refuse_running(
+                    gogid,
+                    &self.game.root,
+                    &self.game.layout.prefix,
+                )
+                .map_err(refused)?;
+                // A save pulled now would be set aside by the rebuild's undo, and a
+                // push would send what that is about to replace.
+                if crate::linuxapp::rebuild::pending(gogid) {
+                    let why = crate::linuxapp::rebuild::unfinished(gogid, &self.game.root);
+                    return Err(refused(why));
+                }
+                Ok(())
+            }
             super::locations::Lane::Mac => {
                 if let Some(pid) = crate::macapp::doctor::live_launcher(&self.game.root) {
                     return Err(refused(format!(

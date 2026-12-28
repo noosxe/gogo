@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::macapp::compat;
 use crate::macapp::compat::{DisplayMode, Hdr};
 use crate::macapp::error::MacAppError;
+use crate::macapp::guarded;
 use crate::macapp::launch::{
     GameDirs, LaunchToml, in_library, sh_array, sh_quote, stamp, state_rel,
 };
@@ -105,18 +106,30 @@ pub fn live_launcher(game_root: &Path) -> Option<u32> {
         .ok()?
         .flatten()
         .find_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let start = std::fs::read_to_string(e.path()).ok()?;
+            let (pid, start) = record(&e)?;
             alive_since(pid, start.trim()).then_some(pid)
         })
+}
+
+/// A record in a game's dir, named after a process id as the launcher names it: the game
+/// can put anything there, so no pipe is waited on.
+fn record(e: &std::fs::DirEntry) -> Option<(u32, String)> {
+    let name = e.file_name();
+    let name = name.to_str()?;
+    let pid: u32 = name.parse().ok().filter(|p: &u32| p.to_string() == name)?;
+    Some((pid, read_record(&e.path())?))
+}
+
+pub(super) fn read_record(path: &Path) -> Option<String> {
+    String::from_utf8(guarded::read(path).ok()?).ok()
 }
 
 /// Has the launcher with process id `pid` registered, and is it still that process?
 /// A record a killed launcher left behind, whose pid another process has since been
 /// given, doesn't count.
 pub fn registered(game_root: &Path, pid: u32) -> bool {
-    std::fs::read_to_string(game_root.join(".launchers").join(pid.to_string()))
-        .is_ok_and(|start| alive_since(pid, start.trim()))
+    read_record(&game_root.join(".launchers").join(pid.to_string()))
+        .is_some_and(|start| alive_since(pid, start.trim()))
 }
 
 /// Field 22 of `/proc/<pid>/stat` (the start time; a reused pid differs),
@@ -150,8 +163,7 @@ pub fn live_one_off(game_root: &Path) -> Option<u32> {
         .ok()?
         .flatten()
         .find_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let rec = std::fs::read_to_string(e.path()).ok()?;
+            let (pid, rec) = record(&e)?;
             alive_since(pid, rec.lines().next()?.trim()).then_some(pid)
         })
 }
@@ -747,6 +759,36 @@ mod tests {
         let empty = ConfValues::parse("ARGS=()\nUMU_PYTHON=''\n");
         assert!(empty.arrays["ARGS"].is_empty());
         assert_eq!(empty.get("UMU_PYTHON"), "");
+    }
+
+    /// A game can put anything in its dir: a pipe where a record goes stops nothing, and
+    /// only the names the launcher gives are read.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_planted_record_is_neither_waited_on_nor_believed() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in [".launchers", super::super::launcher::ONE_OFFS] {
+            let dir = tmp.path().join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let pipe = std::process::Command::new("mkfifo")
+                .arg(dir.join("1"))
+                .status();
+            assert!(pipe.unwrap().success());
+        }
+        let me = std::process::id();
+        let record = tmp.path().join(".launchers").join(format!("0{me}"));
+        std::fs::write(record, proc_start(me).unwrap()).unwrap();
+        let root = tmp.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send((
+                live_launcher(&root),
+                live_one_off(&root),
+                registered(&root, 1),
+            ))
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(got.expect("no wait on a pipe"), (None, None, false));
     }
 
     #[test]

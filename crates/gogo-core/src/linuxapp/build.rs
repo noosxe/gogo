@@ -17,6 +17,7 @@ use std::time::Duration;
 use super::fixes;
 use super::game::{self, refuse_private_tmp};
 use super::proton::{self, ProtonRef};
+use super::rebuild::Rebuild;
 use super::setup::{self, ProtonBuild, SetupOptions, SetupOutcome, Umu};
 use super::snapshots::{self, BuildSnapshots, SnapshotOptions};
 use super::umu::{self, Host};
@@ -788,13 +789,57 @@ pub fn execute(
     prompt: Option<&PromptFn>,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<BuildOutcome, MacAppError> {
-    // A rebuild of a game whose snapshot rollback stopped settles it first
-    // (design 20 §5.3.1).
+    // A stopped rebuild, and a game whose snapshot rollback stopped, are settled
+    // first (design 18 §7.4, design 20 §5.3.1).
     if let Some(id) = &plan.gogid {
-        for message in super::rollback::settle_pending(id, &plan.snapshot_opts.backends)? {
-            emit(&ProgressEvent::Warn { message });
+        settle(id, plan, emit)?;
+    }
+    // Refused before the downloads, and again under the game's lock.
+    if let Some(id) = plan.gogid.as_ref().or(plan.installer_dlc.gogid.as_ref()) {
+        let dirs = GameDirs::for_build(id, plan.library.as_ref())?;
+        super::rebuild::drop_orphan(id, &dirs.root)?;
+        game::refuse_running(id, &dirs.root, &dirs.prefix)?;
+    }
+    let mut rebuild = None;
+    match run(plan, prompt, emit, &mut rebuild) {
+        Ok(out) => {
+            if let Some(r) = rebuild {
+                r.finish(emit);
+            }
+            Ok(out)
+        }
+        Err(e) => {
+            if let Some(r) = rebuild {
+                r.undo(emit);
+            }
+            Err(e)
         }
     }
+}
+
+fn settle(
+    gogid: &str,
+    plan: &LinuxAppPlan,
+    emit: &mut dyn FnMut(&ProgressEvent),
+) -> Result<(), MacAppError> {
+    let mut said = super::rebuild::settle(gogid, true)?;
+    said.extend(super::rollback::settle_rest(
+        gogid,
+        &plan.snapshot_opts.backends,
+    )?);
+    for message in said {
+        emit(&ProgressEvent::Warn { message });
+    }
+    Ok(())
+}
+
+/// [`execute`]'s work. `rebuild` holds the game's lock and what an error undoes.
+fn run(
+    plan: &LinuxAppPlan,
+    prompt: Option<&PromptFn>,
+    emit: &mut dyn FnMut(&ProgressEvent),
+    rebuild: &mut Option<Rebuild>,
+) -> Result<BuildOutcome, MacAppError> {
     let umu_run = setup::ensure_umu(prompt, emit)?;
     let build = match (&plan.proton, &plan.proton_download) {
         (Some(b), _) => b.clone(),
@@ -843,10 +888,12 @@ pub fn execute(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| plan.slug.clone());
-        // A rebuild's `auto` snapshot (design 20 §7.1), before its first
-        // write to the game dir.
+        // Everything that refuses a rebuild, before its first write to the game.
+        let r = rebuild.insert(Rebuild::open(&gogid, dirs, true)?);
+        r.check_space(tree, plan.game_tree_bytes)?;
+        // A rebuild's `auto` snapshot (design 20 §7.1), before that write.
         if plan.rebuild {
-            rebuilt = before_rebuild(plan, &gogid, dirs, emit)?;
+            rebuilt = before_rebuild(plan, &gogid, dirs, Some(&r.lock), emit)?;
         }
         // A new game dir is a subvolume with snapshots on (design 20 §2.1).
         snapshots::make_dir(
@@ -856,8 +903,8 @@ pub fn execute(
             &mut |message| emit(&ProgressEvent::Warn { message }),
         )?;
         launch::record_location(&gogid, &dirs.root)?;
-        // A rebuild re-materializes `game/` and keeps the prefix (saves).
-        // A copy of a large tree takes minutes: say so, and how far (#337).
+        // A rebuild makes the new files beside `game/`, which is then kept, and
+        // keeps the prefix (saves). A copy of a large tree takes minutes: say so, and how far (#337).
         let method = plan
             .game_files
             .as_ref()
@@ -875,11 +922,7 @@ pub fn execute(
             kind: None,
             files: None,
         });
-        if dirs.game.symlink_metadata().is_ok() {
-            working(emit, step::REMOVING_GAME, || {
-                materialize::remove_tree(&dirs.game)
-            })?;
-        }
+        let new = r.new_game()?;
         let mut tenths = materialize::Tenths::new(total);
         // Only the base and the wanted DLC (design 19 §3.3): the filter's paths are
         // relative to the cache root, the tree's parent.
@@ -888,7 +931,7 @@ pub fn execute(
         let (mut files_done, mut bytes_done) = (0u64, 0u64);
         let report = materialize::materialize_tree_filtered(
             tree,
-            &dirs.game,
+            &new,
             materialize::Reflink::Try,
             &|rel| content_filter.keeps(&tree_name.join(rel)),
             &mut |_, bytes| {
@@ -962,7 +1005,7 @@ pub fn execute(
                 .strip_prefix(cache_root)
                 .unwrap_or(&overlay)
                 .to_path_buf();
-            let merged = crate::macapp::bundle::merge_overlay_with(&overlay, &dirs.game, &|rel| {
+            let merged = crate::macapp::bundle::merge_overlay_with(&overlay, &new, &|rel| {
                 content_filter.keeps(&at.join(rel))
             })?;
             if !merged.is_empty() {
@@ -975,6 +1018,7 @@ pub fn execute(
             }
         }
         materialized = Some(report);
+        r.switch(Some(&name))?;
 
         let mut warnings = Vec::new();
         let id = setup::umu_id_for(&gogid, &build.dir, false, &mut warnings);
@@ -1132,6 +1176,7 @@ pub fn execute(
         }
         installer_first = !game::launch_toml_path(&target).is_file();
         if target.root.symlink_metadata().is_err() {
+            super::rebuild::drop_orphan(&gogid, &target.root)?;
             // A new game: the staging dir (a subvolume, with snapshots on)
             // becomes the game dir, prefix and install logs in it.
             if let Some(parent) = target.root.parent() {
@@ -1142,35 +1187,25 @@ pub fn execute(
             })?;
             launch::record_location(&gogid, &target.root)?;
         } else {
-            for message in super::rollback::settle_pending(&gogid, &plan.snapshot_opts.backends)? {
-                emit(&ProgressEvent::Warn { message });
-            }
+            settle(&gogid, plan, emit)?;
+            let r = rebuild.insert(Rebuild::open(&gogid, &target, false)?);
             // A rebuild's `auto` snapshot (design 20 §7.1): the install ran
             // in the staging dir; nothing in the game dir is written yet.
             if !installer_first {
-                rebuilt = before_rebuild(plan, &gogid, &target, emit)?;
+                rebuilt = before_rebuild(plan, &gogid, &target, Some(&r.lock), emit)?;
             }
             launch::record_location(&gogid, &target.root)?;
-            if target.prefix.symlink_metadata().is_ok() {
-                let aside = target.root.join(format!(
-                    "prefix.old-{}",
-                    jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S")
-                ));
-                std::fs::rename(&target.prefix, &aside)?;
-                emit(&ProgressEvent::Warn {
-                    message: format!("previous prefix moved to {}", aside.display()),
-                });
-            }
             // Out of a staging subvolume into another one is a copy (reflinked
-            // on one btrfs): a rename can't cross subvolumes.
+            // on one btrfs): a rename can't cross subvolumes. So it is made
+            // beside the old prefix, and switched by renames.
+            let new = r.new_prefix()?;
             working(emit, step::MOVING_PREFIX, || {
-                launch::move_tree(&staging.prefix, &target.prefix)
+                launch::move_tree(&staging.prefix, &new)
             })?;
-            let target_logs = target.root.join(crate::macapp::INSTALL_LOGS);
             if logs.is_dir() {
-                materialize::remove_tree(&target_logs).ok();
-                launch::move_tree(&logs, &target_logs)?;
+                launch::move_tree(&logs, &r.new_logs())?;
             }
+            r.switch(None)?;
             materialize::remove_tree(&staging.root).ok();
         }
         let install_dir = target.prefix.join("drive_c/GOG").join(&plan.slug);
@@ -1204,6 +1239,9 @@ pub fn execute(
     let _ = auto;
 
     persist_flags(plan, &gogid, &selection, &build.reference, emit)?;
+    if let Some(r) = rebuild {
+        r.wrote_override()?;
+    }
     let mut outcome = setup::setup(
         &gogid,
         &SetupOptions {
@@ -1213,6 +1251,8 @@ pub fn execute(
             // A rebuild took `before rebuild` already; a first build has
             // nothing to protect.
             runtime_snapshot: None,
+            // Its journal stays until the build is done.
+            rebuilding: true,
         },
         emit,
     )?;
@@ -1278,6 +1318,10 @@ pub fn execute(
         installer_first
     };
     let snapshot = if first {
+        // It takes the game's lock itself.
+        if let Some(r) = rebuild.take() {
+            r.finish(emit);
+        }
         snapshots::after_first_build(&gogid, &dirs, &plan.snapshots, &plan.snapshot_opts)
             .unwrap_or_else(|e| {
                 outcome.warnings.push(format!(
@@ -1305,18 +1349,19 @@ pub fn execute(
 }
 
 /// A rebuild's `before rebuild` snapshot (design 20 §7.1), under the two
-/// locks for the snapshot itself. A failure stops the rebuild before its
+/// locks for the snapshot itself (the game's is the caller's). A failure stops the rebuild before its
 /// first write to the game dir.
 fn before_rebuild(
     plan: &LinuxAppPlan,
     gogid: &str,
     dirs: &GameDirs,
+    lock: Option<&std::fs::File>,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<Option<snapshots::Taken>, MacAppError> {
     snapshots::protect(
         gogid,
         dirs,
-        None,
+        lock,
         crate::snapshot::Trigger::Rebuild,
         crate::snapshot::labels::rebuild(),
         &plan.snapshot_opts.auto(),

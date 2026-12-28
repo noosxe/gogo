@@ -579,7 +579,7 @@ fn pick(b: &Built, l: &Listing, selector: &str) -> Result<Exe, MacAppError> {
 /// The exe of a one-off that launcher `pid` of the game in `root` runs, from
 /// its `.one-offs/<pid>` record (doctor names it).
 pub fn running_one_off(root: &Path, pid: u32) -> Option<String> {
-    let rec = std::fs::read_to_string(root.join(launcher::ONE_OFFS).join(pid.to_string())).ok()?;
+    let rec = super::game::read_record(&root.join(launcher::ONE_OFFS).join(pid.to_string()))?;
     let live = std::fs::read_to_string(root.join(".launchers").join(pid.to_string())).ok()?;
     let mut lines = rec.lines();
     (lines.next()? == live.trim())
