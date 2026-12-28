@@ -27,6 +27,7 @@ pub mod manage;
 pub mod moved;
 pub mod on_disk;
 pub mod pe;
+pub mod place;
 pub mod portable;
 pub mod prompt;
 pub mod rebuild;
@@ -56,10 +57,14 @@ use bundle::{Bundle, CodesignPolicy};
 pub struct MacAppPlan {
     pub bundle: Bundle,
     pub bundle_path: PathBuf,
-    /// An app was at `bundle_path` when planning, and `--yes` said to replace it.
+    /// An app was at `bundle_path` when planning; [`execute`] replaces it only with
+    /// `overwrite`.
     pub replaces: bool,
     /// `--yes`.
     pub overwrite: bool,
+    /// Replace whatever is at `bundle_path`, not only an app of this game: its folder and
+    /// name were both given. [`plan`] leaves it off.
+    pub replace_any: bool,
     pub display: String,
     pub slug: String,
     pub runtime: runtime::Runtime,
@@ -1024,12 +1029,17 @@ pub fn plan(
         (launch::GameDirs::at(staging), None)
     };
     bundle.prefix = state.prefix.clone();
-    // `--yes`: execute() replaces it once the new one is ready (#1220).
+    // `--yes`: execute() replaces it once the new one is ready (#1220). Without it
+    // execute() refuses, so there is nothing to ask about.
     let replaces = bundle.root.exists();
-    if replaces && !opts.overwrite {
-        return Err(MacAppError::BundleExists {
-            path: bundle.root.clone(),
-        });
+    let prompt = prompt.filter(|_| !replaces || opts.overwrite);
+    // An installer build knows its game only after installing, and says it then.
+    if !opts.portable
+        && let Some(message) = gogid
+            .as_deref()
+            .and_then(|id| place::left_alone(id, &bundle.root))
+    {
+        emit(&ProgressEvent::Warn { message });
     }
 
     let runtime_bytes = if opts.portable {
@@ -1086,6 +1096,7 @@ pub fn plan(
         bundle_path: bundle.root.clone(),
         replaces,
         overwrite: opts.overwrite,
+        replace_any: false,
         display,
         slug,
         runtime,
@@ -1669,6 +1680,14 @@ fn finish_v2(
             dir: install_dir.to_path_buf(),
         })?,
     };
+    // The build took a while, and an installer has only now named its game.
+    if let Err(e) = place::refuse_not_of(plan, &plan.bundle_path, Some(&gogid)) {
+        if plan.gogid.is_none() {
+            // Its staging dir: nobody has played in it.
+            crate::gog::materialize::remove_tree(&dirs.root).ok();
+        }
+        return Err(e);
+    }
     let workdir = exe
         .rsplit_once('\\')
         .map(|(head, _)| head.to_string())
@@ -1738,7 +1757,9 @@ fn finish_v2(
     }
     // Installer lane: the id is known only now; move the staging dir into
     // place. An older prefix for the same game is set aside, never deleted.
+    let mut left_alone = None;
     if plan.gogid.is_none() {
+        left_alone = place::left_alone(&gogid, &plan.bundle_path);
         let target = launch::GameDirs::for_build(&gogid, plan.library.as_ref())?;
         if let Some(message) = launch::stays_note(&target, plan.library.as_ref()) {
             emit(&ProgressEvent::Warn { message });
@@ -1778,7 +1799,7 @@ fn finish_v2(
     for verb in outcome.notes {
         emit(&ProgressEvent::RecipeStep { verb });
     }
-    for message in outcome.warnings {
+    for message in outcome.warnings.into_iter().chain(left_alone) {
         emit(&ProgressEvent::Warn { message });
     }
     dir_size(&plan.bundle_path)

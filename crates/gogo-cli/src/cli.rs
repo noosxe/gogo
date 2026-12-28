@@ -192,8 +192,8 @@ pub enum Command {
         /// already built stays where it is.
         #[arg(long, value_name = "PATH", conflicts_with_all = ["portable", "retarget"])]
         library: Option<std::path::PathBuf>,
-        /// Bundle title (default: the game's name, or derived from the
-        /// installer file name).
+        /// Bundle title (default: the name of the game's app if it has one,
+        /// else the game's name, or derived from the installer file name).
         #[arg(long)]
         name: Option<String>,
         /// Wine runtime to use. Default: the one set for the game in your
@@ -207,7 +207,8 @@ pub enum Command {
         /// Pin a catalog release tag (`--runtime winecx|winecx26|staging|devel|stable`).
         #[arg(long, value_name = "TAG", requires = "runtime")]
         runtime_version: Option<String>,
-        /// Output directory for <name>.app (default: current directory).
+        /// Output directory for <name>.app. Default: where the game's app is, to
+        /// replace it; else, and with --portable, the current directory.
         #[arg(long, value_name = "DIR")]
         out: Option<std::path::PathBuf>,
         /// Lutris recipe: none (default), auto (live search: a picker on a

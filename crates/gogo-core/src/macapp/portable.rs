@@ -27,7 +27,7 @@ use super::error::MacAppError;
 use super::launch::{self, GameDirs, GogoRef, LaunchToml, Portable, RegValue};
 use super::renderer::{self, Renderer, RendererRef};
 use super::runtime::{Runtime, RuntimeMode};
-use super::{MacAppPlan, catalog, installer, setup, verbs};
+use super::{MacAppPlan, catalog, installer, place, setup, verbs};
 
 /// Under `Contents/Resources`.
 const WINE_DIR: &str = "wine";
@@ -117,8 +117,8 @@ pub fn portable_target(target: &str) -> Option<PathBuf> {
         return marker(target).map(|m| super::moved::now(&m.bundle, target));
     }
     let toml = Path::new(target).join("Contents/Resources/gogo-launch.toml");
-    let raw = std::fs::read_to_string(&toml).ok()?;
-    LaunchToml::parse(&raw, &toml)
+    let raw = super::guarded::read(&toml).ok()?;
+    LaunchToml::parse(&String::from_utf8_lossy(&raw), &toml)
         .ok()?
         .portable
         .map(|_| launch::absolute(Path::new(target)))
@@ -127,16 +127,17 @@ pub fn portable_target(target: &str) -> Option<PathBuf> {
 /// Refuse `what` (`--retarget`, `next-renderer`, `setup`) on a portable
 /// bundle, saying why and what to do instead.
 pub fn refuse(target: &str, what: &str) -> Result<(), MacAppError> {
-    match portable_target(target) {
-        Some(bundle) => Err(MacAppError::Portable(format!(
-            "{} is a portable bundle: its runtime and renderer are inside the signed bundle \
-             and its launcher sets the prefix up itself, so `{what}` can't change it in \
-             place; rebuild it instead (`gogo mac-app <game> --portable --runtime … \
-             --renderer …`)",
-            bundle.display()
-        ))),
-        None => Ok(()),
-    }
+    let Some(bundle) = portable_target(target) else {
+        return Ok(());
+    };
+    let gogid = place::game_of(&bundle).unwrap_or_default();
+    let (command, note) = place::command(&gogid, Some(&bundle), true);
+    Err(MacAppError::Portable(format!(
+        "{} is a portable bundle: its runtime and renderer are inside the signed bundle and \
+         its launcher sets the prefix up itself, so `{what}` can't change it in place; rebuild \
+         it instead (`{command} --runtime … --renderer …`){note}",
+        crate::fmt::visible(&bundle.to_string_lossy()),
+    )))
 }
 
 /// The portable tail of `execute`: resolve the effective config (L4 and L3

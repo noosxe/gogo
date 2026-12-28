@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, Bundle};
 use super::error::MacAppError;
 use super::launch::{self, GameDirs};
-use super::{MacAppPlan, apps, compat, doctor, guarded, info, installer, moved, relocate, setup};
+use super::{
+    MacAppPlan, apps, compat, doctor, guarded, info, installer, moved, place, relocate, setup,
+};
 use crate::engine::events::ProgressEvent;
 use crate::fmt::visible;
 use crate::gog::lay::write_json_durably;
@@ -30,6 +32,13 @@ pub fn journal_path(gogid: &str) -> PathBuf {
 /// Forget a stopped rebuild of a game that was removed.
 pub(super) fn forget(gogid: &str) -> io::Result<()> {
     remove_if_there(&journal_path(gogid))
+}
+
+/// Where a killed rebuild's app is, or was: the old one may have only its hidden name.
+pub(super) fn stopped_at(gogid: &str) -> Option<PathBuf> {
+    let app = read_journal(gogid).ok()??.app;
+    let ours = |app: &Path| place::is_of(app, gogid);
+    (ours(&app) || (!there(&app) && ours(&hidden(&app, "old")))).then_some(app)
 }
 
 const SCHEMA: u32 = 1;
@@ -556,6 +565,7 @@ impl Rebuild {
         if there(&app) && !plan.replaces {
             return Err(MacAppError::BundleExists { path: app });
         }
+        place::refuse_not_of(plan, &app, plan.gogid.as_deref())?;
         let mut this = Rebuild {
             app: app.clone(),
             game: None,
@@ -589,6 +599,7 @@ impl Rebuild {
         settle_app(&app, is_placed(&app), emit)?;
         // One that came back just now: nobody was asked about it.
         this.had_app = there(&app);
+        place::refuse_not_of(plan, &app, plan.gogid.as_deref())?;
         if this.had_app && !plan.overwrite {
             return Err(MacAppError::BundleExists { path: app });
         }
@@ -804,11 +815,13 @@ impl Rebuild {
                 ),
             );
         }
-        if let Some((_, dirs)) = &self.game {
+        // Without a journal nothing of the game was touched, and an installer refused for
+        // another game's app has that game here: its files are not this one's.
+        if let (Some(_), Some((_, dirs))) = (&self.journal, &self.game) {
             // Whatever came of it, the game isn't left with the whole disk mapped.
             let devices = dirs.prefix.join("dosdevices");
             let z = devices.join("z:");
-            if self.journal.is_some() && setup::is_real_dir(&devices) && z.is_symlink() {
+            if setup::is_real_dir(&devices) && z.is_symlink() {
                 let _ = fs::remove_file(z);
             }
             name_kept(&dirs.root, emit);

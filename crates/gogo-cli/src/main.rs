@@ -2662,7 +2662,8 @@ fn write_completions(
 /// depot tree when a depot build exists (warm cache, else an auto-download
 /// with `--yes` or an interactive confirm), else — unless `--from-depot`
 /// asked for the depot lane explicitly — its downloaded offline installer.
-/// Returns `(installer, game_tree)`, exactly one `Some`.
+/// Returns `(installer, game_tree)`, exactly one `Some`. `refuse` gets the game's id
+/// before anything is downloaded.
 /// The game library for a build (design 05 §7's order): `--library`, then
 /// `GOGO_LIBRARY_DIR`, then `library.dir`, checked. A dir gogo won't use is a
 /// usage error, before anything is downloaded.
@@ -2690,6 +2691,7 @@ async fn resolve_game_source(
     json_progress: bool,
     json: bool,
     dlc: Option<&DlcAsk>,
+    refuse: &(dyn Fn(u64) -> Result<(), AppError> + Sync),
 ) -> Result<GameSource, AppError> {
     let machine = json || json_progress;
     let built = AppContext::build(load_config_from_env()?, true)
@@ -2720,6 +2722,7 @@ async fn resolve_game_source(
         return Err(AppError::Usage);
     };
     let title = game.title.clone();
+    refuse(game.id)?;
     let Some((root, _, _)) = gogo::gog::depot::cache_roots(
         gogo::gog::depot::default_cache_dir().as_deref(),
         game.id,
@@ -3886,6 +3889,14 @@ fn invoked_path() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
+/// The game an installer gogo downloaded is for. Any other names it only once it ran.
+fn installer_game(setup: &std::path::Path) -> Option<String> {
+    let root = load_config_quietly().ok()?.config.download.dir?;
+    let records = gogo::state::State::load().ok()?.installs;
+    lane::installer_game(&records, setup, std::path::Path::new(&root)).map(|id| id.to_string())
+}
+
+#[cfg(target_os = "macos")]
 /// `gogo mac-app` — convert one downloaded Windows installer into a
 /// self-contained `.app`. The pipeline is synchronous (child processes + fs
 /// copies), so it runs on blocking threads; events render exactly like the
@@ -3913,6 +3924,13 @@ async fn mac_app(
     } else {
         resolve_library(library)?
     };
+    let here = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let place = |id: Option<String>| {
+        // A portable build is for another Mac: it isn't the app this one has.
+        let id = id.filter(|_| !portable);
+        gogo::macapp::place::place(id.as_deref(), out.as_deref(), name.as_deref(), &here)
+            .map_err(AppError::from)
+    };
     // Design 15 §1 / #73: exactly one source. A game selector takes the
     // depot lane (installer fallback when it has no depot build); an .exe
     // path keeps the installer lane; a directory is a ready game tree.
@@ -3928,6 +3946,7 @@ async fn mac_app(
                 json_progress,
                 json,
                 None,
+                &|id| place(Some(id.to_string())).map(drop),
             )
             .await?;
             (i, t)
@@ -3937,6 +3956,17 @@ async fn mac_app(
             return Ok(cli::exit::USAGE);
         }
     };
+
+    let gogid = match (&game_tree, &installer) {
+        (Some(tree), _) => gogo::macapp::info::root_game_id(tree),
+        (None, Some(setup)) => installer_game(setup),
+        (None, None) => None,
+    };
+    let place = place(gogid)?;
+    let named = name.is_some();
+    if let Some(note) = &place.note {
+        eprintln!("gogo: {note}");
+    }
 
     let mut recipe = menus.recipe;
     if game_tree.is_some() {
@@ -3972,13 +4002,11 @@ async fn mac_app(
     let opts = gogo::macapp::MacAppOptions {
         installer,
         game_tree,
-        name,
+        name: place.name,
         mode: menus.mode,
         runtime_path,
         runtime_version,
-        out_dir: out.unwrap_or_else(|| {
-            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-        }),
+        out_dir: place.folder,
         overwrite: yes,
         recipe,
         runtime_menu: menus.runtime_menu,
@@ -3989,8 +4017,11 @@ async fn mac_app(
         library,
     };
 
+    // Only who names both the folder and the app means whatever is there.
+    let replace_any = out.is_some() && named;
+
     // Plan: resolve + probe the runtime, validate the installer, size things up.
-    let plan = {
+    let mut plan = {
         let opts = opts.clone();
         let jp = json_progress;
         let p = prompter.clone();
@@ -4006,10 +4037,19 @@ async fn mac_app(
         .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))??
     };
 
+    plan.replace_any = replace_any;
+    gogo::macapp::place::refuse_other(&plan, place.built.as_deref())?;
+
     // Confirmation mirrors `download --all` (03 §3): on a TTY ask, non-TTY
     // without --yes print the plan and abort — a conversion never starts
     // silently, and hundreds-of-MB bundles deserve the pause (docs/13 §4).
-    if !yes {
+    let replaces = match plan.replaces {
+        true => " (replaces the app there)",
+        false => "",
+    };
+    if yes {
+        eprintln!("gogo: building {}{replaces}", plan.bundle_path.display());
+    } else {
         let recipe_line = match &plan.recipe {
             Some(r) => format!(
                 "{} — {} ({})",
@@ -4066,7 +4106,7 @@ async fn mac_app(
             ""
         };
         eprintln!(
-            "converting:\n  source:    {}\n  bundle:    {}{}{}\n  recipe:    {}\n  runtime:   {} ({}){}\n  renderer:  {}{}\n  est. size: {}",
+            "converting:\n  source:    {}\n  bundle:    {}{replaces}{}{}\n  recipe:    {}\n  runtime:   {} ({}){}\n  renderer:  {}{}\n  est. size: {}",
             source_line,
             plan.bundle_path.display(),
             portable_line,
@@ -4079,6 +4119,12 @@ async fn mac_app(
             verbs_line,
             gogo::fmt::human_size(plan.estimated_bytes),
         );
+        if plan.replaces {
+            return Err(gogo::macapp::MacAppError::BundleExists {
+                path: plan.bundle_path,
+            }
+            .into());
+        }
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             eprintln!("gogo: non-interactive without --yes — aborting (plan above)");
             return Ok(cli::exit::USAGE);
@@ -4187,8 +4233,12 @@ async fn mac_app(
             })
         );
     } else {
+        let next = match plan.replaces {
+            true => "double-click to play",
+            false => "drag it into /Applications and double-click to play",
+        };
         println!(
-            "created {} ({}) — drag it into /Applications and double-click to play",
+            "created {} ({}) — {next}",
             plan.bundle_path.display(),
             gogo::fmt::human_size(bytes),
         );
@@ -4482,6 +4532,7 @@ async fn linux_app(a: LinuxAppArgs) -> Result<i32, AppError> {
                 a.json_progress,
                 a.json,
                 Some(&a.dlc),
+                &|_| Ok(()),
             )
             .await?;
             dlc_notes = notes;

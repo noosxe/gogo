@@ -279,11 +279,11 @@ pub fn target_gogid(target: &str) -> Result<String, MacAppError> {
         return Ok(target.to_string());
     }
     let toml = Path::new(target).join("Contents/Resources/gogo-launch.toml");
-    let raw = std::fs::read_to_string(&toml).map_err(|e| MacAppError::Compat {
+    let raw = super::guarded::read(&toml).map_err(|e| MacAppError::Compat {
         path: toml.clone(),
         reason: format!("not a gogo v2 bundle: {e}"),
     })?;
-    Ok(LaunchToml::parse(&raw, &toml)?.gogid)
+    Ok(LaunchToml::parse(&String::from_utf8_lossy(&raw), &toml)?.gogid)
 }
 
 /// `gogo mac-app --retarget` (design 16 decision 7, #69): write `updates`
