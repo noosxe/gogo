@@ -34,6 +34,11 @@ ignore = [
     # (sctk-adwaita), which stay on so GNOME windows get a title bar (design 24
     # decision 9). Revisit when winit or sctk-adwaita drops it.
     "RUSTSEC-2026-0192",
+    # zbus stops reading from D-Bus on a message with an unknown header field
+    # (RUSTSEC-2026-0724, denial of service only). Fixed in 5.19.1, which the lock has;
+    # the advisory does not list 5.19.1 as patched yet
+    # (https://github.com/rustsec/advisory-db/pull/3841). Remove this entry once it does.
+    "RUSTSEC-2026-0724",
 ]
 
 [licenses]
