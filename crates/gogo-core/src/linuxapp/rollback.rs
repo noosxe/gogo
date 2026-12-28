@@ -947,7 +947,7 @@ pub fn new_stamp() -> String {
 
 /// `<data_root>/saves-aside/<gogid>/<UTC time>/`, a name not taken yet. `stamp` is the
 /// time part when the caller pinned one.
-fn aside_dir(gogid: &str, stamp: Option<&str>) -> PathBuf {
+pub(crate) fn aside_dir(gogid: &str, stamp: Option<&str>) -> PathBuf {
     let base = crate::state::data_root().join("saves-aside").join(gogid);
     let stamp = stamp
         .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()) && s.len() <= 32)

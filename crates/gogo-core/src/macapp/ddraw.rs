@@ -87,13 +87,14 @@ pub fn apply(store_tree: &Path, game_dir: &Path) -> Result<Applied, MacAppError>
             dll.display()
         )));
     }
-    std::fs::copy(&dll, game_dir.join("ddraw.dll"))?;
-    std::fs::write(game_dir.join("ddraw.ini"), DDRAW_INI)?;
-    let mut shaders = 0;
-    let src_shaders = store_tree.join("Shaders");
-    if src_shaders.is_dir() {
-        copy_dir(&src_shaders, &game_dir.join("Shaders"), &mut shaders)?;
-    }
+    // First: a linked folder there refuses all of it.
+    let shaders = copy_shaders(store_tree, game_dir)?;
+    place(&game_dir.join("ddraw.dll"), |to| {
+        std::fs::copy(&dll, to).map(|_| ())
+    })?;
+    place(&game_dir.join("ddraw.ini"), |to| {
+        std::fs::write(to, DDRAW_INI)
+    })?;
     Ok(Applied::Applied { shaders })
 }
 
@@ -223,6 +224,7 @@ pub fn apply_as(store_tree: &Path, game_dir: &Path, name: &str) -> Result<Applie
             dll.display()
         )));
     }
+    let shaders = copy_shaders(store_tree, game_dir)?;
     if !kept.is_file() {
         if !is_ddrawcompat_file(&target) {
             return Err(MacAppError::Recipe(format!(
@@ -232,13 +234,10 @@ pub fn apply_as(store_tree: &Path, game_dir: &Path, name: &str) -> Result<Applie
         }
         std::fs::rename(&target, &kept)?;
     }
-    std::fs::copy(&dll, &target)?;
-    std::fs::write(game_dir.join("ddraw.ini"), DDRAW_INI)?;
-    let mut shaders = 0;
-    let src_shaders = store_tree.join("Shaders");
-    if src_shaders.is_dir() {
-        copy_dir(&src_shaders, &game_dir.join("Shaders"), &mut shaders)?;
-    }
+    place(&target, |to| std::fs::copy(&dll, to).map(|_| ()))?;
+    place(&game_dir.join("ddraw.ini"), |to| {
+        std::fs::write(to, DDRAW_INI)
+    })?;
     Ok(Applied::Applied { shaders })
 }
 
@@ -306,7 +305,30 @@ pub fn register_override(bundled_wine: &Path, prefix: &Path) -> Result<(), MacAp
     .map_err(|e| MacAppError::Recipe(format!("ddraw override: {e}")))
 }
 
+/// Make the file `to` anew: a link there is replaced, not written through.
+fn place(to: &Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        std::fs::remove_file(to)?;
+    }
+    make(to)
+}
+
+/// Copy the store's `Shaders/`, if it has them; how many.
+fn copy_shaders(store_tree: &Path, game_dir: &Path) -> Result<usize, MacAppError> {
+    let (from, mut count) = (store_tree.join("Shaders"), 0);
+    if from.is_dir() {
+        copy_dir(&from, &game_dir.join("Shaders"), &mut count)?;
+    }
+    Ok(count)
+}
+
 fn copy_dir(src: &Path, dst: &Path, count: &mut usize) -> Result<(), MacAppError> {
+    if dst.is_symlink() {
+        return Err(MacAppError::Recipe(format!(
+            "{} is a link, and gogo doesn't write through it",
+            crate::fmt::visible(&dst.to_string_lossy())
+        )));
+    }
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -314,7 +336,7 @@ fn copy_dir(src: &Path, dst: &Path, count: &mut usize) -> Result<(), MacAppError
         if entry.file_type()?.is_dir() {
             copy_dir(&entry.path(), &to, count)?;
         } else {
-            std::fs::copy(entry.path(), &to)?;
+            place(&to, |to| std::fs::copy(entry.path(), to).map(|_| ()))?;
             *count += 1;
         }
     }
@@ -436,6 +458,30 @@ mod stand_in_tests {
         assert!(apply_as(&t, &game, "xdd.dll").is_err());
         assert_eq!(std::fs::read(game.join("xdd.dll")).unwrap(), orig);
         assert!(!game.join("ddraw.ini").exists());
+    }
+
+    #[test]
+    fn nothing_is_written_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tree(tmp.path());
+        let (game, away) = (tmp.path().join("game"), tmp.path().join("away"));
+        std::fs::create_dir_all(game.join("Shaders")).unwrap();
+        std::fs::create_dir(&away).unwrap();
+        std::fs::write(away.join("mine"), "mine").unwrap();
+        symlink(&away, game.join("Shaders/xbr")).unwrap();
+        assert!(apply(&t, &game).is_err());
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1);
+        assert!(!has_dll(&game) && !game.join("ddraw.ini").exists());
+        std::fs::remove_file(game.join("Shaders/xbr")).unwrap();
+        std::fs::create_dir(game.join("Shaders/xbr")).unwrap();
+        symlink(away.join("mine"), game.join("Shaders/xbr/one.fxc")).unwrap();
+        symlink(away.join("mine"), game.join("ddraw.ini")).unwrap();
+        symlink(away.join("none"), game.join("ddraw.dll")).unwrap();
+        apply(&t, &game).unwrap();
+        assert_eq!(std::fs::read(away.join("mine")).unwrap(), b"mine");
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1);
+        assert!(is_gogo(&game) && has_dll(&game));
     }
 
     #[test]

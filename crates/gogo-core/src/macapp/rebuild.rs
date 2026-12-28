@@ -1,7 +1,8 @@
 //! A rebuild that deletes nothing of the player's (#1220, design 16 §6.1): the new
 //! app and game files are made beside the old ones and then switched with renames,
 //! under a journal in the data root. The old game files (or the old prefix, for an
-//! installer build) stay beside the new ones. A failure puts everything back; a run
+//! installer build) stay beside the new ones, and the player's files among them are brought
+//! into the new game ([`crate::carry`]). A failure puts everything back; a run
 //! that was killed is settled by the next build of the game.
 
 use std::fs;
@@ -14,10 +15,12 @@ use super::bundle::{self, Bundle};
 use super::error::MacAppError;
 use super::launch::{self, GameDirs};
 use super::{
-    MacAppPlan, apps, compat, doctor, guarded, info, installer, moved, place, relocate, setup,
+    MacAppPlan, apps, compat, ddraw, doctor, guarded, info, installer, moved, place, relocate,
+    setup,
 };
+use crate::carry::{self, Carried, Later, Put, Record};
 use crate::engine::events::ProgressEvent;
-use crate::fmt::visible;
+use crate::fmt::{human_size, visible};
 use crate::gog::lay::write_json_durably;
 use crate::gog::materialize::remove_tree;
 
@@ -31,7 +34,13 @@ pub fn journal_path(gogid: &str) -> PathBuf {
 
 /// Forget a stopped rebuild of a game that was removed.
 pub(super) fn forget(gogid: &str) -> io::Result<()> {
+    remove_if_there(&seals_path(gogid))?;
     remove_if_there(&journal_path(gogid))
+}
+
+/// The checksums of the records gogo wrote into the game's folder, which can hold anything.
+fn seals_path(gogid: &str) -> PathBuf {
+    relocate::moves_dir().join(format!("{gogid}.records"))
 }
 
 /// Where a killed rebuild's app is, or was: the old one may have only its hidden name.
@@ -43,8 +52,8 @@ pub(super) fn stopped_at(gogid: &str) -> Option<PathBuf> {
 
 const SCHEMA: u32 = 1;
 
-/// It holds the override file twice.
-const MAX_JOURNAL: u64 = 16 * guarded::MAX_CONFIG;
+/// It holds the override file twice, and the names of the player's files.
+const MAX_JOURNAL: u64 = 64 * guarded::MAX_CONFIG;
 
 /// How far a rebuild got. Written before the renames it announces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Serialize, Deserialize)]
@@ -83,6 +92,12 @@ struct Journal {
     app: PathBuf,
     /// Written before the override file is.
     wrote: Option<Wrote>,
+    /// The folder in `saves-aside/<gogid>/` for what isn't brought into the new game.
+    #[serde(default)]
+    aside: Option<String>,
+    /// Files of the old game that wait for the support installer.
+    #[serde(default)]
+    later: Later,
 }
 
 impl Journal {
@@ -104,6 +119,11 @@ impl Journal {
         self.old.as_ref().map(|name| dirs.root.join(name))
     }
 
+    fn aside(&self, gogid: &str) -> Option<PathBuf> {
+        let base = crate::state::data_root().join("saves-aside").join(gogid);
+        self.aside.as_ref().map(|name| base.join(name))
+    }
+
     /// Only what gogo writes is believed: the paths are renamed and deleted.
     fn check(&self) -> Result<(), &'static str> {
         let of = if self.prefix { "prefix" } else { "game" };
@@ -119,10 +139,17 @@ impl Journal {
         }) {
             return Err("an unexpected name for the old folder");
         }
+        let time = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        if (self.aside.as_ref()).is_some_and(|n| n.is_empty() || !n.chars().all(time)) {
+            return Err("an unexpected name for the files put aside");
+        }
+        if !self.later.check() {
+            return Err("an unexpected name for a file");
+        }
         let app = &self.app;
-        let plain = |c| !matches!(c, std::path::Component::ParentDir);
+        let down = |c| !matches!(c, std::path::Component::ParentDir);
         if !(app.is_absolute()
-            && app.components().all(plain)
+            && app.components().all(down)
             && app.extension().is_some_and(|e| e == "app"))
         {
             return Err("an unexpected path for the app");
@@ -409,6 +436,98 @@ fn drop_new(j: &Journal, dirs: &GameDirs) -> io::Result<()> {
     }
 }
 
+/// What was put aside before a switch that never came is still in the old game.
+fn drop_aside(j: &Journal, gogid: &str) -> io::Result<()> {
+    match j.aside(gogid).filter(|dir| there(dir)) {
+        Some(dir) => remove_tree(&dir),
+        None => Ok(()),
+    }
+}
+
+/// Go on where a kill left the player's files, and say where the others are.
+fn finish_carrying(
+    j: &Journal,
+    gogid: &str,
+    dirs: &GameDirs,
+    emit: Emit<'_>,
+) -> Result<(), MacAppError> {
+    let Some(aside) = j.aside(gogid) else {
+        return Ok(());
+    };
+    // An old one that is gone was put back by an undo: the game is that one again.
+    let undone = j.old(dirs).is_some_and(|old| !there(&old));
+    if setup::is_real_dir(&dirs.game) && !undone {
+        // Without one there is nothing at that name either.
+        let old = j.old(dirs).unwrap_or_else(|| dirs.root.join("game.old"));
+        carry::recover(&old, &dirs.game, &j.later, &aside, &seals_path(gogid))?;
+    }
+    if there(&aside) {
+        warn(
+            emit,
+            format!(
+                "the stopped rebuild put files aside in {}: if a save or a setting is missing in \
+                 the game, look there",
+                shown(&aside)
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Whether the file or link `rel` of `game` is never brought along: gogo or GOG writes
+/// there, or it would change which program starts.
+fn is_barred(game: &Path, rel: &str, link: bool) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let name = parts.last().map(|n| n.to_ascii_lowercase());
+    let name = name.unwrap_or_default();
+    let is_info = |name: &str| name.starts_with("goggame-");
+    // As deep as `info` looks for them, which follows links.
+    let infos = match parts.len() {
+        1 => is_info(&name) || (link && holds_info(&game.join(rel), is_info)),
+        2 => is_info(&name),
+        _ => false,
+    };
+    // cnc-ddraw's, which `ddraw::apply` writes into.
+    let shaders = parts.iter().position(|p| p.eq_ignore_ascii_case("shaders"));
+    let shaders = shaders.is_some_and(|i| {
+        link || (i + 1 < parts.len() && ddraw::is_gogo(&game.join(parts[..i].join("/"))))
+    });
+    infos || shaders || matches!(&*name, "ddraw.dll" | "ddraw.ini")
+}
+
+/// Whether the folder `link` leads to has such a file, or can't be looked into.
+fn holds_info(link: &Path, is_info: impl Fn(&str) -> bool) -> bool {
+    link.is_dir()
+        && fs::read_dir(link).map_or(true, |mut dir| {
+            dir.any(|e| {
+                e.map_or(true, |e| {
+                    is_info(&e.file_name().to_string_lossy().to_ascii_lowercase())
+                })
+            })
+        })
+}
+
+fn files(n: usize) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{n} files"),
+    }
+}
+
+/// When the build of the game's app was done, and whether it was from an installer: gogo
+/// writes its config after the game files.
+fn built(dirs: &GameDirs) -> Option<((i64, i64), bool)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let state = launch::GameState::load(&dirs.state_toml).ok()??;
+    let path = state.the_bundle().ok()?;
+    let path = path.join("Contents/Resources/gogo-launch.toml");
+    let m = path.symlink_metadata().ok()?;
+    let raw = guarded::read(&path).ok()?;
+    let toml = launch::LaunchToml::parse(&String::from_utf8_lossy(&raw), &path).ok()?;
+    let installer = toml.lane == Some(compat::Lane::Installer);
+    Some(((m.mtime(), m.mtime_nsec()), installer))
+}
+
 /// Put a renamed `C:\GOG\<name>` back in the place of the link to `game/`.
 fn put_folder_back(j: &Journal, dirs: &GameDirs) -> Result<(), MacAppError> {
     let Some(name) = &j.folder else {
@@ -521,6 +640,11 @@ fn recover(
         }
         _ => true,
     };
+    if files && !j.prefix {
+        finish_carrying(&j, gogid, dirs, emit)?;
+    } else {
+        drop_aside(&j, gogid)?;
+    }
     drop_new(&j, dirs)?;
     // Build steps may have had the whole disk mapped.
     setup::drop_host_drives(&dirs.prefix)?;
@@ -553,6 +677,12 @@ pub(super) struct Rebuild {
     placed: bool,
     /// The new app's hidden dir is this build's.
     making: bool,
+    /// What the new game files are, and what was brought into them.
+    record: Record,
+    carried: Option<Carried>,
+    put: Put,
+    /// The game was last built from an installer: the old files are from before that.
+    before_installer: bool,
     lock: Option<fs::File>,
 }
 
@@ -576,6 +706,10 @@ impl Rebuild {
             stopped: Stopped::default(),
             placed: false,
             making: false,
+            record: Record::default(),
+            carried: None,
+            put: Put::default(),
+            before_installer: false,
             lock: None,
         };
         if !plan.portable {
@@ -669,6 +803,8 @@ impl Rebuild {
             folder: None,
             app: self.app.clone(),
             wrote: None,
+            aside: None,
+            later: Later::default(),
         };
         let at = j.at(dirs);
         j.old = there(&at).then(|| name_of(&aside(&at, "old")));
@@ -690,6 +826,76 @@ impl Rebuild {
         self.begin(false)?;
         step("copying")?;
         Ok(new)
+    }
+
+    /// Record what was copied to `new` from `sources`, and bring the player's files from
+    /// the old game into it. The old game isn't touched.
+    pub fn carry_over(&mut self, new: &Path, sources: &[PathBuf]) -> Result<(), MacAppError> {
+        let (gogid, dirs) = self.game.as_ref().expect("a depot build knows its game");
+        let seals = seals_path(gogid);
+        self.record = Record::of(new, sources)?;
+        self.record.write(new, &seals)?;
+        step("recorded")?;
+        let aside = crate::linuxapp::rollback::aside_dir(gogid, None);
+        let j = self.journal.as_mut().expect("begun by new_game");
+        j.aside = Some(name_of(&aside));
+        j.later.open = true;
+        if !there(&dirs.game) {
+            return Ok(());
+        }
+        refuse_link(&dirs.game)?;
+        self.write()?;
+        let barred = |rel: &str, link: bool| is_barred(&dirs.game, rel, link);
+        let built = built(dirs);
+        self.before_installer = built.is_some_and(|(_, installer)| installer);
+        let old = carry::Old {
+            dir: &dirs.game,
+            seals: &seals,
+            built: built.map(|(time, _)| time),
+            placed: &barred,
+        };
+        let done = carry::carry_over(&old, new, &self.record, &aside)?;
+        step("carried")?;
+        let j = self.journal.as_mut().expect("begun by new_game");
+        j.later = done.later.clone();
+        // As it is written, where one character of a name can take six.
+        let names = serde_json::to_string_pretty(&j.later).map_err(io::Error::other)?;
+        if names.len() as u64 > MAX_JOURNAL / 2 {
+            return refuse(format!(
+                "{} has too many files of its own to bring over: move some of them out of it, \
+                 then rebuild",
+                shown(&dirs.game)
+            ));
+        }
+        self.carried = Some(done);
+        Ok(())
+    }
+
+    /// The support installer is done, or there was none (`ran`): the player's files are
+    /// as they were again, and what it wrote is recorded as its own.
+    pub fn after_support(&mut self, ran: bool) -> Result<(), MacAppError> {
+        let (gogid, dirs) = self.game.as_ref().expect("a depot build knows its game");
+        let j = self.journal.as_mut().expect("begun by new_game");
+        step("support")?;
+        // The installer's own processes were told to end: what stays is a game.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while j.later.names().next().is_some() {
+            match apps::refuse_running(gogid, &dirs.root, &dirs.prefix) {
+                Err(e) if std::time::Instant::now() > until => return Err(e),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Ok(()) => break,
+            }
+        }
+        refuse_link(&dirs.game)?;
+        if let (Some(old), Some(aside)) = (j.old(dirs), j.aside(gogid)) {
+            let record = Some(&self.record);
+            self.put = carry::put_back(&old, &dirs.game, &j.later, record, &aside, false)?;
+        }
+        step("put-back")?;
+        self.record.add_support(&dirs.game, ran, &self.put)?;
+        self.record.write(&dirs.game, &seals_path(gogid))?;
+        j.later = Later::default();
+        self.write()
     }
 
     /// Put the copied game files in place, the old ones aside.
@@ -779,7 +985,15 @@ impl Rebuild {
 
     /// The build is done: the old app goes, everything else stays and is named.
     pub fn finish(self, emit: Emit<'_>) {
+        // First: with the journal gone, no later build can name the files put aside.
+        if let (Some(j), Some((gogid, dirs))) = (&self.journal, &self.game) {
+            say_kept(dirs, j, emit);
+            if let Some((done, aside)) = self.carried.as_ref().zip(j.aside(gogid)) {
+                self.say_carried(done, &aside, dirs, j, emit);
+            }
+        }
         let done = (|| {
+            step("closing")?;
             self.close()?;
             settle_app(&self.app, true, emit)
         })();
@@ -791,9 +1005,6 @@ impl Rebuild {
                     visible(&e.to_string())
                 ),
             );
-        }
-        if let (Some(j), Some((_, dirs))) = (&self.journal, &self.game) {
-            say_kept(dirs, j, emit);
         }
     }
 
@@ -848,6 +1059,14 @@ impl Rebuild {
                         said += &format!("\nThe {what} app is {}", shown(&app));
                     }
                 }
+                let aside = self.journal.as_ref().and_then(|j| j.aside(gogid));
+                if let Some(aside) = aside.filter(|dir| there(dir)) {
+                    said += &format!(
+                        "\nFiles were put aside in {}: if a save or a setting is missing in the \
+                         game, look there",
+                        shown(&aside)
+                    );
+                }
                 warn(emit, said);
                 return Ok(());
             }
@@ -870,6 +1089,9 @@ impl Rebuild {
             return Ok(());
         };
         let at = j.at(dirs);
+        if stage == Some(Stage::Copying) || there(&j.made(dirs)) {
+            drop_aside(j, gogid)?;
+        }
         if j.old.is_some() {
             put_back(j, dirs)?;
         } else if stage != Some(Stage::Copying) && !there(&j.made(dirs)) && there(&at) {
@@ -900,6 +1122,15 @@ impl Rebuild {
                 false => ". The Wine prefix, with the saves in it, may have new settings",
             };
             warn(emit, format!("the rebuild failed: {back}{prefix}"));
+            if let Some(aside) = j.aside(gogid).filter(|dir| there(dir)) {
+                let aside = shown(&aside);
+                warn(
+                    emit,
+                    format!(
+                        "{aside} has what this rebuild put aside: the game has your files again"
+                    ),
+                );
+            }
         }
         Ok(())
     }
@@ -924,6 +1155,94 @@ impl Rebuild {
             (false, true) => format!("{files} game files are back in place"),
             (false, false) => return None,
         })
+    }
+
+    /// What became of the player's files in the game's folder.
+    fn say_carried(
+        &self,
+        done: &Carried,
+        aside: &Path,
+        dirs: &GameDirs,
+        j: &Journal,
+        emit: Emit<'_>,
+    ) {
+        let Some(old) = j.old(dirs).map(|old| shown(&old)) else {
+            return;
+        };
+        let aside = shown(aside);
+        let look = "If a save is missing in the game, look there";
+        let mut say = |n: usize, text: String| {
+            if n > 0 {
+                warn(emit, text);
+            }
+        };
+        let kept = self.put.kept();
+        say(
+            kept,
+            format!(
+                "kept {} the game or you added or changed in the game's folder",
+                files(kept)
+            ),
+        );
+        say(
+            usize::from(self.before_installer),
+            format!(
+                "the old game's folder, {old}, is from the last build from the depot: what you \
+                 saved in the installer's build since isn't in it"
+            ),
+        );
+        let (n, bytes) = done.changed;
+        say(
+            n,
+            format!(
+                "put {} aside in {aside} ({}): the new build's version of them is used, or gogo \
+                 doesn't bring such files along",
+                files(n),
+                human_size(bytes)
+            ),
+        );
+        let (n, bytes) = done.unsure;
+        say(
+            n,
+            format!(
+                "put {} aside in {aside} ({}): gogo can't tell whether they are yours. {look}",
+                files(n),
+                human_size(bytes)
+            ),
+        );
+        let n = self.put.overwritten;
+        say(
+            n,
+            format!(
+                "brought back {} that had changed while GOG's support installer ran, and put \
+                 the other versions aside in {aside}. {look}",
+                files(n)
+            ),
+        );
+        let n = self.put.old;
+        say(
+            n,
+            format!(
+                "put {} aside in {aside}: the game has something else in their place",
+                files(n)
+            ),
+        );
+        let first = done.odd.first().map(|rel| visible(rel));
+        say(
+            done.odd.len(),
+            format!(
+                "{} in the old game's folder can't be copied, such as {}",
+                files(done.odd.len()),
+                first.unwrap_or_default()
+            ),
+        );
+        say(
+            1,
+            format!(
+                "the old game's folder is still whole: {old}. What the game saved there after \
+                 this rebuild began isn't in the new one"
+            ),
+        );
     }
 }
 
@@ -1028,11 +1347,13 @@ fn say_kept(dirs: &GameDirs, j: &Journal, emit: Emit<'_>) {
         }
         return;
     }
-    if j.old.is_some() || j.folder.is_some() {
+    if let Some(folder) = &j.folder {
         warn(
             emit,
             format!(
-                "if this game saves in its own folder, copy those saves by hand into {}",
+                "{} is from an offline installer, and no saves were taken from it: if this game \
+                 saves in its own folder, copy those saves by hand into {}",
+                visible(folder),
                 shown(&dirs.game)
             ),
         );
@@ -1073,6 +1394,8 @@ mod tests {
             folder: Some("My Game.old-20260102T030405-2".into()),
             app: "/Applications/My Game.app".into(),
             wrote: None,
+            aside: Some("20260102T030405Z-2".into()),
+            later: Later::default(),
         }
     }
 
@@ -1110,6 +1433,19 @@ mod tests {
             let mut j = ok.clone();
             j.app = app.into();
             assert!(j.check().is_err(), "{app}");
+        }
+        for aside in ["", "..", "../x", "/etc", "a/b"] {
+            let mut j = ok.clone();
+            j.aside = Some(aside.to_string());
+            assert!(j.check().is_err(), "{aside}");
+        }
+        for rel in ["", "/etc/x", "../x", "a/../../x"] {
+            for list in ["kept", "links", "late", "stale", "either"] {
+                let mut j = ok.clone();
+                let later = serde_json::json!({ list: ["saves/one.sav", rel] });
+                j.later = serde_json::from_value(later).unwrap();
+                assert!(j.check().is_err(), "{list}: {rel}");
+            }
         }
         // What `aside` makes is what a journal may hold.
         let dir = tempfile::tempdir().unwrap();

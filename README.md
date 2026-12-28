@@ -232,10 +232,14 @@ the `.app` isn't where gogo knows it, the current folder is used, and gogo says 
 From a `setup_*.exe` that gogo didn't download, it can't know the game until it is
 installed: pass `--out`.
 
-A rebuild keeps the prefix, with the saves in it, and puts the old game files aside
-in `games/<gogid>/game.old-<time>`. A game that saves in its own folder starts
-without those saves: copy them from there by hand. A rebuild from an offline
-installer starts with a new prefix, and the old one stays as `prefix.old-<time>`.
+A rebuild keeps the prefix, with the saves in it, and brings along the saves,
+settings and mods in the game's own folder. When you changed a file and the new
+build has another copy of it (a new version, or the same one downloaded again), the
+new build's is used and yours is put aside in `saves-aside/<gogid>/<time>`. So is a
+file gogo can't tell about, which can be a save in a game built by an earlier gogo:
+if one is missing, look there. The old game files stay whole in
+`games/<gogid>/game.old-<time>`. A rebuild from an offline installer brings nothing
+along: it starts with a new prefix, and the old one stays as `prefix.old-<time>`.
 Delete what you don't need any more.
 
 **No questions asked.** Compatibility comes in layers, each overriding the one

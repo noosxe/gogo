@@ -1451,8 +1451,9 @@ fn execute_into(
         bundle::clone_tree(tree, &new)?;
         // GOG's support overlay (design 15 §3): files Galaxy merges into the
         // install dir, missing from the depot manifest itself.
-        for overlay in locate_support_overlays(tree) {
-            let merged = bundle::merge_overlay(&overlay, &new)?;
+        let overlays = locate_support_overlays(tree);
+        for overlay in &overlays {
+            let merged = bundle::merge_overlay(overlay, &new)?;
             if !merged.is_empty() {
                 let mut names: Vec<String> = merged
                     .iter()
@@ -1472,13 +1473,16 @@ fn execute_into(
             }
         }
         if !plan.portable {
+            let sources: Vec<PathBuf> = [tree.clone()].into_iter().chain(overlays).collect();
+            rebuild.carry_over(&new, &sources)?;
             rebuild.switch_game(&name)?;
         }
         let dst = setup::link_game(dirs, &name)?;
         // D3 amendment (2026-10-20): GOG's support installer writes the
         // startup config + registry into the clone. Fatal when present but
         // failing — without it the game stalls at its first media check.
-        if let Some(support) = locate_support_installer(tree) {
+        let support = locate_support_installer(tree);
+        if let Some(support) = &support {
             map_disk(&plan.bundle.prefix)?;
             // Bootstrap the registry prerequisite the support installer checks
             // (the offline lane's main installer normally writes it).
@@ -1501,7 +1505,7 @@ fn execute_into(
             emit(&ProgressEvent::Warn {
                 message: "running GOG support installer into the clone".into(),
             });
-            let support_plan = installer::plan(&support)?;
+            let support_plan = installer::plan(support)?;
             let win_target = format!("C:\\GOG\\{name}");
             // Best-effort (docs/18 §5): this Inno build's InitializeSetup
             // declines even against a fully-synthesized GOG registry key and
@@ -1534,6 +1538,9 @@ fn execute_into(
             }
         }
         installer::stop_wineserver(&plan.runtime, &plan.bundle.prefix)?;
+        if !plan.portable {
+            rebuild.after_support(support.is_some())?;
+        }
         emit(&ProgressEvent::InstallFinished {
             bytes: plan.game_tree_bytes,
         });
