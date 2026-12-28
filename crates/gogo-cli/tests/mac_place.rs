@@ -44,6 +44,14 @@ impl Mac {
         path
     }
 
+    /// The title in the info file, as JSON text.
+    fn title(&self, title: &str) {
+        let info = self.at("depot/Game/goggame-1000000001.info");
+        let text = std::fs::read_to_string(&info).unwrap();
+        let text = text.replace(r#""name":"Game""#, &format!(r#""name":"{title}""#));
+        std::fs::write(&info, text).unwrap();
+    }
+
     /// `gogo mac-app` of the game in the folder `cwd`: the exit code, and its output with
     /// the scratch folder as `~`.
     fn build(&self, cwd: &str, args: &[&str]) -> (i32, String) {
@@ -201,4 +209,59 @@ fn a_downloaded_installer_is_refused_before_it_runs() {
     let (code, said) = mac.build("two", &["--yes", "--out", ".", "--name", "Mine"]);
     assert_eq!(code, 0, "{said}");
     check(&["--yes", "--out", "."]);
+}
+
+/// The info file's title is whatever the game says (#1230).
+#[test]
+fn a_title_stays_in_the_folder() {
+    for (title, name) in [
+        ("../two/Theirs", "-two-Theirs"),
+        ("<two>/Theirs", "Theirs"),
+        ("A: B\\n\\u001b[31m", "A - B [31m"),
+    ] {
+        let mac = Mac::new();
+        let theirs = mac.write("two/Theirs.app/Contents/MacOS/theirs", "");
+        let two = mac.at("two");
+        let title = title.replace("<two>", two.to_str().unwrap());
+        let name = match name {
+            "Theirs" => title.replace('/', "-"),
+            name => name.to_string(),
+        };
+        mac.title(&title);
+        let (code, said) = mac.build("one", &["--yes"]);
+        assert_eq!(code, 0, "{said}");
+        let app = mac.at("one").join(format!("{name}.app"));
+        assert!(has(&app), "{said}");
+        assert!(theirs.exists());
+        assert_eq!(std::fs::read_dir(&two).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_rebuild_keeps_a_name_a_title_no_longer_gives() {
+    let mac = Mac::new();
+    mac.title("A: B");
+    let (code, said) = mac.build("one", &["--yes"]);
+    assert_eq!(code, 0, "{said}");
+    // As an earlier gogo named it.
+    let old = mac.at("one/A: B.app");
+    std::fs::rename(mac.at("one/A - B.app"), &old).unwrap();
+    let state = mac.at("gogo/games/1000000001/state.toml");
+    let text = std::fs::read_to_string(&state).unwrap();
+    std::fs::write(&state, text.replace("A - B.app", "A: B.app")).unwrap();
+
+    for args in [
+        &["--yes"][..],
+        &["--yes", "--out", "../one", "--name", "A: B"],
+    ] {
+        let mark = mac.write("one/A: B.app/mark", "");
+        let (code, said) = mac.build("two", args);
+        assert_eq!(code, 0, "{said}");
+        assert!(!mark.exists() && has(&old), "{said}");
+        assert_eq!(std::fs::read_dir(mac.at("one")).unwrap().count(), 1);
+    }
+    // A new app doesn't get such a name.
+    let (code, said) = mac.build("two", &["--out", ".", "--name", "../A"]);
+    assert_eq!(code, 7, "{said}");
+    assert!(said.contains("`--name='../A'` can't be used"), "{said}");
 }

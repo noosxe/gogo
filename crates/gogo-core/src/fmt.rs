@@ -7,19 +7,25 @@ pub fn human_size(bytes: u64) -> String {
 }
 
 /// `text` with the characters that would change the line or terminal it is printed on
-/// (control characters, line separators, text direction marks) written as `\u{…}`.
+/// (control characters, line separators, text direction marks), or that can't be seen,
+/// written as `\u{…}`.
 pub fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let acts = c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}');
-        match acts {
+        match acts(c) {
             true => out.extend(c.escape_unicode()),
             false => out.push(c),
         }
     }
     out
+}
+
+/// A character that changes the line or terminal it is printed on, or that nobody sees.
+/// The joiners U+200C and U+200D are parts of words and emoji.
+pub(crate) fn acts(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' | '\u{200b}' | '\u{2060}' | '\u{feff}')
 }
 
 /// Lowercase hex of an md5 digest (no `hex` dep; a `{:02x}` fold).
