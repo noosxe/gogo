@@ -369,14 +369,14 @@ pub(super) fn resolve_or_install(r: &str) -> Result<(Runtime, Option<String>), M
         Err(e) => return Err(e),
     };
     let (id, ver) = r.split_once('/').map_or((r, None), |(i, v)| (i, Some(v)));
-    let Some(entry) = catalog::find(id).filter(|e| matches!(e.kind, catalog::Kind::Wine)) else {
+    let entry = catalog::find(id).filter(|e| matches!(e.kind, catalog::Kind::Wine));
+    let (Some(entry), Some(install)) = (entry, catalog::install_command(r)) else {
         return Err(err);
     };
     let hint = |e: MacAppError| MacAppError::RuntimeNotFound {
         tried: format!(
             "runtime `{r}` is not in the store and could not be installed ({e}); \
-             install it with `gogo runtimes install {id}{}`",
-            ver.map(|v| format!(" --version {v}")).unwrap_or_default()
+             install it with `{install}`"
         ),
     };
     let http = catalog::http_client().map_err(hint)?;

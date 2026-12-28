@@ -3521,18 +3521,24 @@ async fn upgrade_cache_record(
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 /// A doctor's findings, one line each (`mac-app doctor`, `linux-app doctor`).
 fn print_findings(findings: &[gogo::macapp::doctor::Finding]) {
+    // Only a finding starts in the first column: a text can have lines of its own.
+    let more = |l: &str| {
+        let l = l.strip_prefix(gogo::fmt::CONTINUED).unwrap_or(l);
+        println!("               | {l}");
+    };
     for f in findings {
         let hint = f.hint.as_ref().map(|h| format!(" (fix: {h})"));
+        let text = f.message.clone() + &hint.unwrap_or_default();
+        let mut lines = text.split('\n');
         println!(
-            "{:<4} {:<9} {}{}",
+            "{:<4} {:<9} {}",
             f.level.as_str(),
             f.check,
-            f.message,
-            hint.unwrap_or_default()
+            lines.next().unwrap_or_default()
         );
-        for d in &f.detail {
-            println!("               | {d}");
-        }
+        lines
+            .chain(f.detail.iter().flat_map(|d| d.split('\n')))
+            .for_each(more);
     }
 }
 

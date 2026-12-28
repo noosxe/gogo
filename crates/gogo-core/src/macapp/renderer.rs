@@ -204,6 +204,7 @@ impl RendererRef {
     /// A ref for `os`. On Linux a Mac-only id is compat's error, and the
     /// Proton-bundled renderers take no version.
     pub fn parse_on(s: &str, os: Os) -> Result<RendererRef, String> {
+        let shown = crate::fmt::visible(s);
         let (id, version) = match s.trim().split_once('/') {
             Some((id, v)) => (id, Some(v.to_string())),
             None => (s.trim(), None),
@@ -211,15 +212,15 @@ impl RendererRef {
         if os == Os::Linux
             && let Some(why) = compat::mac_only_renderer(id)
         {
-            return Err(format!("renderer `{s}`: {why}"));
+            return Err(format!("renderer `{shown}`: {why}"));
         }
         let renderer = Renderer::from_id_on(id, os).ok_or_else(|| {
             let ids: Vec<&str> = Renderer::on(os).iter().map(|r| r.id()).collect();
-            format!("unknown renderer `{s}` ({})", ids.join(", "))
+            format!("unknown renderer `{shown}` ({})", ids.join(", "))
         })?;
         if renderer.proton_bundled() && version.is_some() {
             return Err(format!(
-                "renderer `{s}`: {} takes no version (it is the one the Proton build bundles)",
+                "renderer `{shown}`: {} takes no version (it is the one the Proton build bundles)",
                 renderer.id()
             ));
         }

@@ -5,7 +5,6 @@
 //! only thing it changes is, with [`DoctorOptions::stop_leftovers`], Wine
 //! processes a dead launcher left running in this game's prefix (#103).
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -15,6 +14,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::config::Consent;
+use crate::fmt::{visible, visible_lines as lines};
 
 use super::compat;
 use super::error::MacAppError;
@@ -232,16 +232,22 @@ pub fn check(gogid: &str, host: &Host, limits: Limits) -> Result<Report, MacAppE
     };
     let mut report = examine(gogid, &how)?;
     if let Some(app) = &report.bundle {
-        let (path, name) = (app.to_string_lossy(), app_name(app));
+        let (path, name) = (shown(app), app_name(app));
         for f in &mut report.findings {
-            f.message = f.message.replace(&*path, &name);
+            f.message = f.message.replace(&path, &name);
         }
     }
     Ok(report)
 }
 
-fn app_name(app: &Path) -> Cow<'_, str> {
-    app.file_name().unwrap_or_default().to_string_lossy()
+fn app_name(app: &Path) -> String {
+    shown(Path::new(app.file_name().unwrap_or_default()))
+}
+
+/// `path` for a message. What a game, an app or its config chose (names, titles, versions)
+/// can be any text, and goes through [`visible`] before it is in a finding.
+fn shown(path: &Path) -> String {
+    visible(&path.to_string_lossy())
 }
 
 /// An app [`bundle::launcher_of`] would not run.
@@ -339,7 +345,7 @@ fn examine(target: &str, how: &How<'_>) -> Result<Report, MacAppError> {
         Some(Err((p, e))) => {
             f.push(Finding::fail(
                 "bundle",
-                format!("cannot read {}: {e}", p.display()),
+                format!("cannot read {}: {e}", shown(p)),
                 how.rebuild(&gogid, bundle.as_deref().expect("read"), false),
             ));
             None
@@ -348,10 +354,12 @@ fn examine(target: &str, how: &How<'_>) -> Result<Report, MacAppError> {
             Ok(t) => {
                 let app = bundle.as_deref().expect("read");
                 f.push(match bundle::launcher_of(app, &gogid) {
-                    Some(_) => Finding::ok("bundle", format!("{} ({})", app.display(), t.title)),
+                    Some(_) => {
+                        Finding::ok("bundle", format!("{} ({})", shown(app), visible(&t.title)))
+                    }
                     None => Finding::fail(
                         "bundle",
-                        cant_be_used(&app.to_string_lossy()),
+                        cant_be_used(&shown(app)),
                         match app.is_symlink() {
                             true => "put the app itself there, not a link to it".into(),
                             false => how.rebuild(&gogid, app, t.portable.is_some()),
@@ -399,7 +407,7 @@ fn examine(target: &str, how: &How<'_>) -> Result<Report, MacAppError> {
                 // The error quotes the line.
                 Some(_) => "your override file for this game can't be read".to_string(),
             },
-            format!("fix or remove {}", compat::user_path(&gogid).display()),
+            format!("fix or remove {}", shown(&compat::user_path(&gogid))),
         ));
     }
     let l4_entry = l4.as_ref().map(|p| p.entry.clone()).unwrap_or_default();
@@ -409,10 +417,10 @@ fn examine(target: &str, how: &How<'_>) -> Result<Report, MacAppError> {
             .unwrap_or_else(|reason| {
                 f.push(Finding::fail(
                     "variant",
-                    reason,
+                    visible(&reason),
                     format!(
                         "fix `variant` in {} (`gogo mac-app compat {gogid}` lists them)",
-                        compat::user_path(&gogid).display()
+                        shown(&compat::user_path(&gogid))
                     ),
                 ));
                 t.with_override(&l4_entry)
@@ -523,8 +531,8 @@ fn portable_checks(
                     "runtime",
                     format!(
                         "bundled {} ({})",
-                        t.runtime,
-                        v.lines().next().unwrap_or("").trim()
+                        visible(&t.runtime),
+                        visible(v.lines().next().unwrap_or("").trim())
                     ),
                 ));
             }
@@ -533,20 +541,20 @@ fn portable_checks(
                 format!(
                     "the bundled Wine doesn't run (`wine --version` exited {}): {}",
                     out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    lines(String::from_utf8_lossy(&out.stderr).trim())
                 ),
                 rebuild.clone(),
             )),
             Err(e) => f.push(Finding::fail(
                 "runtime",
-                format!("cannot run the bundled Wine {}: {e}", wine.display()),
+                format!("cannot run the bundled Wine {}: {e}", shown(&wine)),
                 rebuild.clone(),
             )),
         }
     } else {
         f.push(Finding::fail(
             "runtime",
-            format!("the bundled Wine {} is missing", wine.display()),
+            format!("the bundled Wine {} is missing", shown(&wine)),
             "copy the bundle again, or rebuild it",
         ));
     }
@@ -617,7 +625,7 @@ fn portable_checks(
                 format!(
                     "prefix set up from another build of this game ({}): the next launch \
                      applies this one's verbs and registry values",
-                    m.bundle.display()
+                    shown(&m.bundle)
                 ),
                 launch_it,
             ),
@@ -663,13 +671,13 @@ fn check_codesign(how: &How<'_>, bundle: &Path, gogid: &str, portable: bool) -> 
             let last = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
             Finding::fail(
                 "codesign",
-                format!("codesign --verify failed: {}", last.trim()),
+                format!("codesign --verify failed: {}", visible(last.trim())),
                 how.rebuild(gogid, bundle, portable),
             )
         }
         Err(e) => Finding::warn(
             "codesign",
-            format!("could not run {}: {e}", codesign.display()),
+            format!("could not run {}: {e}", shown(codesign)),
             "check the Xcode command line tools",
         ),
     }
@@ -679,7 +687,7 @@ fn check_codesign(how: &How<'_>, bundle: &Path, gogid: &str, portable: bool) -> 
 /// (no readable bundle) = whatever lane the entry was seen on.
 fn check_compat(gogid: &str, lane: Option<compat::Lane>) -> Finding {
     let (eff, _) = compat::db_and_user(gogid);
-    let line = eff.status_line_for(lane);
+    let line = lines(&eff.status_line_for(lane));
     match eff.status_for(lane) {
         compat::Status::Broken => Finding::warn(
             "compat",
@@ -704,7 +712,9 @@ fn check_runtime(
         how.run(cmd, |l| l.wine)
             .inspect_err(|e| late.set(e.kind() == io::ErrorKind::TimedOut))
     };
-    match launch::resolve_ref_by(r, &run) {
+    let found = launch::resolve_ref_by(r, &run);
+    let r = &*visible(r);
+    match found {
         Err(_) if late.get() => {
             f.push(not_finished(
                 "runtime",
@@ -719,14 +729,17 @@ fn check_runtime(
                 format!(
                     "{r} is a host Wine outside the store ({}): not pinned, no renderer \
                      overlays, can change under the game",
-                    rt.version
+                    visible(&rt.version)
                 ),
                 format!("gogo mac-app --retarget {gogid} --runtime winecx"),
             ));
             Ok(rt)
         }
         Ok(rt) => {
-            f.push(Finding::ok("runtime", format!("{r} ({})", rt.version)));
+            f.push(Finding::ok(
+                "runtime",
+                format!("{r} ({})", visible(&rt.version)),
+            ));
             Ok(rt)
         }
         Err(e) => {
@@ -734,15 +747,14 @@ fn check_runtime(
                 Some(_) => format!(
                     "reinstall that Wine, or gogo mac-app --retarget {gogid} --runtime winecx"
                 ),
-                None => {
-                    let (id, ver) = r.split_once('/').map_or((r, None), |(i, v)| (i, Some(v)));
-                    format!(
-                        "gogo runtimes install {id}{}",
-                        ver.map(|v| format!(" --version {v}")).unwrap_or_default()
-                    )
-                }
+                None => catalog::install_command(r)
+                    .unwrap_or_else(|| format!("gogo mac-app --retarget {gogid} --runtime winecx")),
             };
-            f.push(Finding::fail("runtime", format!("{r}: {e}"), hint));
+            f.push(Finding::fail(
+                "runtime",
+                format!("{r}: {}", visible(&e.to_string())),
+                hint,
+            ));
             Err(Level::Ok)
         }
     }
@@ -782,7 +794,7 @@ fn check_renderer(
     {
         f.push(ddrawcompat_loaded(format!(
             "drop ddraw from dll_overrides in {}, then {setup}",
-            compat::user_path(gogid).display()
+            shown(&compat::user_path(gogid))
         )));
     }
     let rref = match RendererRef::parse(r) {
@@ -791,7 +803,7 @@ fn check_renderer(
             f.push(Finding::fail(
                 "renderer",
                 e,
-                format!("fix `renderer` in {}", compat::user_path(gogid).display()),
+                format!("fix `renderer` in {}", shown(&compat::user_path(gogid))),
             ));
             return;
         }
@@ -813,7 +825,7 @@ fn check_renderer(
         Renderer::Dxvk | Renderer::Vkd3dProton | Renderer::D7vk => f.push(Finding::fail(
             "renderer",
             format!("{} is Linux only", rref.renderer.id()),
-            format!("fix `renderer` in {}", compat::user_path(gogid).display()),
+            format!("fix `renderer` in {}", shown(&compat::user_path(gogid))),
         )),
         Renderer::D3dMetal if !renderer::d3dmetal_available() => f.push(Finding::ok(
             "renderer",
@@ -837,7 +849,7 @@ fn check_renderer(
                     "renderer",
                     format!(
                         "{name} needs a CrossOver-source engine (winecx), not {}",
-                        rt.version
+                        visible(&rt.version)
                     ),
                     format!("gogo mac-app --retarget {gogid} --runtime winecx"),
                 ));
@@ -850,7 +862,7 @@ fn check_renderer(
                     "renderer",
                     format!(
                         "{id}/{} is not in the renderer store",
-                        ver.unwrap_or_default()
+                        visible(&ver.unwrap_or_default())
                     ),
                     // Setup can't fetch a version that isn't the pin.
                     match rref.pin_instead() {
@@ -866,7 +878,7 @@ fn check_renderer(
             else {
                 f.push(Finding::fail(
                     "renderer",
-                    format!("{name}: runtime {base} is outside the store"),
+                    format!("{name}: runtime {} is outside the store", visible(&base)),
                     format!("gogo mac-app --retarget {gogid} --runtime winecx"),
                 ));
                 return;
@@ -901,12 +913,12 @@ fn check_renderer(
             if file.is_file() {
                 f.push(Finding::ok(
                     "renderer",
-                    format!("{name}: {derived} has {}", rel.display()),
+                    format!("{name}: {derived} has {}", shown(&rel)),
                 ));
             } else {
                 f.push(Finding::fail(
                     "renderer",
-                    format!("{name}: {derived} lacks lib/wine/{}", rel.display()),
+                    format!("{name}: {derived} lacks lib/wine/{}", shown(&rel)),
                     format!("gogo runtimes prune {derived}, then {setup}"),
                 ));
             }
@@ -945,7 +957,7 @@ fn check_d3dmetal(
     let hint = format!(
         "to allow it, set {} = \"yes\" in {}",
         d3dmetal::KEY,
-        d3dmetal::config_path().display()
+        shown(&d3dmetal::config_path())
     );
     f.push(match d3dmetal::stored() {
         Some(Consent::Yes) => {
@@ -978,7 +990,7 @@ fn check_stamp(
     if !dirs.prefix.is_dir() {
         return Finding::fail(
             "stamp",
-            format!("no prefix at {}", dirs.prefix.display()),
+            format!("no prefix at {}", shown(&dirs.prefix)),
             setup,
         );
     }
@@ -995,7 +1007,8 @@ fn check_stamp(
             "stamp",
             format!(
                 "config current (runtime {}, renderer {})",
-                state.runtime, state.renderer
+                visible(&state.runtime),
+                visible(&state.renderer)
             ),
         )
     } else {
@@ -1020,24 +1033,24 @@ fn check_links(dirs: &GameDirs, gogid: &str) -> Finding {
     if out.is_empty() {
         return Finding::ok("links", "no links out of the state dir");
     }
-    let shown: Vec<String> = out
+    let first: Vec<String> = out
         .iter()
         .take(3)
         .map(|(p, t)| {
             format!(
                 "{} -> {}",
-                p.strip_prefix(&dirs.prefix).unwrap_or(p).display(),
-                t.display()
+                shown(p.strip_prefix(&dirs.prefix).unwrap_or(p)),
+                shown(t)
             )
         })
         .collect();
-    let more = out.len().saturating_sub(shown.len());
+    let more = out.len().saturating_sub(first.len());
     Finding::fail(
         "links",
         format!(
             "{} link(s) out of the state dir: {}{}",
             out.len(),
-            shown.join(", "),
+            first.join(", "),
             if more > 0 {
                 format!(", +{more} more")
             } else {
@@ -1053,13 +1066,13 @@ fn check_links(dirs: &GameDirs, gogid: &str) -> Finding {
 pub(crate) fn check_location(gogid: &str, dirs: &GameDirs) -> Option<Finding> {
     launch::recorded_location(gogid)?;
     Some(if dirs.root.is_dir() {
-        Finding::ok("location", format!("in a library: {}", dirs.root.display()))
+        Finding::ok("location", format!("in a library: {}", shown(&dirs.root)))
     } else {
         Finding::fail(
             "location",
             format!(
                 "recorded at {}, which isn't there (a drive not mounted?)",
-                dirs.root.display()
+                shown(&dirs.root)
             ),
             if cfg!(target_os = "linux") {
                 format!(
@@ -1081,7 +1094,7 @@ pub(crate) fn check_interrupted_move(gogid: &str) -> Option<Finding> {
         "move",
         format!(
             "a move to {} is running or was interrupted, and may have left a copy there",
-            to.display()
+            shown(&to)
         ),
         format!(
             "if no move is running, `gogo linux-app move {gogid} <dir>` cleans up and tries again"
@@ -1140,7 +1153,7 @@ fn check_rosetta(host: &Host, runtime: Option<&str>) -> Finding {
         },
     };
     let arch = runtime.map_or(catalog::Arch::X86_64Rosetta, catalog::runtime_arch);
-    let which = runtime.unwrap_or("the bundled runtime");
+    let which = visible(runtime.unwrap_or("the bundled runtime"));
     match (catalog::runs_on(arch, host), host) {
         (Err(e), _) => Finding::fail(
             "rosetta",
@@ -1177,7 +1190,7 @@ fn check_processes(dirs: &GameDirs, state: Option<&GameState>, stop: bool, gogid
     let list = |procs: &[PrefixProc]| {
         procs
             .iter()
-            .map(|p| format!("{} {}", p.pid, p.name))
+            .map(|p| format!("{} {}", p.pid, visible(&p.name)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -1410,13 +1423,13 @@ fn check_log_by(dir: &Path, read: impl Fn(&Path) -> Option<String>) -> Finding {
         return Finding::ok("log", "no launches yet");
     };
     let Some(raw) = read(&run) else {
-        return Finding::ok("log", format!("{} unreadable", run.display()));
+        return Finding::ok("log", format!("{} unreadable", shown(&run)));
     };
     let field = |k: &str| {
         raw.lines()
             .rev()
             .find_map(|l| l.strip_prefix(&format!("# {k}: ")))
-            .map(str::to_string)
+            .map(visible)
     };
     // Wine's output: between the header's and the footer's `# ---`.
     let output: Vec<&str> = raw
@@ -1432,10 +1445,10 @@ fn check_log_by(dir: &Path, read: impl Fn(&Path) -> Option<String>) -> Finding {
         .collect();
     let tail: Vec<String> = output[output.len().saturating_sub(5)..]
         .iter()
-        .map(|l| l.chars().take(160).collect())
+        .map(|l| visible(&l.replace('\t', " ").chars().take(160).collect::<String>()))
         .collect();
     let started = field("started").unwrap_or_default();
-    let shown = std::fs::canonicalize(&run).unwrap_or(run);
+    let run = std::fs::canonicalize(&run).unwrap_or(run);
     let mut finding = match field("exit") {
         Some(exit) if exit == "0" => Finding::ok("log", format!("last run ({started}) exited 0")),
         Some(exit) => Finding::warn(
@@ -1444,12 +1457,12 @@ fn check_log_by(dir: &Path, read: impl Fn(&Path) -> Option<String>) -> Finding {
                 "last run ({started}) exited {exit} after {}",
                 field("duration").unwrap_or_else(|| "?".into())
             ),
-            format!("read {}", shown.display()),
+            format!("read {}", shown(&run)),
         ),
         None => Finding::warn(
             "log",
             format!("last run ({started}) has no exit line: still running, or the launcher died"),
-            format!("read {}", shown.display()),
+            format!("read {}", shown(&run)),
         ),
     };
     if finding.level != Level::Ok {
