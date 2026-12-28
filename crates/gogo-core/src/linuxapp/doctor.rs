@@ -348,7 +348,7 @@ fn check_launcher(
             format!(
                 "{} ({}), launcher {}, menu entry {}",
                 g.dirs.root.display(),
-                baked.0.title,
+                crate::fmt::visible(&baked.0.title),
                 version.unwrap_or_default(),
                 desktop.display()
             ),

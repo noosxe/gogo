@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::fmt::{visible, visible_lines};
+
 #[derive(Debug, Error)]
 pub enum MacAppError {
     /// Recipe-consumption failure (design 11): discovery/selection issues in
@@ -12,13 +14,18 @@ pub enum MacAppError {
     #[error("recipe: {0}")]
     Recipe(String),
     #[error(
-        "no usable Wine runtime found (tried: {tried}); remedies: `brew install wine`, \
+        "no usable Wine runtime found (tried: {}); remedies: `brew install wine`, \
          or mount the GPTK dmg and pass `--runtime gptk --runtime-path <dir>`, \
-         or pass `--runtime path --runtime-path <dir>`"
+         or pass `--runtime path --runtime-path <dir>`",
+        visible(tried.trim_end())
     )]
     RuntimeNotFound { tried: String },
 
-    #[error("runtime at {path} is not runnable: {reason}")]
+    #[error(
+        "runtime at {} is not runnable: {}",
+        visible(&path.to_string_lossy()),
+        visible(reason.trim_end())
+    )]
     RuntimeInvalid { path: PathBuf, reason: String },
 
     #[error(
@@ -74,7 +81,8 @@ pub enum MacAppError {
     },
 
     /// A compat DB / user override file (`compat.rs`) that can't be used.
-    #[error("compat file {path}: {reason}")]
+    /// The reason can quote the file, over several lines.
+    #[error("compat file {}: {}", visible(&path.to_string_lossy()), visible_lines(reason))]
     Compat { path: PathBuf, reason: String },
 
     /// `--portable` (#84): what a self-contained bundle can't carry or do.

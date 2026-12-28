@@ -897,7 +897,13 @@ pub fn resolve_ref_by(r: &str, run: runtime::Run<'_>) -> Result<Runtime, MacAppE
         None => (r, None),
     };
     let (m, _) = super::store::installed(id, ver).ok_or_else(|| MacAppError::RuntimeNotFound {
-        tried: format!("runtime `{r}` is not in the store (`gogo runtimes install {id}`)"),
+        tried: match super::catalog::install_command(r) {
+            Some(install) => format!("runtime `{r}` is not in the store (`{install}`)"),
+            None => format!(
+                "runtime `{r}` is not in the store, and gogo can't install it \
+                 (`gogo runtimes list` shows what it can)"
+            ),
+        },
     })?;
     runtime::from_store_by(&m, run)
 }

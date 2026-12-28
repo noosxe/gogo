@@ -2695,14 +2695,14 @@ fn v2_setup_localizes_prefix_and_applies_registry_and_verbs() {
     check("after re-creating the prefix");
 
     // A runtime that isn't in the store and isn't in the catalog: the error
-    // says how to install one.
+    // says where to see what is.
     std::fs::write(
         home.join("compat/1207659013.toml"),
         on_this_os("runtime = \"no-such-runtime/1.0\"\n"),
     )
     .unwrap();
     let err = macapp::setup::setup("1207659013", None).unwrap_err();
-    assert!(err.to_string().contains("gogo runtimes install"), "{err}");
+    assert!(err.to_string().contains("`gogo runtimes list`"), "{err}");
     unsafe { std::env::remove_var("GOGO_HOME") };
     drop(guard);
 }
@@ -8013,6 +8013,70 @@ fn an_app_built_elsewhere_leaves_the_first_alone_and_says_so() {
         let (_, said) = r.build("");
         assert!(!said.contains("left alone"), "{said}");
     }
+}
+
+/// What an app or its game chose can't end a finding's line or reach the terminal (#1231).
+#[cfg(target_os = "macos")]
+#[test]
+fn doctor_shows_titles_and_paths_escaped() {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (_, app, _) = app_check_game(t);
+    let odd = app.with_file_name("A\nok   \u{1b}[2J.app");
+    std::fs::rename(&app, &odd).unwrap();
+    let state = macapp::launch::GameDirs::for_game("1000000001")
+        .unwrap()
+        .state_toml;
+    let mut table: toml::Table = std::fs::read_to_string(&state).unwrap().parse().unwrap();
+    table.insert("bundle".into(), odd.to_str().unwrap().into());
+    std::fs::write(&state, table.to_string()).unwrap();
+    let toml = odd.join("Contents/Resources/gogo-launch.toml");
+    let good = std::fs::read_to_string(&toml).unwrap();
+    let bundle = || {
+        let opts = macapp::doctor::DoctorOptions {
+            host: doctor_host(t, false),
+            stop_leftovers: false,
+        };
+        let r = macapp::doctor::doctor("1000000001", &opts).unwrap();
+        for f in &r.findings {
+            let texts = f.hint.iter().chain(&f.detail).chain([&f.message]);
+            for text in texts.flat_map(|text| text.split('\n')) {
+                assert_eq!(gogo::fmt::visible(text), text);
+            }
+        }
+        r.findings
+            .into_iter()
+            .find(|f| f.check == "bundle")
+            .unwrap()
+    };
+    let folder = app.parent().unwrap().display().to_string();
+    let path = format!("{folder}/A\\u{{a}}ok   \\u{{1b}}[2J.app");
+
+    let title = good.lines().find(|l| l.starts_with("title = ")).unwrap();
+    let text = good.replace(title, r#"title = "B\nfail \u001b[31m""#);
+    std::fs::write(&toml, text).unwrap();
+    let want = format!("{path} (B\\u{{a}}fail \\u{{1b}}[31m)");
+    assert_eq!(bundle().message, want);
+
+    // An error keeps its own lines, the quoted file's too.
+    std::fs::write(&toml, "schema = 1\nx = \u{202e}\u{1b}[31m\n").unwrap();
+    let said = bundle().message;
+    let start = format!("compat file {path}/Contents/Resources/gogo-launch.toml: ");
+    assert!(said.starts_with(&start), "{said}");
+    assert!(said.lines().count() > 1, "{said}");
+    assert!(said.contains("x = \\u{202e}\\u{1b}[31m"), "{said}");
+    // Given its path, the command itself fails.
+    let host = doctor_host(t, false);
+    let opts = macapp::doctor::DoctorOptions {
+        host,
+        stop_leftovers: false,
+    };
+    let e = macapp::doctor::doctor(odd.to_str().unwrap(), &opts).unwrap_err();
+    assert_eq!(e.to_string(), said);
+    std::fs::remove_file(&toml).unwrap();
+    assert!(bundle().message.starts_with("cannot read "));
+    app_check_done(guard);
 }
 
 /// #1224: the hint has the app's folder and name; the desktop app's has neither.

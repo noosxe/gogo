@@ -20,6 +20,16 @@ pub fn visible(text: &str) -> String {
     out
 }
 
+/// Before each line but the first of a text that isn't gogo's own, so that none looks like
+/// one of gogo's.
+pub const CONTINUED: &str = "    | ";
+
+/// [`visible`] for a text of several lines: they stay, after [`CONTINUED`].
+pub fn visible_lines(text: &str) -> String {
+    let lines: Vec<String> = text.trim_end().split('\n').map(visible).collect();
+    lines.join(&format!("\n{CONTINUED}"))
+}
+
 /// A character that changes the line or terminal it is printed on, or that nobody sees.
 /// The joiners U+200C and U+200D are parts of words and emoji.
 pub(crate) fn acts(c: char) -> bool {
