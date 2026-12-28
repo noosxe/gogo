@@ -118,7 +118,7 @@ support installer.
   on any errno → fallback. Rust `std::fs::copy`-based recursive walk fallback
   (preserving permissions) for non-APFS, cross-device, or non-macOS.
 - Errors: missing `src`, existing `dst`, mid-copy failure → `MacAppError::Io`
-  (partial bundle left for diagnosis, same contract as the installer lane).
+  (*#1220:* the partial copy and the unfinished app are removed; design 16 §6.1).
 
 ## 5. D5 — Events
 

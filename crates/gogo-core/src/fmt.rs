@@ -6,6 +6,22 @@ pub fn human_size(bytes: u64) -> String {
     bytesize::ByteSize::b(bytes).to_string()
 }
 
+/// `text` with the characters that would change the line or terminal it is printed on
+/// (control characters, line separators, text direction marks) written as `\u{…}`.
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let acts = c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}');
+        match acts {
+            true => out.extend(c.escape_unicode()),
+            false => out.push(c),
+        }
+    }
+    out
+}
+
 /// Lowercase hex of an md5 digest (no `hex` dep; a `{:02x}` fold).
 pub fn md5_hex(hasher: md5::Md5) -> String {
     use md5::Digest;
@@ -20,11 +36,20 @@ pub fn md5_hex(hasher: md5::Md5) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::human_size;
+    use super::{human_size, visible};
 
     /// Live-verified size from docs/04 (setup_gog_… 724,243,232 bytes).
     #[test]
     fn formats_gigabyte_range() {
         assert_eq!(human_size(724_243_232), "690.7 MiB");
+    }
+
+    #[test]
+    fn what_acts_on_the_terminal_is_written_out() {
+        assert_eq!(visible("Göthic 2/名前"), "Göthic 2/名前");
+        assert_eq!(
+            visible("a\u{1b}[2J\n\u{202e}b\u{2066}"),
+            "a\\u{1b}[2J\\u{a}\\u{202e}b\\u{2066}"
+        );
     }
 }

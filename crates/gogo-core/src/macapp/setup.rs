@@ -453,8 +453,17 @@ pub fn localize_home(prefix: &Path) -> Result<Vec<PathBuf>, MacAppError> {
         Ok(())
     }
     let mut out = Vec::new();
-    walk(&prefix.join("drive_c/users"), &mut out)?;
+    let users = prefix.join("drive_c/users");
+    if is_real_dir(&prefix.join("drive_c")) && is_real_dir(&users) {
+        walk(&users, &mut out)?;
+    }
     Ok(out)
+}
+
+/// Whether `dir` is a dir itself: through a link, a cleanup of the prefix would change
+/// some other folder.
+pub(super) fn is_real_dir(dir: &Path) -> bool {
+    dir.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
 
 /// Remove every `dosdevices/` entry but `c:`: `z:` → `/` and the drive
@@ -462,7 +471,11 @@ pub fn localize_home(prefix: &Path) -> Result<Vec<PathBuf>, MacAppError> {
 /// runtimes, `/Users/…` disk images, their raw `x::` devices). Wine maps the
 /// player's own removable volumes again at run time.
 pub fn drop_host_drives(prefix: &Path) -> Result<(), MacAppError> {
-    let Ok(entries) = std::fs::read_dir(prefix.join("dosdevices")) else {
+    let devices = prefix.join("dosdevices");
+    if !is_real_dir(&devices) {
+        return Ok(());
+    }
+    let Ok(entries) = std::fs::read_dir(devices) else {
         return Ok(());
     };
     for e in entries.flatten() {
@@ -681,6 +694,30 @@ mod setup_tests {
                 .is_err()
         );
         drop_host_drives(&dirs.prefix).unwrap();
+    }
+
+    #[test]
+    fn localize_never_changes_a_linked_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let away = tmp.path().join("away");
+        std::fs::create_dir_all(&away).unwrap();
+        link("/somewhere", &away.join("mine"));
+        for (at, in_away) in [
+            ("dosdevices", ""),
+            ("drive_c/users", ""),
+            ("drive_c", "users"),
+        ] {
+            let p = tmp.path().join(at.replace('/', "-"));
+            std::fs::create_dir_all(p.join(at).parent().unwrap()).unwrap();
+            if !in_away.is_empty() {
+                std::fs::create_dir_all(away.join(in_away)).unwrap();
+                link("/somewhere", &away.join(in_away).join("mine"));
+            }
+            link(&away.to_string_lossy(), &p.join(at));
+            localize(&p).unwrap();
+            assert!(away.join("mine").is_symlink(), "{at}");
+            assert!(away.join(in_away).join("mine").is_symlink(), "{at}");
+        }
     }
 
     #[test]

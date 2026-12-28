@@ -22,15 +22,14 @@ pub enum MacAppError {
     RuntimeInvalid { path: PathBuf, reason: String },
 
     #[error(
-        "installer exited {exit} — partial bundle kept at {bundle}; Inno's log \
-         ({inno}) and Wine's ({wine}) are in {logs}{last}",
-        inno = super::installer::INNO_LOG,
-        wine = super::installer::WINE_LOG,
+        "installer exited {exit}{kept}{last}",
+        kept = kept(.bundle.as_deref(), .logs),
         last = last_lines(.tail)
     )]
     InstallerFailed {
         exit: i32,
-        bundle: PathBuf,
+        /// The partial bundle; `None` once it is deleted, with the logs.
+        bundle: Option<PathBuf>,
         /// `run_silent`'s log dir (#56).
         logs: PathBuf,
         /// The Inno log's last lines ("" without one).
@@ -147,6 +146,20 @@ pub enum MacAppError {
 
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Where a failed installer's leftovers are.
+fn kept(bundle: Option<&std::path::Path>, logs: &std::path::Path) -> String {
+    let Some(bundle) = bundle else {
+        return String::new();
+    };
+    format!(
+        " — partial bundle kept at {}; Inno's log ({}) and Wine's ({}) are in {}",
+        bundle.display(),
+        super::installer::INNO_LOG,
+        super::installer::WINE_LOG,
+        logs.display()
+    )
 }
 
 /// The Inno log tail of [`MacAppError::InstallerFailed`], on its own lines.

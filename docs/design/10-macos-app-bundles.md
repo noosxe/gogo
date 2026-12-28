@@ -62,7 +62,8 @@ resolve runtime → stage prefix → silent install → locate entry point
 3. **Silent install** — `wine <installer> /VERYSILENT /SUPPRESSMSGBOXES
    /NORESTART /SP- /DIR="C:\\GOG\\<name>" /LOG=Z:\\…\\inno.log` with the staged
    prefix. Installer exit code non-zero → fail loud (exit 7, `InstallerFailed`,
-   keep partial bundle for diagnosis, say so in the error).
+   keep the partial install for diagnosis, say so in the error; *#1220:* the unfinished
+   app is removed, and an older one stays).
    *#56:* the logs go into the build's state dir, `install/` (moved to
    `games/<gogid>/install/` with the prefix): `inno.log` is Inno's own `/LOG`, the
    only record of *which* step failed, and `wine.log` takes Wine's stdout and

@@ -1024,15 +1024,42 @@ pub fn set_user_keys_for(
     set_user_keys_at(&user_path(gogid), updates, os)
 }
 
-/// [`set_user_keys`] for `os`. A write also moves the legacy top-level keys
-/// gogo owns (written before #166, on a Mac) under `[platforms.macos]`,
-/// unless that table sets them already (then the top-level one never
-/// applied and goes). The user's own legacy keys stay where they are.
+/// What [`set_user_keys`] would write: the file's new text and the changes. `None`: no
+/// change.
+pub(super) fn plan_user_keys(
+    gogid: &str,
+    updates: &[(&str, Option<&str>)],
+) -> Result<Option<(String, Vec<Change>)>, MacAppError> {
+    validate_gogid(gogid)?;
+    plan_user_keys_at(&user_path(gogid), updates, Os::current())
+}
+
 fn set_user_keys_at(
     path: &Path,
     updates: &[(&str, Option<&str>)],
     os: Os,
 ) -> Result<Vec<Change>, MacAppError> {
+    let Some((text, changes)) = plan_user_keys_at(path, updates, os)? else {
+        return Ok(Vec::new());
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(changes)
+}
+
+/// [`plan_user_keys`] for `os`. A write also moves the legacy top-level keys
+/// gogo owns (written before #166, on a Mac) under `[platforms.macos]`,
+/// unless that table sets them already (then the top-level one never
+/// applied and goes). The user's own legacy keys stay where they are.
+fn plan_user_keys_at(
+    path: &Path,
+    updates: &[(&str, Option<&str>)],
+    os: Os,
+) -> Result<Option<(String, Vec<Change>)>, MacAppError> {
     let err = |reason: String| MacAppError::Compat {
         path: path.to_path_buf(),
         reason,
@@ -1071,7 +1098,7 @@ fn set_user_keys_at(
         });
     }
     if changes.is_empty() {
-        return Ok(changes);
+        return Ok(None);
     }
     for key in OWNED_KEYS {
         let Some((k, item)) = doc.as_table_mut().remove_entry(key) else {
@@ -1113,13 +1140,7 @@ fn set_user_keys_at(
     for os in Os::ALL {
         parse(&out, os, Layer::User).map_err(err)?;
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(changes)
+    Ok(Some((out, changes)))
 }
 
 /// One edit of the user's own launch keys in L4's `[platforms.<os>]`
