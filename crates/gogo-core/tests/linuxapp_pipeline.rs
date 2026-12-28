@@ -276,6 +276,8 @@ impl World {
             ("PATH", path.into()),
             ("FAKE_UMU_LOG", w.umu_log.clone().into()),
             ("FAKE_GAME_EXE", exe.into()),
+            // Stops a rebuild where a test says (#1226).
+            ("GOGO_TEST_REBUILD", "".into()),
         ];
         for (k, v) in vars {
             w.saved.push((k, std::env::var_os(k)));
@@ -6607,6 +6609,7 @@ fn a_game_builds_into_a_library_and_everything_finds_it_there() {
             refresh: false,
             prompt: None,
             runtime_snapshot: None,
+            rebuilding: false,
         },
         &mut quiet(),
     )
@@ -7200,6 +7203,7 @@ mod moving {
                 refresh: false,
                 prompt: None,
                 runtime_snapshot: None,
+                rebuilding: false,
             },
             &mut quiet(),
         )
@@ -7640,16 +7644,20 @@ mod moving {
         assert_eq!(w.game_runs(), 0);
         assert!(
             w.launch_log()
-                .contains(&format!("a move of {ID} is in progress")),
+                .contains(&format!("a move or a rebuild of {ID} is in progress")),
             "{}",
             w.launch_log()
         );
-        assert!(w.dialogs()[0].contains("being moved"), "{:?}", w.dialogs());
+        assert!(
+            w.dialogs()[0].contains("moving or rebuilding"),
+            "{:?}",
+            w.dialogs()
+        );
         assert!(
             w.runs()
                 .last()
                 .unwrap()
-                .contains("# exit: 127 (game is being moved)")
+                .contains("# exit: 127 (game is being moved or rebuilt)")
         );
         assert_eq!(gogo::linuxapp::game::live_launcher(&w.game()), None);
     }
@@ -7778,7 +7786,10 @@ mod moving {
         .unwrap_err()
         .to_string();
         assert!(t0.elapsed().as_secs() < 5, "the move waited");
-        assert!(err.contains("999 is being launched or moved"), "{err}");
+        assert!(
+            err.contains("999 is being launched, moved or rebuilt"),
+            "{err}"
+        );
         drop(_other);
         let err = gogo::linuxapp::relocate::move_game(
             "999",
@@ -8155,7 +8166,7 @@ mod moving {
         // A lock held: another move, or this game's own.
         for (name, says) in [
             (".lock", "another"),
-            (&format!("{ID}.lock"), "being launched or moved"),
+            (&format!("{ID}.lock"), "being launched, moved or rebuilt"),
         ] {
             let held = hold(&w, name);
             let err = adopt(&target).unwrap_err();
@@ -15177,6 +15188,7 @@ mod autosnapshot {
                 refresh: false,
                 prompt: None,
                 runtime_snapshot: Some(AutoOptions { skip, ..auto(b) }),
+                rebuilding: false,
             },
             &mut |e| events.push(serde_json::to_value(e).unwrap()),
         )
@@ -16515,6 +16527,59 @@ mod update {
         settle(&w, Direction::Forward, &half).unwrap();
         assert_eq!(tree(&w.game().join("game")), after_b2(&before));
         assert_eq!(game(&w).content.build_id.as_deref(), Some("B2"));
+        no_leftovers(&w);
+    }
+
+    /// A rebuild killed after its switch, over an update that stopped: the old game comes
+    /// back with its journal before anything recovers that. `recover` is what `update`
+    /// runs first; a caller that skips it and updates gets the same.
+    #[test]
+    fn a_stopped_update_is_recovered_on_the_game_a_killed_rebuild_left() {
+        for through_update in [false, true] {
+            let w = built("update-half-rebuild", false, None);
+            let before = tree(&w.game().join("game"));
+            let kept = || ["gogo-launch.toml", "state.toml"].map(|f| read_in(&w.game(), f));
+            let records = kept();
+            let mut g = game(&w);
+            let p = plan(&g, &[]);
+            let broken = UpdateOptions {
+                fail_at: Some(lay::Step::Backup),
+                ..opts()
+            };
+            assert!(run(&mut g, &p, &broken, false).result.is_err());
+            // After its own records were written.
+            killed(&w.opts(), "closing");
+
+            // Read while the rebuild's records are there.
+            let mut g = game(&w);
+            if through_update {
+                // What the update says of a game it has just recovered isn't the point.
+                let _ = run(&mut g, &p, &opts(), false);
+            } else {
+                let way = dlc::recover(&mut g, gogo::gog::materialize::Reflink::Never, &mut |_| {})
+                    .unwrap();
+                assert_eq!(way, Some(lay::Direction::Forward));
+            }
+            assert!(!gogo::linuxapp::rebuild::journal_path(ID).exists());
+            assert_eq!(tree(&w.game().join("game")), after_b2(&before));
+            let c = content::load(&w.game()).unwrap().unwrap();
+            assert_eq!(c.build_id.as_deref(), Some("B2"));
+            assert_eq!(c.version.as_deref(), Some("1.1"));
+            assert_eq!(c.language.as_deref(), Some("en-US"));
+            assert_eq!(kept(), records);
+            no_leftovers(&w);
+        }
+    }
+
+    /// The desktop app's finish or undo, agreed to before the rebuild.
+    #[test]
+    fn a_half_laid_update_is_settled_on_the_game_a_killed_rebuild_left() {
+        let (w, before, half) = half_laid("update-settle-rebuild");
+        killed(&w.opts(), "new-in-place");
+        settle(&w, gogo::gog::lay::Direction::Back, &half).unwrap();
+        assert!(!gogo::linuxapp::rebuild::journal_path(ID).exists());
+        assert_eq!(tree(&w.game().join("game")), before);
+        assert_eq!(game(&w).content.build_id.as_deref(), Some("B1"));
         no_leftovers(&w);
     }
 
@@ -18164,4 +18229,507 @@ mod galaxy {
         assert!(run.contains("isn't a private dir of this user"), "{run}");
         assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
     }
+}
+
+// — a rebuild removes nothing of the old game (#1226) —
+
+/// The one folder in `dir` whose name starts with `prefix`.
+fn only(dir: &Path, prefix: &str) -> PathBuf {
+    let found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(found.len(), 1, "{prefix} in {}: {found:?}", dir.display());
+    found[0].clone()
+}
+
+#[test]
+fn a_rebuild_removes_no_file_of_the_old_game() {
+    let w = World::new("rebuild-keeps", &["d3d9.dll"]);
+    build_with(&w.opts());
+    let save = "Saves/slot1.sav";
+    std::fs::create_dir_all(w.game().join("game/Saves")).unwrap();
+    std::fs::write(w.game().join("game").join(save), "mine").unwrap();
+
+    build_with(&w.opts());
+
+    let old = only(&w.game(), "game.old-");
+    assert_eq!(std::fs::read_to_string(old.join(save)).unwrap(), "mine");
+    // The new game starts without it: bringing it along is another change.
+    assert!(!w.game().join("game").join(save).exists());
+    assert!(w.game().join("game/game.exe").is_file());
+}
+
+/// Run a build of `opts`: its result and its warnings.
+fn rebuild(
+    opts: &LinuxAppOptions,
+) -> (
+    Result<build::BuildOutcome, gogo::macapp::error::MacAppError>,
+    String,
+) {
+    let plan = build::plan(opts, None, &mut quiet()).unwrap();
+    let mut said = Vec::new();
+    let out = build::execute(&plan, None, &mut |e| {
+        if let ProgressEvent::Warn { message } = e {
+            said.push(message.clone());
+        }
+    });
+    (out, said.join("\n"))
+}
+
+fn test_rebuild(value: &str) {
+    // SAFETY: a World is alive, so ENV_LOCK is held; it restores the variable.
+    unsafe { std::env::set_var("GOGO_TEST_REBUILD", value) };
+}
+
+/// A build of `opts` whose process dies at `step`.
+fn killed(opts: &LinuxAppOptions, step: &str) {
+    test_rebuild(&format!("kill:{step}"));
+    let run = std::panic::AssertUnwindSafe(|| rebuild(opts).0.map(drop));
+    let died = std::panic::catch_unwind(run);
+    assert!(died.is_err(), "not killed at {step}");
+    test_rebuild("");
+}
+
+fn write_in(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn read_in(root: &Path, rel: &str) -> Option<String> {
+    std::fs::read_to_string(root.join(rel)).ok()
+}
+
+#[test]
+fn a_rebuild_that_fails_or_is_killed_leaves_a_game_to_go_on_from() {
+    let w = World::new("rebuild-stops", &["d3d9.dll"]);
+    build_with(&w.opts());
+    let root = w.game();
+    write_in(&root, "game/slot", "mine");
+    let files = || ["state.toml", "gogo-launch.toml", "launch.conf"].map(|f| read_in(&root, f));
+    let before = files();
+
+    // A game that runs is not rebuilt.
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .env("WINEPREFIX", root.join("prefix"))
+        .spawn()
+        .unwrap();
+    let out = rebuild(&w.opts()).0;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let e = out.unwrap_err().to_string();
+    assert!(e.contains("still running"), "{e}");
+
+    // No room for the new files beside the old ones.
+    test_rebuild("space:0");
+    let e = rebuild(&w.opts()).0.unwrap_err().to_string();
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert!(!root.join("game.new").exists());
+
+    // Failed after the switch: everything is as it was.
+    test_rebuild("fail:new-in-place");
+    let (out, said) = rebuild(&w.opts());
+    assert!(out.is_err());
+    assert!(said.contains("the old game is back in place"), "{said}");
+    assert_eq!(read_in(&root, "game/slot").as_deref(), Some("mine"));
+    assert_eq!(files(), before);
+
+    // Killed before it was done: the next build starts from the old files.
+    killed(&w.opts(), "old-aside");
+    let (out, said) = rebuild(&w.opts());
+    out.unwrap();
+    assert!(said.contains("didn't finish"), "{said}");
+    let first = only(&root, "game.old-");
+    assert_eq!(read_in(&first, "slot").as_deref(), Some("mine"));
+
+    // Killed after it: the next build undoes that one first, and starts from the old files.
+    write_in(&root, "game/slot", "newer");
+    killed(&w.opts(), "closing");
+    let (out, said) = rebuild(&w.opts());
+    out.unwrap();
+    assert!(said.contains("so it was undone"), "{said}");
+    // Every earlier version is named, and the newest save is in one: two old ones, and
+    // what two builds that didn't finish had made.
+    let kept = gogo::macapp::rebuild::kept(&root);
+    assert_eq!(kept.len(), 4, "{kept:?}");
+    assert!(kept.iter().all(|p| said.contains(p.to_str().unwrap())));
+    let saves: Vec<_> = kept.iter().filter_map(|p| read_in(p, "slot")).collect();
+    assert!(saves.contains(&"newer".to_string()), "{saves:?}");
+}
+
+#[test]
+fn a_rebuild_after_an_installer_build_keeps_its_game_and_prefix() {
+    let w = World::new("rebuild-inst", &["d3d9.dll"]);
+    let installer = installer_opts(&w, &[]);
+    build_with(&installer);
+    let root = w.game();
+    let game = "drive_c/GOG/test-game";
+    write_in(&root.join("prefix"), &format!("{game}/slot"), "mine");
+
+    // Another installer build: a new prefix, the old one kept.
+    let (out, said) = rebuild(&installer);
+    out.unwrap();
+    let old = only(&root, "prefix.old-");
+    assert_eq!(
+        read_in(&old, &format!("{game}/slot")).as_deref(),
+        Some("mine")
+    );
+    assert!(said.contains("without the old install's saves"), "{said}");
+    assert!(root.join("install").is_dir() && !root.join("install.new").exists());
+
+    // Over a running game the installer isn't even run.
+    let runs = installer_runs(&w.log()).len();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .env("WINEPREFIX", root.join("prefix"))
+        .spawn()
+        .unwrap();
+    let out = rebuild(&installer).0;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(out.is_err());
+    assert_eq!(installer_runs(&w.log()).len(), runs);
+
+    // A failed one leaves the old prefix where it was.
+    write_in(&root.join("prefix"), &format!("{game}/slot"), "mine too");
+    test_rebuild("fail:new-in-place");
+    assert!(rebuild(&installer).0.is_err());
+    test_rebuild("");
+    let slot = format!("prefix/{game}/slot");
+    assert_eq!(read_in(&root, &slot).as_deref(), Some("mine too"));
+
+    // A depot build whose link takes that folder's place renames it.
+    let tree = w.root.join("depot2/test-game");
+    std::fs::create_dir_all(&tree).unwrap();
+    for e in std::fs::read_dir(&w.tree).unwrap().flatten() {
+        std::fs::copy(e.path(), tree.join(e.file_name())).unwrap();
+    }
+    let depot = LinuxAppOptions {
+        game_tree: Some(tree),
+        ..w.opts()
+    };
+    let (out, said) = rebuild(&depot);
+    out.unwrap();
+    let gog = root.join("prefix/drive_c/GOG");
+    assert!(gog.join("test-game").is_symlink());
+    let folder = only(&gog, "test-game.old-");
+    assert_eq!(read_in(&folder, "slot").as_deref(), Some("mine too"));
+    assert!(said.contains("from an offline installer"), "{said}");
+}
+
+#[test]
+fn rollback_remove_and_doctor_cope_with_a_rebuilds_old_folders() {
+    use gogo::linuxapp::rollback as rb;
+    use gogo::linuxapp::snapshots::{self as snap, Backends, SnapshotOptions};
+    use gogo::macapp::apps;
+    let w = World::new("rebuild-left", &["d3d9.dll"]);
+    let b = Backends::fixed(std::sync::Arc::new(gogo::snapshot::fake::Fake::new()));
+    let opts = LinuxAppOptions {
+        snapshots: SnapshotOptions::on(b.clone()),
+        ..w.opts()
+    };
+    build_with(&opts); // snapshot 1
+    let root = w.game();
+    write_in(&root, "game/slot", "mine");
+    build_with(&opts); // snapshot 2, before rebuild
+    // A snapshot with the same files is no reason to remove the old ones.
+    let old = only(&root, "game.old-");
+    assert_eq!(read_in(&old, "slot").as_deref(), Some("mine"));
+    let name = old.file_name().unwrap().to_str().unwrap();
+
+    // A rollback takes them out of the game's dir, and says so.
+    let ropts = rb::RollbackOptions {
+        keep_auto: 5,
+        ..Default::default()
+    };
+    let rb::Planned::Plan(plan) = rb::plan(ID, &b, 2, &ropts).unwrap() else {
+        panic!("no plan");
+    };
+    let lines = plan.lines(false).join("\n");
+    assert!(
+        lines.contains("leave the game dir") && lines.contains(name),
+        "{lines}"
+    );
+    let out = rb::rollback(ID, &b, 2, &plan, &ropts).unwrap();
+    let warned = out.warnings.join("\n");
+    assert!(warned.contains(name), "{warned}");
+    assert!(!old.exists());
+
+    // A rebuild that stopped: doctor says so, a rollback waits, a removal goes on.
+    build_with(&opts);
+    killed(&opts, "closing");
+    let found: Vec<String> = snap::doctor(ID, &root, &b)
+        .into_iter()
+        .map(|f| format!("{} {}", f.message, f.hint.unwrap_or_default()))
+        .collect();
+    let found = found.join("\n");
+    assert!(found.contains("stopped part way"), "{found}");
+    assert!(found.contains("game.old-"), "{found}");
+    let e = rb::plan(ID, &b, 1, &ropts).map(drop).unwrap_err();
+    assert!(e.to_string().contains("stopped part way"), "{e}");
+    assert!(found.contains("linux-app setup"), "{found}");
+    let journal = gogo::linuxapp::rebuild::journal_path(ID);
+    assert!(journal.is_file());
+    let a = apps::get(ID, &w.root.join("logs")).unwrap().unwrap();
+    // Not beside a rebuild that runs, which holds the game's lock.
+    let lock = gogo::macapp::relocate::lock_game(ID).unwrap();
+    let notes = snap::list(ID, &b, 5, false).unwrap().notes.join("\n");
+    assert!(
+        notes.contains("an unfinished rebuild isn't settled yet"),
+        "{notes}"
+    );
+    assert!(!notes.contains("rollback"), "{notes}");
+    assert!(apps::remove_with(&a, false, &b).is_err());
+    assert!(root.join("game").is_dir() && journal.is_file());
+    drop(lock);
+    // Nor when no launch file says it is a Linux game, so no snapshot step takes the lock.
+    std::fs::rename(root.join("gogo-launch.toml"), root.join("elsewhere.toml")).unwrap();
+    let bare = apps::get(ID, &w.root.join("logs")).unwrap().unwrap();
+    assert!(!bare.linux);
+    let lock = gogo::macapp::relocate::lock_game(ID).unwrap();
+    assert!(apps::remove_with(&bare, false, &b).is_err());
+    assert!(root.join("game").is_dir() && journal.is_file());
+    drop(lock);
+    std::fs::rename(root.join("elsewhere.toml"), root.join("gogo-launch.toml")).unwrap();
+    apps::remove_with(&a, false, &b).unwrap();
+    assert!(!root.exists() && !journal.exists());
+}
+
+/// gogo's files about the game, which a killed rebuild must leave as they were.
+const RECORDS: [&str; 5] = [
+    "gogo-launch.toml",
+    "state.toml",
+    "launch.conf",
+    "content.toml",
+    "build-manifest.json",
+];
+
+fn records(root: &Path) -> Vec<Option<String>> {
+    RECORDS.map(|f| read_in(root, f)).to_vec()
+}
+
+/// Mark the records a build writes anew, so that an undo of one shows.
+fn mark_records(root: &Path) {
+    for name in ["gogo-launch.toml", "content.toml"] {
+        let text = read_in(root, name).unwrap();
+        write_in(root, name, &format!("{text}# before the rebuild\n"));
+    }
+    write_in(root, "build-manifest.json", "before the rebuild");
+}
+
+/// A `setup` of the game, as after a killed rebuild.
+fn set_up_again() -> String {
+    let mut said = Vec::new();
+    setup::setup(ID, &SetupOptions::default(), &mut |e| {
+        if let ProgressEvent::Warn { message } = e {
+            said.push(message.clone());
+        }
+    })
+    .unwrap();
+    said.join("\n")
+}
+
+/// Kill a rebuild at each of `steps` of a game that launches: the launcher refuses, and
+/// after a `setup` the old game is back and starts.
+fn killed_and_set_up_again(name: &str, installer: bool, steps: &[&str]) {
+    let Some(w) = World::launcher(name, false) else {
+        return;
+    };
+    let root = w.game();
+    write_in(&root, "game/slot", "mine");
+    mark_records(&root);
+    set_up_again();
+    let before = records(&root);
+    let opts = match installer {
+        true => installer_opts(&w, &[]),
+        false => w.opts(),
+    };
+    for step in steps {
+        // A build runs on the fake umu that installs, not the game's.
+        let umu = w.root.join("bin/umu-run");
+        let game_umu = std::fs::read_to_string(&umu).unwrap();
+        std::fs::write(&umu, FAKE_UMU).unwrap();
+        // The launcher an older gogo wrote knows nothing of a rebuild.
+        std::fs::write(root.join("launch.sh"), "#!/bin/sh\n# older\n").unwrap();
+        killed(&opts, step);
+        std::fs::write(&umu, game_umu).unwrap();
+
+        let runs = w.game_runs();
+        let said = || {
+            let log = w.launch_log();
+            log.matches("a rebuild isn't finished: not launching")
+                .count()
+        };
+        let refused = |args: &[&str]| {
+            let before = said();
+            let out = w.launch(&[], args);
+            assert!(!out.status.success(), "{step}");
+            assert_eq!(said(), before + 1, "{step}: {}", w.launch_log());
+        };
+        // A DLC change the old game had stopped in: the rebuild is what is said.
+        std::fs::write(root.join("dlc-journal.json"), "{}").unwrap();
+        refused(&[]);
+        std::fs::remove_file(root.join("dlc-journal.json")).unwrap();
+        // Where the prefix is moved aside, neither that nor the exe is what is said.
+        if *step == "old-aside" {
+            let one_off = gogo::linuxapp::launcher::ONE_OFF_ARG;
+            refused(&[one_off, "/no/such.exe", "/no/such"]);
+        }
+        assert_eq!(w.game_runs(), runs, "{step}");
+
+        let said = set_up_again();
+        assert!(said.contains("so it was undone"), "{step}: {said}");
+        assert_eq!(records(&root), before, "{step}");
+        assert_eq!(read_in(&root, "game/slot").as_deref(), Some("mine"));
+        let out = w.launch(&[], &[]);
+        assert!(out.status.success(), "{step}: {out:?}");
+        assert_eq!(w.game_runs(), runs + 1, "{step}");
+    }
+}
+
+#[test]
+fn a_killed_depot_rebuild_is_undone_by_setup_and_the_old_game_starts() {
+    let steps = [
+        "copying",
+        "switching",
+        "old-aside",
+        "new-in-place",
+        "closing",
+    ];
+    killed_and_set_up_again("rebuild-launch", false, &steps);
+}
+
+/// An installer's build over a depot one, which switches the prefix and `game/`.
+#[test]
+fn a_killed_installer_rebuild_is_undone_by_setup_and_the_old_game_starts() {
+    let steps = [
+        "copying",
+        "switching",
+        "old-aside",
+        "game-aside",
+        "new-in-place",
+        "closing",
+    ];
+    killed_and_set_up_again("rebuild-launch-inst", true, &steps);
+}
+
+#[test]
+fn a_killed_rebuild_of_an_installer_game_is_undone_by_setup() {
+    let w = World::new("rebuild-undo-inst", &["d3d9.dll"]);
+    let installer = installer_opts(&w, &[]);
+    build_with(&installer);
+    let root = w.game();
+    let slot = "prefix/drive_c/GOG/test-game/slot";
+    write_in(&root, slot, "mine");
+    mark_records(&root);
+    set_up_again();
+    let before = records(&root);
+    let tree = w.root.join("depot2/test-game");
+    std::fs::create_dir_all(&tree).unwrap();
+    for e in std::fs::read_dir(&w.tree).unwrap().flatten() {
+        std::fs::copy(e.path(), tree.join(e.file_name())).unwrap();
+    }
+    // A depot build over it renames the installer's folder, where its link goes.
+    let depot = LinuxAppOptions {
+        game_tree: Some(tree),
+        ..w.opts()
+    };
+    for (opts, step) in [
+        (&installer, "old-aside"),
+        (&installer, "closing"),
+        (&depot, "switching"),
+        (&depot, "folder"),
+        (&depot, "new-in-place"),
+        (&depot, "closing"),
+    ] {
+        killed(opts, step);
+        set_up_again();
+        assert_eq!(records(&root), before, "{step}");
+        assert_eq!(read_in(&root, slot).as_deref(), Some("mine"), "{step}");
+        assert!(!root.join("prefix/drive_c/GOG/test-game").is_symlink());
+        assert!(!gogo::linuxapp::rebuild::journal_path(ID).exists());
+    }
+}
+
+#[test]
+fn giving_up_a_dlc_change_undoes_a_killed_rebuild_first() {
+    use gogo::linuxapp::{dlc, dlc_change, dlc_installer, dlc_uninstall};
+    let w = World::new("rebuild-give-up", &["d3d9.dll"]);
+    build_with(&w.opts());
+    let give_up: [fn(&mut dlc::Game); 4] = [
+        |g| dlc_change::finish_clear(g).unwrap(),
+        |g| drop(dlc_change::abandon(g).unwrap()),
+        |g| drop(dlc_installer::abandon(g).unwrap()),
+        |g| drop(dlc_uninstall::abandon(g).unwrap()),
+    ];
+    for (n, give_up) in give_up.into_iter().enumerate() {
+        killed(&w.opts(), "new-in-place");
+        give_up(&mut dlc::load_game(ID, None).unwrap());
+        assert!(!gogo::linuxapp::rebuild::journal_path(ID).exists(), "{n}");
+    }
+}
+
+#[test]
+fn cloud_saves_wait_for_an_unfinished_rebuild() {
+    use gogo::cloud::locations::{Game, Lane};
+    use gogo::cloud::pull::{Host as _, LiveHost};
+    let w = World::new("rebuild-saves", &["d3d9.dll"]);
+    build_with(&w.opts());
+    killed(&w.opts(), "new-in-place");
+    let game = Game::find(ID, Lane::Linux).unwrap();
+    // What `saves pull`, `push` and `sync` do before they look at a save.
+    let lock = || {
+        let mut emit = |_: &ProgressEvent| {};
+        LiveHost::new(&game, Default::default(), &mut emit).lock()
+    };
+    let e = lock().unwrap_err().to_string();
+    assert!(e.contains("nothing was changed: a rebuild of"), "{e}");
+    assert!(e.contains("linux-app setup"), "{e}");
+    set_up_again();
+    lock().unwrap();
+}
+
+#[test]
+fn a_deleted_games_journal_stops_no_build() {
+    let w = World::new("rebuild-orphan", &["d3d9.dll"]);
+    build_with(&w.opts());
+    let journal = gogo::linuxapp::rebuild::journal_path(ID);
+    // An installer's build that isn't told which game it installs.
+    let installer = LinuxAppOptions {
+        installer_dlc: Default::default(),
+        ..installer_opts(&w, &[])
+    };
+    for opts in [w.opts(), installer_opts(&w, &[]), installer] {
+        killed(&w.opts(), "new-in-place");
+        assert!(journal.is_file());
+        std::fs::remove_dir_all(w.game()).unwrap();
+        build_with(&opts);
+        assert!(!journal.exists());
+        assert!(w.game().join("launch.sh").is_file());
+        set_up_again();
+    }
+}
+
+#[test]
+fn a_library_that_is_not_there_keeps_its_journal() {
+    let w = World::new("rebuild-unmounted", &["d3d9.dll"]);
+    let opts = w.opts_in_library();
+    build_with(&opts);
+    let root = w.game();
+    killed(&opts, "new-in-place");
+    let away = w.root.join("away");
+    std::fs::rename(&root, &away).unwrap();
+    let e = build::plan(&opts, None, &mut quiet())
+        .and_then(|p| build::execute(&p, None, &mut quiet()))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("not mounted"), "{e}");
+    assert!(gogo::linuxapp::rebuild::journal_path(ID).is_file());
+    // Back again, it is undone like any other.
+    std::fs::rename(&away, &root).unwrap();
+    assert!(set_up_again().contains("so it was undone"));
 }

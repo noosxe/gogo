@@ -1156,6 +1156,7 @@ pub fn settle_half_laid(
     reflink: Reflink,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<(), AddError> {
+    dlc::settle_rebuild(game, emit)?;
     let _lock = crate::macapp::relocate::lock_game(&game.gogid)?;
     game::refuse_running(&game.gogid, &game.dirs.root, &game.dirs.prefix)?;
     *game = game.reload()?;
@@ -1720,6 +1721,7 @@ where
                 prompt: None,
                 // The update's own snapshot came first.
                 runtime_snapshot: None,
+                rebuilding: false,
             },
             emit,
         )

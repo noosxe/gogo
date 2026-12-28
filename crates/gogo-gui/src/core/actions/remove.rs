@@ -138,6 +138,19 @@ fn lines(app: &App, keep_override: bool, steps: &mut Vec<PlanStep>, warnings: &m
             ),
             Some(app.bytes),
         ));
+        if app.linux {
+            let kept: Vec<String> = gogo::macapp::rebuild::kept(&app.root)
+                .iter()
+                .map(|path| shown(path))
+                .collect();
+            if !kept.is_empty() {
+                warnings.push(format!(
+                    "{title}: earlier versions of its files go with the folder, and may hold \
+                     saves: {}.",
+                    kept.join(", ")
+                ));
+            }
+        }
     }
     if let Some(note) = app.snapshots.as_ref().and_then(|s| s.remove_note()) {
         steps.push(delete(format!("{title}: {}", said(&note)), None));

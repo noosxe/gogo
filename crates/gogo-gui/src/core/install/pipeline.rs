@@ -29,7 +29,7 @@ use gogo::linuxapp::snapshots::{AutoOptions, Backends, SnapshotOptions};
 use gogo::linuxapp::source::{self, Files, Source};
 use gogo::linuxapp::update::{self as linux_update, UpdateOptions, UpdateOutcome, UpdatePlan};
 use gogo::linuxapp::update_fetch::{self, Gog, Newer, PrepareError, Prepared, Wanted};
-use gogo::linuxapp::{comet, galaxy_switch};
+use gogo::linuxapp::{comet, galaxy_switch, rebuild};
 use gogo::macapp::compat::{self, GalaxyMode, Os};
 use gogo::macapp::launch::Library;
 use gogo::macapp::lutris;
@@ -338,13 +338,19 @@ pub(crate) trait Pipelines: Send + Sync {
 pub(in crate::core) fn on_runtime<T>(
     gogid: &str,
     runtime: &str,
-    work: impl FnOnce() -> Result<T, MacAppError>,
+    emit: &mut dyn FnMut(&ProgressEvent),
+    work: impl FnOnce(&mut dyn FnMut(&ProgressEvent)) -> Result<T, MacAppError>,
 ) -> Result<T, MacAppError> {
     let dirs = gogo::macapp::launch::GameDirs::for_game(gogid)?;
     game::refuse_running(gogid, &dirs.root, &dirs.prefix)?;
+    // A killed rebuild is undone before the override file is read and written, as
+    // `--retarget` does: its undo could otherwise take the new key back.
+    for message in rebuild::settle(gogid, false)? {
+        emit(&ProgressEvent::Warn { message });
+    }
     let before = compat::load_user_for(gogid, Os::Linux)?.entry.runtime;
     compat::set_user_keys_for(gogid, &[("runtime", Some(runtime))], Os::Linux)?;
-    work().inspect_err(|_| {
+    work(emit).inspect_err(|_| {
         let back = [("runtime", before.as_deref())];
         if let Err(e) = compat::set_user_keys_for(gogid, &back, Os::Linux) {
             tracing::warn!("the runtime was not put back: {}", errors::logged(&e));
@@ -683,7 +689,7 @@ impl Pipelines for Core {
         emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
         let (snapshots, keep_auto) = (self.snapshots, self.keep_auto);
-        let mut run = || {
+        let run = |emit: &mut dyn FnMut(&ProgressEvent)| {
             answers.store(&Config::path())?;
             // The only question left is setup's own about Galaxy.
             let known = answers.clone();
@@ -698,13 +704,14 @@ impl Pipelines for Core {
                         keep_auto,
                         ..AutoOptions::default()
                     }),
+                    rebuilding: false,
                 },
                 emit,
             )
         };
         let outcome = match runtime {
-            Some(runtime) => on_runtime(gogid, runtime, run),
-            None => run(),
+            Some(runtime) => on_runtime(gogid, runtime, emit, run),
+            None => run(emit),
         }
         .map_err(Failed::Pipeline)?;
         if outcome.galaxy_asked_on && answers.install_comet == Some(true) {

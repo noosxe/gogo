@@ -4849,6 +4849,7 @@ async fn linux_app_retarget(
             refresh,
             prompt: prompter.as_deref(),
             runtime_snapshot: Some(auto_snapshots(no_snapshots)?),
+            rebuilding: false,
         },
         &mut |ev| emit_live(ev, false, &act),
     )?;
@@ -5201,6 +5202,7 @@ async fn linux_app_sub(sub: crate::cli::LinuxAppSub) -> Result<i32, AppError> {
                     refresh,
                     prompt: prompter.as_deref(),
                     runtime_snapshot: Some(auto_snapshots(no_snapshots)?),
+                    rebuilding: false,
                 },
                 &mut |ev| emit_live(ev, false, &act),
             );
@@ -5223,6 +5225,12 @@ async fn linux_app_sub(sub: crate::cli::LinuxAppSub) -> Result<i32, AppError> {
             None => linux_app_move(&gogid, dir, dry_run, yes, json),
         },
         crate::cli::LinuxAppSub::NextRenderer { gogid, dry_run } => {
+            // It goes by what the game is set up on, so a killed rebuild is undone first.
+            if !dry_run {
+                for line in gogo::linuxapp::rebuild::settle(&gogid, false)? {
+                    eprintln!("gogo: {line}");
+                }
+            }
             match gogo::linuxapp::manage::next_renderer(&gogid, dry_run)? {
                 Some(next) => {
                     println!("{next}");
@@ -6914,6 +6922,9 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
             println!("  runtime:     {}", dash(a.runtime.as_deref()));
             println!("  renderer:    {}", dash(a.renderer.as_deref()));
             println!("  size:        {}", gogo::fmt::human_size(a.bytes));
+            for (i, l) in kept_lines(&a).iter().enumerate() {
+                println!("  {:<12} {l}", if i == 0 { "old files:" } else { "" });
+            }
             println!("  last launch: {}", dash(a.last_launch.as_deref()));
             if let Some(g) = &a.galaxy {
                 println!("  galaxy:      {}", g.line());
@@ -7059,6 +7070,14 @@ fn app_column(a: &gogo::macapp::apps::App) -> String {
     }
 }
 
+/// The earlier versions of a Linux game's files in its dir, which its size counts.
+fn kept_lines(a: &gogo::macapp::apps::App) -> Vec<String> {
+    if !a.linux || a.unreachable {
+        return Vec::new();
+    }
+    gogo::linuxapp::rebuild::kept_lines(&a.root)
+}
+
 /// An interrupted `linux-app move` first: otherwise a removal could miss the
 /// copy it left, or remove the game from the wrong side of it.
 fn finish_interrupted_moves() -> Result<(), AppError> {
@@ -7087,6 +7106,13 @@ fn remove_apps(
         );
         if app_lost(a) {
             println!("    {LOST}");
+        }
+        let kept = kept_lines(a);
+        if !kept.is_empty() {
+            println!("    earlier versions of its files go too, and may hold saves:");
+            for l in kept {
+                println!("      {l}");
+            }
         }
         let apps = a.bundle.iter().chain(&a.bundle_other);
         for b in apps.filter(|_| a.bundle_present) {

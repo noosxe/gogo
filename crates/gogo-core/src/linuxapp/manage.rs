@@ -137,6 +137,10 @@ pub fn retarget(
             _ => {}
         }
     }
+    // Before the new values, which an undo could otherwise take back.
+    for message in super::rebuild::settle(gogid, false)? {
+        emit(&ProgressEvent::Warn { message });
+    }
     let changes = compat::set_user_keys_for(gogid, updates, Os::Linux)?;
     let dirs = GameDirs::for_game(gogid)?;
     let setup = (!changes.is_empty() && game::launch_toml_path(&dirs).is_file())

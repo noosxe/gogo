@@ -17,13 +17,14 @@ use std::path::{Path, PathBuf};
 
 use super::game::{self, LAUNCH_SH};
 use super::{icon, setup};
+use crate::gog::lay::create_tmp;
 use crate::macapp::error::MacAppError;
 use crate::macapp::launch::GameDirs;
 
 /// Bumped with every change to [`TEMPLATE`] that matters to a game set up
 /// before it. Setup rewrites `launch.sh` whenever its bytes differ, so this
 /// is for people: the run log header and `launch.log` name it.
-pub const LAUNCHER_VERSION: u32 = 21;
+pub const LAUNCHER_VERSION: u32 = 22;
 
 /// The environment variable a caller sets to a path to learn that the game
 /// ran, in a private dir of its own (the launcher won't write through a link):
@@ -81,7 +82,7 @@ pub(crate) fn write_script(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let path = dir.join(LAUNCH_SH);
     let tmp = dir.join(format!("{LAUNCH_SH}.tmp"));
-    let mut f = std::fs::File::create(&tmp)?;
+    let mut f = create_tmp(&tmp)?;
     f.write_all(launch_sh().as_bytes())?;
     f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     f.sync_all()?;
@@ -172,7 +173,8 @@ fn exec_arg(s: &str) -> String {
 
 /// Write through a temp file renamed into place, unless `path` already holds `text`; `true` when written.
 fn write_if_changed(path: &Path, text: &[u8]) -> Result<bool, MacAppError> {
-    if std::fs::read(path).is_ok_and(|b| b == text) {
+    // A game can leave a pipe at any of these names, which a read would wait on.
+    if path.metadata().is_ok_and(|m| m.is_file()) && std::fs::read(path).is_ok_and(|b| b == text) {
         return Ok(false);
     }
     if let Some(parent) = path.parent() {
@@ -181,7 +183,8 @@ fn write_if_changed(path: &Path, text: &[u8]) -> Result<bool, MacAppError> {
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, text)?;
+    use std::io::Write as _;
+    create_tmp(&tmp)?.write_all(text)?;
     std::fs::rename(&tmp, path)?;
     Ok(true)
 }
@@ -620,10 +623,15 @@ if [ -n "$ONE_OFF" ]; then
 else
     log "launch $TITLE ($GOGID) from $HERE (launcher $LAUNCHER_VERSION)"
 fi
+# Looked for once: an undo that finishes meanwhile must not skip both refusals below, the
+# DLC change's and the rebuild's.
+REBUILD=""
+if [ -e "$ROOT/game-moves/$GOGID.linux-rebuild.json" ]; then REBUILD=1; fi
 # Design 19 section 3.4: a DLC add that stopped while laying its files leaves
 # dlc-journal.json. The game files may then mix two versions of the game's data,
-# which could damage a save: no launch until the add is finished or undone.
-if [ -e "$HERE/dlc-journal.json" ]; then
+# which could damage a save: no launch until the add is finished or undone. An unfinished
+# rebuild is said first, below: its undo brings back the game this journal is of.
+if [ -e "$HERE/dlc-journal.json" ] && [ -z "$REBUILD" ]; then
     log "a DLC change of $GOGID didn't finish (dlc-journal.json): not launching"
     if grep -q '"lane": *"installer"' "$HERE/dlc-journal.json" 2>/dev/null &&
         grep -q '"kind": *"remove"' "$HERE/dlc-journal.json" 2>/dev/null; then
@@ -640,7 +648,11 @@ fi
 # ones, but the override and launcher may not be yet: no setup and no launch
 # until gogo finishes it (refused below, with a run log and a dialog).
 UNSETTLED="" UNSETTLED_MSG=""
-if [ -e "$HERE/.gogo-rollback" ]; then
+# Design 18 section 10.1: a rebuild's journal is there from its start until it is done.
+if [ -n "$REBUILD" ]; then
+    UNSETTLED="a rebuild isn't finished"
+    UNSETTLED_MSG="A rebuild of $TITLE is running or stopped before it finished. If none is running, run: gogo linux-app setup $GOGID. It puts the old game back, or says why it can't. A rebuild deletes none of the old game's files: they are kept in $HERE."
+elif [ -e "$HERE/.gogo-rollback" ]; then
     UNSETTLED="a snapshot rollback isn't finished"
     UNSETTLED_MSG="A rollback of $TITLE to an earlier snapshot stopped before it finished. Run: gogo linux-app snapshot $GOGID list (it finishes the rollback), then start the game again."
 elif [ -e "$HERE/.gogo-converted" ]; then
@@ -667,7 +679,7 @@ if [ -n "$ONE_OFF" ] && [ -z "$UNSETTLED" ] && [ "$(current_stamp)" != "$STAMP" 
     alert "$TITLE's config changed and setup didn't apply it${SETUP_ERR:+ ($SETUP_ERR)}. Run: gogo linux-app setup $GOGID"
     exit 1
 fi
-if [ -n "$ONE_OFF" ] && [ ! -f "$ONE_EXE" ]; then
+if [ -n "$ONE_OFF" ] && [ -z "$UNSETTLED" ] && [ ! -f "$ONE_EXE" ]; then
     log "one-off: no $ONE_EXE: not running"
     alert "There is no $ONE_EXE to run."
     exit 1
@@ -684,7 +696,8 @@ RUNTIME_NOTE=""
 RUN_LOG=""
 LAST_RUN_LOG=""
 
-if [ ! -d "$PREFIX_ABS" ]; then
+# A stopped rebuild or rollback may have the prefix moved aside: that is said below.
+if [ -z "$UNSETTLED" ] && [ ! -d "$PREFIX_ABS" ]; then
     log "no prefix at $PREFIX_ABS: not launching"
     alert "This game's prefix is missing ($PREFIX_ABS) and gogo could not set it up. Install gogo and run: gogo linux-app setup $GOGID"
     exit 1
@@ -1472,10 +1485,10 @@ register_launch
 # takes it after is seen by its own running-check. The kernel drops the lock of
 # a move that died, so an interrupted one never gets here.
 if moving; then
-    log "a move of $GOGID is in progress: not launching"
+    log "a move or a rebuild of $GOGID is in progress: not launching"
     unregister_launch
-    end_run_log 127 "game is being moved"
-    alert "$TITLE is being moved to another place by gogo (gogo linux-app move). Wait for it to finish, then start the game again."
+    end_run_log 127 "game is being moved or rebuilt"
+    alert "gogo is moving or rebuilding $TITLE. Wait for it to finish, then start the game again."
     exit 127
 fi
 # A move that began and ended since this launcher read its config: the dir it
@@ -1590,6 +1603,23 @@ exit "$rc"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game can leave a link at a temporary name: it isn't written through.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_at_a_temporary_name_is_not_written_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let theirs = tmp.path().join("theirs");
+        std::fs::write(&theirs, "theirs").unwrap();
+        for name in ["launch.sh.tmp", "icon.png.tmp"] {
+            std::os::unix::fs::symlink(&theirs, tmp.path().join(name)).unwrap();
+        }
+        write_script(tmp.path()).unwrap();
+        write_if_changed(&tmp.path().join("icon.png"), b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
+        let script = std::fs::read_to_string(tmp.path().join(LAUNCH_SH)).unwrap();
+        assert_eq!(script, launch_sh());
+    }
 
     /// #229: the header keeps the machine value; the dialog says what
     /// `proton-default` is.

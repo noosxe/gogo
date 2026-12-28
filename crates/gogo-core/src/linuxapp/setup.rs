@@ -55,6 +55,9 @@ pub struct SetupOptions<'a> {
     /// change itself (a rebuild, a DLC add) or there is nothing to protect.
     /// `gogo linux-app setup` (the launcher's too) and `--retarget` pass it.
     pub runtime_snapshot: Option<super::snapshots::AutoOptions>,
+    /// This setup is a rebuild's own step. Any other is refused while a rebuild of the
+    /// game is unfinished.
+    pub rebuilding: bool,
 }
 
 /// What [`setup`] did.
@@ -749,6 +752,12 @@ pub fn setup(
     let dirs = GameDirs::for_game(gogid)?;
     let data_root = crate::state::data_root();
     refuse_private_tmp("gogo's data dir", &data_root)?;
+    // A rebuild that was killed is undone first.
+    if !opts.rebuilding {
+        for message in super::rebuild::settle(gogid, false)? {
+            emit(&ProgressEvent::Warn { message });
+        }
+    }
     let prior = LinuxState::load(&dirs.state_toml)?;
     let (baked, raw) = game::read_launch_toml(&dirs)?;
     if baked.gogid != gogid {

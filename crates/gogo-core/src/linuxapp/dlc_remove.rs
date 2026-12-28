@@ -860,6 +860,7 @@ fn run_setup(gogid: &str, emit: &mut dyn FnMut(&ProgressEvent)) -> Result<(), Ma
             prompt: None,
             // The removal's own snapshot came first.
             runtime_snapshot: None,
+            rebuilding: false,
         },
         emit,
     )

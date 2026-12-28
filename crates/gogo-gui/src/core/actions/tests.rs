@@ -23,6 +23,7 @@ use gogo::linuxapp::preview::{
     SetupPreview, Tools,
 };
 use gogo::linuxapp::proton::{SteamKind, SteamRoot};
+use gogo::linuxapp::rebuild;
 use gogo::linuxapp::rollback::{self, RbStep, RollbackOptions};
 use gogo::linuxapp::snapshots::{self, Backends};
 use gogo::linuxapp::source::{self, Source};
@@ -419,7 +420,7 @@ impl Pipelines for Stub {
         gogid: &str,
         runtime: Option<&str>,
         _: &Answers,
-        _: &mut dyn FnMut(&ProgressEvent),
+        emit: &mut dyn FnMut(&ProgressEvent),
     ) -> Result<(), Failed> {
         // As core does: through the same guard around the set-up itself.
         let work = || {
@@ -429,7 +430,7 @@ impl Pipelines for Stub {
             Ok(std::fs::write(marker("set-up"), b"")?)
         };
         match runtime {
-            Some(runtime) => on_runtime(gogid, runtime, work),
+            Some(runtime) => on_runtime(gogid, runtime, emit, |_| work()),
             None => work(),
         }
         .map_err(Failed::Pipeline)
@@ -3669,4 +3670,60 @@ fn leftover_processes_are_named_and_only_those_stopped() {
         let signalled = std::fs::read_to_string(marker("signalled")).expect("asked");
         assert_eq!(signalled, "700003 false\n700003 true\n");
     });
+}
+
+/// A rebuild on another runtime, killed after its switch, then that runtime chosen again:
+/// the rebuild is undone before the override file is read, so the set-up runs on the one
+/// that was chosen.
+#[test]
+fn a_set_up_on_a_killed_rebuilds_runtime_runs_on_it() {
+    if !isolated("a_set_up_on_a_killed_rebuilds_runtime_runs_on_it", false) {
+        return;
+    }
+    build_game();
+    let dirs = GameDirs::for_game(ID).expect("the game's dirs");
+    let user = compat::user_path(ID);
+    let set = |runtime| {
+        compat::set_user_keys_for(ID, &[("runtime", Some(runtime))], Os::Linux).expect("set");
+    };
+    let runtime = || {
+        let loaded = compat::load_user_for(ID, Os::Linux).expect("the override");
+        loaded.entry.runtime
+    };
+    // What the killed build left: the old game and the override file from before beside,
+    // its own in place, its mark in the new files, and the journal.
+    set("ge-proton-9-1");
+    let mut copy = user.clone().into_os_string();
+    copy.push(".before-rebuild");
+    std::fs::copy(&user, copy).expect("the copy");
+    set("ge-proton-10-1");
+    std::fs::create_dir_all(dirs.root.join("game.old-20260102T030405")).expect("the old game");
+    std::fs::write(dirs.game.join(".gogo-new"), b"").expect("the mark");
+    // Rust's escapes are JSON's for this plain text.
+    let journal = format!(
+        r#"{{"schema":1,"stage":"switching","prefix":false,"unfinished":false,
+            "old":"game.old-20260102T030405","folder":null,"game":null,
+            "records":[true,false,false,false,false,true],"wrote":{:?}}}"#,
+        std::fs::read_to_string(&user).expect("the override"),
+    );
+    let path = rebuild::journal_path(ID);
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("the journals");
+    std::fs::write(path, journal).expect("the journal");
+
+    let mut said = Vec::new();
+    let ran_on = on_runtime(
+        ID,
+        "ge-proton-10-1",
+        &mut |e| said.push(format!("{e:?}")),
+        // As set-up does: it undoes a killed rebuild, then reads the override file.
+        |_| {
+            rebuild::settle(ID, false)?;
+            Ok(runtime())
+        },
+    )
+    .expect("a set-up");
+    assert_eq!(ran_on.as_deref(), Some("ge-proton-10-1"));
+    assert_eq!(runtime().as_deref(), Some("ge-proton-10-1"));
+    assert!(!rebuild::pending(ID));
+    assert!(said.concat().contains("so it was undone"), "{said:?}");
 }

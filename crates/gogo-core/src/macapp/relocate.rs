@@ -592,7 +592,8 @@ pub fn lock_game(gogid: &str) -> Result<std::fs::File, MacAppError> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => Err(MacAppError::Apps(format!(
-            "{gogid} is being launched or moved by another process: quit it first, or try again"
+            "{gogid} is being launched, moved or rebuilt by another process: quit it first, or \
+             try again"
         ))),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }

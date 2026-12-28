@@ -653,6 +653,7 @@ pub fn add_reporting(
                 refresh: false,
                 prompt: None,
                 runtime_snapshot: None,
+                rebuilding: false,
             },
             emit,
         )
@@ -711,6 +712,7 @@ pub struct Abandoned {
 /// prefix (the snapshot taken before the add is the undo). With no such
 /// journal there's nothing to do; a depot-lane journal is refused.
 pub fn abandon(game: &mut Game) -> Result<Abandoned, MacAppError> {
+    super::dlc::settle_rebuild(game, &mut |_| {})?;
     let root = game.dirs.root.clone();
     let _lock = crate::macapp::relocate::lock_game(&game.gogid)?;
     game::refuse_running(&game.gogid, &root, &game.dirs.prefix)?;

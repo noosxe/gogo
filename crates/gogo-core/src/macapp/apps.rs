@@ -409,11 +409,19 @@ pub fn remove_with(
     if app.unreachable {
         return remove_unreachable(app, keep_override);
     }
+    // A removal beside a running rebuild would delete the folder under it. On Linux the
+    // lock is taken whatever the lane: a stopped build may have left no launch file.
+    let hold = app.linux || cfg!(target_os = "linux");
+    let mut _lock = None;
+    if hold {
+        drop(crate::macapp::relocate::lock_game(&app.gogid)?);
+    }
     if app.linux {
         // A snapshot rollback or conversion that stopped is settled first
         // (design 20 §5.3.1, §2.1): its staged or old tree beside the game
         // goes with it.
-        crate::linuxapp::rollback::settle_pending(&app.gogid, backends)?;
+        // A stopped rebuild goes with the game: its record is forgotten last.
+        crate::linuxapp::rollback::settle_rest(&app.gogid, backends)?;
         crate::linuxapp::game::refuse_running(&app.gogid, &app.root, &app.prefix)?;
     } else {
         refuse_running(&app.gogid, &app.root, &app.prefix)?;
@@ -426,6 +434,11 @@ pub fn remove_with(
     if app.linux && !is_link {
         let gone = crate::linuxapp::snapshots::delete_all(&app.gogid, &app.root, backends)?;
         out.snapshots = gone.len();
+    }
+    if hold {
+        // `delete_all` takes the lock itself; held from here to the end.
+        _lock = Some(crate::macapp::relocate::lock_game(&app.gogid)?);
+        crate::linuxapp::game::refuse_running(&app.gogid, &app.root, &app.prefix)?;
     }
     if is_link {
         out.left_behind = std::fs::read_link(&app.root).ok();
@@ -457,6 +470,7 @@ fn remove_extras(app: &App, keep_override: bool, out: &mut Removed) -> Result<()
         out.paths.push(file.clone());
     }
     super::rebuild::forget(&app.gogid)?;
+    crate::linuxapp::rebuild::forget(&app.gogid)?;
     Ok(())
 }
 

@@ -411,6 +411,11 @@ fn refuse_but(gogid: &str, dirs: &GameDirs, installer_add_ok: bool) -> Result<()
         )));
     }
     game::refuse_running(gogid, &dirs.root, &dirs.prefix)?;
+    if super::rebuild::pending(gogid) {
+        return Err(MacAppError::Apps(super::rebuild::unfinished(
+            gogid, &dirs.root,
+        )));
+    }
     if let Some(pid) = game::live_one_off(&dirs.root) {
         return Err(MacAppError::Apps(format!(
             "{gogid} is running another of its programs (`gogo linux-app run`, pid {pid}): \
@@ -1113,6 +1118,10 @@ pub fn list(
     // A running game holds it off: `list` still lists, and says so.
     let mut notes = match super::rollback::settle_pending(gogid, backends) {
         Ok(n) => n,
+        // A rebuild is settled before a rollback, so its journal tells which failed.
+        Err(e) if super::rebuild::pending(gogid) => {
+            vec![format!("an unfinished rebuild isn't settled yet: {e}")]
+        }
         Err(e) => vec![format!("an interrupted rollback isn't settled yet: {e}")],
     };
     let (support, b) = backends.for_dir(&dirs.root);
@@ -1899,6 +1908,7 @@ pub fn doctor(gogid: &str, root: &Path, backends: &Backends) -> Vec<Finding> {
             .filter(|p| p.symlink_metadata().is_ok())
     };
     out.extend(super::rollback::doctor_findings(gogid, root));
+    out.extend(super::rebuild::doctor_findings(gogid, root));
     match (&v.reason, v.ready, v.auto, has_settings) {
         (Some(reason), ..) => out.push(Finding::ok(CHECK, format!("none: {reason}; {space}"))),
         (None, false, true, _) => out.push(Finding::warn(

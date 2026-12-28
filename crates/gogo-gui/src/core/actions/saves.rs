@@ -331,7 +331,13 @@ fn failed_title(mode: Mode) -> &'static str {
     }
 }
 
-fn running(game: &Game) -> Result<(), ErrorView> {
+fn at_rest(game: &Game) -> Result<(), ErrorView> {
+    if gogo::linuxapp::rebuild::pending(&game.gogid) {
+        return Err(ErrorView::usage(
+            "A rebuild is running or stopped part way",
+            "If none is running, set the game up again: that undoes it.",
+        ));
+    }
     gogo::linuxapp::game::refuse_running(&game.gogid, &game.root, &game.layout.prefix).map_err(
         |e| {
             tracing::warn!("{}", errors::logged(&e));
@@ -389,7 +395,7 @@ fn preview(
             Setup::Off(_) => return Err(no_cloud_saves()),
             Setup::On(found) => found,
         };
-        running(&found.game)?;
+        at_rest(&found.game)?;
         let mut decide = Preview {
             asked: &asked,
             open: Vec::new(),
@@ -692,7 +698,7 @@ pub(super) fn run(
             Setup::Off(_) => return Err(no_cloud_saves()),
             Setup::On(found) => found,
         };
-        running(&found.game)?;
+        at_rest(&found.game)?;
         let auto = AutoOptions {
             skip: false,
             keep_auto,

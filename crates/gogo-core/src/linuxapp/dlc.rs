@@ -1150,6 +1150,25 @@ fn commit(game: &Game, j: &Journal) -> Result<Content, AddError> {
     Ok(c)
 }
 
+/// Undo a rebuild of `game` that was killed, before its records or its DLC journal are
+/// believed (design 18 §10.1): the undo puts back the game they are of, which is then
+/// read again. It takes the game's lock itself, so it is called before that is taken.
+pub(super) fn settle_rebuild(
+    game: &mut Game,
+    emit: &mut dyn FnMut(&ProgressEvent),
+) -> Result<(), MacAppError> {
+    let said = super::rebuild::settle(&game.gogid, false)?;
+    if said.is_empty() {
+        return Ok(());
+    }
+    for message in said {
+        tracing::info!("{}", crate::redact::scrub_text(&message));
+        emit(&ProgressEvent::Warn { message });
+    }
+    *game = game.reload()?;
+    Ok(())
+}
+
 /// Settle an interrupted add of `game` (design 19 §3.4): forward (commit) when its
 /// files are all there, else back. The caller holds the game's lock. Its content is
 /// re-read after a forward recovery.
@@ -1159,6 +1178,11 @@ pub fn recover_locked(
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<Option<Direction>, AddError> {
     let root = game.dirs.root.clone();
+    // The caller may have read the game before a killed rebuild was undone, and a
+    // forward recovery records what it read.
+    if journal_exists(&root) {
+        *game = game.reload()?;
+    }
     // An offline-installer add's journal (design 19 §5) has no files to lay: running
     // its installers again, `--abandon` or a rollback settles it.
     if let Some(j) = lay::read_journal(&root)?
@@ -1213,12 +1237,14 @@ pub fn recover_locked(
     Ok(Some(dir))
 }
 
-/// [`recover_locked`] under the game's lock, refused while the game runs.
+/// [`recover_locked`] under the game's lock, refused while the game runs. A killed
+/// rebuild is undone first.
 pub fn recover(
     game: &mut Game,
     reflink: Reflink,
     emit: &mut dyn FnMut(&ProgressEvent),
 ) -> Result<Option<Direction>, AddError> {
+    settle_rebuild(game, emit)?;
     if !journal_exists(&game.dirs.root) {
         return Ok(None);
     }
@@ -1484,6 +1510,7 @@ where
                 prompt: None,
                 // The add's own snapshot came first.
                 runtime_snapshot: None,
+                rebuilding: false,
             },
             emit,
         )

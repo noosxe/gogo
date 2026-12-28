@@ -382,6 +382,9 @@ pub struct RollbackPlan {
     pub rewrite_from: Option<PathBuf>,
     /// The cloud-save record the rollback marks (design 22 §4.3).
     pub cloud_saves: CloudSaves,
+    /// Earlier versions of the game's files that the snapshot lacks: they leave the
+    /// game dir with the rollback.
+    pub leaving: Vec<PathBuf>,
 }
 
 /// [`plan`]'s answer.
@@ -461,6 +464,25 @@ impl RollbackPlan {
         q
     }
 
+    /// What becomes of [`RollbackPlan::leaving`].
+    fn leaving_line(&self) -> Option<String> {
+        if self.leaving.is_empty() {
+            return None;
+        }
+        let list: Vec<String> = self
+            .leaving
+            .iter()
+            .map(|p| crate::fmt::visible(&p.to_string_lossy()))
+            .collect();
+        Some(format!(
+            "  earlier versions of the game's files leave the game dir, and may hold saves: {}. \
+             They stay only in snapshot {}, which is automatic and is pruned later: copy out \
+             what you want to keep",
+            list.join(", "),
+            self.pre
+        ))
+    }
+
     /// The plan as lines; `verbose` lists every file (`-v`).
     pub fn lines(&self, verbose: bool) -> Vec<String> {
         let mut out = vec![
@@ -511,6 +533,7 @@ impl RollbackPlan {
                 out.push(format!("    {}", c.line()));
             }
         }
+        out.extend(self.leaving_line());
         match &self.saves.game_check {
             saves::GameCheck::SameContent => out.push(
                 "  game files: the same build and DLC set as the snapshot: every changed file counts"
@@ -1069,6 +1092,10 @@ pub fn plan(
         saves_aside,
         rewrite_from: (meta.game_dir != dirs.root).then(|| meta.game_dir.clone()),
         cloud_saves: cloud_saves(gogid),
+        leaving: b
+            .snapshot_path(&dirs.root, meta.id)
+            .map(|snap| super::rebuild::not_in(&dirs.root, &snap))
+            .unwrap_or_default(),
         game_dir: dirs.root,
     })))
 }
@@ -1396,6 +1423,8 @@ fn run(
     b.rollback(&dirs.root, n, &mut step)?;
     snap::remove_file(&jpath)?;
 
+    warnings.extend(plan.leaving_line().map(|l| l.trim_start().to_string()));
+
     // Retention as after any `auto` snapshot (design 20 §7.2), once the
     // rollback is done: the pre-rollback snapshot counts as the new one, the
     // target is never pruned. A failed prune is a warning: the rollback is
@@ -1507,6 +1536,18 @@ pub(crate) fn settle_locked(
 /// nothing when there is none, else under the locks, after the refusals
 /// settling takes. Returns what it says.
 pub fn settle_pending(gogid: &str, backends: &Backends) -> Result<Vec<String>, MacAppError> {
+    if crate::macapp::compat::validate_gogid(gogid).is_err() {
+        return Ok(Vec::new());
+    }
+    // A killed rebuild: put back, or, past its switch, refused (design 18 §10.1).
+    let mut out = super::rebuild::settle(gogid, false)?;
+    out.extend(settle_rest(gogid, backends)?);
+    Ok(out)
+}
+
+/// [`settle_pending`] without the rebuild: for a build, which goes on from an unfinished
+/// one, and a removal, which takes it away.
+pub(crate) fn settle_rest(gogid: &str, backends: &Backends) -> Result<Vec<String>, MacAppError> {
     if crate::macapp::compat::validate_gogid(gogid).is_err() {
         return Ok(Vec::new());
     }
