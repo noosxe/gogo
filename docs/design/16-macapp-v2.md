@@ -568,8 +568,8 @@ games/<gogid>/{prefix,game,state.toml,launch.conf}
   that any `games/*/state.toml` references, and it always keeps the previous version
   (N-1) of each runtime id for rollback. There is **no automatic prune**.
 - `games/<gogid>/` is removed only by an explicit command (it holds saves). A rebuild of
-  the same game makes a new `game/`, puts the old one aside whole and keeps `prefix/`
-  (§6.1).
+  the same game makes a new `game/` with the player's files in it, puts the old one aside
+  whole and keeps `prefix/` (§6.1).
   *#66:* the installer lane learns the gogid only after installing, so it builds in
   `games/.build-<slug>-<pid>/` and then moves the result into place. If an older
   `prefix/` exists for that game, it's renamed to `prefix.old-<timestamp>`, never
@@ -655,8 +655,9 @@ saves that survive a bundle rebuild.
 
 ### 6.1 A rebuild (#1220)
 
-Many older games save in their own folder, so a rebuild deletes no old game files. The code
-is `macapp/rebuild.rs`.
+Many older games save in their own folder, so a rebuild brings the player's files into the
+new game and deletes no old game files. The code is `macapp/rebuild.rs`, and `carry.rs` for
+what it brings along.
 
 **Where the app goes** (`macapp/place.rs`), settled before anything is downloaded and
 shown in the plan (with `--yes`, in a line before the build):
@@ -700,12 +701,71 @@ What it then does:
    build left there, becomes `<name>.old-<time>`. Only then does a kept prefix get `z:`
    back, when the support installer or a recipe needs it; it goes again before the app is
    made.
+   Before the switch, the player's files are brought into `game.new` (below).
 4. The support installer, the finished app in place of the old one, the override file, setup.
 5. The old app is deleted, unless it has a prefix inside (from before this design): that
    one is renamed `<name>.old-<time>.app`.
 
-The output names every `*.old-*` and `*.failed-*` folder still there: saves in them are
-copied by hand, and deleting them is the player's decision.
+The output names every `*.old-*` and `*.failed-*` folder still there: deleting them is the
+player's decision.
+
+**The player's files** (a depot build). Before anything is brought along, the build writes
+`.gogo-files.json` into `game.new`: for each file size, modification and change time, and
+size and modification time of the file it was copied from. What GOG's support installer
+wrote is added later, in a list of its own. After a kill beside it, everything new is in a
+third list, as it can be the installer's or the player's, but for the names of files that
+were brought along: those stay the player's. The next rebuild compares the old `game/` with
+it:
+
+| Old file | What happens |
+|---|---|
+| recorded, unchanged | nothing: it is the build's |
+| changed or not recorded, and the new build has no such file | brought along |
+| changed, and the new build has the same original | brought along |
+| changed, and the new build's original differs (by size or time: also when the same build was downloaded again), or nobody knows | the new build's is used, the old one put aside |
+| the support installer's, unchanged since | the one this run of it writes is used. If it writes none: brought along when the new build has no such file or the same original, else put aside |
+| from the third list, unchanged since | brought along, but if this run of the installer writes one, that is used and the old one put aside |
+
+A game without a record (built before there was one):
+
+| Old file | What happens |
+|---|---|
+| identical to the new build's | nothing |
+| changed later than the app's `gogo-launch.toml` was written, and the new build has no such file | brought along |
+| the same, and the new build has one | put aside |
+| any other | put aside: nobody can tell whose it is |
+
+- A change time only ever keeps a file. When every `goggame-*.info` has a new one, the folder
+  was copied to another disk, and change times say nothing.
+- The game can write into its folder, so a record counts only when its SHA-256 is in
+  `<data_root>/game-moves/<gogid>.records`. With any other the game has no record.
+- Never brought along, only put aside, as they would start another program, undo an update or
+  lead gogo's own writing elsewhere: `goggame-*` in the game's folder and one folder down
+  (where gogo looks for them), a link there to a folder that has one, `ddraw.dll`, `ddraw.ini`,
+  cnc-ddraw's `Shaders/`, and any link called `Shaders` or below such a folder.
+- Names are compared without regard to case and Unicode form. When the disk tells two names
+  apart that are one for the game, the first is brought along and the other put aside.
+- Links are brought along as links and never followed; what would have to go through one is put
+  aside. Pipes and sockets are named and stay. A folder or file that can't be read stops the
+  rebuild before the switch.
+- A file locked in Finder is brought along, but the copy isn't locked: a locked one could be
+  neither replaced nor deleted by a later build.
+- Put aside is `<data_root>/saves-aside/<gogid>/<time>/`: `game/` for files with another version
+  in the game, `unsure/` for those nobody can tell about, `overwritten/` for what the support
+  installer had written over a file that was brought along. When something else has a name there
+  already, the folder gets a number (`game.2/`). gogo never deletes them once the files are
+  switched.
+- After the support installer, the files brought along are put back as they were, and only now
+  come the links (the installer would write through them) and what an earlier run of it wrote.
+  What it put in their place goes to `overwritten/`. If a game runs by then, the rebuild fails.
+  Whether it wrote a file the build ships is told from the record: such a file isn't as it was
+  laid any more.
+- When the game was last built from an installer, `game/` is from the depot build before that:
+  its files are brought along, and the output says that newer saves aren't among them.
+- What the game writes into the old folder after the comparison isn't in the new one. The old
+  folder stays, and the output says so.
+- An installer build brings nothing along, and neither does a depot build from the folder an
+  installer build plays in: the output says where those saves are.
 
 **A failure** puts the app, the game files (or the installer's prefix), the override file,
 `state.toml` and `launch.conf` back. The new files or prefix, which may have been played,
@@ -721,14 +781,14 @@ game runs by then, nothing is put back. A game's first build has nothing to go b
 **A kill** is settled by the game's next build from
 `<data_root>/game-moves/<gogid>.rebuild.json`, synced to disk before the renames it
 announces. It isn't in the game's folder, which can hold anything, and it holds names of the
-form gogo makes, not paths (but for the app's). One with another `schema`, or that says
-anything else, is refused and nothing is changed. The stages:
+form gogo makes and relative ones of the player's files, not paths (but for the app's). One
+with another `schema`, or that says anything else, is refused and nothing is changed. The stages:
 
 | Stage | What the next build does first |
 |---|---|
-| copying | deletes `game.new`; `prefix.new` becomes `prefix.failed-<time>` |
+| copying | deletes `game.new` and what was put aside; `prefix.new` becomes `prefix.failed-<time>` |
 | switching, the new files not in place | puts the old ones back; anything else at their place becomes `*.failed-<time>` |
-| switched, depot | goes on from the new `game/`, which may have been played |
+| switched, depot | goes on from the new `game/`, which may have been played. If the support installer's changes weren't undone yet: missing files and links of the player are brought over, and where the game has another version, the old one is put aside. (An undo that had put the old `game/` back needs none of that.) The output names the folder with what was put aside, which the killed build couldn't |
 | switched, installer, the new app not in place | puts the old prefix back, the new one aside |
 | the new app in place | goes on from it |
 

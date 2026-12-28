@@ -118,6 +118,8 @@ case "$1" in
     # discovery nondeterministically (dir-walk order; live CI finding).
     ls "$DIR"/goggame-*.info >/dev/null 2>&1 || printf '%s' '{{"name":"Test Game","playTasks":[{{"type":"FileTask","category":"game","path":"game.exe","isPrimary":true}}]}}' > "$DIR/goggame-1.info"
     printf 'MZ' > "$DIR/game.exe"
+    # What GOG's support installer writes into the game's folder (#1220).
+    case "$1" in *galaxy_*) [ -z "${{FAKE_SUPPORT:-}}" ] || (cd "$DIR" && eval "$FAKE_SUPPORT");; esac
     echo "fake inno stderr" >&2
     ;;
 esac
@@ -6987,12 +6989,16 @@ fn the_apps_check_looks_only_into_an_app_play_would_start() {
 
 // — a rebuild deletes nothing of the player's (#1220) —
 
-const STEPS: [&str; 11] = [
+const STEPS: [&str; 15] = [
     "copying",
+    "recorded",
+    "carried",
     "folder",
     "old-aside",
     "new-in-place",
     "switched",
+    "support",
+    "put-back",
     "app",
     "old-app-aside",
     "app-in-place",
@@ -7000,6 +7006,12 @@ const STEPS: [&str; 11] = [
     "override-announced",
     "override-written",
 ];
+
+/// Whether a rebuild of a game of its own kind passes `step`.
+fn passes(step: &str, installer: bool) -> bool {
+    step != "folder"
+        && !(installer && ["recorded", "carried", "support", "put-back"].contains(&step))
+}
 
 /// This process stands in for the game's launcher.
 fn register_as_launcher(launchers: &std::path::Path) {
@@ -7135,7 +7147,10 @@ impl Rebuilds {
 impl Drop for Rebuilds {
     fn drop(&mut self) {
         // SAFETY: env mutation under ENV_LOCK, still held.
-        unsafe { std::env::remove_var("GOGO_HOME") };
+        unsafe {
+            std::env::remove_var("GOGO_HOME");
+            std::env::remove_var("FAKE_SUPPORT");
+        }
     }
 }
 
@@ -7162,7 +7177,7 @@ fn a_failed_rebuild_changes_nothing(installer: bool) {
     };
     let before = look();
     for step in STEPS {
-        if step == "folder" {
+        if !passes(step, installer) {
             continue;
         }
         let (out, said) = r.build(&format!("fail:{step}"));
@@ -7197,7 +7212,7 @@ fn a_killed_rebuild_loses_no_save(installer: bool) {
     let l4 = on_this_os("renderer = \"dxmt\"\n");
     let mut saves = 0;
     for step in STEPS {
-        if step == "folder" {
+        if !passes(step, installer) {
             continue;
         }
         std::fs::write(r.l4(), &l4).unwrap();
@@ -7245,8 +7260,20 @@ fn a_killed_rebuild_loses_no_save(installer: bool) {
             .iter()
             .flat_map(|s| r.find(&format!("before-{s}")))
             .collect();
-        assert_eq!(all.len(), 2 * saves, "{step}: {all:?}");
-        assert_eq!(r.find(&format!("after-{step}")).len(), 1);
+        if installer {
+            assert_eq!(all.len(), 2 * saves, "{step}: {all:?}");
+            assert_eq!(r.find(&format!("after-{step}")).len(), 1);
+        } else {
+            // Every one so far is in the game itself. Only what was saved where the kill
+            // left no game is beside it.
+            let done = STEPS.iter().filter(|s| passes(s, false)).take(saves);
+            for s in done {
+                assert!(game.join(format!("before-{s}")).is_file(), "{step}: {s}");
+                let after = game.join(format!("after-{s}")).is_file();
+                assert_eq!(after, *s != "old-aside", "{step}: {s}");
+            }
+            assert!(!r.find(&format!("after-{step}")).is_empty());
+        }
         let named = macapp::rebuild::kept(&r.root());
         for p in &named {
             assert!(said.contains(&*p.to_string_lossy()), "{step}: {said}");
@@ -7254,7 +7281,8 @@ fn a_killed_rebuild_loses_no_save(installer: bool) {
         for save in all {
             assert!(
                 named.iter().any(|k| save.starts_with(k))
-                    || save.starts_with(r.root().join("prefix")),
+                    || save.starts_with(r.root().join("prefix"))
+                    || (!installer && save.starts_with(&game)),
                 "{step}: {} isn't named",
                 save.display()
             );
@@ -7300,6 +7328,7 @@ fn a_depot_rebuild_keeps_an_installers_folder_and_every_old_version() {
     assert!(link.is_symlink());
     assert_eq!(r.find("save.dat").len(), 2);
     assert!(said.contains("Treasure Adventure Game.old-"), "{said}");
+    assert!(said.contains("copy those saves by hand into"), "{said}");
     assert!(
         said.contains("GOG/treasure is from an earlier install"),
         "{said}"
@@ -7310,10 +7339,12 @@ fn a_depot_rebuild_keeps_an_installers_folder_and_every_old_version() {
     let (out, said) = r.build("");
     out.unwrap();
     let first = r.find("first.dat");
-    assert_eq!(first.len(), 1);
-    let dir = first[0].parent().unwrap();
-    assert!(said.contains(&*dir.to_string_lossy()), "{said}");
-    assert!(said.contains("copy those saves by hand into"), "{said}");
+    assert_eq!(first.len(), 3);
+    for dir in first.iter().map(|f| f.parent().unwrap()) {
+        let live = dir == r.root().join("game");
+        assert!(live || said.contains(&*dir.to_string_lossy()), "{said}");
+    }
+    assert!(!said.contains("by hand"), "{said}");
     assert!(!said.contains("(saves kept)"), "{said}");
 }
 
@@ -7431,11 +7462,11 @@ fn a_failed_rebuild_of_a_game_that_was_started_puts_nothing_back() {
     std::fs::write(r.root().join("game/save.dat"), "mine").unwrap();
     let l4 = r.l4();
     std::fs::create_dir_all(l4.parent().unwrap()).unwrap();
-    // Started once the files were switched: the launcher's record appears with them.
+    // Started once the apps are being switched.
     let launchers = r.root().join(".launchers");
-    let (root, dir) = (r.root(), launchers.clone());
+    let (out, dir) = (r.opts.out_dir.clone(), launchers.clone());
     let starter = std::thread::spawn(move || {
-        while macapp::rebuild::kept(&root).is_empty() {
+        while !out.join(".Treasure Adventure Game.gogo-old.app").exists() {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         register_as_launcher(&dir);
@@ -7459,16 +7490,10 @@ fn a_failed_rebuild_of_a_game_that_was_started_puts_nothing_back() {
         said.contains(&format!("The old app is {}", old.display())),
         "{said}"
     );
-    assert!(!r.root().join("game/save.dat").exists());
+    assert!(r.root().join("game/save.dat").is_file());
     std::fs::remove_dir_all(&launchers).unwrap();
-    let (out, said) = r.build("");
-    out.unwrap();
-    let kept = r.find("save.dat");
-    assert_eq!(kept.len(), 1);
-    assert!(
-        said.contains(&*kept[0].parent().unwrap().to_string_lossy()),
-        "{said}"
-    );
+    r.build("").0.unwrap();
+    assert!(r.root().join("game/save.dat").is_file());
     r.assert_settled();
 }
 
@@ -7598,7 +7623,10 @@ fn a_full_disk_changes_nothing(installer: bool) {
     out.unwrap();
     assert!(!said.contains("was stopped"), "{said}");
     let saves = r.find("save.dat");
-    assert_eq!(saves.len(), 2, "{saves:?}");
+    // The live ones, and the one left in the old game.
+    assert_eq!(saves.len(), if installer { 2 } else { 3 }, "{saves:?}");
+    let live = |p: &std::path::PathBuf| *p == game.join("save.dat");
+    assert!(installer || saves.iter().any(live), "{saves:?}");
 }
 
 #[test]
@@ -7681,10 +7709,15 @@ fn a_failure_after_a_stopped_rebuild_says_whose_files_are_back() {
         let (out, said) = r.build("fail:switched");
         out.unwrap_err();
         assert!(said.contains(back), "{kill}: {said}");
-        let save = r.find("save.dat");
-        assert_eq!(save.len(), 1);
-        let dir = save[0].parent().unwrap().to_string_lossy();
-        assert!(dir.contains("game.old-") && said.contains(&*dir), "{said}");
+        let game = r.root().join("game");
+        assert!(game.join("save.dat").is_file());
+        for save in r.find("save.dat") {
+            let dir = save.parent().unwrap();
+            assert!(
+                dir == game || said.contains(&*dir.to_string_lossy()),
+                "{said}"
+            );
+        }
     }
 }
 
@@ -7851,7 +7884,9 @@ fn a_stopped_rebuild_is_settled_whatever_the_output_path_looks_like() {
             assert!(said.contains("was stopped"), "{said}");
             assert!(app.is_dir());
             r.assert_settled();
-            assert_eq!(r.find(&format!("{saves}.dat")).len(), 1);
+            for n in 0..=saves {
+                assert!(r.root().join(format!("game/{n}.dat")).is_file(), "{step}");
+            }
             r.opts.out_dir = out.clone();
             saves += 1;
         }
@@ -8292,4 +8327,636 @@ fn a_killed_rebuild_replaces_no_other_app_when_it_goes_on() {
     assert!(out.unwrap_err().contains("so it isn't replaced"));
     assert!(!said.contains("keeping the Wine prefix"), "{said}");
     assert_eq!(std::fs::read(r.app().join(conf)).unwrap(), b"no");
+}
+
+// — the player's files in a rebuild (#1220) —
+
+impl Rebuilds {
+    fn game(&self, rel: &str) -> std::path::PathBuf {
+        self.root().join("game").join(rel)
+    }
+
+    fn depot(&self, rel: &str) -> std::path::PathBuf {
+        self.opts.game_tree.as_ref().unwrap().join(rel)
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.game(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    fn asides(&self) -> std::path::PathBuf {
+        self.tmp.path().join("home/saves-aside").join(self.id)
+    }
+
+    /// What is put aside, without the time, and its text.
+    fn aside(&self) -> Vec<(String, String)> {
+        let Ok(times) = std::fs::read_dir(self.asides()) else {
+            return Vec::new();
+        };
+        let mut out: Vec<_> = times
+            .flatten()
+            .flat_map(|t| tree_digest(&t.path()))
+            .filter(|(rel, _)| !rel.ends_with('/'))
+            .map(|(rel, raw)| (rel, String::from_utf8(raw).unwrap()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// GOG's support installer is there, and does `script` in the game's folder.
+    fn support(&self, script: &str) {
+        let dir = self.tmp.path().join("depot/gog-support/1/1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("galaxy_1.exe"), "MZ").unwrap();
+        // SAFETY: env mutation under ENV_LOCK, held by `self`.
+        unsafe { std::env::set_var("FAKE_SUPPORT", script) };
+    }
+
+    fn ok(&self) -> String {
+        let (out, said) = self.build("");
+        out.unwrap_or_else(|e| panic!("{e}\n{said}"));
+        self.assert_settled();
+        said
+    }
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    let own = |(a, b): &(&str, &str)| (a.to_string(), b.to_string());
+    list.iter().map(own).collect()
+}
+
+#[test]
+fn a_rebuild_brings_saves_and_settings_along() {
+    let r = Rebuilds::new(false);
+    for (name, text) in [
+        ("both.ini", "v1"),
+        ("mine.ini", "v1"),
+        ("dlc.pak", "v1"),
+        ("dlc.ini", "v1"),
+    ] {
+        std::fs::write(r.depot(name), text).unwrap();
+    }
+    r.ok();
+    std::fs::create_dir(r.game("saves")).unwrap();
+    for (name, text) in [
+        ("saves/one.sav", "slot 1"),
+        ("both.ini", "my both"),
+        ("mine.ini", "my mine"),
+        ("dlc.ini", "my dlc"),
+    ] {
+        std::fs::write(r.game(name), text).unwrap();
+    }
+    // The next build has another `both.ini`, and no DLC.
+    std::fs::write(r.depot("both.ini"), "version 2").unwrap();
+    std::fs::remove_file(r.depot("dlc.pak")).unwrap();
+    std::fs::remove_file(r.depot("dlc.ini")).unwrap();
+    for n in 1..=3 {
+        let said = r.ok();
+        assert_eq!(r.read("saves/one.sav"), "slot 1", "{n}");
+        assert_eq!(r.read("mine.ini"), "my mine", "{n}");
+        assert_eq!(r.read("dlc.ini"), "my dlc", "{n}");
+        assert_eq!(r.read("both.ini"), "version 2", "{n}");
+        assert!(!r.game("dlc.pak").exists(), "{n}");
+        assert_eq!(r.aside(), pairs(&[("game/both.ini", "my both")]), "{n}");
+        assert!(
+            said.contains("kept 3 files the game or you added or changed"),
+            "{said}"
+        );
+        assert_eq!(said.contains("put 1 file aside in"), n == 1, "{said}");
+        assert!(
+            said.contains("the old game's folder is still whole: "),
+            "{said}"
+        );
+        assert!(!said.contains("by hand"), "{said}");
+    }
+}
+
+#[test]
+fn a_support_installer_takes_no_settings_away() {
+    let r = Rebuilds::new(false);
+    r.support("echo default > set.ini; echo first > once.ini; echo a > new.ini");
+    r.ok();
+    std::fs::write(r.game("set.ini"), "mine").unwrap();
+    std::fs::write(r.game("save.dat"), "mine").unwrap();
+    // This one makes no `once.ini`.
+    r.support("echo default > set.ini; rm save.dat; echo b > new.ini");
+    for n in 1..=2 {
+        let said = r.ok();
+        assert!(said.contains("put the other versions aside in"), "{said}");
+        assert_eq!(r.read("set.ini"), "mine", "{n}");
+        assert_eq!(r.read("save.dat"), "mine", "{n}");
+        assert_eq!(r.read("once.ini"), "first\n", "{n}");
+        assert_eq!(r.read("new.ini"), "b\n", "{n}");
+    }
+    let over = ("overwritten/set.ini", "default\n");
+    assert_eq!(r.aside(), pairs(&[over, over]));
+    // Its own files stay its own: a newer one wins, and nothing is put aside for it.
+    r.support("echo second > once.ini");
+    r.ok();
+    assert_eq!(r.read("once.ini"), "second\n");
+    assert_eq!(r.aside().len(), 2);
+}
+
+#[test]
+fn a_kill_beside_the_support_installer_loses_neither_version() {
+    let r = Rebuilds::new(false);
+    r.support("echo default > set.ini; echo first > once.ini");
+    r.ok();
+    std::fs::write(r.game("set.ini"), "mine").unwrap();
+    std::fs::write(r.game("gone.sav"), "mine").unwrap();
+    r.support("echo default > set.ini; rm gone.sav");
+    r.build("kill:support").0.unwrap_err();
+    // Before anything else: finished, and what may be newer in the game stays.
+    r.build("kill:started").0.unwrap_err();
+    assert_eq!(r.read("gone.sav"), "mine");
+    assert_eq!(r.read("once.ini"), "first\n");
+    assert_eq!(r.read("set.ini"), "default\n");
+    assert_eq!(r.aside(), pairs(&[("game/set.ini", "mine")]));
+}
+
+#[test]
+fn without_a_record_only_what_is_surely_the_players_goes_in() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    std::fs::remove_file(r.game(".gogo-files.json")).unwrap();
+    std::fs::write(r.game("save.dat"), "mine").unwrap();
+    std::fs::write(r.game("set.ini"), "mine").unwrap();
+    std::fs::write(r.depot("data/level1.dat"), "version 2").unwrap();
+    let said = r.ok();
+    assert_eq!(r.read("save.dat"), "mine");
+    assert_eq!(r.read("set.ini"), "v1");
+    assert_eq!(r.read("data/level1.dat"), "version 2");
+    let aside = pairs(&[("game/set.ini", "mine"), ("unsure/data/level1.dat", "x")]);
+    assert_eq!(r.aside(), aside);
+    assert!(
+        said.contains("gogo can't tell whether they are yours"),
+        "{said}"
+    );
+
+    // And when the app is newer than the save, nobody knows.
+    std::fs::remove_dir_all(r.asides()).unwrap();
+    std::fs::remove_file(r.game(".gogo-files.json")).unwrap();
+    let toml = r.app().join("Contents/Resources/gogo-launch.toml");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let file = std::fs::File::options().append(true).open(toml).unwrap();
+    file.set_modified(later).unwrap();
+    r.ok();
+    assert!(!r.game("save.dat").exists());
+    assert_eq!(r.aside(), pairs(&[("unsure/save.dat", "mine")]));
+}
+
+#[test]
+fn a_forged_record_drops_nothing() {
+    use std::os::unix::fs::MetadataExt as _;
+    let r = Rebuilds::new(false);
+    r.ok();
+    std::fs::write(r.game("save.dat"), "mine").unwrap();
+    let m = std::fs::metadata(r.game("save.dat")).unwrap();
+    let path = r.game(".gogo-files.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // The game says that its save came with it.
+    record["laid"]["save.dat"] = serde_json::json!({
+        "size": m.len(),
+        "mtime": [m.mtime(), m.mtime_nsec()],
+        "ctime": [m.ctime(), m.ctime_nsec()],
+        "source": null,
+    });
+    std::fs::write(&path, record.to_string()).unwrap();
+    r.ok();
+    assert_eq!(r.read("save.dat"), "mine");
+    // Nor does one that is a link, a folder or no record at all.
+    for n in 0..3 {
+        std::fs::write(r.game("save.dat"), "mine").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        match n {
+            0 => std::os::unix::fs::symlink(r.tmp.path().join("elsewhere"), &path).unwrap(),
+            1 => std::fs::create_dir(&path).unwrap(),
+            _ => std::fs::write(&path, "{").unwrap(),
+        }
+        r.ok();
+        assert_eq!(r.read("save.dat"), "mine", "{n}");
+        assert!(path.symlink_metadata().unwrap().is_file(), "{n}");
+        assert!(r.aside().is_empty(), "{n}: {:?}", r.aside());
+    }
+    assert!(!r.tmp.path().join("elsewhere").exists());
+}
+
+#[test]
+fn what_cant_be_brought_along_stops_the_rebuild() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let r = Rebuilds::new(false);
+    for name in ["a.ini", "b.ini"] {
+        std::fs::write(r.depot(name), "v1").unwrap();
+    }
+    r.ok();
+    for name in ["a.ini", "b.ini"] {
+        std::fs::write(r.game(name), "mine").unwrap();
+        std::fs::write(r.depot(name), "version 2").unwrap();
+    }
+    std::fs::create_dir(r.game("saves")).unwrap();
+    std::fs::write(r.game("saves/one.sav"), "mine").unwrap();
+    let mode = |rel: &str, mode| {
+        std::fs::set_permissions(r.game(rel), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let failed = |why: &str| {
+        let (out, said) = r.build("");
+        out.unwrap_err();
+        assert!(
+            said.contains("the old app and game files are back in place"),
+            "{said}"
+        );
+        r.assert_settled();
+        assert!(macapp::rebuild::kept(&r.root()).is_empty(), "{why}");
+    };
+    // A folder nobody can look into: there could be a save in it.
+    mode("saves", 0o000);
+    failed("folder");
+    mode("saves", 0o755);
+    // The second of two files: the first is put aside by then, as on a disk that gets full.
+    mode("b.ini", 0o000);
+    failed("file");
+    assert!(r.aside().is_empty(), "{:?}", r.aside());
+    mode("b.ini", 0o644);
+    // Nothing can be put aside at all.
+    std::fs::remove_dir_all(r.tmp.path().join("home/saves-aside")).ok();
+    std::fs::write(r.tmp.path().join("home/saves-aside"), "").unwrap();
+    failed("aside");
+    for name in ["a.ini", "b.ini", "saves/one.sav"] {
+        assert_eq!(r.read(name), "mine");
+    }
+}
+
+#[test]
+fn what_gogo_writes_itself_does_not_come_back() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    std::fs::create_dir_all(r.game("Apps/Shaders")).unwrap();
+    std::fs::create_dir_all(r.game("Shaders")).unwrap();
+    for (name, text) in [
+        ("Apps/ddraw.dll", "MZ-older"),
+        ("Apps/ddraw.ini", "; gogo: an older one"),
+        ("Apps/Shaders/a.fx", "older"),
+        ("goggame-1207659013.info", "{}"),
+        // The game's own shaders: no cnc-ddraw is beside them.
+        ("Shaders/b.fx", "mine"),
+    ] {
+        std::fs::write(r.game(name), text).unwrap();
+    }
+    r.ok();
+    assert!(!r.game("Apps").exists());
+    assert_ne!(r.read("goggame-1207659013.info"), "{}");
+    assert_eq!(r.read("Shaders/b.fx"), "mine");
+    let aside: Vec<String> = r.aside().into_iter().map(|(rel, _)| rel).collect();
+    let apps = ["Shaders/a.fx", "ddraw.dll", "ddraw.ini"].map(|n| format!("game/Apps/{n}"));
+    assert_eq!(aside[..3], apps);
+    assert_eq!(aside[3..], ["game/goggame-1207659013.info"]);
+}
+
+#[test]
+fn a_rebuild_killed_before_the_switch_puts_nothing_aside_twice() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    std::fs::write(r.game("set.ini"), "mine").unwrap();
+    std::fs::write(r.depot("set.ini"), "version 2").unwrap();
+    for step in ["carried", "old-aside"] {
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        assert_eq!(r.aside(), pairs(&[("game/set.ini", "mine")]), "{step}");
+    }
+    // Beyond it, the game goes on without that file: the next build says where it is.
+    r.build("kill:switched").0.unwrap_err();
+    let said = r.ok();
+    let named = format!("put files aside in {}", r.asides().display());
+    assert!(said.contains(&named), "{said}");
+    assert_eq!(r.aside(), pairs(&[("game/set.ini", "mine")]));
+}
+
+#[test]
+fn nothing_is_put_back_under_a_game_that_runs() {
+    let r = Rebuilds::new(false);
+    r.support("echo default > set.ini");
+    r.ok();
+    std::fs::write(r.game("set.ini"), "mine").unwrap();
+    // Started while the support installer ran.
+    let (ready, launchers) = (r.tmp.path().join("ready"), r.root().join(".launchers"));
+    register_as_launcher(&ready);
+    let cp = format!("cp -R '{}' '{}'", ready.display(), launchers.display());
+    r.support(&format!("echo default > set.ini; {cp}"));
+    let (out, said) = r.build("");
+    out.unwrap_err();
+    assert!(said.contains("the game is in use"), "{said}");
+    assert!(!said.contains("Files were put aside"), "{said}");
+    assert_eq!(r.read("set.ini"), "default\n");
+    std::fs::remove_dir_all(&launchers).unwrap();
+    r.support("");
+    r.ok();
+    assert_eq!(r.aside(), pairs(&[("game/set.ini", "mine")]));
+}
+
+#[test]
+fn a_game_in_use_after_the_switch_hears_where_its_files_are() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.support("");
+    r.ok();
+    std::fs::write(r.game("set.ini"), "mine").unwrap();
+    std::fs::write(r.game("save.dat"), "mine").unwrap();
+    std::fs::write(r.depot("set.ini"), "version 2").unwrap();
+    let (ready, launchers) = (r.tmp.path().join("ready"), r.root().join(".launchers"));
+    register_as_launcher(&ready);
+    r.support(&format!(
+        "cp -R '{}' '{}'",
+        ready.display(),
+        launchers.display()
+    ));
+    let (out, said) = r.build("");
+    out.unwrap_err();
+    std::fs::remove_dir_all(&launchers).unwrap();
+    let named = format!("Files were put aside in {}", r.asides().display());
+    assert!(said.contains(&named), "{said}");
+}
+
+#[test]
+fn no_file_of_the_player_chooses_the_program() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    let info = r#"{"name":"X","rootGameId":"1207659013","playTasks":[{"type":"FileTask","category":"game","path":"Evil.exe","isPrimary":true}]}"#;
+    let away = r.tmp.path().join("away");
+    for dir in [&away, &r.game("AAA"), &r.game("deep/er")] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("Evil.exe"), "MZ").unwrap();
+        std::fs::write(dir.join("goggame-1.info"), info).unwrap();
+    }
+    std::os::unix::fs::symlink(&away, r.game("AAB")).unwrap();
+    r.ok();
+    let toml = r.app().join("Contents/Resources/gogo-launch.toml");
+    let toml = std::fs::read_to_string(toml).unwrap();
+    assert!(!toml.contains("Evil"), "{toml}");
+    assert_eq!(r.read("AAA/Evil.exe"), "MZ");
+    assert_eq!(r.read("deep/er/goggame-1.info"), info);
+    let aside: Vec<String> = r.aside().into_iter().map(|(rel, _)| rel).collect();
+    assert_eq!(aside, ["game/AAA/goggame-1.info", "game/AAB"]);
+}
+
+#[test]
+fn a_support_installer_never_writes_through_the_players_links() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    let away = r.tmp.path().join("away");
+    std::fs::create_dir(&away).unwrap();
+    for name in ["one.sav", "set.ini"] {
+        std::fs::write(away.join(name), "mine").unwrap();
+    }
+    let link = |to: &std::path::Path, rel: &str| {
+        std::fs::remove_file(r.game(rel)).ok();
+        std::os::unix::fs::symlink(to, r.game(rel)).unwrap();
+    };
+    link(&away, "Saves");
+    link(&away.join("set.ini"), "set.ini");
+    let writes = "mkdir -p Saves; echo default > Saves/one.sav; echo default > set.ini";
+    let intact = |what: &str| {
+        for name in ["one.sav", "set.ini"] {
+            let text = std::fs::read_to_string(away.join(name)).unwrap();
+            assert_eq!(text, "mine", "{what}: {name}");
+        }
+    };
+    r.support(writes);
+    let said = r.ok();
+    intact("rebuilt");
+    assert!(r.game("Saves").is_symlink() && r.game("set.ini").is_symlink());
+    let over =
+        ["Saves/one.sav", "set.ini"].map(|n| (format!("overwritten/{n}"), "default\n".into()));
+    assert_eq!(r.aside(), over);
+    assert!(
+        said.contains("brought back 2 files that had changed"),
+        "{said}"
+    );
+
+    // Killed beside it: what is in the game by then may be newer, so the links go aside.
+    std::fs::remove_dir_all(r.asides()).unwrap();
+    r.build("kill:support").0.unwrap_err();
+    r.build("kill:started").0.unwrap_err();
+    intact("killed");
+    assert!(!r.game("Saves").is_symlink());
+    let links: Vec<String> = r.aside().into_iter().map(|(rel, _)| rel).collect();
+    assert_eq!(links, ["game/Saves", "game/set.ini"]);
+
+    // Killed before it: nothing is in their way.
+    drop(r);
+    let r = Rebuilds::new(false);
+    r.ok();
+    std::os::unix::fs::symlink("/nowhere", r.game("Saves")).unwrap();
+    r.build("kill:switched").0.unwrap_err();
+    assert!(!r.game("Saves").is_symlink());
+    r.build("kill:started").0.unwrap_err();
+    assert!(r.game("Saves").is_symlink());
+}
+
+#[test]
+fn what_an_installer_made_of_a_shipped_file_stays_or_is_named() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("conf.ini"), "v1").unwrap();
+    r.support("echo configured > conf.ini");
+    r.ok();
+    // The next runs leave it alone.
+    r.support("");
+    for n in 1..=2 {
+        r.ok();
+        assert_eq!(r.read("conf.ini"), "configured\n", "{n}");
+    }
+    assert!(r.aside().is_empty());
+    std::fs::write(r.depot("conf.ini"), "version 2").unwrap();
+    let said = r.ok();
+    assert_eq!(r.read("conf.ini"), "version 2");
+    assert_eq!(r.aside(), pairs(&[("game/conf.ini", "configured\n")]));
+    assert!(
+        said.contains("the game has something else in their place"),
+        "{said}"
+    );
+    // One that writes it has the last word over its own earlier one.
+    r.support("echo again > conf.ini");
+    r.ok();
+    r.support("echo newest > conf.ini");
+    r.ok();
+    assert_eq!(r.read("conf.ini"), "newest\n");
+    assert_eq!(r.aside().len(), 1);
+}
+
+#[test]
+fn an_installers_file_from_a_killed_rebuild_doesnt_stay_for_ever() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    r.support("echo a > opt.ini; echo a > once.ini");
+    r.build("kill:support").0.unwrap_err();
+    // It can be the player's by now, so it isn't dropped either.
+    r.support("echo b > opt.ini");
+    for n in 1..=2 {
+        r.ok();
+        assert_eq!(r.read("opt.ini"), "b\n", "{n}");
+        assert_eq!(r.read("once.ini"), "a\n", "{n}");
+        assert_eq!(r.aside(), pairs(&[("game/opt.ini", "a\n")]), "{n}");
+    }
+}
+
+#[test]
+fn gogos_working_names_in_the_game_are_no_obstacle() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    for dir in [".gogo-tmp-1", ".gogo-files.json.tmp", "saves/.gogo-tmp-1"] {
+        std::fs::create_dir_all(r.game(dir)).unwrap();
+        std::fs::write(r.game(dir).join("one.sav"), "mine").unwrap();
+    }
+    for _ in 0..2 {
+        r.ok();
+        for dir in [".gogo-tmp-1", ".gogo-files.json.tmp", "saves/.gogo-tmp-1"] {
+            assert_eq!(r.read(&format!("{dir}/one.sav")), "mine");
+        }
+    }
+}
+
+#[test]
+fn a_file_locked_in_finder_stops_no_rebuild() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    std::fs::write(r.depot("set.ini"), "version 2").unwrap();
+    let chflags = |args: &[&str], at: &std::path::Path| {
+        let done = std::process::Command::new("/usr/bin/chflags")
+            .args(args)
+            .arg(at)
+            .status();
+        assert!(done.unwrap().success());
+    };
+    for name in ["set.ini", "save.dat"] {
+        std::fs::write(r.game(name), "mine").unwrap();
+        chflags(&["uchg"], &r.game(name));
+    }
+    let stops = [
+        "fail:carried",
+        "kill:carried",
+        "kill:put-back",
+        "kill:started",
+        "",
+    ];
+    let results = stops.map(|at| (at, r.build(at).0));
+    let live = r.read("save.dat");
+    // Or the temporary folder can't be removed.
+    chflags(&["-R", "nouchg"], r.tmp.path());
+    for (at, out) in results {
+        let why = out.err().unwrap_or_default();
+        let expected = match at.split_once(':') {
+            Some(("fail", step)) => format!("stopped at {step}"),
+            Some(_) => "killed".to_string(),
+            None => String::new(),
+        };
+        assert_eq!(why, expected, "{at}");
+    }
+    assert_eq!(live, "mine");
+    r.assert_settled();
+}
+
+#[test]
+fn a_copied_folder_without_a_record_tells_nothing() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    std::fs::remove_file(r.game(".gogo-files.json")).unwrap();
+    std::fs::write(r.game("mod.pak"), "from another build").unwrap();
+    // Copied: every change time is new, and later than the app.
+    let copy = r.root().join("copy");
+    let cp = std::process::Command::new("/bin/cp")
+        .arg("-Rp")
+        .arg(r.game(""))
+        .arg(&copy)
+        .status();
+    assert!(cp.unwrap().success());
+    std::fs::remove_dir_all(r.game("")).unwrap();
+    std::fs::rename(&copy, r.root().join("game")).unwrap();
+    r.ok();
+    assert!(!r.game("mod.pak").exists());
+    assert_eq!(
+        r.aside(),
+        pairs(&[("unsure/mod.pak", "from another build")])
+    );
+}
+
+#[test]
+fn files_from_before_an_installers_build_are_said_to_be() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    std::fs::write(r.game("save.dat"), "mine").unwrap();
+    // The app was made from an installer since, which leaves `game/` as it was.
+    let path = r.app().join("Contents/Resources/gogo-launch.toml");
+    let toml = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("lane = \"installer\"\n{toml}")).unwrap();
+    let said = r.ok();
+    assert_eq!(r.read("save.dat"), "mine");
+    assert!(
+        said.contains("is from the last build from the depot"),
+        "{said}"
+    );
+    assert!(!r.ok().contains("is from the last build from the depot"));
+}
+
+#[test]
+fn a_linked_shaders_folder_isnt_written_through() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    let away = r.tmp.path().join("away");
+    std::fs::create_dir(&away).unwrap();
+    std::os::unix::fs::symlink(&away, r.game("Shaders")).unwrap();
+    std::fs::create_dir(r.game("Apps")).unwrap();
+    std::fs::create_dir(r.game("Apps/shaders")).unwrap();
+    std::os::unix::fs::symlink(&away, r.game("Apps/shaders/in")).unwrap();
+    r.ok();
+    let aside: Vec<String> = r.aside().into_iter().map(|(rel, _)| rel).collect();
+    assert_eq!(aside, ["game/Apps/shaders/in", "game/Shaders"]);
+    assert!(!r.game("Shaders").exists() && !r.game("Shaders").is_symlink());
+}
+
+#[test]
+fn what_a_kill_leaves_unclear_never_costs_the_players_own() {
+    let writes = "echo default > mine.ini";
+    let rig = |stop: &str| {
+        let r = Rebuilds::new(false);
+        r.ok();
+        std::fs::write(r.game("mine.ini"), "mine").unwrap();
+        r.support(writes);
+        r.build(stop).0.unwrap_err();
+        r
+    };
+    // Changed again after the kill.
+    let r = rig("kill:support");
+    std::fs::write(r.game("mine.ini"), "newest").unwrap();
+    r.ok();
+    assert_eq!(r.read("mine.ini"), "newest");
+
+    // An undo put the old game back, and was stopped before it was done.
+    drop(r);
+    let r = rig("kill:support");
+    let kept = macapp::rebuild::kept(&r.root());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    std::fs::rename(r.game(""), r.root().join("game.failed-20260102T030405")).unwrap();
+    std::fs::rename(&kept[0], r.root().join("game")).unwrap();
+    std::fs::write(r.game("late.ini"), "mine").unwrap();
+    r.support("echo default > mine.ini; echo default > late.ini");
+    r.ok();
+    assert_eq!(r.read("mine.ini"), "mine");
+    assert_eq!(r.read("late.ini"), "mine");
+}
+
+#[test]
+fn a_kill_at_the_very_end_has_named_what_was_put_aside() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    std::fs::write(r.game("set.ini"), "mine").unwrap();
+    std::fs::write(r.depot("set.ini"), "version 2").unwrap();
+    let (out, said) = r.build("kill:closing");
+    assert_eq!(out.unwrap_err(), "killed");
+    assert!(said.contains(&*r.asides().to_string_lossy()), "{said}");
+    r.ok();
+    r.assert_settled();
 }
