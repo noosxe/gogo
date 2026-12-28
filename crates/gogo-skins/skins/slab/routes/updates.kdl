@@ -2,12 +2,16 @@ route "updates" {
     let hints="{updates}"
     // Rows are one line high, so the table drops columns in a narrow window instead of wrapping: the Installed version first, then the Download size, so the title keeps 160 px beside the three-item Actions column. The widths are the window less the top bar's chrome and the columns kept.
     let known="{updates | where state == available}"
+    // Updating works where the app runs on Linux and the game isn't a Mac build. The games of `updates` are those of `apps`, which say how each was built.
+    let macs="{apps | where entry_kind == app_bundle and game.update | len}"
+    let updatable="{app.os == linux ? (known | skip macs) : null}"
 
     row gap=@space.4 {
         use "page-title" title="Updates" grow=1
-        button "Check for updates" style="big" action="updates.check" id="check"
-        button "Update all" style="big key-lime" action="updates.apply_all" when="{(known | len) > 1}" id="apply-all"
+        button "Check for updates" style="big" action="updates.check" id="check" when="{app.os == linux}"
+        button "Update all" style="big key-lime" action="updates.apply_all" when="{(updatable | len) > 1}" id="apply-all"
     }
+    text "Updating isn't available for Mac games yet." style="hint" id="mac-note" when="{app.os == linux ? macs > 0 : hints}"
     text "No updates found." style="hint" id="empty" when="{(hints | len) == 0}"
 
     card title="Available updates" when="{hints}" id="available" {
@@ -18,8 +22,8 @@ route "updates" {
             col "Download" "{row.size != null ? fmt.bytes(row.size) : '—'}" mono=#true w=100 when="{app.width >= 736}"
             col "Actions" w=284 {
                 badge "Removes DLC" tone="warn" when="{row.removes_dlc and row.game.update_state == none}"
-                button "Update" style="small" action="game.update" args="{row.game.id}" label="Update {row.game.title}" when="{row.state == available and row.game.update_state == none}"
-                button "Continue update" style="small" action="game.update" args="{row.game.id}" label="Continue update of {row.game.title}" when="{row.state == available and row.game.update_state == download_stopped}"
+                button "Update" style="small" action="game.update" args="{row.game.id}" label="Update {row.game.title}" when="{row.state == available and row.game.update_state == none and app.os == linux and (apps | where game.id == row.game.id and entry_kind == app_bundle | len) == 0}"
+                button "Continue update" style="small" action="game.update" args="{row.game.id}" label="Continue update of {row.game.title}" when="{row.state == available and row.game.update_state == download_stopped and app.os == linux and (apps | where game.id == row.game.id and entry_kind == app_bundle | len) == 0}"
                 button "Finish update" style="small" action="nav.go" args="game {row.game.id}" label="Finish update of {row.game.title}" when="{row.game.update_state == half_laid}"
                 button "All builds" style="small" action="nav.go" args="game {row.game.id} builds" label="All builds of {row.game.title}"
             }
@@ -27,7 +31,7 @@ route "updates" {
     }
 
     // app-owned (design 26 §5): what updating everything would change, confirmed on the app's control
-    plan-card for="updates.apply_all" args="" placement="inline" labels="verb" layout="stacked" markers="arrow" id="plan" when="{known}" {
+    plan-card for="updates.apply_all" args="" placement="inline" labels="verb" layout="stacked" markers="arrow" id="plan" when="{updatable}" {
         part "frame" style="plan-frame"
         part "title" style="plan-title"
         part "badge" style="plan-badge"

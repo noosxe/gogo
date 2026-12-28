@@ -1,12 +1,13 @@
 route "apps" {
-    let installed="{apps}"
+    let installed="{apps}" macs="{apps | where entry_kind == app_bundle}"
 
     row gap=@space.4 wrap=#true {
         text "Apps" style="page-title" grow=1
-        button "Remove orphaned games…" style="danger" action="apps.prune_orphaned" args="false" id="prune"
-        button "Remove orphaned, keep settings…" style="danger" action="apps.prune_orphaned" args="true"
+        button "Remove orphaned games…" style="danger" action="apps.prune_orphaned" args="false" id="prune" when="{app.os == linux}"
+        button "Remove orphaned, keep settings…" style="danger" action="apps.prune_orphaned" args="true" when="{app.os == linux}"
     }
-    text "Orphaned: games whose menu entry is gone." style="hint" id="orphaned-note"
+    text "Orphaned: games whose menu entry is gone." style="hint" id="orphaned-note" when="{app.os == linux}"
+    text "Moving and removing aren't available for Mac games yet. In a terminal, gogo apps remove <id> removes a game with its saves; gogo apps list shows the ids." style="hint" id="mac-note" when="{app.os == linux ? macs : installed}"
     text "No installed games." style="hint" id="empty" when="{(installed | len) == 0}"
     each "a" in="{installed}" { use "app-entry" entry="{a}" }
 }
