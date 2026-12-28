@@ -4433,8 +4433,14 @@ fn linux_app_plan_lines(plan: &gogo::linuxapp::build::LinuxAppPlan) -> String {
         "game dir:",
         match &plan.gogid {
             Some(_) if plan.rebuild => format!(
-                "{} (rebuild: game files replaced, prefix and saves kept)",
-                plan.state.root.display()
+                "{} (rebuild: {})",
+                plan.state.root.display(),
+                if plan.game_tree.is_some() {
+                    "the prefix stays; the old game files are kept, and the new ones start \
+                     without what was saved in them"
+                } else {
+                    "a new prefix; the old one is kept, with its saves"
+                }
             ),
             Some(_) => plan.state.root.display().to_string(),
             None => format!(

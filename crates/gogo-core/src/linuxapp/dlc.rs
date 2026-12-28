@@ -312,7 +312,8 @@ pub fn render_list(l: &Listing) -> String {
 /// wanted ones: a rebuild's `--dlc` is the whole set, design 19 §1.2).
 pub fn update_hint(gogid: &str, dlcs: &[u64]) -> String {
     let flags: String = dlcs.iter().map(|d| format!(" --dlc {d}")).collect();
-    format!("gogo linux-app {gogid}{flags} (keeps the prefix, saves and L4)")
+    let keeps = super::update::KEEPS;
+    format!("gogo linux-app {gogid}{flags} ({keeps})")
 }
 
 /// Pure: why an add can't go on for this build match, if it can't (design 19 §4).
@@ -1713,7 +1714,7 @@ mod tests {
     fn a_gone_or_unknown_build_is_refused_naming_the_update() {
         let gone = refusal(&BuildMatch::Gone, Some("B1"), "7", &[1, 2]).unwrap();
         assert!(gone.starts_with("build B1 is no longer served by GOG; update the game first:"));
-        assert!(gone.contains("gogo linux-app 7 --dlc 1 --dlc 2 (keeps the prefix, saves and L4)"));
+        assert!(gone.contains("gogo linux-app 7 --dlc 1 --dlc 2 (keeps the prefix and L4"));
         assert!(
             refusal(&BuildMatch::Unknown, None, "7", &[])
                 .unwrap()

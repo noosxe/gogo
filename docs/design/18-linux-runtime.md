@@ -2594,11 +2594,11 @@ only on Linux (`#[cfg(target_os = "linux")]`), with the same shape:
   changes nothing about where the game lives or which saves are kept.
 - The plan asks `[linux] umu` and, for a GE-Proton download, `[linux] proton_dir` before
   anything downloads (headless and unset fails naming the key). Its lines: source, game
-  dir (a rebuild keeps the prefix and saves), compat, umu, runtime, container, renderer
+  dir (on a rebuild, what is kept: §10.1), compat, umu, runtime, container, renderer
   with what it sets, verbs, `game files:` (#175), and the umu id with the fix summary. The
   last needs the build's `protonfixes/`: with the GE-Proton still to download the plan
   says so, and setup prints the summary after the install.
-- Depot lane: `game/` is materialized from the tree (a rebuild replaces it), support
+- Depot lane: `game/` is materialized from the tree (a rebuild replaces it, §10.1), support
   overlays merged, the prefix created through umu, the game linked. GOG's support
   installer runs best-effort as on the Mac, with the GOG.com key imported first as one
   `REGEDIT4` file through `reg import` (the 32-bit view: `Wow6432Node`).
@@ -2644,6 +2644,62 @@ only on Linux (`#[cfg(target_os = "linux")]`), with the same shape:
 - #177's, not here (built: §7.5): the `.desktop` file, `launch.sh`, the stamp check at launch, logs and
   the dialog. The pieces they share are in core: `linuxapp::game` (`launch.conf`,
   `state.toml`, `current_stamp`) and `linuxapp::setup::setup`.
+
+### 10.1 What a rebuild keeps (#1226)
+
+A rebuild deletes none of the old game's files. A depot build copies the new files to
+`game.new/` and an installer build puts its new prefix at `prefix.new/`; renames then move the
+old `game/` (or `prefix/`) to `*.old-<time>` and the new one into its place. A real dir at
+`C:\GOG\<name>`, where the depot build's link goes, is an installer build's game: it is renamed
+to `<name>.old-<time>`. The old files are not copied into the new game. The build names every
+folder that holds an earlier version, `gogo apps show` lists them and `apps remove` deletes them
+with the game. A snapshot doesn't change this.
+
+- **Refused before anything changes:** a running game, a linked `game/`, a linked `C:\GOG`
+  (depot), and, for a depot build, no room for the new files beside the old.
+- **Journal:** `game-moves/<gogid>.linux-rebuild.json`, in the data root, not the game's
+  dir. It holds names, which of gogo's own files there were, and what the build wrote to the
+  override file, never paths. It is read guarded and size-limited, and one with another
+  schema or an unexpected name is refused. While it is there the launcher refuses the game;
+  the build writes the launcher that knows this before it copies anything.
+- **gogo's own files** (`gogo-launch.toml`, `state.toml`, `launch.conf`, `content.toml`,
+  `build-manifest.json`, the override file) are copied beside themselves to
+  `*.before-rebuild` when the build begins. An undo renames the copies back; the override
+  file only if it still holds what the build wrote.
+- **An installer build over a depot one** also renames the old `game/` to `game.old-<time>`.
+- **A rebuild that doesn't finish is undone**, after its switch too: the journal is there
+  until the build is done and the launcher refuses the game, so the new files were never
+  played. A failed build undoes itself. Undoing only renames: it needs no room and no
+  network. What the build had made stays as `*.failed-<time>` (a copy that was never
+  switched to is removed). A depot build changes the Wine prefix in place, and that isn't
+  put back. A finished build drops the journal before it tidies up, so a failure there is
+  only a warning.
+- **Who undoes a killed one**, under the game's lock and with nothing running: `setup`,
+  `--retarget`, `next-renderer`, `update`, `dlc add` and `dlc remove` (with `--abandon`
+  too), `move` (with `--adopt` too) and every `snapshot` command, and the desktop app's
+  set-up, update, DLC, move and snapshot jobs. It happens before the game's records or a
+  DLC journal are read: a DLC change or an update the old game had stopped in comes back
+  with it, and is recovered on that game. Another build undoes it too, but only when it
+  runs: by then it has read the recorded DLC set and language, which may be the unfinished
+  build's. A `--dry-run` of a build, `update`, `dlc`, `next-renderer` or `move` undoes
+  nothing, and neither does a preview in the desktop app.
+- **Who refuses until then:** the launcher (before it says anything about a DLC change),
+  `saves pull`, `push` and `sync` and the desktop app's saves jobs (a pulled save would be
+  set aside by the undo). `apps remove` goes on and drops the journal. Commands that only
+  write the override file (`env`, `args`, `wrapper`, `display`, `galaxy`, the desktop app's
+  game settings) do neither: an undo leaves an override file that changed since the build
+  wrote it. `snapshot list` notes a rebuild it couldn't undo, and `doctor` says whether one
+  is running or stopped.
+- **A first build** has nothing to go back to: what it made stays, and a rerun goes on.
+- **The one case that can't be undone:** something the rebuild moved aside is gone (deleted
+  by hand). A mark in the new files (`.gogo-new`, removed when the build is done) tells them
+  from the old ones, so "moved back" is never taken for "gone"; until the new files are in
+  place, and for a real folder at `C:\GOG\<name>`, the mark doesn't count. Then nothing is
+  put back and nothing is claimed: the game stays unfinished, whatever would undo it or
+  waits for that is refused, a build and `apps remove` excepted, and a later build that
+  fails goes back to this state.
+- **A journal whose game dir is gone** is dropped by the next build, unless the dir is
+  recorded in a library that isn't there (a drive not mounted), which is refused.
 
 ## 11. Testing
 

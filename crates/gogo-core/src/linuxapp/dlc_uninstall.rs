@@ -326,7 +326,7 @@ impl RemovePlan {
     }
 }
 
-/// The rebuild that leaves `wanted` out and keeps the prefix and saves.
+/// The rebuild that leaves `wanted` out.
 pub fn rebuild_hint(game: &Game, wanted: &[u64]) -> String {
     let keep: Vec<String> = game
         .installed()
@@ -361,7 +361,7 @@ pub fn plan(
     let ids: Vec<u64> = wanted.iter().map(|d| d.id).collect();
     let rebuild = || {
         format!(
-            "a rebuild without it keeps the prefix and saves: {}",
+            "a rebuild without it makes a new prefix (the old one is kept, with its saves): {}",
             rebuild_hint(game, &ids)
         )
     };

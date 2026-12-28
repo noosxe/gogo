@@ -821,7 +821,7 @@ impl Installs {
 /// lines, and goes to the log only.
 fn failure(title: &str, failed: &Failed) -> ErrorView {
     let text = match failed {
-        Failed::Pipeline(e) | Failed::Comet(e) => errors::logged(e),
+        Failed::Pipeline(e) | Failed::Comet(e) | Failed::Running(e) => errors::logged(e),
         Failed::Files(e) => errors::log_line(&e.to_string()),
     };
     tracing::warn!("{title}: {text}");
@@ -829,6 +829,7 @@ fn failure(title: &str, failed: &Failed) -> ErrorView {
     let disk = ("Disk", "There is not enough free space.");
     let (class, message) = match failed {
         Failed::Comet(_) => ("Error", "The game is set up, but Comet was not installed."),
+        Failed::Running(_) => ("Error", "The game is running. Quit it first."),
         Failed::Files(DepotError::Io(io)) if full(io) => disk,
         Failed::Files(DepotError::Filter(_)) => (
             "Error",

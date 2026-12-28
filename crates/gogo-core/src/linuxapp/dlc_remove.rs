@@ -461,8 +461,9 @@ pub fn rebuild_hint(game: &Game, removing: &[u64]) -> String {
         keep
     };
     format!(
-        "gogo linux-app {}{flags} --yes (keeps the prefix and saves)",
-        game.gogid
+        "gogo linux-app {}{flags} --yes ({})",
+        game.gogid,
+        super::update::KEEPS
     )
 }
 

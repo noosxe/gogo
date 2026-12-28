@@ -688,6 +688,19 @@ async fn a_failure_names_no_path_and_a_retry_runs_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_set_up_of_a_running_game_says_so() {
+    let mut rig = Rig::new();
+    rig.start(10).await;
+    rig.running(1).await;
+    let error = MacAppError::Apps("made up".into());
+    rig.scratch.end.send(Err(Failed::Running(error))).unwrap();
+    rig.job_is(0, JobState::Failed).await;
+    rig.shows("error").await;
+    let shown = format!("{:?}", rig.model.modal());
+    assert!(shown.contains("The game is running"), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_retry_that_would_do_more_asks_on_the_plan_card() {
     let mut rig = Rig::new();
     rig.start(10).await;

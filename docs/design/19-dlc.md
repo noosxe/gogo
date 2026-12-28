@@ -693,7 +693,7 @@ Not in the first round (decided, §11.1). Reasons:
   with its own failure modes. (Built since, #443: §5.2. GOG's DLC installers write their
   own `unins001.exe` beside the base's `unins000.exe`.)
 - The workaround exists: a rebuild with `--dlc` naming the set without X (§1.2) gives a
-  `game/` without X and keeps the prefix and saves.
+  `game/` without X and keeps the prefix; the old `game/` is kept beside it (design 18 §10.1).
 
 Filed as a follow-up issue (§12). Nothing in this design rules it out: the record and the
 journal are shaped for it (`removing: [ids]`).
@@ -881,7 +881,7 @@ fetches DLC **for the installed build** `B`, recorded in `content.toml` (for old
 |---|---|
 | `B` is GOG's newest public build | adds |
 | GOG has a newer build, and still lists `B` among the recent ones | adds for `B`; the plan notes the newer build and how to update (a rebuild, which keeps the DLC set) |
-| `get_builds` no longer lists `B` (a common case, below) | refuses (exit 7): `build B is no longer served by GOG; update the game first: gogo linux-app <game> --dlc <names> (keeps the prefix, saves and L4)` |
+| `get_builds` no longer lists `B` (a common case, below) | refuses (exit 7): `build B is no longer served by GOG; update the game first: gogo linux-app <game> --dlc <names> (keeps the prefix and L4; saves in the game's folder stay with the old files)` |
 | `B` unknown | refuses the same way, since a DLC for a guessed build is worse than a rebuild |
 | `B` is listed but the DLC isn't in its manifest | refuses (exit 2) with `not in this build`, naming the update path as above |
 
@@ -1091,7 +1091,7 @@ in it.
    from an ini or a log: running it would uninstall the whole game. The registry isn't
    read. Neither, with the DLC's `goggame-<id>.info` still there: refused, exit
    7, nothing written, naming the rebuild with `--dlc` for the DLC to keep (or
-   `--no-dlcs`), which keeps the prefix and saves. Neither, with the info gone too:
+   `--no-dlcs`), which keeps the old files but starts the game without what was saved in them. Neither, with the info gone too:
    only its record goes (no runtime needed).
 2. **A DLC with no uninstaller of its own** (its Inno log says `Will append to existing
    uninstall log`, or the log it names is another product's by its ini): refused, exit

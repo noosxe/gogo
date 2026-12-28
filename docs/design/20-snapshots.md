@@ -118,7 +118,7 @@ btrfs parent, it creates it with `BTRFS_IOC_SUBVOL_CREATE` instead:
   dir as before; a rename can't cross subvolumes, so that is a reflinked copy, and the
   emptied staging subvolume is removed with `rmdir`.
 - A rebuild keeps the game dir, so it stays whatever it was. A depot rebuild replaces
-  `game/` inside it; an installer rebuild sets the old prefix aside as `prefix.old-<time>`
+  `game/` inside it (keeping the old one beside it, design 18 §10.1); an installer rebuild sets the old prefix aside as `prefix.old-<time>`
   inside it, as today.
 - `--no-snapshots` makes a plain dir, as today: a user opting out also opts out of the
   subvolume and its effect on their own backups.
@@ -1043,6 +1043,9 @@ list it, and design 19's refusal already says so.
   `content.toml`, so the game shows the update as available again.
 - DLC removal takes `before removing <title>`. Until it exists, a rebuild with a smaller
   `--dlc` set is the workaround, and it takes `before rebuild`.
+- A rollback to a snapshot without a rebuild's `*.old-<time>` folders takes them out of the
+  game's dir (design 18 §10.1): the plan and the result name them, and they stay in the
+  pre-rollback snapshot.
 - A rebuild takes `before rebuild`. The installer lane's `prefix.old-<time>` set-aside stays
   as it is; whether snapshots make it redundant on btrfs is a follow-up, not part of this.
 
