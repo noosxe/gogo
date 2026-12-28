@@ -30,6 +30,7 @@ pub mod manage;
 pub mod preview;
 pub mod proton;
 pub mod protonfix;
+pub mod rebuild;
 pub mod relocate;
 pub mod rollback;
 pub mod setup;

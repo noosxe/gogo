@@ -25,7 +25,7 @@ use crate::gog::depot;
 use crate::gog::lay::write_json_durably;
 use crate::gog::materialize::remove_tree;
 
-type Emit<'a> = &'a mut dyn FnMut(&ProgressEvent);
+pub(crate) type Emit<'a> = &'a mut dyn FnMut(&ProgressEvent);
 
 /// The journal of a rebuild of `gogid`, there while one runs. Beside the game's lock,
 /// not in its folder: a game's folder can hold anything.
@@ -54,7 +54,7 @@ pub(super) fn stopped_at(gogid: &str) -> Option<PathBuf> {
 const SCHEMA: u32 = 1;
 
 /// It holds the override file twice, and the names of the player's files.
-const MAX_JOURNAL: u64 = 64 * guarded::MAX_CONFIG;
+pub(crate) const MAX_JOURNAL: u64 = 64 * guarded::MAX_CONFIG;
 
 /// How far a rebuild got. Written before the renames it announces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Serialize, Deserialize)]
@@ -195,7 +195,7 @@ fn read_journal(gogid: &str) -> Result<Option<Journal>, MacAppError> {
 /// `kill:<step>` leaves it as a killed process would, `full:<stage>` fails every write
 /// of the journal from that stage (or `override`) on, as a full disk does. A release
 /// build has no such variable.
-fn step(_name: &str) -> Result<(), MacAppError> {
+pub(crate) fn step(_name: &str) -> Result<(), MacAppError> {
     #[cfg(any(test, feature = "test-util", feature = "test-support"))]
     if let Some((how, at)) = std::env::var("GOGO_TEST_REBUILD")
         .ok()
@@ -236,16 +236,19 @@ fn is_full(_j: &Journal) -> bool {
 }
 
 /// `path` for a message: its names can hold anything.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     visible(&path.to_string_lossy())
 }
 
-fn there(p: &Path) -> bool {
+pub(crate) fn there(p: &Path) -> bool {
     p.symlink_metadata().is_ok()
 }
 
 /// The text of the file at `p` as `read` reads it, never waiting for a pipe.
-fn read_opt(p: &Path, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> io::Result<Option<String>> {
+pub(crate) fn read_opt(
+    p: &Path,
+    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<Option<String>> {
     let text = match read(p) {
         Ok(raw) => String::from_utf8(raw).map_err(io::Error::other),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -256,13 +259,13 @@ fn read_opt(p: &Path, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> io::Result
 }
 
 /// The override file may be a link: a player may keep theirs elsewhere.
-fn read_override(gogid: &str) -> io::Result<Option<String>> {
+pub(crate) fn read_override(gogid: &str) -> io::Result<Option<String>> {
     read_opt(&compat::user_path(gogid), |p| {
         guarded::read_linked(p, guarded::MAX_CONFIG)
     })
 }
 
-fn remove_if_there(p: &Path) -> io::Result<()> {
+pub(crate) fn remove_if_there(p: &Path) -> io::Result<()> {
     match fs::remove_file(p) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -270,7 +273,7 @@ fn remove_if_there(p: &Path) -> io::Result<()> {
 }
 
 /// `path` with `.<what>-<time>` after its name, not taken yet.
-fn aside(path: &Path, what: &str) -> PathBuf {
+pub(crate) fn aside(path: &Path, what: &str) -> PathBuf {
     let time = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S");
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let (stem, ext) = match name.strip_suffix(".app") {
@@ -285,14 +288,14 @@ fn aside(path: &Path, what: &str) -> PathBuf {
 }
 
 /// The last part of `path`, as the journal keeps it.
-fn name_of(path: &Path) -> String {
+pub(crate) fn name_of(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
 
 /// What `name`, a name [`aside`] made for an old version, was before: `game` for
 /// `game.old-20260102T030405-2`. `None` for any other name.
-fn name_before(name: &str) -> Option<&str> {
+pub(crate) fn name_before(name: &str) -> Option<&str> {
     let (before, time) = name.rsplit_once(".old-")?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let (time, n) = match time.split_once('-') {
@@ -310,7 +313,7 @@ fn name_before(name: &str) -> Option<&str> {
 }
 
 /// `C:\GOG` in `prefix`, never through a link.
-fn gog_dir(prefix: &Path) -> Option<PathBuf> {
+pub(crate) fn gog_dir(prefix: &Path) -> Option<PathBuf> {
     let gog = prefix.join("drive_c/GOG");
     (setup::is_real_dir(&prefix.join("drive_c")) && setup::is_real_dir(&gog)).then_some(gog)
 }
@@ -570,11 +573,11 @@ fn restore_override(gogid: &str, wrote: &Option<Wrote>) -> Result<(), MacAppErro
     }
 }
 
-fn warn(emit: Emit<'_>, message: String) {
+pub(crate) fn warn(emit: Emit<'_>, message: String) {
     emit(&ProgressEvent::Warn { message });
 }
 
-fn refuse_link(dir: &Path) -> Result<(), MacAppError> {
+pub(crate) fn refuse_link(dir: &Path) -> Result<(), MacAppError> {
     if !dir.is_symlink() {
         return Ok(());
     }
@@ -585,12 +588,12 @@ fn refuse_link(dir: &Path) -> Result<(), MacAppError> {
 }
 
 /// A depot build renames and links in `C:\GOG`, which mustn't be some other folder.
-fn refuse_linked_gog(prefix: &Path) -> Result<(), MacAppError> {
+pub(crate) fn refuse_linked_gog(prefix: &Path) -> Result<(), MacAppError> {
     refuse_link(&prefix.join("drive_c"))?;
     refuse_link(&prefix.join("drive_c/GOG"))
 }
 
-fn refuse<T>(why: String) -> Result<T, MacAppError> {
+pub(crate) fn refuse<T>(why: String) -> Result<T, MacAppError> {
     Err(MacAppError::Apps(why))
 }
 
@@ -1304,7 +1307,7 @@ fn can_clone(tree: &Path, dir: &Path) -> bool {
     }
 }
 
-fn name_kept(root: &Path, emit: Emit<'_>) {
+pub(crate) fn name_kept(root: &Path, emit: Emit<'_>) {
     let kept = kept(root);
     if kept.is_empty() {
         return;
