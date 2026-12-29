@@ -1105,7 +1105,9 @@ pub enum MacAppSub {
     /// file: resolve the runtime (installing a missing catalog runtime),
     /// create a missing prefix with no links out of the state dir, apply
     /// registry values and verbs, write the effective launch config. The
-    /// launcher runs this when the game's config has changed.
+    /// launcher runs this when the game's config has changed. First finishes a
+    /// rebuild that was killed, brings the old game back, or says what else to
+    /// do.
     Setup {
         /// GOG product id.
         #[arg(value_name = "GOGID")]

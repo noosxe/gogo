@@ -242,6 +242,13 @@ stay whole in `games/<gogid>/game.old-<time>`. A rebuild from an offline install
 brings nothing along: it starts with a new prefix, and the old one stays as
 `prefix.old-<time>`. Delete what you don't need any more.
 
+The game doesn't start while gogo rebuilds it. A failed rebuild is undone. After one that
+was killed part way, the game doesn't start either and says to run `gogo mac-app setup
+<gogid>`, which finishes the rebuild, brings the old game back, or says what else to do. It
+doesn't download the game again and deletes no saves. An app built before gogo had this check
+starts all the same, until its next rebuild is done: don't start it while gogo works on the
+game, nor, after a killed rebuild, until that command or a new rebuild has succeeded.
+
 **No questions asked.** Compatibility comes in layers, each overriding the one
 below (docs/19 §6):
 

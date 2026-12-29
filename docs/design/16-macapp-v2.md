@@ -810,6 +810,45 @@ since, takes `z:` out of the prefix, and puts back an old app whose successor is
 place. A new prefix is never deleted. Before anything else, old files whose place is empty
 are renamed back there: an undo was killed between its two renames.
 
+**The game doesn't start** while gogo has its lock, or after a kill past copying (launcher
+version 3, #1252). An app built before that has no such check until its next rebuild is done:
+its game can be started beside a rebuild, and on what a killed one left. Before anything else
+the launcher
+
+1. writes `games/<gogid>/.starting/<pid>`, with its start time;
+2. tries the game's lock (`game-moves/<gogid>.lock`), shared and without waiting, and lets it
+   go: `flock` through `/usr/bin/perl`, as macOS has no command for it. A lock file that isn't
+   there was never locked;
+3. compares two whole lines of the journal, `schema` and `stage`, as gogo writes them;
+4. looks whether its app is still the one it began in.
+
+| Lock | Journal | Start |
+|---|---|---|
+| held | any | refused: gogo is working on the game |
+| free | none, or at copying | goes on |
+| free | at any other stage, or not as this gogo writes it | refused: names `gogo mac-app setup <gogid>` |
+| can't be tried | none | goes on, with a line in `launch.log` |
+| can't be tried | any | refused: names the command, in case no rebuild is running |
+
+- gogo takes the lock first and looks into `.starting/` then, the launcher the other way
+  round, so one always sees the other. gogo gives a launcher 2 s to see the lock and go away,
+  then refuses the build. What it checks later needs no look into `.starting/`.
+- The record goes when the one in `.launchers/` is written, right before Wine starts, so a
+  start is always in one of them. It is there during the launcher's own setup, which takes the
+  lock itself. Without a folder of the game there is no record; once setup has made one, the
+  launcher records itself and looks again. A record that can't be written (a full disk)
+  doesn't stop the start. A portable app makes the folder itself, but not before it has looked
+  when the game is in a library, whose disk may not be connected.
+- The game can write into both folders, so the launcher writes and deletes nothing through a
+  link there: before it makes its record, a link or a file in the folder's place is removed,
+  and so is what has the record's name.
+- The launcher repairs nothing: its alert names the command. It takes its record away before
+  any alert, which can stay open for hours.
+- A refused start is no play session and has no run log. The desktop app doesn't show it as
+  running. When the app isn't in place, Play names the same command.
+- A portable app does the same, with this Mac's gogo folder. Without gogo there is no lock and
+  no journal, and it starts as before.
+
 **`gogo mac-app setup <gogid>`** settles a kill without the source files and without
 downloading the game again (#1252, `macapp/rebuild/settle.rs`). It and `--retarget` hold the
 game's lock, so neither runs beside a build. The app it works on is the journal's:
@@ -831,9 +870,8 @@ game's lock, so neither runs beside a build. The app it works on is the journal'
   starts the game is at the journal's path, at the recorded one (or where it was moved to) or
   is a portable one that shares the game's dir: the new files may have been played with it.
   The journal stays, and the error says to rebuild. Only when that app itself asks for setup
-  (its launcher passes `--bundle`), setup goes on as if there were no journal. No launcher
-  looks yet, so for now this is so for every app: setup settles a kill while copying, a new
-  app in place (without going back) and a first build.
+  (its launcher passes `--bundle`), setup goes on as if there were no journal. So the first
+  rebuild of an app from before launcher version 3 can be finished by setup, not undone.
 - An app that isn't this game's is never moved or deleted: with one where the new app should
   be, or where the old one goes back to, nothing is changed and the error says what to do. A
   hidden `.<name>.gogo-old.app` counts as the old app only once the apps are being switched,
@@ -872,10 +910,11 @@ both the same way.
 ## 8. Launcher contract (#66)
 
 In order, in bash, with no other dependencies than `/usr/bin/shasum`, `osascript` and
-`/usr/bin/perl` (the clock for play sessions):
+`/usr/bin/perl` (the clock for play sessions, and the try at the game's lock):
 
-1. `source Resources/launch.conf`, then `games/<gogid>/launch.conf` if present (for a game in
-   a library, the dir `<state>/game-locations/<gogid>` names: design 18 §6.1).
+1. `source Resources/launch.conf`, refuse the start while gogo works on the game or after a
+   rebuild that stopped part way (§6.1), then source `games/<gogid>/launch.conf` if present
+   (for a game in a library, the dir `<state>/game-locations/<gogid>` names: design 18 §6.1).
 2. Compute the stamp (§2.1). If it's stale or the prefix is missing, run `gogo mac-app
    setup <gogid>` (`GOGO_PATH`, then `PATH`) and re-source. If there's no gogo, log the
    fact and continue.
@@ -965,7 +1004,7 @@ In order, in bash, with no other dependencies than `/usr/bin/shasum`, `osascript
   tears down it ends the newer one's game too, until its bundle is rebuilt. Stale files (a dead pid, or a reused
   pid with another start time) are ignored and removed.
 - *#986 launcher version.* The script has a `LAUNCHER_VERSION=` line (2: since then it
-  records play sessions), which
+  records play sessions; 3: it starts no game that gogo is rebuilding, §6.1), which
   `launch.log` and the run log's header name. A bundle is signed, so it keeps the
   launcher it was built with; one built before this has no version, until a rebuild.
 - *#986 what the caller learns.* A caller that sets `GOGO_LAUNCHER_STARTED=<path>` gets
