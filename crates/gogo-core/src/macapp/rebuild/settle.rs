@@ -8,12 +8,9 @@ use crate::macapp::moved::Located;
 use crate::macapp::setup::SetupOutcome;
 
 /// The first [`LAUNCHER_VERSION`](launch::LAUNCHER_VERSION) that starts no game beside a
-/// rebuild, or after one that was killed. No launcher does yet: until then, what a stopped
-/// rebuild switched is never put back here.
+/// rebuild, or after one that was killed. With an older one, what a stopped rebuild switched
+/// is never put back here.
 pub const GUARDED_SINCE: u32 = 3;
-
-// Goes with the launcher that looks.
-const _: () = assert!(GUARDED_SINCE > launch::LAUNCHER_VERSION);
 
 /// What [`settle`] did.
 #[derive(Debug, Default)]
@@ -37,8 +34,8 @@ pub fn unsettled(gogid: &str) -> bool {
 /// How to go on after a stopped rebuild, for a message.
 pub fn way_on(gogid: &str) -> String {
     format!(
-        "run `gogo mac-app setup {gogid}` first. It finishes the rebuild or says what to do, and \
-         deletes no saves"
+        "run `gogo mac-app setup {gogid}` first. It finishes the rebuild, brings the old game back, \
+         or says what else to do, and deletes no saves"
     )
 }
 

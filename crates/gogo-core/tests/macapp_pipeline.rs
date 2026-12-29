@@ -3859,7 +3859,7 @@ fn v2_launcher_starts_the_game_without_a_clock() {
     for missing in [true, false] {
         let rig = CloseRig::new();
         if missing {
-            rig.patch("/usr/bin/perl", "/usr/bin/no-such-perl");
+            rig.patch("/usr/bin/perl -e 'BEGIN", "/usr/bin/no-such-perl -e 'BEGIN");
         } else {
             std::fs::write(rig.hang_perl(), "").unwrap();
         }
@@ -9157,21 +9157,6 @@ const BACK: [&str; 6] = [
 ];
 
 impl Rebuilds {
-    /// Every app but an [`unguard`]ed one says that it looks for a rebuild.
-    fn guard(&self) {
-        let version = macapp::launch::LAUNCHER_VERSION;
-        let since = macapp::rebuild::GUARDED_SINCE.max(version);
-        for app in std::fs::read_dir(&self.opts.out_dir).into_iter().flatten() {
-            let macos = app.unwrap().path().join("Contents/MacOS");
-            for file in std::fs::read_dir(macos).into_iter().flatten().flatten() {
-                let text = std::fs::read_to_string(file.path()).unwrap();
-                let was = format!("LAUNCHER_VERSION={version}\n");
-                let text = text.replace(&was, &format!("LAUNCHER_VERSION={since}\n"));
-                std::fs::write(file.path(), text).unwrap();
-            }
-        }
-    }
-
     /// `gogo mac-app setup`, stopped `at`: what it said, or why it failed.
     fn set_up(&self, at: &str) -> Result<String, String> {
         self.set_up_for(at, None)
@@ -9179,7 +9164,6 @@ impl Rebuilds {
 
     /// [`Self::set_up`] as the app `bundle` asks for it.
     fn set_up_for(&self, at: &str, bundle: Option<&std::path::Path>) -> Result<String, String> {
-        self.guard();
         // SAFETY: env mutation under ENV_LOCK, held by `self`.
         unsafe { std::env::set_var("GOGO_TEST_REBUILD", at) };
         let out = std::panic::catch_unwind(|| macapp::setup::setup(self.id, bundle));
@@ -9363,7 +9347,6 @@ fn a_rebuild_that_cant_be_finished_is_undone() {
 fn a_rebuild_is_undone_where_the_game_had_no_files() {
     let mut r = Rebuilds::played(false);
     std::fs::remove_dir_all(r.root().join("game")).unwrap();
-    r.guard();
     let old = r.app();
     r.opts.out_dir = r.tmp.path().join("other");
     r.any = true;
@@ -9616,7 +9599,6 @@ fn setup_settles_nothing_it_cant_see_or_that_runs() {
 fn a_rebuild_can_be_settled_without_its_folders() {
     for step in ["copying", "switched"] {
         let mut r = Rebuilds::played(false);
-        r.guard();
         r.opts.out_dir = r.tmp.path().join("other");
         r.any = true;
         r.build(&format!("kill:{step}")).0.unwrap_err();
@@ -9666,7 +9648,6 @@ fn settling_a_rebuild_leaves_another_games_app_alone() {
             false => Rebuilds::played(false),
         };
         r.build("kill:app-in-place").0.unwrap_err();
-        r.guard();
         give_away(&r.app(), r.id);
         let app = tree_digest(&r.app());
         let journal = std::fs::read(r.journal()).unwrap();
@@ -9680,7 +9661,6 @@ fn settling_a_rebuild_leaves_another_games_app_alone() {
     r.build("kill:old-app-aside").0.unwrap_err();
     let new = r.opts.out_dir.join(".Treasure Adventure Game.gogo-new.app");
     copy_tree(&new, &r.app());
-    r.guard();
     give_away(&r.app(), r.id);
     let (app, root) = (tree_digest(&r.app()), tree_digest(&r.root()));
     let e = r.set_up("").unwrap_err();
@@ -9695,7 +9675,6 @@ fn settling_a_rebuild_leaves_another_games_app_alone() {
     // It was there before the build, which hadn't come to the apps yet.
     drop(r);
     let mut r = Rebuilds::played(false);
-    r.guard();
     let old = r.app();
     r.opts.out_dir = r.tmp.path().join("other");
     r.any = true;
@@ -9731,7 +9710,6 @@ fn a_planted_old_app_isnt_put_in_place() {
     }
     // Also where the new app goes to a folder that has none.
     let mut r = Rebuilds::played(false);
-    r.guard();
     let old = r.app();
     r.opts.out_dir = r.tmp.path().join("other");
     r.any = true;
@@ -9748,7 +9726,6 @@ fn a_planted_old_app_isnt_put_in_place() {
 fn settling_reads_no_large_or_linked_file() {
     let r = Rebuilds::played(false);
     r.build("kill:switched").0.unwrap_err();
-    r.guard();
     // Not the launcher as gogo wrote it: nothing says that it looks.
     let macos = r.app().join("Contents/MacOS");
     let launcher = std::fs::read_dir(macos).unwrap().next().unwrap().unwrap();
@@ -9761,12 +9738,7 @@ fn settling_reads_no_large_or_linked_file() {
     // A portable app that doesn't look would be refused for.
     let theirs = r.tmp.path().join("theirs.app");
     copy_tree(&r.app(), &theirs);
-    let version = macapp::rebuild::GUARDED_SINCE.max(macapp::launch::LAUNCHER_VERSION);
-    patch_launcher(
-        &theirs,
-        &format!("LAUNCHER_VERSION={version}\n"),
-        "LAUNCHER_VERSION=1\n",
-    );
+    unguard(&theirs);
     let marker = r.tmp.path().join("marker");
     std::fs::write(&marker, format!("stamp=s\nbundle={}\n", theirs.display())).unwrap();
     std::os::unix::fs::symlink(&marker, r.root().join("portable")).unwrap();
@@ -9783,7 +9755,6 @@ fn retarget_settles_a_killed_rebuild_first() {
     for step in ["switched", "app-in-place"] {
         let r = Rebuilds::played(false);
         r.build(&format!("kill:{step}")).0.unwrap_err();
-        r.guard();
         let done = macapp::setup::retarget(r.id, &[("renderer", Some("wined3d"))]).unwrap();
         done.setup.unwrap().unwrap();
         r.assert_settled();
@@ -9832,4 +9803,633 @@ fn a_portable_app_isnt_put_where_a_rebuild_left_off() {
     r.opts.portable = false;
     r.set_up("").unwrap();
     assert!(r.is_old());
+}
+
+// — a start beside a rebuild, or after one that was killed (#1252) —
+
+/// What the launcher says: the lock is held, a rebuild stopped, or it can't tell.
+const HELD: &str = "gogo is working on this game";
+const STOPPED: &str = "stopped before it was done. Run: gogo mac-app setup";
+const UNKNOWN: &str = "is running, or stopped before it was done. If none is running";
+
+/// Whether a build killed at `step` had moved nothing of the old game.
+fn only_copied(step: &str, installer: bool) -> bool {
+    step == "copying" || (!installer && ["recorded", "carried"].contains(&step))
+}
+
+impl Rebuilds {
+    fn hidden(&self, what: &str) -> std::path::PathBuf {
+        let name = format!(".Treasure Adventure Game.gogo-{what}.app");
+        self.opts.out_dir.join(name)
+    }
+
+    /// Records in `.starting/` or `.launchers/`.
+    fn records(&self, dir: &str) -> usize {
+        std::fs::read_dir(self.root().join(dir)).map_or(0, |d| d.count())
+    }
+
+    fn launcher(&self, app: &std::path::Path) -> std::process::Command {
+        // A portable app looks for gogo's folder here.
+        let library = self.tmp.path().join("mac/Library");
+        if !library.exists() {
+            std::fs::create_dir_all(library.join("Application Support")).unwrap();
+            let state = library.join("Application Support/gogo");
+            std::os::unix::fs::symlink(self.tmp.path().join("home"), state).unwrap();
+        }
+        let alert = self.tmp.path().join("alert");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s' \"$2\" >'{0}.text'\nls '{1}/.starting' >'{0}.starting' 2>/dev/null\n",
+            alert.display(),
+            self.root().display()
+        );
+        write_exec(&alert, &script);
+        for end in ["text", "starting"] {
+            let _ = std::fs::remove_file(alert.with_extension(end));
+        }
+        let mut cmd =
+            std::process::Command::new(app.join("Contents/MacOS/Treasure Adventure Game"));
+        cmd.env_clear()
+            .env("HOME", self.tmp.path().join("mac"))
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("GOGO_LAUNCHER_DIALOG", alert)
+            .env("GOGO_EARLY_EXIT_SECS", "0")
+            .env("GOGO_LAUNCHER_STARTED", self.tmp.path().join("mark"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd
+    }
+
+    /// How a start ended: the game ran, or what the alert said. No record of it is left,
+    /// and none was there while the alert showed.
+    fn ended(&self, mut launcher: std::process::Child) -> Result<(), String> {
+        let code = launcher.wait().unwrap().code();
+        let ran = self.tmp.path().join("mark").exists();
+        assert_eq!(self.records(".starting") + self.records(".launchers"), 0);
+        let text = |end| std::fs::read_to_string(self.tmp.path().join(end));
+        if ran {
+            assert_eq!(code, Some(0));
+            assert!(text("alert.text").is_err());
+            return Ok(());
+        }
+        assert_eq!(code, Some(1));
+        assert_eq!(text("alert.starting").unwrap(), "", "still recorded");
+        Err(text("alert.text").unwrap())
+    }
+
+    fn start(&self, app: &std::path::Path) -> Result<(), String> {
+        self.ended(self.launcher(app).spawn().unwrap())
+    }
+
+    /// The launcher in `app` waits where `at` is in it, until [`Self::go`].
+    fn pause(&self, app: &std::path::Path, at: &str) {
+        let (here, go) = (self.tmp.path().join("here"), self.tmp.path().join("go"));
+        for file in [&here, &go] {
+            let _ = std::fs::remove_file(file);
+        }
+        let wait = format!(
+            "\n: >'{}'; while [ ! -e '{}' ]; do sleep 0.05; done\n",
+            here.display(),
+            go.display()
+        );
+        patch_launcher(app, &at.replace('|', ""), &at.replace('|', &wait));
+    }
+
+    fn paused(&self) {
+        assert!(wait_until(20, || self.tmp.path().join("here").exists()));
+    }
+
+    fn go(&self) {
+        std::fs::write(self.tmp.path().join("go"), "").unwrap();
+    }
+
+    /// The play sessions and the run logs, which a refused start doesn't add to.
+    fn played_log(&self) -> Vec<(String, Vec<u8>)> {
+        let logs = self.tmp.path().join("mac/Library/Logs/gogo").join(self.id);
+        let mut all = tree_digest(&logs);
+        all.retain(|(name, _)| name != "launch.log");
+        all
+    }
+}
+
+/// Killed at any step: the game starts only while nothing of it has moved, and again once
+/// setup has settled it, with every save.
+fn a_start_after_a_killed_rebuild(installer: bool) {
+    for step in STEPS.into_iter().filter(|s| passes(s, installer)) {
+        let r = Rebuilds::played(installer);
+        r.start(&r.app()).unwrap();
+        let log = r.played_log();
+        assert!(log.iter().any(|(name, _)| name == "sessions"), "{log:?}");
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        let left = [r.app(), r.hidden("old")];
+        let app = left.iter().find(|app| app.exists()).unwrap();
+        let before = tree_digest(&r.root());
+        match r.start(app) {
+            Ok(()) => assert!(only_copied(step, installer), "{step}"),
+            Err(said) => {
+                assert!(!only_copied(step, installer), "{step}: {said}");
+                let command = format!("{STOPPED} {}.", r.id);
+                assert!(said.contains(&command), "{step}: {said}");
+                assert_eq!(r.played_log(), log, "{step}");
+                let mut now = tree_digest(&r.root());
+                now.retain(|(name, _)| name != ".starting/");
+                let mut before = before;
+                before.retain(|(name, _)| name != ".starting/");
+                assert_eq!(now, before, "{step}");
+            }
+        }
+        r.set_up("").unwrap_or_else(|e| panic!("{step}: {e}"));
+        r.assert_settled();
+        r.start(&r.app()).unwrap_or_else(|e| panic!("{step}: {e}"));
+        if installer && is_placed_at(step) {
+            assert_eq!(r.find("save.dat").len(), 2, "{step}");
+        } else {
+            r.assert_saves(step);
+        }
+    }
+}
+
+#[test]
+fn a_start_after_a_killed_depot_rebuild() {
+    a_start_after_a_killed_rebuild(false);
+}
+
+#[test]
+fn a_start_after_a_killed_installer_rebuild() {
+    a_start_after_a_killed_rebuild(true);
+}
+
+/// The lock says that gogo is at work, whatever the journal says; one that a killed
+/// process left behind doesn't.
+#[test]
+fn no_start_while_the_games_lock_is_held() {
+    for step in ["", "copying", "switched", "app-in-place"] {
+        let r = Rebuilds::played(false);
+        if !step.is_empty() {
+            r.build(&format!("kill:{step}")).0.unwrap_err();
+        }
+        let lock = macapp::relocate::lock_game(r.id).unwrap();
+        let said = r.start(&r.app()).unwrap_err();
+        assert!(said.contains(HELD), "{step}: {said}");
+        drop(lock);
+        let free = r.start(&r.app());
+        assert_eq!(free.is_ok(), ["", "copying"].contains(&step), "{free:?}");
+    }
+    let r = Rebuilds::played(false);
+    let lock = r.tmp.path().join(format!("home/game-moves/{}.lock", r.id));
+    // As flock numbers them: 6 is gogo's, 5 another launcher's.
+    for (how, held) in [("6", true), ("5", false)] {
+        let mut holder = std::process::Command::new("/usr/bin/perl")
+            .args([
+                "-e",
+                "open(my $f, '<', $ARGV[0]); flock($f, $ARGV[1]) or die; $| = 1; print 'x'; \
+                 sleep 60",
+            ])
+            .arg(&lock)
+            .arg(how)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Read as _;
+        let out = holder.stdout.as_mut().unwrap();
+        out.read_exact(&mut [0]).unwrap();
+        let start = r.start(&r.app());
+        assert_eq!(start.is_err_and(|e| e.contains(HELD)), held, "{how}");
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        assert!(lock.is_file());
+        r.start(&r.app()).unwrap();
+    }
+}
+
+/// The launcher came first: it has seen that the lock is free, and a rebuild sees it.
+#[test]
+fn a_rebuild_sees_a_start_that_came_first() {
+    let r = Rebuilds::played(false);
+    let app = r.app();
+    // Right after its look, and in its own setup, which takes the lock itself.
+    for at in [
+        "lock\")\"|\n    if [ \"$lock\" = held ]",
+        "\"$want\" != \"$STAMP\" ]; then|\n",
+    ] {
+        let own_setup = at.contains("STAMP");
+        if own_setup {
+            std::fs::write(r.l4(), on_this_os("renderer = \"auto\"\n")).unwrap();
+        }
+        let script = app.join("Contents/MacOS/Treasure Adventure Game");
+        let was = std::fs::read(&script).unwrap();
+        r.pause(&app, at);
+        let launcher = r.launcher(&app).spawn().unwrap();
+        r.paused();
+        let e = r.build("").0.unwrap_err();
+        assert!(e.contains("is being started"), "{e}");
+        if own_setup {
+            r.set_up_for("", Some(&app)).unwrap();
+        }
+        r.go();
+        r.ended(launcher).unwrap();
+        assert!(r.is_old());
+        std::fs::write(script, was).unwrap();
+    }
+    r.build("").0.unwrap();
+}
+
+/// The rebuild came first: it waits for a launcher that is about to see its lock.
+#[test]
+fn a_start_sees_a_rebuild_that_came_first() {
+    let r = Rebuilds::played(false);
+    let look = "    lock=\"$(lock_state \"$STATE_ROOT/game-moves/$GOGID.lock\")\"\n";
+    let wait =
+        format!("    while :; do\n{look}[ \"$lock\" = held ] && break; sleep 0.05\n    done\n");
+    patch_launcher(&r.app(), look, &wait);
+    let launcher = r.launcher(&r.app()).spawn().unwrap();
+    assert!(wait_until(20, || r.records(".starting") == 1));
+    r.build("").0.unwrap();
+    assert!(r.ended(launcher).unwrap_err().contains(HELD));
+    r.start(&r.app()).unwrap();
+}
+
+/// From `.starting/` to `.launchers/`, it is always in one of them.
+#[test]
+fn a_start_is_recorded_all_the_way() {
+    let r = Rebuilds::played(false);
+    r.pause(&r.app(), "\nregister_launch() {|\n");
+    let hold = r.tmp.path().join("pid");
+    // Each of its steps takes a while.
+    patch_launcher(
+        &r.app(),
+        "    put_record \"$LIVE_DIR\"",
+        "    sleep 0.5; put_record \"$LIVE_DIR\"",
+    );
+    let mut launcher = r.launcher(&r.app());
+    let mut launcher = launcher.env("FAKE_WINE_HANG", &hold).spawn().unwrap();
+    r.paused();
+    r.go();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let starting = r.records(".starting");
+        let running = r.records(".launchers");
+        assert!(starting + running > 0, "in neither");
+        if running == 1 && starting == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < until);
+    }
+    let e = r.build("").0.unwrap_err();
+    assert!(e.contains("is running"), "{e}");
+    assert!(wait_until(20, || hold.exists()));
+    std::process::Command::new("kill")
+        .arg(launcher.id().to_string())
+        .status()
+        .unwrap();
+    launcher.wait().unwrap();
+    assert_eq!(r.records(".starting") + r.records(".launchers"), 0);
+}
+
+/// The app was replaced after the launcher in the old one had begun.
+#[test]
+fn a_start_of_a_replaced_app_is_refused() {
+    let r = Rebuilds::played(false);
+    // Before it records itself.
+    r.pause(&r.app(), "\n|register_start\ncheck_rebuild\n");
+    let launcher = r.launcher(&r.app()).spawn().unwrap();
+    r.paused();
+    r.build("").0.unwrap();
+    r.go();
+    let said = r.ended(launcher).unwrap_err();
+    assert!(said.contains("just replaced this app"), "{said}");
+    r.start(&r.app()).unwrap();
+}
+
+/// What can't be looked at or written stops a start only when a rebuild is recorded.
+#[test]
+fn a_start_that_cant_try_the_lock_or_be_recorded() {
+    let r = Rebuilds::played(false);
+    let app = r.app();
+    let script = app.join("Contents/MacOS/Treasure Adventure Game");
+    let was = std::fs::read(&script).unwrap();
+    let perl = "/usr/bin/env -i /usr/bin/perl -e 'alarm 10;";
+    patch_launcher(&app, perl, "/usr/bin/env -i /nowhere/perl -e 'alarm 10;");
+    r.start(&app).unwrap();
+    // Nor can the record be written, as on a full disk.
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(r.root().join(".starting"), mode).unwrap();
+    };
+    mode(0o555);
+    r.start(&app).unwrap();
+    let log = r.tmp.path().join("mac/Library/Logs/gogo");
+    let log = std::fs::read_to_string(log.join(r.id).join("launch.log")).unwrap();
+    assert!(log.contains("could not record this start"), "{log}");
+    mode(0o755);
+    r.build("kill:copying").0.unwrap_err();
+    assert!(r.start(&app).unwrap_err().contains(UNKNOWN));
+    std::fs::write(&script, was).unwrap();
+    r.start(&app).unwrap();
+    // Without its file, it was never locked.
+    let lock = format!("home/game-moves/{}.lock", r.id);
+    std::fs::remove_file(r.tmp.path().join(lock)).unwrap();
+    r.start(&app).unwrap();
+    // Not as this gogo writes it: a game's own text in it is no line of its own.
+    let raw = std::fs::read_to_string(r.journal()).unwrap();
+    for bad in [
+        raw.replace("\"schema\": 1", "\"schema\": 2"),
+        raw.replace(
+            "  \"stage\": \"copying\",",
+            "  \"stage\": \"later\",\n    \"stage\": \"copying\",",
+        ),
+        String::new(),
+    ] {
+        assert_ne!(bad, raw);
+        std::fs::write(r.journal(), bad).unwrap();
+        assert!(r.start(&app).unwrap_err().contains(STOPPED));
+    }
+    std::fs::remove_file(r.journal()).unwrap();
+    std::os::unix::fs::symlink("nowhere", r.journal()).unwrap();
+    assert!(r.start(&app).unwrap_err().contains(STOPPED));
+}
+
+/// Every other alert comes after the record of the start is gone, too.
+#[test]
+fn no_start_is_recorded_while_an_alert_shows() {
+    let r = Rebuilds::played(false);
+    let app = r.app();
+    // Its Wine, its folder, its prefix.
+    let runtime = r.tmp.path().join("runtime");
+    std::fs::rename(&runtime, r.tmp.path().join("away")).unwrap();
+    assert!(r.start(&app).unwrap_err().contains("is not installed"));
+    std::fs::rename(r.tmp.path().join("away"), &runtime).unwrap();
+    std::fs::rename(r.root().join("game"), r.root().join("other")).unwrap();
+    assert!(r.start(&app).unwrap_err().contains("is missing"));
+    std::fs::rename(r.root().join("other"), r.root().join("game")).unwrap();
+    std::fs::rename(r.root().join("prefix"), r.root().join("other")).unwrap();
+    assert!(r.start(&app).unwrap_err().contains("prefix is missing"));
+}
+
+/// The game's disk isn't connected: a stopped rebuild is said, and no folder made.
+#[test]
+fn a_start_without_the_games_disk() {
+    let r = Rebuilds::played(false);
+    let root = r.tmp.path().join("library").join(r.id);
+    macapp::launch::record_location(r.id, &root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(r.start(&r.app()).unwrap_err().contains("prefix is missing"));
+    std::fs::write(r.journal(), "{}").unwrap();
+    assert!(r.start(&r.app()).unwrap_err().contains(STOPPED));
+    assert!(!root.exists());
+}
+
+/// A portable app shares the game's dir. Where there is no gogo, it starts as before.
+#[test]
+fn a_portable_app_looks_too() {
+    let mut r = Rebuilds::played(false);
+    r.opts.out_dir = r.tmp.path().join("portable");
+    r.opts.portable = true;
+    r.build("").0.unwrap();
+    let app = r.app();
+    r.start(&app).unwrap();
+    r.opts.portable = false;
+    r.opts.out_dir = r.tmp.path().join("out");
+    r.build("kill:copying").0.unwrap_err();
+    r.start(&app).unwrap();
+    r.build("kill:switched").0.unwrap_err();
+    assert!(r.start(&app).unwrap_err().contains(STOPPED));
+    let lock = macapp::relocate::lock_game(r.id).unwrap();
+    assert!(r.start(&app).unwrap_err().contains(HELD));
+    drop(lock);
+    r.set_up("").unwrap();
+    r.start(&app).unwrap();
+    r.assert_saves("portable");
+    let home = r.tmp.path().join("another mac");
+    let mut launcher = r.launcher(&app);
+    let out = launcher.env("HOME", &home).status().unwrap();
+    assert!(out.success() && r.tmp.path().join("mark").exists());
+    let state = home.join("Library/Application Support/gogo");
+    assert!(state.join("games").join(r.id).join("game").is_dir());
+    assert_eq!(std::fs::read_dir(state).unwrap().count(), 1);
+}
+
+/// An app from before this looks for nothing: it starts what a killed rebuild left, and so
+/// setup puts nothing back under it. The first rebuild that gets done makes one that looks.
+#[test]
+fn an_app_from_before_starts_beside_a_rebuild() {
+    let r = Rebuilds::played(false);
+    unguard(&r.app());
+    patch_launcher(
+        &r.app(),
+        "\nregister_start\ncheck_rebuild\n",
+        "\nME_START=\"$(proc_start $$)\"\n",
+    );
+    r.build("kill:switched").0.unwrap_err();
+    r.start(&r.app()).unwrap();
+    std::fs::write(r.root().join("game/new.dat"), "mine").unwrap();
+    assert!(r.set_up("").unwrap_err().contains("--yes"));
+    r.build("").0.unwrap();
+    assert!(r.root().join("game/new.dat").is_file());
+    r.assert_saves("rebuilt");
+    r.build("kill:switched").0.unwrap_err();
+    assert!(r.start(&r.app()).unwrap_err().contains(STOPPED));
+    r.set_up("").unwrap();
+    r.start(&r.app()).unwrap();
+}
+
+/// With no folder of the game there, a start can't be recorded in it. Once there is one, it
+/// is, and the launcher looks again.
+#[test]
+fn a_start_that_makes_the_games_folder_is_recorded() {
+    let r = Rebuilds::played(false);
+    let away = r.tmp.path().join("away");
+    std::fs::rename(r.root(), &away).unwrap();
+    // As the launcher's own setup, with a rebuild right after it.
+    let gogo = format!(
+        "#!/bin/sh\nmv '{}' '{}'\nprintf '{{}}' >'{}'\n",
+        away.display(),
+        r.root().display(),
+        r.journal().display()
+    );
+    write_exec(&r.tmp.path().join("no-such-gogo"), &gogo);
+    assert!(r.start(&r.app()).unwrap_err().contains(STOPPED));
+    drop(r);
+    // A portable app makes the folder itself.
+    let mut r = Rebuilds::new(false);
+    r.opts.portable = true;
+    r.build("").0.unwrap();
+    r.pause(&r.app(), "lock\")\"|\n    if [ \"$lock\" = held ]");
+    let launcher = r.launcher(&r.app()).spawn().unwrap();
+    r.paused();
+    assert_eq!(r.records(".starting"), 1);
+    r.go();
+    r.ended(launcher).unwrap();
+}
+
+/// The game can write where the launcher keeps its records: nothing found there is written
+/// through, waited for or deleted elsewhere, and a rebuild still sees the start.
+#[test]
+fn a_games_own_files_dont_get_in_the_way_of_a_start() {
+    let r = Rebuilds::played(false);
+    let app = r.app();
+    let script = app.join("Contents/MacOS/Treasure Adventure Game");
+    let was = std::fs::read(&script).unwrap();
+    let theirs = r.tmp.path().join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("file"), "keep").unwrap();
+    for dir in [".starting", ".launchers"] {
+        let here = r.root().join(dir);
+        for plant in [
+            "mkdir -p \"$D\"; mkfifo \"$D/$$\"",
+            "mkdir -p \"$D\"; ln -s \"$T/file\" \"$D/$$\"",
+            "mkdir -p \"$D/$$/x\"",
+            "ln -s \"$T\" \"$D\"",
+            "ln -s nowhere \"$D\"",
+            ": >\"$D\"",
+        ] {
+            let _ = std::fs::remove_file(&here);
+            let _ = std::fs::remove_dir_all(&here);
+            // Under the launcher's own pid, right before it writes there.
+            let plant = format!("D='{}' T='{}'; {plant}\n", here.display(), theirs.display());
+            let before = match dir {
+                ".starting" => "register_start\ncheck_rebuild\n",
+                _ => "register_launch\nrecord_start\n",
+            };
+            patch_launcher(&app, before, &format!("{plant}{before}"));
+            let after = match dir {
+                ".starting" => "lock\")\"|\n    if [ \"$lock\" = held ]",
+                _ => "register_launch\n|record_start\n",
+            };
+            r.pause(&app, after);
+            let mut launcher = r.launcher(&app).spawn().unwrap();
+            if !wait_until(20, || r.tmp.path().join("here").exists()) {
+                launcher.kill().unwrap();
+                panic!("it hangs: {plant}");
+            }
+            assert!(!here.is_symlink() && r.records(dir) == 1, "{plant}");
+            let e = r.build("").0.unwrap_err();
+            let seen = ["is being started", "is running"];
+            assert!(seen.iter().any(|s| e.contains(s)), "{plant}: {e}");
+            r.go();
+            r.ended(launcher).unwrap();
+            std::fs::write(&script, &was).unwrap();
+        }
+    }
+    assert_eq!(tree_digest(&theirs), [("file".into(), b"keep".to_vec())]);
+    // Put there while the game runs: a file of the launcher's pid isn't its record.
+    for dir in [".starting", ".launchers"] {
+        let here = r.root().join(dir);
+        let plant = format!(
+            "register_launch\nrm -rf '{0}'; ln -s '{1}' '{0}'; : >'{1}'/$$\nrecord_start\n",
+            here.display(),
+            theirs.display()
+        );
+        patch_launcher(&app, "register_launch\nrecord_start\n", &plant);
+        assert!(r.launcher(&app).status().unwrap().success());
+        assert_eq!(tree_digest(&theirs).len(), 2, "{dir}");
+        std::fs::remove_file(&here).unwrap();
+        std::fs::remove_dir_all(&theirs).unwrap();
+        std::fs::create_dir(&theirs).unwrap();
+        std::fs::write(theirs.join("file"), "keep").unwrap();
+        std::fs::write(&script, &was).unwrap();
+    }
+    // Nor are they, or a file that is no record, taken for dead launchers' records when the
+    // launcher is stopped.
+    let here = r.root().join(".launchers");
+    let (dir, to) = (here.display(), theirs.display());
+    // Named as a record is.
+    std::fs::write(theirs.join("1"), "keep").unwrap();
+    let kept = |name: &str| (name.to_string(), b"keep".to_vec());
+    for plant in [
+        format!("rm -rf '{dir}'; ln -s '{to}' '{dir}'"),
+        format!("cp '{to}/file' '{dir}/file'"),
+    ] {
+        let plant = format!("register_launch\n{plant}\nrecord_start\n");
+        patch_launcher(&app, "register_launch\nrecord_start\n", &plant);
+        let hold = r.tmp.path().join("pid");
+        let _ = std::fs::remove_file(&hold);
+        let mut launcher = r.launcher(&app);
+        let mut launcher = launcher.env("FAKE_WINE_HANG", &hold).spawn().unwrap();
+        assert!(wait_until(20, || hold.exists()));
+        send("TERM", &launcher.id().to_string());
+        launcher.wait().unwrap();
+        assert_eq!(tree_digest(&theirs), [kept("1"), kept("file")]);
+        assert!(here.join("file").is_file());
+        std::fs::write(&script, &was).unwrap();
+        std::fs::remove_file(&here)
+            .or_else(|_| std::fs::remove_dir_all(&here))
+            .unwrap();
+    }
+}
+
+/// A refused start makes no folder where the game's disk goes: setup would take it for the
+/// game, and find nothing to go back to.
+#[test]
+fn a_refused_portable_start_makes_no_folder_for_the_games_disk() {
+    let mut r = Rebuilds::played(false);
+    r.opts.out_dir = r.tmp.path().join("portable");
+    r.opts.portable = true;
+    r.build("").0.unwrap();
+    let app = r.app();
+    r.opts.portable = false;
+    r.opts.out_dir = r.tmp.path().join("out");
+    r.build("kill:switched").0.unwrap_err();
+    let disk = r.tmp.path().join("disk");
+    macapp::launch::record_location(r.id, &disk.join(r.id)).unwrap();
+    std::fs::remove_dir_all(&disk).unwrap();
+    assert!(r.start(&app).unwrap_err().contains(STOPPED));
+    assert!(!disk.exists());
+    assert!(r.set_up("").unwrap_err().contains("connect its disk"));
+    assert!(r.journal().exists());
+    // A rebuild that begins after its look, when it couldn't be recorded yet, is seen once
+    // it has made the folder.
+    let script = app.join("Contents/MacOS/Treasure Adventure Game");
+    let was = std::fs::read(&script).unwrap();
+    let journal = std::fs::read(r.journal()).unwrap();
+    std::fs::remove_file(r.journal()).unwrap();
+    r.pause(&app, "\nregister_start\ncheck_rebuild\n|want=");
+    let launcher = r.launcher(&app).spawn().unwrap();
+    r.paused();
+    std::fs::write(r.journal(), journal).unwrap();
+    r.go();
+    assert!(r.ended(launcher).unwrap_err().contains(STOPPED));
+    std::fs::write(&script, was).unwrap();
+    std::fs::remove_dir_all(&disk).unwrap();
+    // With no rebuild it makes the folder, as ever, and is recorded in it.
+    std::fs::remove_file(r.journal()).unwrap();
+    r.pause(&app, "|register_launch\nrecord_start\n");
+    let launcher = r.launcher(&app).spawn().unwrap();
+    r.paused();
+    let records = std::fs::read_dir(disk.join(r.id).join(".starting")).unwrap();
+    assert_eq!(records.count(), 1);
+    r.go();
+    r.ended(launcher).unwrap();
+}
+
+/// A title is text, whatever it starts with: osascript would run what follows a `-e`.
+#[test]
+fn a_title_is_no_option_of_an_alert() {
+    let r = Rebuilds::played(false);
+    let app = r.app();
+    let fake = r.tmp.path().join("osascript");
+    let args = r.tmp.path().join("args");
+    let text = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >'{}'\n", args.display());
+    write_exec(&fake, &text);
+    let script = app.join("Contents/MacOS/Treasure Adventure Game");
+    let launcher = std::fs::read_to_string(&script).unwrap();
+    assert_eq!(launcher.matches("/usr/bin/osascript").count(), 2);
+    let launcher = launcher.replace("/usr/bin/osascript", &fake.display().to_string());
+    std::fs::write(&script, launcher).unwrap();
+    for conf in [
+        app.join("Contents/Resources/launch.conf"),
+        r.root().join("launch.conf"),
+    ] {
+        let titled = std::fs::read_to_string(&conf).unwrap() + "\nTITLE='-e beep'\n";
+        std::fs::write(conf, titled).unwrap();
+    }
+    // The message about a quick end, then the alert about a refused start.
+    for refused in [false, true] {
+        let _lock = refused.then(|| macapp::relocate::lock_game(r.id).unwrap());
+        let mut launcher = r.launcher(&app);
+        launcher.env_remove("GOGO_LAUNCHER_DIALOG");
+        launcher.env("GOGO_EARLY_EXIT_SECS", "60").status().unwrap();
+        let args = std::fs::read_to_string(&args).unwrap();
+        assert!(args.contains("\nend run\n--\n-e beep\n"), "{args}");
+    }
 }
