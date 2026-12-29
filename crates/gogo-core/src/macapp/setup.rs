@@ -21,7 +21,8 @@ use super::launch::{
     runtime_ref, stamp, state_rel, to_launch_conf, wineserver_of, write_atomic,
 };
 use super::runtime::{Runtime, wine_cmd};
-use super::{catalog, lutris, renderer, store, tools, verbs};
+use super::{catalog, guarded, lutris, renderer, store, tools, verbs};
+use super::{rebuild, relocate};
 
 /// What [`setup`] did.
 #[derive(Debug, Clone)]
@@ -48,7 +49,78 @@ pub struct SetupOutcome {
 /// `bundle` is the `.app` path when the caller knows it (the build, or the
 /// launcher reporting where it runs from); otherwise `state.toml`'s, or where
 /// that app was moved to ([`super::moved`]).
+///
+/// Takes the game's lock, and first settles a rebuild that was killed.
 pub fn setup(gogid: &str, bundle: Option<&Path>) -> Result<SetupOutcome, MacAppError> {
+    compat::validate_gogid(gogid)?;
+    let _lock = relocate::lock_game(gogid)?;
+    let settled = rebuild::settle(gogid, bundle, &|app| set_up(gogid, Some(app)))?;
+    after_settling(gogid, bundle, settled)
+}
+
+/// Setup for the app `bundle`, unless settling did it or left nothing to do.
+fn after_settling(
+    gogid: &str,
+    bundle: Option<&Path>,
+    settled: rebuild::Settled,
+) -> Result<SetupOutcome, MacAppError> {
+    let other = |s: &GameState| bundle.filter(|b| b.is_dir() && absolute(b) != s.bundle);
+    let done = match settled.outcome {
+        Some(out) => Some(out),
+        None if settled.undone => up_to_date(gogid),
+        None => None,
+    };
+    let out = match done {
+        Some(out) => match other(&out.state) {
+            Some(app) => set_up(gogid, Some(app)),
+            None => Ok(out),
+        },
+        None if settled.undone => {
+            let app = settled.app.as_deref().or(bundle.filter(|b| b.is_dir()));
+            set_up(gogid, app)
+        }
+        None => set_up(gogid, bundle),
+    };
+    match out {
+        Ok(mut out) => {
+            out.warnings.splice(0..0, settled.said);
+            Ok(out)
+        }
+        Err(e) if settled.said.is_empty() => Err(e),
+        Err(e) => Err(MacAppError::Apps(format!(
+            "{}\n{e}",
+            settled.said.join("\n")
+        ))),
+    }
+}
+
+/// What the last setup did, when nothing changed since: it need not run again, which would
+/// take disk space and may take the network.
+fn up_to_date(gogid: &str) -> Option<SetupOutcome> {
+    let dirs = GameDirs::for_game(gogid).ok()?;
+    let state = GameState::load_guarded(&dirs.state_toml).ok()??;
+    let toml = state
+        .bundle_now()
+        .join("Contents/Resources/gogo-launch.toml");
+    let raw = guarded::read(&toml).ok()?;
+    let l4 = rebuild::read_override(gogid).ok()?;
+    let now = stamp(&raw, l4.as_deref().map(str::as_bytes));
+    let conf = guarded::read(&dirs.launch_conf).ok()?;
+    let conf = String::from_utf8_lossy(&conf);
+    let line = format!("STAMP={}", super::launch::sh_quote(&now));
+    let same = state.stamp == now && conf.lines().any(|l| l == line) && dirs.prefix.is_dir();
+    same.then_some(SetupOutcome {
+        state,
+        prefix_created: false,
+        prefix_updated: false,
+        runtime_installed: None,
+        notes: Vec::new(),
+        warnings: Vec::new(),
+    })
+}
+
+/// [`setup`] for a caller that has the game's lock and no stopped rebuild to settle.
+pub(super) fn set_up(gogid: &str, bundle: Option<&Path>) -> Result<SetupOutcome, MacAppError> {
     let dirs = GameDirs::for_game(gogid)?;
     let prior = GameState::load(&dirs.state_toml)?;
     let bundle = match (bundle, &prior) {
@@ -295,10 +367,18 @@ pub fn retarget(
     updates: &[(&str, Option<&str>)],
 ) -> Result<RetargetOutcome, MacAppError> {
     super::portable::refuse(gogid, "--retarget")?;
+    compat::validate_gogid(gogid)?;
+    let _lock = relocate::lock_game(gogid)?;
+    // Before the override file changes: a stopped rebuild may have to put it back.
+    let mut settled = rebuild::settle(gogid, None, &|app| set_up(gogid, Some(app)))?;
     super::moved::refuse_two(gogid)?;
     let changes = compat::set_user_keys(gogid, updates)?;
     let has_state = GameDirs::for_game(gogid)?.state_toml.is_file();
-    let setup = (!changes.is_empty() && has_state).then(|| setup(gogid, None));
+    let was = settled.undone || settled.outcome.is_some();
+    // One that finished the rebuild didn't know the changes.
+    settled.outcome = settled.outcome.filter(|_| changes.is_empty());
+    let run = has_state && (!changes.is_empty() || was);
+    let setup = run.then(|| after_settling(gogid, None, settled));
     Ok(RetargetOutcome {
         gogid: gogid.to_string(),
         changes,

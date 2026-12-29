@@ -7356,6 +7356,29 @@ fn a_depot_rebuild_keeps_an_installers_folder_and_every_old_version() {
             "{step}"
         );
     }
+    // Also when setup is killed on the way back, and a build comes next.
+    for step in ["back-folder", "back-files"] {
+        r.build("kill:switched").0.unwrap_err();
+        assert_eq!(r.set_up(&format!("kill:{step}")).unwrap_err(), "killed");
+        r.build("fail:copying").0.unwrap_err();
+        assert!(
+            !link.is_symlink() && link.join("save.dat").is_file(),
+            "{step}"
+        );
+        // The stopped build's, for the next round.
+        let _ = std::fs::remove_dir_all(r.root().join("game"));
+    }
+    // Setup brings it back too.
+    for step in ["folder", "switched"] {
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        assert!(!link.join("save.dat").is_file());
+        r.set_up("").unwrap_err();
+        assert!(
+            !link.is_symlink() && link.join("save.dat").is_file(),
+            "{step}"
+        );
+        assert!(!r.journal().exists() && !r.root().join("game").exists());
+    }
     r.build("kill:folder").0.unwrap_err();
     r.build("fail:copying").0.unwrap_err();
     assert!(!link.is_symlink() && link.join("save.dat").is_file());
@@ -9119,4 +9142,694 @@ fn a_save_in_a_cache_that_a_download_completed_is_not_the_games() {
     let saves = [("unsure/slot1.sav", "one"), ("unsure/slot2.sav", "two")];
     assert_eq!(r.aside(), pairs(&saves));
     assert!(said.contains("put 2 files aside in"), "{said}");
+}
+
+// — `mac-app setup` after a killed rebuild (#1252) —
+
+/// The steps of going back, each a place to be killed at.
+const BACK: [&str; 6] = [
+    "back-new-app",
+    "back-aside",
+    "back-folder",
+    "back-files",
+    "back-app",
+    "back-closed",
+];
+
+impl Rebuilds {
+    /// Every app but an [`unguard`]ed one says that it looks for a rebuild.
+    fn guard(&self) {
+        let version = macapp::launch::LAUNCHER_VERSION;
+        let since = macapp::rebuild::GUARDED_SINCE.max(version);
+        for app in std::fs::read_dir(&self.opts.out_dir).into_iter().flatten() {
+            let macos = app.unwrap().path().join("Contents/MacOS");
+            for file in std::fs::read_dir(macos).into_iter().flatten().flatten() {
+                let text = std::fs::read_to_string(file.path()).unwrap();
+                let was = format!("LAUNCHER_VERSION={version}\n");
+                let text = text.replace(&was, &format!("LAUNCHER_VERSION={since}\n"));
+                std::fs::write(file.path(), text).unwrap();
+            }
+        }
+    }
+
+    /// `gogo mac-app setup`, stopped `at`: what it said, or why it failed.
+    fn set_up(&self, at: &str) -> Result<String, String> {
+        self.set_up_for(at, None)
+    }
+
+    /// [`Self::set_up`] as the app `bundle` asks for it.
+    fn set_up_for(&self, at: &str, bundle: Option<&std::path::Path>) -> Result<String, String> {
+        self.guard();
+        // SAFETY: env mutation under ENV_LOCK, held by `self`.
+        unsafe { std::env::set_var("GOGO_TEST_REBUILD", at) };
+        let out = std::panic::catch_unwind(|| macapp::setup::setup(self.id, bundle));
+        unsafe { std::env::remove_var("GOGO_TEST_REBUILD") };
+        match out {
+            Ok(r) => r.map(|o| o.warnings.join("\n")).map_err(|e| e.to_string()),
+            Err(_) => Err("killed".into()),
+        }
+    }
+
+    /// A game that was built and played, marked so that old and new can be told apart.
+    fn played(installer: bool) -> Rebuilds {
+        let mut r = Rebuilds::new(installer);
+        r.with_flags();
+        r.opts.renderer = macapp::RendererChoice::Auto;
+        r.build("").0.unwrap();
+        r.with_flags();
+        r.play("mine");
+        std::fs::write(r.app().join("Contents/Resources/old"), "").unwrap();
+        r
+    }
+
+    /// From here on, builds have a flag to write to the override file.
+    fn with_flags(&mut self) {
+        std::fs::create_dir_all(self.l4().parent().unwrap()).unwrap();
+        std::fs::write(self.l4(), on_this_os("renderer = \"dxmt\"\n")).unwrap();
+        self.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+    }
+
+    /// Save in the game's folder and in the prefix.
+    fn play(&self, text: &str) {
+        for dir in self.folders() {
+            std::fs::write(dir.join("save.dat"), text).unwrap();
+        }
+    }
+
+    /// The old app is in place, and a new one isn't.
+    fn is_old(&self) -> bool {
+        self.app().join("Contents/Resources/old").exists()
+    }
+
+    fn assert_saves(&self, step: &str) {
+        for dir in self.folders() {
+            let save = std::fs::read_to_string(dir.join("save.dat"));
+            assert_eq!(save.unwrap(), "mine", "{step}: {}", dir.display());
+        }
+    }
+}
+
+/// Whether the app a build stopped at `step` made is in place.
+fn is_placed_at(step: &str) -> bool {
+    matches!(
+        step,
+        "app-in-place" | "override" | "override-announced" | "override-written"
+    )
+}
+
+fn setup_settles_a_killed_rebuild(installer: bool) {
+    for step in STEPS.into_iter().filter(|s| passes(s, installer)) {
+        let r = Rebuilds::played(installer);
+        assert_eq!(r.build(&format!("kill:{step}")).0.unwrap_err(), "killed");
+        let before = r.root().join("state.toml");
+        let before = std::fs::read(before).unwrap();
+        // The source is gone: neither way needs it.
+        std::fs::remove_dir_all(r.cache()).unwrap();
+        let said = r.set_up("").unwrap_or_else(|e| panic!("{step}: {e}"));
+        r.assert_settled();
+        assert_eq!(r.is_old(), !is_placed_at(step), "{step}: {said}");
+        if is_placed_at(step) && installer {
+            assert!(said.contains("in its old prefix"), "{step}: {said}");
+            assert_eq!(r.find("save.dat").len(), 2, "{step}");
+        } else {
+            r.assert_saves(step);
+        }
+        let untouched = ["copying", "recorded", "carried"].contains(&step) && !installer
+            || (installer && step == "copying");
+        assert_eq!(
+            said.contains("was undone"),
+            !untouched && !is_placed_at(step),
+            "{step}: {said}"
+        );
+        if r.is_old() {
+            assert_eq!(std::fs::read(r.root().join("state.toml")).unwrap(), before);
+        }
+        // What was made and may have been played is kept and named.
+        for p in macapp::rebuild::kept(&r.root()) {
+            let p = p.display().to_string();
+            assert!(said.contains(&p), "{step}: {p} in {said}");
+        }
+        let said = r.set_up("").unwrap();
+        assert!(!said.contains("rebuild"), "{step}: a second run: {said}");
+    }
+}
+
+#[test]
+fn setup_settles_a_killed_depot_rebuild() {
+    setup_settles_a_killed_rebuild(false);
+}
+
+#[test]
+fn setup_settles_a_killed_installer_rebuild() {
+    setup_settles_a_killed_rebuild(true);
+}
+
+/// Setup itself is killed on the way back; then it runs again, or a build comes first.
+fn going_back_can_be_killed(installer: bool, backs: &[&str]) {
+    for (step, fails) in [("switched", false), ("app-in-place", true)] {
+        for back in backs.iter().filter(|b| fails || **b != "back-new-app") {
+            for build in [false, true] {
+                let at = format!("{step}, {back}, {build}");
+                let r = Rebuilds::played(installer);
+                r.build(&format!("kill:{step}")).0.unwrap_err();
+                let wine = r.tmp.path().join("runtime");
+                let away = r.tmp.path().join("runtime-away");
+                if fails {
+                    // Setup can't finish it without its Wine.
+                    std::fs::rename(&wine, &away).unwrap();
+                }
+                let killed = r.set_up(&format!("kill:{back}"));
+                assert_eq!(killed.unwrap_err(), "killed", "{at}");
+                // The half-made app goes after it: without that one, the old app would
+                // read as the new one in place.
+                assert_eq!(r.journal().exists(), *back != "back-closed", "{at}");
+                // It goes on back, also when finishing would work by now.
+                if fails {
+                    std::fs::rename(&away, &wine).unwrap();
+                }
+                if build {
+                    let (out, said) = r.build("");
+                    out.unwrap_or_else(|e| panic!("{at}: {e}\n{said}"));
+                    // An installer build starts with a new prefix, and names the old one.
+                    if installer {
+                        assert_eq!(r.find("save.dat").len(), 2, "{at}: {said}");
+                    } else {
+                        r.assert_saves(&at);
+                    }
+                    assert!(!r.is_old(), "{at}");
+                } else {
+                    let said = r.set_up("").unwrap_or_else(|e| panic!("{at}: {e}"));
+                    assert!(r.is_old(), "{at}: {said}");
+                    r.assert_saves(&at);
+                    if *back == "back-closed" {
+                        // Only the half-made app is left, for the next build to delete.
+                        r.build("").0.unwrap();
+                    }
+                }
+                r.assert_settled();
+            }
+        }
+    }
+}
+
+#[test]
+fn going_back_from_a_depot_rebuild_can_be_killed() {
+    going_back_can_be_killed(false, &BACK);
+}
+
+#[test]
+fn going_back_from_an_installer_rebuild_can_be_killed() {
+    // The files' part differs, and is the same function for both.
+    going_back_can_be_killed(true, &BACK[..2]);
+}
+
+#[test]
+fn a_rebuild_that_cant_be_finished_is_undone() {
+    let r = Rebuilds::played(false);
+    r.build("kill:override").0.unwrap_err();
+    std::fs::rename(r.tmp.path().join("runtime"), r.tmp.path().join("away")).unwrap();
+    let said = r.set_up("").unwrap();
+    assert!(said.contains("couldn't be finished"), "{said}");
+    assert!(said.contains("was undone") && r.is_old(), "{said}");
+    r.assert_saves("undone");
+    r.assert_settled();
+    // No app of the failed build is left that could be started on the old files.
+    let apps = std::fs::read_dir(&r.opts.out_dir).unwrap().count();
+    assert_eq!(apps, 1);
+}
+
+/// There was a game, which only the journal says: its app was elsewhere, its files gone.
+#[test]
+fn a_rebuild_is_undone_where_the_game_had_no_files() {
+    let mut r = Rebuilds::played(false);
+    std::fs::remove_dir_all(r.root().join("game")).unwrap();
+    r.guard();
+    let old = r.app();
+    r.opts.out_dir = r.tmp.path().join("other");
+    r.any = true;
+    r.build("kill:app-in-place").0.unwrap_err();
+    std::fs::rename(r.tmp.path().join("runtime"), r.tmp.path().join("away")).unwrap();
+    let said = r.set_up("").unwrap();
+    assert!(said.contains("was undone"), "{said}");
+    assert!(old.exists() && !r.app().exists());
+    assert!(!r.root().join("game").exists());
+    let kept = macapp::rebuild::kept(&r.root());
+    assert!(
+        kept.iter().any(|p| p.join("Game.exe").is_file()),
+        "{kept:?}"
+    );
+    r.assert_settled();
+}
+
+/// Killed while it finished a rebuild: the old app stays until setup is done.
+#[test]
+fn finishing_a_rebuild_can_be_killed() {
+    for at in ["finished", "finish-closed"] {
+        let r = Rebuilds::played(false);
+        r.build("kill:app-in-place").0.unwrap_err();
+        assert_eq!(r.set_up(&format!("kill:{at}")).unwrap_err(), "killed");
+        r.set_up("").unwrap();
+        assert!(!r.is_old(), "{at}");
+        r.assert_saves(at);
+        r.build("").0.unwrap();
+        r.assert_saves(at);
+        r.assert_settled();
+    }
+}
+
+/// The flags of a build that stopped before it wrote them are written; going back takes
+/// them out again.
+#[test]
+fn the_override_file_follows_the_way_a_stopped_rebuild_goes() {
+    let mine = on_this_os("renderer = \"dxmt\"\n");
+    for (step, broken) in [
+        ("override-announced", false),
+        ("override-written", false),
+        ("override-written", true),
+    ] {
+        let r = Rebuilds::played(false);
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        if broken {
+            std::fs::rename(r.tmp.path().join("runtime"), r.tmp.path().join("away")).unwrap();
+        }
+        r.set_up("").unwrap();
+        let now = std::fs::read_to_string(r.l4()).unwrap();
+        assert_eq!(now.contains("wined3d"), !broken, "{step}: {now}");
+        assert_eq!(now == mine, broken);
+        r.assert_settled();
+    }
+}
+
+/// A first build has nothing to go back to: once its app is in place, setup finishes it,
+/// and before that there is none.
+#[test]
+fn setup_after_a_first_build_that_was_killed() {
+    for installer in [false, true] {
+        // Nothing is brought along into it.
+        let steps = STEPS.into_iter().filter(|s| *s != "carried");
+        for step in steps.filter(|s| passes(s, installer)) {
+            let mut r = Rebuilds::new(installer);
+            r.with_flags();
+            let killed = r.build(&format!("kill:{step}")).0;
+            assert_eq!(killed, Err("killed".into()), "{step}, {installer}");
+            let out = r.set_up("");
+            assert_eq!(out.is_ok(), is_placed_at(step), "{step}: {out:?}");
+            if let Err(e) = out {
+                assert!(e.contains("build the game again"), "{step}: {e}");
+                assert!(!e.contains("is back") && !e.contains("no state"), "{e}");
+            }
+            assert_eq!(r.app().exists(), is_placed_at(step), "{step}");
+            r.assert_settled();
+            r.build("").0.unwrap();
+            r.assert_settled();
+        }
+    }
+    // The same, and a game's, with journals from before they said whether there was one.
+    for first in [true, false] {
+        for step in ["copying", "switched"] {
+            let r = match first {
+                true => Rebuilds::new(false),
+                false => Rebuilds::played(false),
+            };
+            r.build(&format!("kill:{step}")).0.unwrap_err();
+            let raw = std::fs::read_to_string(r.journal()).unwrap();
+            let old = raw.replace(&format!("\"had\": {}", !first), "\"x\": 1");
+            assert_ne!(raw, old);
+            std::fs::write(r.journal(), old).unwrap();
+            match r.set_up("") {
+                Ok(said) => {
+                    assert!(!first && r.is_old(), "{step}: {said}");
+                    assert_eq!(said.contains("was undone"), step == "switched", "{said}");
+                }
+                Err(e) => {
+                    assert!(first && e.contains("build the game again"), "{step}: {e}");
+                    assert!(!e.contains("is back"), "{step}: {e}");
+                }
+            }
+            r.assert_settled();
+        }
+    }
+    // Such a journal, with the app in place and a setup that fails.
+    let r = Rebuilds::new(false);
+    r.build("kill:app-in-place").0.unwrap_err();
+    let raw = std::fs::read_to_string(r.journal()).unwrap();
+    assert!(raw.contains("\"had\": false"), "{raw}");
+    std::fs::write(r.journal(), raw.replace("\"had\": false", "\"x\": 1")).unwrap();
+    std::fs::rename(r.tmp.path().join("runtime"), r.tmp.path().join("away")).unwrap();
+    r.set_up("").unwrap_err();
+    assert!(r.app().exists(), "nothing to go back to");
+}
+
+/// The launcher in `app` as an older gogo made it, which looks for no rebuild.
+fn unguard(app: &std::path::Path) {
+    let version = macapp::launch::LAUNCHER_VERSION;
+    let was = format!("LAUNCHER_VERSION={version}\n");
+    patch_launcher(app, &was, "LAUNCHER_VERSION=1\n");
+}
+
+/// The new files may have been played with an app that doesn't look for a rebuild: they
+/// stay, and only a build goes on from them.
+#[test]
+fn an_app_without_the_look_keeps_the_new_files() {
+    // The app at the journal's path, and one elsewhere.
+    for elsewhere in [false, true] {
+        for step in ["switched", "app-in-place"] {
+            let mut r = Rebuilds::played(false);
+            let old = r.app();
+            unguard(&old);
+            if elsewhere {
+                r.opts.out_dir = r.tmp.path().join("other");
+                r.any = true;
+            }
+            r.build(&format!("kill:{step}")).0.unwrap_err();
+            std::fs::write(r.root().join("game/new.dat"), "mine").unwrap();
+            let journal = std::fs::read(r.journal()).unwrap();
+            if step == "app-in-place" {
+                std::fs::rename(r.tmp.path().join("runtime"), r.tmp.path().join("away")).unwrap();
+            }
+            // Run by hand, it doesn't set up what may be half of each.
+            let e = r.set_up("").unwrap_err();
+            assert!(e.contains(&format!("gogo mac-app {} --yes", r.id)), "{e}");
+            let said = match r.set_up_for("", Some(&old)) {
+                // That app's own setup goes on as ever.
+                Ok(said) => {
+                    assert_eq!(step, "switched");
+                    said
+                }
+                Err(e) => {
+                    assert_eq!(step, "app-in-place", "{e}");
+                    e
+                }
+            };
+            assert!(said.contains("--yes"), "{said}");
+            assert_eq!(std::fs::read(r.journal()).unwrap(), journal);
+            assert!(r.root().join("game/new.dat").is_file());
+            if step == "app-in-place" {
+                std::fs::rename(r.tmp.path().join("away"), r.tmp.path().join("runtime")).unwrap();
+            }
+            let (out, _) = r.build("");
+            out.unwrap();
+            assert!(r.root().join("game/new.dat").is_file(), "{step}");
+        }
+    }
+    // An installer's game that lost its prefix gets no new one.
+    let r = Rebuilds::played(true);
+    unguard(&r.app());
+    r.build("kill:old-aside").0.unwrap_err();
+    let l4 = std::fs::read(r.l4()).unwrap();
+    let e = r.set_up("").unwrap_err();
+    assert!(e.contains("gogo mac-app <installer.exe> --yes"), "{e}");
+    macapp::setup::retarget(r.id, &[("renderer", Some("auto"))]).unwrap_err();
+    assert_eq!(std::fs::read(r.l4()).unwrap(), l4);
+    assert!(r.journal().exists() && !r.root().join("prefix").exists());
+    drop(r);
+    // The app asked for looks, another one doesn't: starting it would only be refused.
+    let mut r = Rebuilds::played(false);
+    unguard(&r.app());
+    let old = r.app();
+    r.opts.out_dir = r.tmp.path().join("other");
+    r.any = true;
+    r.build("").0.unwrap();
+    std::fs::write(
+        r.root().join("portable"),
+        format!("stamp=s\nbundle={}\n", old.display()),
+    )
+    .unwrap();
+    r.build("kill:switched").0.unwrap_err();
+    let e = r.set_up("").unwrap_err();
+    assert!(
+        e.contains(&*old.to_string_lossy()) && e.contains("--yes"),
+        "{e}"
+    );
+}
+
+#[test]
+fn setup_settles_nothing_it_cant_see_or_that_runs() {
+    let mut r = Rebuilds::played(false);
+    r.opts.out_dir = r.tmp.path().join("other");
+    r.any = true;
+    r.build("kill:switched").0.unwrap_err();
+    let journal = || std::fs::read(r.journal()).unwrap();
+    let before = journal();
+    for dir in [r.root(), r.opts.out_dir.clone()] {
+        let away = dir.with_extension("away");
+        std::fs::rename(&dir, &away).unwrap();
+        let e = r.set_up("").unwrap_err();
+        assert!(e.contains("connect its disk"), "{e}");
+        let lost = format!(
+            "gone for good, rebuild the game: gogo mac-app {} --yes",
+            r.id
+        );
+        assert!(e.contains(&lost), "{e}");
+        std::fs::rename(&away, &dir).unwrap();
+    }
+    // A running game, and one on its way.
+    for dir in [".launchers", ".starting"] {
+        register_as_launcher(&r.root().join(dir));
+        let e = r.set_up("").unwrap_err();
+        assert!(e.contains("quit it first"), "{e}");
+        assert!(r.build("").0.unwrap_err().contains("quit it first"));
+        std::fs::remove_dir_all(r.root().join(dir)).unwrap();
+    }
+    // A build that still runs.
+    let l4 = std::fs::read(r.l4()).unwrap();
+    let lock = macapp::relocate::lock_game(r.id).unwrap();
+    assert!(r.set_up("").unwrap_err().contains("by another process"));
+    assert!(
+        macapp::setup::retarget(r.id, &[("renderer", Some("wined3d"))]).is_err()
+            && std::fs::read(r.l4()).unwrap() == l4
+    );
+    drop(lock);
+    assert_eq!(journal(), before);
+    drop(r);
+    // Half a copy says nothing about the game, which may run.
+    let r = Rebuilds::played(false);
+    r.build("kill:copying").0.unwrap_err();
+    register_as_launcher(&r.root().join(".launchers"));
+    assert!(!macapp::rebuild::unsettled(r.id));
+    r.set_up("").unwrap();
+    r.assert_saves("copying");
+}
+
+/// The folder of the app, or of the game, is gone for good: as setup says, a build goes on.
+#[test]
+fn a_rebuild_can_be_settled_without_its_folders() {
+    for step in ["copying", "switched"] {
+        let mut r = Rebuilds::played(false);
+        r.guard();
+        r.opts.out_dir = r.tmp.path().join("other");
+        r.any = true;
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        std::fs::remove_dir_all(&r.opts.out_dir).unwrap();
+        // Half a copy needs nothing there.
+        assert_eq!(r.set_up("").is_ok(), step == "copying");
+        assert_eq!(r.journal().exists(), step != "copying");
+        r.build("").0.unwrap();
+        r.assert_settled();
+        r.assert_saves(step);
+    }
+    // One in a library, where a build refuses to go while it isn't there.
+    let r = Rebuilds::played(false);
+    r.build("kill:switched").0.unwrap_err();
+    let root = r.tmp.path().join("library").join(r.id);
+    macapp::launch::record_location(r.id, &root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let e = r.set_up("").unwrap_err();
+    assert!(e.contains(&format!("gogo apps remove {}", r.id)), "{e}");
+    r.build("").0.unwrap_err();
+    let apps = macapp::apps::list(&r.tmp.path().join("logs")).unwrap();
+    let app = apps.iter().find(|a| a.gogid == r.id).unwrap();
+    macapp::apps::remove(app, true).unwrap();
+    r.build("").0.unwrap();
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    let mut cp = std::process::Command::new("cp");
+    assert!(cp.arg("-R").args([from, to]).status().unwrap().success());
+}
+
+/// Make the app at `app` another game's.
+fn give_away(app: &std::path::Path, id: &str) {
+    let toml = app.join("Contents/Resources/gogo-launch.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let theirs = text.replace(&format!("\"{id}\""), "\"77\"");
+    assert_ne!(text, theirs);
+    std::fs::write(toml, theirs).unwrap();
+}
+
+#[test]
+fn settling_a_rebuild_leaves_another_games_app_alone() {
+    // It was built over the new app, of a rebuild and of a first build.
+    for first in [false, true] {
+        let r = match first {
+            true => Rebuilds::new(false),
+            false => Rebuilds::played(false),
+        };
+        r.build("kill:app-in-place").0.unwrap_err();
+        r.guard();
+        give_away(&r.app(), r.id);
+        let app = tree_digest(&r.app());
+        let journal = std::fs::read(r.journal()).unwrap();
+        let e = r.set_up("").unwrap_err();
+        assert!(e.contains("isn't this game's app"), "{first}: {e}");
+        assert_eq!(tree_digest(&r.app()), app, "{first}");
+        assert_eq!(std::fs::read(r.journal()).unwrap(), journal);
+    }
+    // It is where the old app goes back to.
+    let r = Rebuilds::played(false);
+    r.build("kill:old-app-aside").0.unwrap_err();
+    let new = r.opts.out_dir.join(".Treasure Adventure Game.gogo-new.app");
+    copy_tree(&new, &r.app());
+    r.guard();
+    give_away(&r.app(), r.id);
+    let (app, root) = (tree_digest(&r.app()), tree_digest(&r.root()));
+    let e = r.set_up("").unwrap_err();
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert_eq!(tree_digest(&r.app()), app);
+    assert_eq!(tree_digest(&r.root()), root);
+    std::fs::rename(r.app(), r.tmp.path().join("theirs.app")).unwrap();
+    r.set_up("").unwrap();
+    assert!(r.is_old());
+    r.assert_saves("moved away");
+    r.assert_settled();
+    // It was there before the build, which hadn't come to the apps yet.
+    drop(r);
+    let mut r = Rebuilds::played(false);
+    r.guard();
+    let old = r.app();
+    r.opts.out_dir = r.tmp.path().join("other");
+    r.any = true;
+    std::fs::create_dir(&r.opts.out_dir).unwrap();
+    copy_tree(&old, &r.app());
+    give_away(&r.app(), r.id);
+    r.build("kill:switched").0.unwrap_err();
+    // Setup is due after it, and is for this game's app.
+    let l4 = on_this_os("renderer = \"auto\"\n");
+    std::fs::write(r.l4(), l4).unwrap();
+    let app = tree_digest(&r.app());
+    assert!(r.set_up("").unwrap().contains("was undone"));
+    assert_eq!(tree_digest(&r.app()), app);
+    r.assert_saves("switched");
+}
+
+/// A game can write beside its app: until the apps are switched, an app of the old one's
+/// hidden name isn't it.
+#[test]
+fn a_planted_old_app_isnt_put_in_place() {
+    for step in ["copying", "old-aside", "app"] {
+        let r = Rebuilds::played(false);
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        let planted = r.opts.out_dir.join(".Treasure Adventure Game.gogo-old.app");
+        copy_tree(&r.app(), &planted);
+        unguard(&planted);
+        std::fs::write(planted.join("planted"), "").unwrap();
+        r.set_up("").unwrap();
+        assert!(!r.journal().exists(), "{step}");
+        assert!(r.is_old() && !r.app().join("planted").exists(), "{step}");
+        assert!(planted.exists(), "{step}");
+        r.assert_saves(step);
+    }
+    // Also where the new app goes to a folder that has none.
+    let mut r = Rebuilds::played(false);
+    r.guard();
+    let old = r.app();
+    r.opts.out_dir = r.tmp.path().join("other");
+    r.any = true;
+    r.build("kill:old-aside").0.unwrap_err();
+    let planted = r.opts.out_dir.join(".Treasure Adventure Game.gogo-old.app");
+    copy_tree(&old, &planted);
+    r.set_up("").unwrap();
+    assert!(!r.app().exists() && planted.exists());
+    r.assert_saves("elsewhere");
+}
+
+/// Settling holds the game's lock: it reads small files only, and no links.
+#[test]
+fn settling_reads_no_large_or_linked_file() {
+    let r = Rebuilds::played(false);
+    r.build("kill:switched").0.unwrap_err();
+    r.guard();
+    // Not the launcher as gogo wrote it: nothing says that it looks.
+    let macos = r.app().join("Contents/MacOS");
+    let launcher = std::fs::read_dir(macos).unwrap().next().unwrap().unwrap();
+    let was = std::fs::read_to_string(launcher.path()).unwrap();
+    let large = was.clone() + &"#".repeat(1 << 20);
+    std::fs::write(launcher.path(), large).unwrap();
+    let e = r.set_up("").unwrap_err();
+    assert!(e.contains("doesn't look for a stopped rebuild"), "{e}");
+    std::fs::write(launcher.path(), was).unwrap();
+    // A portable app that doesn't look would be refused for.
+    let theirs = r.tmp.path().join("theirs.app");
+    copy_tree(&r.app(), &theirs);
+    let version = macapp::rebuild::GUARDED_SINCE.max(macapp::launch::LAUNCHER_VERSION);
+    patch_launcher(
+        &theirs,
+        &format!("LAUNCHER_VERSION={version}\n"),
+        "LAUNCHER_VERSION=1\n",
+    );
+    let marker = r.tmp.path().join("marker");
+    std::fs::write(&marker, format!("stamp=s\nbundle={}\n", theirs.display())).unwrap();
+    std::os::unix::fs::symlink(&marker, r.root().join("portable")).unwrap();
+    // Setup writes it anew.
+    let conf = r.root().join("launch.conf");
+    std::fs::rename(&conf, r.tmp.path().join("conf")).unwrap();
+    std::os::unix::fs::symlink(r.tmp.path().join("conf"), &conf).unwrap();
+    r.set_up("").unwrap();
+    assert!(r.is_old() && !conf.is_symlink());
+}
+
+#[test]
+fn retarget_settles_a_killed_rebuild_first() {
+    for step in ["switched", "app-in-place"] {
+        let r = Rebuilds::played(false);
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        r.guard();
+        let done = macapp::setup::retarget(r.id, &[("renderer", Some("wined3d"))]).unwrap();
+        done.setup.unwrap().unwrap();
+        r.assert_settled();
+        r.assert_saves(step);
+        assert_eq!(r.is_old(), step == "switched");
+        assert!(std::fs::read_to_string(r.l4()).unwrap().contains("wined3d"));
+    }
+}
+
+#[test]
+fn a_journal_that_cant_be_read_says_what_to_do_by_hand() {
+    let r = Rebuilds::played(false);
+    r.build("kill:old-aside").0.unwrap_err();
+    let raw = std::fs::read_to_string(r.journal()).unwrap();
+    for bad in [raw.replace("\"schema\": 1", "\"schema\": 9"), "{".into()] {
+        std::fs::write(r.journal(), &bad).unwrap();
+        assert!(macapp::rebuild::unsettled(r.id));
+        for e in [r.set_up("").unwrap_err(), r.build("").0.unwrap_err()] {
+            for part in [
+                "game.old-",
+                "game.new",
+                "newest",
+                "don't start the game yet",
+            ] {
+                assert!(e.contains(part), "{part}: {e}");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(r.journal()).unwrap(), bad);
+    }
+    // As it says.
+    let old = macapp::rebuild::kept(&r.root()).pop().unwrap();
+    std::fs::rename(old, r.root().join("game")).unwrap();
+    std::fs::remove_file(r.journal()).unwrap();
+    r.build("").0.unwrap();
+    r.assert_saves("by hand");
+}
+
+/// Another app there would make a stopped rebuild look done.
+#[test]
+fn a_portable_app_isnt_put_where_a_rebuild_left_off() {
+    let mut r = Rebuilds::played(false);
+    r.build("kill:old-app-aside").0.unwrap_err();
+    r.opts.portable = true;
+    let e = r.build("").0.unwrap_err();
+    assert!(e.contains(&format!("mac-app setup {}", r.id)), "{e}");
+    r.opts.portable = false;
+    r.set_up("").unwrap();
+    assert!(r.is_old());
 }

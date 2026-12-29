@@ -84,8 +84,8 @@ pub struct Marker {
 /// The marker for `gogid` on this Mac, if a portable bundle set it up.
 pub fn marker(gogid: &str) -> Option<Marker> {
     let dirs = GameDirs::for_game(gogid).ok()?;
-    let raw = std::fs::read_to_string(dirs.root.join(MARKER)).ok()?;
-    Marker::parse(&raw)
+    let raw = super::guarded::read(&dirs.root.join(MARKER)).ok()?;
+    Marker::parse(&String::from_utf8_lossy(&raw))
 }
 
 /// The marker's name in the game's dir.

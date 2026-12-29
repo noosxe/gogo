@@ -1054,6 +1054,72 @@ fn the_live_host_takes_a_cloud_pull_snapshot_under_the_game_lock() {
     }
 }
 
+/// Going back from a stopped rebuild sets the new files aside, a pulled save among them.
+/// Half a copy says nothing about the game that is there.
+#[test]
+fn no_saves_are_synced_after_a_macs_stopped_rebuild() {
+    use crate::linuxapp::snapshots::{AutoOptions, Backends};
+    const ID: &str = "1207659013";
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::test_util::env_lock();
+    let old = std::env::var_os("GOGO_HOME");
+    // SAFETY: env mutation under the shared env mutex.
+    unsafe { std::env::set_var("GOGO_HOME", tmp.path()) };
+    let root = tmp.path().join("games").join(ID);
+    fs::create_dir_all(root.join("prefix")).unwrap();
+    let game = Game {
+        gogid: ID.into(),
+        layout: Layout {
+            lane: Lane::Mac,
+            prefix: root.join("prefix"),
+            game_files: root.join("game"),
+        },
+        root: root.clone(),
+    };
+    let lock = || {
+        let mut quiet = |_: &crate::engine::events::ProgressEvent| {};
+        let auto = AutoOptions {
+            skip: true,
+            keep_auto: 5,
+            backends: Backends::fixed(std::sync::Arc::new(crate::snapshot::fake::Fake::new())),
+        };
+        let locked = LiveHost::new(&game, auto, &mut quiet).lock();
+        locked.map_err(|e| e.to_string())
+    };
+    let journal = crate::macapp::rebuild::journal_path(ID);
+    fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    for (stage, ok) in [("copying", true), ("switched", false), ("?", false)] {
+        let text = format!(
+            r#"{{"schema":1,"stage":"{stage}","prefix":false,"old":null,"folder":null,"app":"/A.app","wrote":null}}"#
+        );
+        fs::write(&journal, text).unwrap();
+        let locked = lock();
+        assert_eq!(locked.is_ok(), ok, "{stage}: {locked:?}");
+        if let Err(e) = locked {
+            assert!(e.contains(&format!("gogo mac-app setup {ID}")), "{e}");
+        }
+    }
+    fs::remove_file(&journal).unwrap();
+    // A game on its way.
+    let me = std::process::id().to_string();
+    let start = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &me])
+        .output()
+        .unwrap();
+    fs::create_dir(root.join(".starting")).unwrap();
+    fs::write(root.join(".starting").join(me), start.stdout).unwrap();
+    assert!(lock().unwrap_err().contains("is being started"));
+    fs::remove_dir_all(root.join(".starting")).unwrap();
+    lock().unwrap();
+    // SAFETY: as above.
+    unsafe {
+        match old {
+            Some(h) => std::env::set_var("GOGO_HOME", h),
+            None => std::env::remove_var("GOGO_HOME"),
+        }
+    }
+}
+
 /// A `both` answer, on one file.
 struct BothOn(&'static str, Option<PathBuf>);
 impl Decide for BothOn {

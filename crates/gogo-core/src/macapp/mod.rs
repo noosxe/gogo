@@ -1830,7 +1830,7 @@ fn finish_v2(
 
     rebuild.place_app()?;
     persist_flags(plan, &gogid, selection, rebuild, emit)?;
-    let outcome = setup::setup(&gogid, Some(&plan.bundle_path))?;
+    let outcome = setup::set_up(&gogid, Some(&plan.bundle_path))?;
     for verb in outcome.notes {
         emit(&ProgressEvent::RecipeStep { verb });
     }

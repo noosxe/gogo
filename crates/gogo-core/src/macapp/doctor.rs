@@ -1252,14 +1252,23 @@ fn launcher_start(record: &Path) -> Option<String> {
 /// The pid of a running launcher of this game (`.launchers/<pid>` holding
 /// its start time, as the launcher writes it), if any.
 pub fn live_launcher(game_root: &Path) -> Option<u32> {
-    std::fs::read_dir(game_root.join(".launchers"))
-        .ok()?
-        .flatten()
-        .find_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let start = launcher_start(&e.path())?;
-            alive_since(pid, start.trim()).then_some(pid)
-        })
+    live_in(&game_root.join(".launchers"))
+}
+
+/// The pid of a launcher that still looks whether it may start the game, or sets it up
+/// first (`.starting/<pid>`, from launcher version
+/// [`GUARDED_SINCE`](super::rebuild::GUARDED_SINCE) on). It may yet refuse, so the game
+/// doesn't count as running.
+pub fn starting_launcher(game_root: &Path) -> Option<u32> {
+    live_in(&game_root.join(".starting"))
+}
+
+fn live_in(dir: &Path) -> Option<u32> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        let start = launcher_start(&e.path())?;
+        alive_since(pid, start.trim()).then_some(pid)
+    })
 }
 
 /// Has the launcher with process id `pid` registered, and is it still that
