@@ -24,7 +24,7 @@ use std::time::Duration;
 use gogo::linuxapp::{dlc, exes, galaxy, game, launcher, rollback};
 use gogo::macapp::launch::{self as mac, GameDirs, GameState};
 use gogo::macapp::moved::{self, Located};
-use gogo::macapp::{bundle, doctor};
+use gogo::macapp::{bundle, doctor, rebuild};
 use gogo_contract::Value;
 use gogo_gui_model::{Call, ErrorView};
 use tokio::runtime::Handle;
@@ -528,12 +528,30 @@ fn ready(id: u64, exe: Option<u64>) -> Result<(PathBuf, Vec<OsString>, PathBuf),
 /// or inside the same one in an Applications folder, which is then recorded.
 fn mac_ready(id: u64) -> Result<(PathBuf, Vec<OsString>, PathBuf), ErrorView> {
     let gogid = id.to_string();
-    let no_setup = || ErrorView::usage("The game is not set up", "Run its setup first.");
+    // A stopped rebuild may have left the app under a hidden name; a running one has it
+    // there for a moment.
+    let stopped = || {
+        rebuild::unsettled(&gogid).then(|| {
+            ErrorView::usage(
+                "A rebuild of this game isn't done",
+                format!(
+                    "If none is running, run `gogo mac-app setup {gogid}`, then start the game \
+                     again."
+                ),
+            )
+        })
+    };
+    let no_setup = || {
+        stopped()
+            .unwrap_or_else(|| ErrorView::usage("The game is not set up", "Run its setup first."))
+    };
     let not_found = || {
-        ErrorView::usage(
-            "The game's app was not found",
-            "Put it in Applications or back where it was, or build it again.",
-        )
+        stopped().unwrap_or_else(|| {
+            ErrorView::usage(
+                "The game's app was not found",
+                "Put it in Applications or back where it was, or build it again.",
+            )
+        })
     };
     let dirs = GameDirs::for_game(&gogid).map_err(|_| no_setup())?;
     let state = GameState::load(&dirs.state_toml)

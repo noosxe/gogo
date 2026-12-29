@@ -290,6 +290,52 @@ fn play_is_refused_while_running_and_without_its_app() {
     assert_eq!(title(), "The game's app was not found");
     std::fs::remove_file(game("state.toml")).expect("removed");
     assert_eq!(title(), "The game is not set up");
+    // A rebuild that stopped may have left it so, but not one that only copied.
+    let journal = root().join("game-moves/10.rebuild.json");
+    write(journal.clone(), "{}");
+    let e = mac_ready(10).expect_err("refused");
+    assert_eq!(e.title, "A rebuild of this game isn't done");
+    assert!(
+        e.message.contains("`gogo mac-app setup 10`"),
+        "{}",
+        e.message
+    );
+    set_up("LAUNCHER_VERSION=3");
+    assert!(mac_ready(10).is_ok(), "the launcher looks itself");
+    std::fs::remove_dir_all(app("")).expect("removed");
+    assert_eq!(title(), "A rebuild of this game isn't done");
+    let copying = "{\n  \"schema\": 1,\n  \"stage\": \"copying\",\n  \"prefix\": false,\n  \
+                   \"old\": null,\n  \"folder\": null,\n  \"app\": \"/a.app\",\n  \"wrote\": null\n}";
+    write(journal, copying);
+    assert_eq!(title(), "The game's app was not found");
+}
+
+/// A start the launcher refuses is still on its way until then, and never a running game.
+#[test]
+fn a_refused_start_never_shows_as_started() {
+    if !isolated("a_refused_start_never_shows_as_started") {
+        return;
+    }
+    set_up("LAUNCHER_VERSION=3");
+    run(async {
+        let mut a = App::new().await;
+        let mark = a.play().await.expect("a mark");
+        // Its record while it looks.
+        register();
+        std::fs::rename(game(".launchers"), game(".starting")).expect("renamed");
+        tokio::time::sleep(3 * super::STARTING).await;
+        let shown = value(&mut a.model, "game", &["10"]).await;
+        assert_ne!(field(&shown, "status"), &Value::str("running"));
+        assert!(a.engine.any_starting());
+        std::fs::remove_dir_all(game(".starting")).expect("removed");
+        let mut told = mark.into_os_string();
+        told.push(gogo::macapp::launch::TOLD_SUFFIX);
+        write(told.into(), "");
+        a.failure_is_not_said("the launcher did").await;
+        assert!(!a.engine.any_starting());
+        let shown = value(&mut a.model, "game", &["10"]).await;
+        assert_ne!(field(&shown, "status"), &Value::str("running"));
+    });
 }
 
 /// The mark goes in the user's own temp dir, reached through a link as macOS's is, and
