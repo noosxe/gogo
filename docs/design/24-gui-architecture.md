@@ -195,7 +195,7 @@ them under "GUI".
 | Present (no GPU) | softbuffer | 0.4.8 | decision 5; features `x11`, `x11-dlopen`, `wayland`, `wayland-dlopen` (no `kms`) |
 | Clipboard | smithay-clipboard / arboard | 0.7.3 / 3.7.0 | Wayland via `wl_data_device` (works on GNOME, which lacks the data-control protocols); arboard on macOS |
 | Images | image (`jpeg`, `webp` only) | 0.25.10 | Decode limits, and `catch_unwind` around decoders for cover art |
-| Desktop settings (Linux) | zbus | 5.19.1 | `gogo-gui` only: the settings portal's reduced-motion preference (design 25 §9). Already in the graph through AccessKit and the keyring |
+| Desktop settings (Linux) | zbus | 5.19.2 | `gogo-gui` only: the settings portal's reduced-motion preference (design 25 §9). Already in the graph through AccessKit and the keyring |
 
 Licences:
 - Everything on this path is permissive. The vello_gpu shader build tooling (wesl,
