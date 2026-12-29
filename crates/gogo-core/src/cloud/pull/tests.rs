@@ -1100,16 +1100,20 @@ fn no_saves_are_synced_after_a_macs_stopped_rebuild() {
         }
     }
     fs::remove_file(&journal).unwrap();
-    // A game on its way.
-    let me = std::process::id().to_string();
-    let start = std::process::Command::new("ps")
-        .args(["-o", "lstart=", "-p", &me])
-        .output()
-        .unwrap();
-    fs::create_dir(root.join(".starting")).unwrap();
-    fs::write(root.join(".starting").join(me), start.stdout).unwrap();
-    assert!(lock().unwrap_err().contains("is being started"));
-    fs::remove_dir_all(root.join(".starting")).unwrap();
+    // A game on its way, as a Mac's launcher records it: from `ps`, which a Linux build
+    // sandbox does not have.
+    #[cfg(target_os = "macos")]
+    {
+        let me = std::process::id().to_string();
+        let start = std::process::Command::new("ps")
+            .args(["-o", "lstart=", "-p", &me])
+            .output()
+            .unwrap();
+        fs::create_dir(root.join(".starting")).unwrap();
+        fs::write(root.join(".starting").join(me), start.stdout).unwrap();
+        assert!(lock().unwrap_err().contains("is being started"));
+        fs::remove_dir_all(root.join(".starting")).unwrap();
+    }
     lock().unwrap();
     // SAFETY: as above.
     unsafe {
