@@ -3,7 +3,7 @@
 //! under a journal in the data root. The old game files (or the old prefix, for an
 //! installer build) stay beside the new ones, and the player's files among them are brought
 //! into the new game ([`crate::carry`]). A failure puts everything back; a run
-//! that was killed is settled by the next build of the game.
+//! that was killed is settled by `gogo mac-app setup` ([`settle`]) or by the next build.
 
 use std::fs;
 use std::io;
@@ -24,6 +24,10 @@ use crate::fmt::{human_size, visible};
 use crate::gog::depot;
 use crate::gog::lay::write_json_durably;
 use crate::gog::materialize::remove_tree;
+
+mod settle;
+pub use settle::{GUARDED_SINCE, unsettled, way_on};
+pub(super) use settle::{Settled, settle};
 
 pub(crate) type Emit<'a> = &'a mut dyn FnMut(&ProgressEvent);
 
@@ -99,9 +103,19 @@ struct Journal {
     /// Files of the old game that wait for the support installer.
     #[serde(default)]
     later: Later,
+    /// There was an app at `app`, or a game, before the build. Not in older journals.
+    #[serde(default)]
+    had: Option<bool>,
 }
 
 impl Journal {
+    /// Whether the build was the game's first: nothing to go back to.
+    fn is_first(&self, dirs: &GameDirs) -> bool {
+        let old = self.old(dirs).is_some_and(|old| there(&old));
+        let had = old || self.folder.is_some() || there(&hidden(&self.app, "old"));
+        !self.had.unwrap_or(had)
+    }
+
     fn at(&self, dirs: &GameDirs) -> PathBuf {
         match self.prefix {
             true => dirs.prefix.clone(),
@@ -184,11 +198,33 @@ fn read_journal(gogid: &str) -> Result<Option<Journal>, MacAppError> {
     read().or_else(|e| {
         refuse(format!(
             "an earlier rebuild stopped, and its journal {} can't be read ({}): nothing was \
-             changed",
+             changed. If a newer gogo wrote it, use that one{}",
             shown(&path),
-            visible(&e)
+            visible(&e),
+            by_hand(gogid)
         ))
     })
+}
+
+/// How to go on without the journal: with it gone, a half-switched game would start.
+fn by_hand(gogid: &str) -> String {
+    let Ok(dirs) = GameDirs::for_game(gogid) else {
+        return String::new();
+    };
+    let new = ["game.new", "prefix.new"].map(|n| dirs.root.join(n));
+    let mut left = kept(&dirs.root);
+    left.extend(new.into_iter().filter(|p| there(p)));
+    let list: Vec<String> = left.iter().map(|p| format!("\n  {}", shown(p))).collect();
+    let list = match list.is_empty() {
+        true => String::new(),
+        false => format!(". It has these from rebuilds:{}\n", list.concat()),
+    };
+    format!(
+        ". If not, don't start the game yet. Look in {}{list}. When `game` or `prefix` is missing \
+         there, give the newest `.old-` one that name back. Only then move the journal to another \
+         folder, and rebuild the game",
+        shown(&dirs.root)
+    )
 }
 
 /// A test stops a rebuild here: `GOGO_TEST_REBUILD=fail:<step>` fails it,
@@ -418,7 +454,7 @@ fn settle_app(app: &Path, placed: bool, emit: Emit<'_>) -> Result<(), MacAppErro
 
 /// Bring the old version back. What is there now may have been played, so it is set
 /// aside too, never deleted.
-fn put_back(j: &Journal, dirs: &GameDirs) -> io::Result<()> {
+fn put_back(j: &Journal, dirs: &GameDirs) -> Result<(), MacAppError> {
     let Some(old) = j.old(dirs).filter(|old| there(old)) else {
         return Ok(());
     };
@@ -426,18 +462,23 @@ fn put_back(j: &Journal, dirs: &GameDirs) -> io::Result<()> {
     if there(&at) {
         fs::rename(&at, aside(&at, "failed"))?;
     }
-    fs::rename(old, &at)
+    step("back-aside")?;
+    Ok(fs::rename(old, &at)?)
 }
 
 /// What was made and never switched to: a copy of the game's files goes, an
-/// installed prefix is kept.
-fn drop_new(j: &Journal, dirs: &GameDirs) -> io::Result<()> {
+/// installed prefix is kept, under the name returned.
+fn drop_new(j: &Journal, dirs: &GameDirs) -> io::Result<Option<PathBuf>> {
     let new = j.made(dirs);
-    match (there(&new), j.prefix) {
-        (false, _) => Ok(()),
-        (true, true) => fs::rename(&new, aside(&j.at(dirs), "failed")),
-        (true, false) => remove_tree(&new),
+    if there(&new) && j.prefix {
+        let to = aside(&j.at(dirs), "failed");
+        fs::rename(&new, &to)?;
+        return Ok(Some(to));
     }
+    if there(&new) {
+        remove_tree(&new)?;
+    }
+    Ok(None)
 }
 
 /// What was put aside before a switch that never came is still in the old game.
@@ -629,7 +670,17 @@ fn recover(
         settle_app(&j.app, placed, emit)?;
         step("recovering")?;
     }
+    // An undo was killed between its renames: the old files are the game's again. Without
+    // them, their saves wouldn't be brought into the new game.
+    let at = j.at(dirs);
+    let undoing = j.old(dirs).filter(|old| there(old) && !there(&at));
+    let undone = undoing.is_some() && !there(&j.made(dirs));
+    if let Some(old) = undoing.filter(|_| undone) {
+        fs::rename(old, &at)?;
+        put_folder_back(&j, dirs)?;
+    }
     let files = match j.stage {
+        _ if undone => false,
         Stage::Copying => false,
         // The new one is still under its own name: the switch isn't done, and what is
         // at its place is the old one (not moved yet) or a stranger.
@@ -644,7 +695,7 @@ fn recover(
         }
         _ => true,
     };
-    if files && !j.prefix {
+    if (files || undone) && !j.prefix {
         finish_carrying(&j, gogid, dirs, emit)?;
     } else {
         drop_aside(&j, gogid)?;
@@ -695,6 +746,9 @@ impl Rebuild {
     /// the old one. Returns the plan to build it with.
     pub fn start(plan: &MacAppPlan, emit: Emit<'_>) -> Result<(Rebuild, MacAppPlan), MacAppError> {
         let app = settled(&plan.bundle_path)?;
+        if plan.portable {
+            settle::refuse_journals_app(&app)?;
+        }
         // One that came since the plan: another build may be writing it.
         if there(&app) && !plan.replaces {
             return Err(MacAppError::BundleExists { path: app });
@@ -767,7 +821,7 @@ impl Rebuild {
         }
         self.lock = None;
         self.lock = Some(relocate::lock_game(gogid)?);
-        apps::refuse_running(gogid, &dirs.root, &dirs.prefix)?;
+        apps::refuse_started(gogid, &dirs.root, &dirs.prefix)?;
         self.stopped = recover(gogid, dirs, &self.app, self.making, emit)?;
         self.saved = [&dirs.state_toml, &dirs.launch_conf]
             .into_iter()
@@ -809,6 +863,7 @@ impl Rebuild {
             wrote: None,
             aside: None,
             later: Later::default(),
+            had: Some(self.had_app || self.had_game),
         };
         let at = j.at(dirs);
         j.old = there(&at).then(|| name_of(&aside(&at, "old")));
@@ -1405,6 +1460,7 @@ mod tests {
             wrote: None,
             aside: Some("20260102T030405Z-2".into()),
             later: Later::default(),
+            had: None,
         }
     }
 

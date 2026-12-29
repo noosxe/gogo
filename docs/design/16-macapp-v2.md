@@ -230,7 +230,8 @@ built `--portable`).
 
 Reads the bundle TOML (path recorded in `state.toml`), L3 and L4, then installs or derives
 the runtime it needs (decision 3, network allowed under design 12 D8), creates or updates
-the prefix, writes the state `launch.conf`, and exits 0. Exit codes as for `mac-app`
+the prefix, writes the state `launch.conf`, and exits 0. A rebuild that was killed is settled
+first (§6.1). Exit codes as for `mac-app`
 (07 §2). The same function runs at the end of every build, so build and launch never
 take different paths into the prefix.
 
@@ -790,7 +791,7 @@ disk doesn't stop them. A depot build's prefix isn't put back: it was changed in
 (registry, verbs, an engine update), and an older copy could lose a newer save. When the
 game runs by then, nothing is put back. A game's first build has nothing to go back to.
 
-**A kill** is settled by the game's next build from
+**A kill** is settled by `gogo mac-app setup` (below) or by the game's next build, from
 `<data_root>/game-moves/<gogid>.rebuild.json`, synced to disk before the renames it
 announces. It isn't in the game's folder, which can hold anything, and it holds names of the
 form gogo makes and relative ones of the player's files, not paths (but for the app's). One
@@ -806,7 +807,47 @@ with another `schema`, or that says anything else, is refused and nothing is cha
 
 It puts the old override file back too, if the stopped build wrote it and it wasn't edited
 since, takes `z:` out of the prefix, and puts back an old app whose successor isn't in
-place. A new prefix is never deleted.
+place. A new prefix is never deleted. Before anything else, old files whose place is empty
+are renamed back there: an undo was killed between its two renames.
+
+**`gogo mac-app setup <gogid>`** settles a kill without the source files and without
+downloading the game again (#1252, `macapp/rebuild/settle.rs`). It and `--retarget` hold the
+game's lock, so neither runs beside a build. The app it works on is the journal's:
+
+| Stage | What setup does |
+|---|---|
+| copying | deletes only what the build made: the half-made copy, the files put aside for it, the new app's hidden dir and the journal; the game may be running. An installer build's half-made prefix is kept as `prefix.failed-<time>`, and the output names it |
+| switching, switched, or the new app not in place | goes back |
+| the new app in place | writes the override file if the build hadn't, runs setup, then drops the journal and deletes the old app. When setup fails, it goes back. A game's first build has nothing to go back to: its journal goes first, and setup is due at each start until it works |
+| before that, in a game's first build | drops the build; files already switched in stay as `*.failed-<time>`. The error says to build the game again |
+
+- Going back is renames, in an order in which a second run, or a build, reads right what a
+  kill left: the new app back to its hidden name, a renamed `C:\GOG\<name>`, the game files
+  (or the prefix), the old app, then the journal, and last the new app is deleted. The new
+  files stay as `*.failed-<time>`. Setup runs afterwards only when the old config is stale,
+  so this works offline and on a full disk. As after a failure, a depot build's prefix isn't
+  put back.
+- Nothing is put back when an app of the game that doesn't look for a rebuild before it
+  starts the game is at the journal's path, at the recorded one (or where it was moved to) or
+  is a portable one that shares the game's dir: the new files may have been played with it.
+  The journal stays, and the error says to rebuild. Only when that app itself asks for setup
+  (its launcher passes `--bundle`), setup goes on as if there were no journal. No launcher
+  looks yet, so for now this is so for every app: setup settles a kill while copying, a new
+  app in place (without going back) and a first build.
+- An app that isn't this game's is never moved or deleted: with one where the new app should
+  be, or where the old one goes back to, nothing is changed and the error says what to do. A
+  hidden `.<name>.gogo-old.app` counts as the old app only once the apps are being switched,
+  and not while both the game's app and the new one's hidden dir are there: a game can write
+  beside its app.
+- Refused: while the game runs or starts, and when the game's folder or the app's isn't there
+  (its disk may not be connected), as what isn't there would read as moved. The error also says
+  how to go on when it is gone for good. At copying, the app's folder isn't needed.
+- A journal that can't be read stays, and the error says what to put back by hand before it is
+  moved away. Until then the game's folder can lack `game/` or `prefix/`.
+- A portable build isn't put where a journal has its app: that would read as the new app in
+  place.
+- Cloud saves aren't synced in any state but copying: going back would set a pulled save
+  aside.
 
 ## 7. Decision 7: `--retarget` writes L4, never the bundle
 

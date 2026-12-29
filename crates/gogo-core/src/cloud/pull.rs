@@ -1842,16 +1842,13 @@ impl Host for LiveHost<'_> {
                 Ok(())
             }
             super::locations::Lane::Mac => {
-                if let Some(pid) = crate::macapp::doctor::live_launcher(&self.game.root) {
+                let (root, prefix) = (&self.game.root, &self.game.layout.prefix);
+                crate::macapp::apps::refuse_started(gogid, root, prefix).map_err(refused)?;
+                // As above: going back would set a save pulled now aside.
+                if crate::macapp::rebuild::unsettled(gogid) {
                     return Err(refused(format!(
-                        "{gogid} is running (launcher {pid}): quit it first"
-                    )));
-                }
-                let procs = crate::macapp::doctor::prefix_procs(&self.game.layout.prefix);
-                if !procs.is_empty() {
-                    return Err(refused(format!(
-                        "{} process(es) still running in {gogid}'s bottle: quit the game first",
-                        procs.len()
+                        "a rebuild of {gogid} stopped before it was done: {}",
+                        crate::macapp::rebuild::way_on(gogid)
                     )));
                 }
                 Ok(())

@@ -366,6 +366,23 @@ pub struct Removed {
     pub snapshots_left: Option<PathBuf>,
 }
 
+/// [`refuse_running`], and refuse while a launcher is on its way to start the game: the
+/// first look after the game's lock was taken. A launcher that comes later sees the lock and
+/// goes away, so it is given a moment, and later looks need not care about it.
+pub(crate) fn refuse_started(gogid: &str, root: &Path, prefix: &Path) -> Result<(), MacAppError> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // Before the look for a running one, as which it registers before it leaves here.
+    while let Some(pid) = doctor::starting_launcher(root) {
+        if std::time::Instant::now() > until {
+            return Err(MacAppError::Apps(format!(
+                "{gogid} is being started (launcher {pid}): quit it first, or try again"
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    refuse_running(gogid, root, prefix)
+}
+
 /// Refuse to change a Mac game while it, or any Wine process in its prefix, runs.
 pub(super) fn refuse_running(gogid: &str, root: &Path, prefix: &Path) -> Result<(), MacAppError> {
     // The Mac's launcher records its start from `ps -o lstart`.
@@ -424,7 +441,7 @@ pub fn remove_with(
         crate::linuxapp::rollback::settle_rest(&app.gogid, backends)?;
         crate::linuxapp::game::refuse_running(&app.gogid, &app.root, &app.prefix)?;
     } else {
-        refuse_running(&app.gogid, &app.root, &app.prefix)?;
+        refuse_started(&app.gogid, &app.root, &app.prefix)?;
     }
     let mut out = Removed {
         bytes: app.bytes,
