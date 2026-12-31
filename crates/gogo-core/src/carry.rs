@@ -1,7 +1,7 @@
 //! A player's files, brought from a game's old files into its new ones (#1220, design 16
 //! §6.1): what the build shipped is recorded, so the next one can tell what the game or
-//! the player added or changed. Nothing here deletes a file of the old game, and links are
-//! never followed.
+//! the player added or changed. Only [`empty`] deletes a file of the old game (#1240), and
+//! links are never followed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -263,8 +263,8 @@ fn way(root: &Path, rel: &str) -> io::Result<bool> {
 }
 
 /// Copy `src` to `aside/<name>/<rel>`, or to `<name>.2` and so on when something else is
-/// there or in the way.
-fn put_aside(src: &Path, aside: &Path, name: &str, rel: &str) -> io::Result<()> {
+/// there or in the way. Where it is now, and whether it wasn't yet.
+fn put_aside(src: &Path, aside: &Path, name: &str, rel: &str) -> io::Result<(PathBuf, bool)> {
     fs::create_dir_all(aside)?;
     for n in 1.. {
         let to = match n {
@@ -276,13 +276,13 @@ fn put_aside(src: &Path, aside: &Path, name: &str, rel: &str) -> io::Result<()> 
         }
         let to = aside.join(to);
         if !there(&to) {
-            return replace(src, &to);
+            return replace(src, &to).map(|()| (to, true));
         }
         if same(src, &to)? {
-            break;
+            return Ok((to, false));
         }
     }
-    Ok(())
+    unreachable!("a free name")
 }
 
 /// Copy what is at `at` aside as what was written over the player's `rel`; a folder goes,
@@ -485,6 +485,7 @@ struct Plan {
     unsure: Vec<String>,
     /// Can't be copied.
     odd: Vec<String>,
+    seen: Look,
 }
 
 /// Tell the files of `old` apart; `record` is the one of the files in `new`.
@@ -501,7 +502,10 @@ fn compare(old: &Old<'_>, new: &Path, record: &Record) -> io::Result<Plan> {
         }),
         None => infos.peek().is_some() && infos.all(|e| Some(e.stat.ctime) <= old.built),
     };
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        seen: Look::of(&files),
+        ..Plan::default()
+    };
     // On a disk that tells case apart two can have one name for the game.
     let mut taken = BTreeSet::new();
     for e in files {
@@ -577,6 +581,8 @@ pub struct Carried {
     pub unsure: (usize, u64),
     /// Not copied at all: pipes and the like.
     pub odd: Vec<String>,
+    /// The old game, before anything was copied from it.
+    pub seen: Look,
 }
 
 /// Bring the game's and the player's files from `old` into `new`, which `record` is of and
@@ -588,6 +594,7 @@ pub fn carry_over(old: &Old<'_>, new: &Path, record: &Record, aside: &Path) -> i
     let mut out = Carried {
         later: plan.later,
         odd: plan.odd,
+        seen: plan.seen,
         ..Carried::default()
     };
     out.later.open = true;
@@ -628,6 +635,9 @@ pub struct Put {
     theirs: BTreeSet<String>,
     /// An earlier support installer's that were brought over.
     brought: BTreeSet<String>,
+    /// This run's own copies in the game, the player's and the installer's, as they were
+    /// when their content was the old file's.
+    ours: BTreeMap<String, Stat>,
     /// How many files were put aside that had taken the place of the player's.
     pub overwritten: usize,
     /// How many old ones were put aside, as something else is in their place.
@@ -671,7 +681,10 @@ pub fn put_back(
             // Something is there that didn't come with the build.
             let written = now.as_ref().is_some_and(|m| !laid(m));
             let folder = now.as_ref().is_some_and(|m| m.is_dir());
-            if now.is_some() && !folder && same(&from, &at)? {
+            if let Some(now) = now.as_ref().filter(|_| !folder)
+                && same(&from, &at)?
+            {
+                put.ours.insert(k.clone(), Stat::of(now));
                 if list < 2 {
                     put.theirs.insert(k);
                 }
@@ -698,6 +711,11 @@ pub fn put_back(
             };
             put.overwritten += usize::from(cleared > 0);
             replace(&from, &at)?;
+            if let Some(now) = state(&at)
+                && same(&from, &at)?
+            {
+                put.ours.insert(k.clone(), now);
+            }
             match list {
                 2 => put.brought.insert(k),
                 _ => put.theirs.insert(k),
@@ -728,6 +746,230 @@ pub fn recover(
         record.write(game, seals)?;
     }
     Ok(())
+}
+
+/// Every file and link in a folder as it was when gogo looked, by its path there.
+#[derive(Debug, Default)]
+pub struct Look(BTreeMap<String, Stat>);
+
+impl Look {
+    pub fn at(dir: &Path) -> io::Result<Look> {
+        Ok(Look::of(&walk(dir)?))
+    }
+
+    fn of(entries: &[Entry]) -> Look {
+        let files = entries.iter().filter(|e| e.kind == Kind::File);
+        Look(files.map(|e| (e.rel.clone(), e.stat.clone())).collect())
+    }
+}
+
+/// What a rebuild that worked knows, to save what changed in the old game meanwhile.
+pub struct Late<'a> {
+    /// The old game when it was compared.
+    pub old: &'a Look,
+    /// The new one, with everything brought into it: whether a file was there.
+    pub new: &'a Look,
+    pub record: &'a Record,
+    pub put: &'a Put,
+    pub aside: &'a Path,
+    /// As in [`Old`].
+    pub placed: &'a dyn Fn(&str, bool) -> bool,
+    /// Whether the new game runs: then nothing in it is replaced.
+    pub runs: &'a dyn Fn() -> bool,
+}
+
+/// A file that needn't be kept.
+#[derive(Debug)]
+struct Spare {
+    rel: String,
+    stat: Stat,
+    /// Why, unless it came with the build: this file has the same content.
+    copy: Option<(PathBuf, Stat)>,
+}
+
+/// What [`empty`] may delete.
+#[derive(Debug, Default)]
+pub struct Surplus {
+    spare: Vec<Spare>,
+    /// Changed in the old game since the comparison, and brought along.
+    pub brought: usize,
+    /// Put aside just now.
+    pub aside: usize,
+    /// Neither, though they should have been, and why: `dir` has the only copy.
+    pub failed: Vec<(String, String)>,
+}
+
+fn state(p: &Path) -> Option<Stat> {
+    p.symlink_metadata().ok().map(|m| Stat::of(&m))
+}
+
+/// `copy` as what the file `src` can be deleted for: the same content, safe on the disk
+/// once its folders are too.
+fn proof(src: &Path, copy: PathBuf) -> io::Result<Option<(PathBuf, Stat)>> {
+    // Before the comparison: a later change shows.
+    let Some(stat) = state(&copy) else {
+        return Ok(None);
+    };
+    if !same(src, &copy)? {
+        return Ok(None);
+    }
+    if !stat.link {
+        fs::File::open(&copy)?.sync_all()?;
+    }
+    Ok(Some((copy, stat)))
+}
+
+/// Find the files of `dir`, an earlier version of `game`, that needn't be kept: they came
+/// with its build, or are in `game`, or, with `late`, are brought there or put aside now.
+/// Nothing is deleted yet. `None`: gogo has no record of what came with that build.
+pub fn surplus(
+    dir: &Path,
+    seals: &Path,
+    game: &Path,
+    late: Option<&Late<'_>>,
+) -> io::Result<Option<Surplus>> {
+    let Some(known) = Record::read(dir, seals) else {
+        return Ok(None);
+    };
+    let mut files = walk(dir)?;
+    files.retain(|e| e.kind == Kind::File && e.rel != RECORD);
+    let names = Names::of(&walk(game)?);
+    let mut twins = BTreeMap::new();
+    for e in &files {
+        *twins.entry(key(&e.rel)).or_insert(0) += 1;
+    }
+    let there: BTreeSet<String> = late
+        .iter()
+        .flat_map(|l| l.new.0.keys().map(|rel| key(rel)))
+        .collect();
+    let late = late.map(|l| (l, &there));
+    let mut out = Surplus::default();
+    for e in files {
+        let alone = twins[&key(&e.rel)] == 1;
+        match spare(dir, &e, &known, (game, &names), late, alone, &mut out) {
+            Ok(Some(copy)) => out.spare.push(Spare {
+                rel: e.rel,
+                stat: e.stat,
+                copy,
+            }),
+            Ok(None) => {}
+            Err(why) => out.failed.push((e.rel, why.to_string())),
+        }
+    }
+    // The folders the copies are in can be new, up to the one for all games put aside.
+    let top = late.and_then(|(l, _)| l.aside.ancestors().nth(3));
+    let mut dirs = BTreeSet::new();
+    for (copy, _) in out.spare.iter().filter_map(|s| s.copy.as_ref()) {
+        let inside = |d: &&Path| d.starts_with(game) || top.is_some_and(|t| d.starts_with(t));
+        dirs.extend(copy.ancestors().skip(1).take_while(inside));
+    }
+    let sync = |dir: &Path| fs::File::open(dir)?.sync_all();
+    if dirs.iter().any(|dir| sync(dir).is_err()) {
+        out.spare.retain(|s| s.copy.is_none());
+    }
+    Ok(Some(out))
+}
+
+/// A copy that was just made must be the file's.
+fn settled(copy: Option<(PathBuf, Stat)>) -> io::Result<Option<Option<(PathBuf, Stat)>>> {
+    let changed = || io::Error::other("it changed while it was copied");
+    copy.map(|c| Some(Some(c))).ok_or_else(changed)
+}
+
+/// Whether the file `e` of `dir` needn't be kept, and which copy it is that says so. With
+/// `late` come the names in the new game as [`key`] makes them.
+#[allow(clippy::type_complexity)]
+fn spare(
+    dir: &Path,
+    e: &Entry,
+    known: &Record,
+    (game, names): (&Path, &Names),
+    late: Option<(&Late<'_>, &BTreeSet<String>)>,
+    alone: bool,
+    out: &mut Surplus,
+) -> io::Result<Option<Option<(PathBuf, Stat)>>> {
+    let (from, k, to) = (dir.join(&e.rel), key(&e.rel), names.place(&e.rel));
+    let laid = known.laid.get(&k);
+    let untouched = known.is_laid(&k, &e.stat);
+    if untouched && laid.is_some_and(|l| l.shipped) {
+        return Ok(Some(None));
+    }
+    let at = game.join(&to);
+    let reached = symlinked_parent(game, &to).is_none();
+    if reached && let Some(copy) = proof(&from, at.clone())? {
+        return Ok(Some(Some(copy)));
+    }
+    // The installer's, as far as gogo knows, but a save made while it ran is recorded so
+    // too. And in a folder that was copied, nothing tells what came with the build.
+    let built = laid.map(|l| &l.stat).filter(|_| !untouched);
+    let recorded = [built, known.support.get(&k), known.either.get(&k)];
+    if recorded
+        .iter()
+        .flatten()
+        .any(|s| s.untouched(&e.stat, true))
+    {
+        return Ok(None);
+    }
+    let Some((late, there)) = late else {
+        return Ok(None);
+    };
+    let now = state(&at);
+    let source = |r: &Record| r.laid.get(&k).and_then(|l| l.source);
+    let free = match &now {
+        // One that was there and is gone was deleted since.
+        None => !there.contains(&k) && !late.record.laid.contains_key(&k),
+        // Only what this build put there: anything else can be a newer save.
+        Some(now) => {
+            let same_original = source(known).is_some() && source(known) == source(late.record);
+            let ours = late.put.ours.get(&k) == Some(now);
+            reached && (ours || (same_original && late.record.is_laid(&k, now)))
+        }
+    };
+    let changed = late.old.0.get(&e.rel) != Some(&e.stat);
+    if changed && alone && free && !(late.placed)(&e.rel, e.stat.link) && way(game, &to)? {
+        let brought = whole(&at, |tmp| {
+            copy(&from, tmp, true)?;
+            match !(now.is_some() && (late.runs)()) && state(&at) == now {
+                true => Ok(()),
+                false => Err(io::Error::other("in use, or changed meanwhile")),
+            }
+        });
+        if brought.is_ok() {
+            out.brought += 1;
+            return settled(proof(&from, at)?);
+        }
+    }
+    // What the build was made from, unchanged, is there already.
+    let name = if untouched { UNSURE } else { CHANGED };
+    let (copy, new) = put_aside(&from, late.aside, name, &e.rel)?;
+    out.aside += usize::from(new);
+    settled(proof(&from, copy)?)
+}
+
+/// Delete from `dir` what `surplus` found, if neither it nor the copy it has elsewhere
+/// changed since, then the folders that are empty, and `dir` itself when nothing is left.
+/// How many files were deleted. `before` is told each name first.
+pub fn empty(dir: &Path, surplus: &Surplus, mut before: impl FnMut(&str)) -> usize {
+    let mut deleted = 0;
+    for Spare { rel, stat, copy } in &surplus.spare {
+        before(rel);
+        let path = dir.join(rel);
+        let safe = symlinked_parent(dir, rel).is_none()
+            && (copy.as_ref()).is_none_or(|(copy, stat)| state(copy).as_ref() == Some(stat))
+            && state(&path).as_ref() == Some(stat);
+        deleted += usize::from(safe && fs::remove_file(path).is_ok());
+    }
+    let left = walk(dir).unwrap_or_default();
+    // Each refuses unless it is empty.
+    for e in left.iter().rev().filter(|e| e.kind == Kind::Dir) {
+        let _ = fs::remove_dir(dir.join(&e.rel));
+    }
+    let mut files = left.iter().filter(|e| e.kind != Kind::Dir);
+    if files.next().is_some_and(|e| e.rel == RECORD) && files.next().is_none() {
+        let _ = fs::remove_file(dir.join(RECORD));
+    }
+    let _ = fs::remove_dir(dir);
+    deleted
 }
 
 #[cfg(test)]
@@ -968,5 +1210,311 @@ mod tests {
         assert_eq!((put.kept(), put.overwritten, put.old), (2, 1, 0));
         let aside = r.read("aside/overwritten/Saves/x/one");
         assert_eq!(aside.as_deref(), Some("default"));
+    }
+
+    /// A rebuild that is done, and what it knew at its end.
+    struct Done {
+        r: Rig,
+        seen: Look,
+        put: Put,
+        settled: Look,
+    }
+
+    impl Done {
+        fn of(mut r: Rig) -> Done {
+            r.record = Record::of(&r.at("new"), &[r.at("depot")], &|_| true).unwrap();
+            let old = Old {
+                dir: &r.at("old"),
+                seals: &r.at("seals"),
+                built: None,
+                placed: &|_, _| false,
+            };
+            let done = carry_over(&old, &r.at("new"), &r.record, &r.at("aside")).unwrap();
+            let put = r.put_back(&done.later, false);
+            let settled = Look::at(&r.at("new")).unwrap();
+            Done {
+                seen: done.seen,
+                put,
+                settled,
+                r,
+            }
+        }
+
+        fn surplus(&self) -> Surplus {
+            self.surplus_while(&|| false)
+        }
+
+        fn surplus_while(&self, runs: &dyn Fn() -> bool) -> Surplus {
+            let r = &self.r;
+            let late = Late {
+                old: &self.seen,
+                new: &self.settled,
+                record: &r.record,
+                put: &self.put,
+                aside: &r.at("aside"),
+                placed: &|rel, _| rel == "barred",
+                runs,
+            };
+            let found = surplus(&r.at("old"), &r.at("seals"), &r.at("new"), Some(&late));
+            found.unwrap().unwrap()
+        }
+
+        /// What is left in the old folder after it was cleaned.
+        fn left(&self) -> Vec<String> {
+            empty(&self.r.at("old"), &self.surplus(), |_| {});
+            let left = walk(&self.r.at("old")).unwrap_or_default();
+            left.into_iter().map(|e| e.rel).collect()
+        }
+    }
+
+    #[test]
+    fn an_old_game_goes_when_everything_in_it_is_safe() {
+        let old = [("ship", "v1"), ("in/gone", "v1"), ("set.ini", "v1")];
+        let r = Rig::new(&old, &[("ship", "v2"), ("set.ini", "v2")]).recorded();
+        r.put("old/set.ini", "mine");
+        r.put("old/in/a.sav", "mine");
+        fs::create_dir(r.at("old/empty")).unwrap();
+        r.link("../away", "old/link");
+        r.put("away/file", "not the game's");
+        let done = Done::of(r);
+        assert_eq!(done.left(), [""; 0]);
+        assert!(!there(&done.r.at("old")));
+        assert_eq!(done.r.read("new/in/a.sav").as_deref(), Some("mine"));
+        assert_eq!(done.r.read("aside/game/set.ini").as_deref(), Some("mine"));
+        assert_eq!(done.r.read("away/file").as_deref(), Some("not the game's"));
+    }
+
+    #[test]
+    fn late_changes_never_replace_what_changed_in_the_new_game() {
+        let names = ["free", "again", "both", "deleted", "barred", "taken", "Low"];
+        let r = Rig::new(&[], &[("dir", "a file")]).recorded();
+        r.put("old/dir/unchanged", "early");
+        for name in ["again", "both", "deleted"] {
+            r.put(&format!("old/{name}"), "early");
+        }
+        let done = Done::of(r);
+        let r = &done.r;
+        for name in names {
+            r.put(&format!("old/{name}"), "late save");
+        }
+        r.put("new/both", "played");
+        r.put("new/taken", "played");
+        fs::remove_file(r.at("new/deleted")).unwrap();
+        // What was put aside for want of a place isn't late.
+        fs::remove_file(r.at("new/dir")).unwrap();
+        let found = done.surplus();
+        assert_eq!((found.brought, found.aside), (3, 4));
+        for (name, new, aside) in [
+            ("free", Some("late save"), None),
+            ("again", Some("late save"), None),
+            ("Low", Some("late save"), None),
+            ("both", Some("played"), Some("late save")),
+            ("taken", Some("played"), Some("late save")),
+            ("deleted", None, Some("late save")),
+            ("barred", None, Some("late save")),
+        ] {
+            assert_eq!(r.read(&format!("new/{name}")).as_deref(), new, "{name}");
+            let put = r.read(&format!("aside/game/{name}"));
+            assert_eq!(put.as_deref(), aside, "{name}");
+        }
+        assert!(!there(&r.at("new/dir/unchanged")));
+        assert_eq!(done.left(), [""; 0]);
+    }
+
+    #[test]
+    fn what_changes_before_its_deletion_stays() {
+        let r = Rig::new(&[("ship", "v1")], &[]).recorded();
+        for name in ["a.sav", "b.sav", "c.sav", "dir/d.sav"] {
+            r.put(&format!("old/{name}"), "mine");
+        }
+        let done = Done::of(r);
+        let (r, found) = (&done.r, done.surplus());
+        empty(&r.at("old"), &found, |rel| match rel {
+            "a.sav" => r.put("old/a.sav", "even newer"),
+            // The copy it relies on.
+            "b.sav" => r.put("new/b.sav", "played"),
+            "c.sav" => fs::remove_file(r.at("new/c.sav")).unwrap(),
+            "dir/d.sav" => {
+                fs::rename(r.at("old/dir"), r.at("away")).unwrap();
+                r.link("../away", "old/dir");
+            }
+            "ship" => r.put("old/ship", "v1"),
+            _ => {}
+        });
+        for (name, text) in [
+            ("old/a.sav", "even newer"),
+            ("old/b.sav", "mine"),
+            ("old/c.sav", "mine"),
+            ("away/d.sav", "mine"),
+            ("old/ship", "v1"),
+        ] {
+            assert_eq!(r.read(name).as_deref(), Some(text), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_gogo_cant_be_sure_of_stays() {
+        let r = Rig::new(&[("ship", "v1"), ("locked", "v1")], &[("in/x", "x")]).recorded();
+        r.put("old/its", "save");
+        r.put("old/either", "save");
+        let mut known = Record::read(&r.at("old"), &r.at("seals")).unwrap();
+        let stat = |rel: &str| state(&r.at(rel)).unwrap();
+        known.support.insert("its".into(), stat("old/its"));
+        known.either.insert("either".into(), stat("old/either"));
+        known.write(&r.at("old"), &r.at("seals")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(r.at("old/pipe"))
+            .status();
+        assert!(made.unwrap().success());
+        let done = Done::of(r);
+        let r = &done.r;
+        // The new game has others of them by now, and a link that leads to the old one.
+        r.put("new/its", "other");
+        r.put("new/either", "other");
+        fs::remove_dir_all(r.at("new/in")).unwrap();
+        r.link("../old/in", "new/in");
+        r.put("old/in/x", "late");
+        let chflags = |flag: &str, rel: &str| {
+            let mut run = std::process::Command::new("/usr/bin/chflags");
+            assert!(run.arg(flag).arg(r.at(rel)).status().unwrap().success());
+        };
+        if cfg!(target_os = "macos") {
+            chflags("uchg", "old/locked");
+        }
+        let mut left = done.left();
+        if cfg!(target_os = "macos") {
+            chflags("nouchg", "old/locked");
+            assert_eq!(left.remove(3), "locked");
+        }
+        assert_eq!(left, [RECORD, "either", "its", "pipe"]);
+        // Not taken for its own copy: a real one was made.
+        assert_eq!(r.read("aside/game/in/x").as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn a_late_save_replaces_only_this_builds_own_copy() {
+        let shipped = [("x", "v1"), ("y", "v1"), ("gone", "v1")];
+        let mut r = Rig::new(&shipped, &shipped);
+        // The same originals, for both builds.
+        fs::remove_dir_all(r.at("depot")).unwrap();
+        fs::rename(r.at("old"), r.at("depot")).unwrap();
+        for dir in ["old", "new"] {
+            let _ = fs::remove_dir_all(r.at(dir));
+            materialize::materialize_tree(&r.at("depot"), &r.at(dir), Reflink::Never).unwrap();
+        }
+        let seals = r.at("seals");
+        r.record = Record::of(&r.at("old"), &[r.at("depot")], &|_| true).unwrap();
+        r.put("old/its", "installed");
+        let stat = state(&r.at("old/its")).unwrap();
+        r.record.support.insert("its".into(), stat);
+        r.record.write(&r.at("old"), &seals).unwrap();
+        r.put("old/theirs", "early");
+        let mut done = Done::of(r);
+        let r = &done.r;
+        assert_eq!(r.read("new/its").as_deref(), Some("installed"));
+        // Played before the rebuild was done, so it is as the rebuild left it.
+        r.put("new/x", "newest");
+        fs::remove_file(r.at("new/gone")).unwrap();
+        r.put("new/Written", "by the installer");
+        done.settled = Look::at(&r.at("new")).unwrap();
+        fs::remove_file(r.at("new/Written")).unwrap();
+        for name in ["x", "y", "gone", "its", "theirs", "written"] {
+            r.put(&format!("old/{name}"), "late save");
+        }
+        let found = done.surplus();
+        assert_eq!((found.brought, found.aside), (3, 3));
+        for name in ["y", "its", "theirs"] {
+            let text = r.read(&format!("new/{name}"));
+            assert_eq!(text.as_deref(), Some("late save"), "{name}");
+        }
+        assert_eq!(r.read("new/x").as_deref(), Some("newest"));
+        assert!(!there(&r.at("new/gone")) && !there(&r.at("new/written")));
+        for name in ["x", "gone", "written"] {
+            let text = r.read(&format!("aside/game/{name}"));
+            assert_eq!(text.as_deref(), Some("late save"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_late_save_replaces_nothing_in_a_game_that_was_started() {
+        for running in [true, false] {
+            let r = Rig::new(&[], &[]).recorded();
+            r.put("old/a.sav", "early");
+            let done = Done::of(r);
+            let r = &done.r;
+            r.put("old/a.sav", "late save");
+            r.put("old/new.sav", "late save");
+            // Or it was, and quit again, and saved.
+            let found = done.surplus_while(&|| {
+                if !running {
+                    r.put("new/a.sav", "newest");
+                }
+                running
+            });
+            assert_eq!((found.brought, found.aside), (1, 1));
+            let now = if running { "early" } else { "newest" };
+            assert_eq!(r.read("new/a.sav").as_deref(), Some(now));
+            assert_eq!(r.read("new/new.sav").as_deref(), Some("late save"));
+            assert_eq!(r.read("aside/game/a.sav").as_deref(), Some("late save"));
+        }
+    }
+
+    #[test]
+    fn a_late_save_that_cant_be_copied_is_named_and_stays() {
+        let done = Done::of(Rig::new(&[], &[]).recorded());
+        let r = &done.r;
+        r.put("old/a.sav", "late save");
+        r.put("new/a.sav", "played");
+        r.put("aside", "a file where the folder has to be");
+        let found = done.surplus();
+        assert_eq!(found.failed.len(), 1);
+        assert_eq!(found.failed[0].0, "a.sav");
+        assert_eq!(done.left(), [RECORD, "a.sav"]);
+    }
+
+    #[test]
+    fn what_a_build_was_made_from_goes_only_with_a_copy() {
+        let mut r = Rig::new(&[("a.sav", "mine"), ("same", "v1")], &[("same", "v1")]);
+        r.record = Record::of(&r.at("old"), &[r.at("old")], &|_| false).unwrap();
+        r.record.write(&r.at("old"), &r.at("seals")).unwrap();
+        let done = Done::of(r);
+        let r = &done.r;
+        assert_eq!(r.read("aside/unsure/a.sav").as_deref(), Some("mine"));
+        assert_eq!(done.surplus().aside, 0);
+        // A failed rebuild's files are never put aside: then it stays.
+        let (old, seals) = (r.at("old"), r.at("seals"));
+        let found = surplus(&old, &seals, &r.at("new"), None).unwrap().unwrap();
+        assert!(!found.spare.iter().any(|s| s.rel == "a.sav"));
+        assert_eq!(done.left(), [""; 0]);
+    }
+
+    #[test]
+    fn a_copied_old_game_is_not_taken_for_the_builds() {
+        let r = Rig::new(&[("ship", "v1")], &[]).recorded();
+        let done = Done::of(r);
+        let r = &done.r;
+        materialize::materialize_tree(&r.at("old"), &r.at("copy"), Reflink::Never).unwrap();
+        fs::remove_dir_all(r.at("old")).unwrap();
+        fs::rename(r.at("copy"), r.at("old")).unwrap();
+        assert_eq!(done.left(), [RECORD, "ship"]);
+        assert!(!there(&r.at("aside")));
+    }
+
+    /// Only on a disk that tells case apart.
+    #[test]
+    fn late_twins_are_both_kept_somewhere() {
+        let r = Rig::new(&[], &[]).recorded();
+        r.put("old/a.sav", "lower");
+        if r.at("old/A.SAV").exists() {
+            return;
+        }
+        let done = Done::of(r);
+        let r = &done.r;
+        r.put("old/A.sav", "upper");
+        r.put("old/a.sav", "lower again");
+        assert_eq!(done.left(), [""; 0]);
+        assert_eq!(r.read("new/a.sav").as_deref(), Some("lower"));
+        assert_eq!(r.read("aside/game/A.sav").as_deref(), Some("upper"));
+        assert_eq!(r.read("aside/game/a.sav").as_deref(), Some("lower again"));
     }
 }

@@ -7395,11 +7395,13 @@ fn a_depot_rebuild_keeps_an_installers_folder_and_every_old_version() {
     );
     // A second and a third rebuild: the first one's old files are still named.
     std::fs::write(r.root().join("game/first.dat"), "mine").unwrap();
+    // Without a record nothing is deleted from them.
+    std::fs::remove_file(r.game(".gogo-files.json")).unwrap();
     r.build("").0.unwrap();
     let (out, said) = r.build("");
     out.unwrap();
     let first = r.find("first.dat");
-    assert_eq!(first.len(), 3);
+    assert_eq!(first.len(), 2);
     for dir in first.iter().map(|f| f.parent().unwrap()) {
         let live = dir == r.root().join("game");
         assert!(live || said.contains(&*dir.to_string_lossy()), "{said}");
@@ -7667,9 +7669,13 @@ fn a_full_disk_changes_nothing(installer: bool) {
         assert!(!said.contains("not everything"), "{stage}: {said}");
         // It got as far as the stage: what was in place by then is set aside.
         let switched = matches!(stage, "switched" | "app" | "override");
+        let named = match installer {
+            true => said.contains(".failed-20"),
+            false => said.contains("deleted the failed rebuild's game files"),
+        };
         assert_eq!(
             switched || installer && stage == "switching",
-            said.contains(".failed-20"),
+            named,
             "{stage}: {said}"
         );
         for p in macapp::rebuild::kept(&r.root()) {
@@ -7683,8 +7689,7 @@ fn a_full_disk_changes_nothing(installer: bool) {
     out.unwrap();
     assert!(!said.contains("was stopped"), "{said}");
     let saves = r.find("save.dat");
-    // The live ones, and the one left in the old game.
-    assert_eq!(saves.len(), if installer { 2 } else { 3 }, "{saves:?}");
+    assert_eq!(saves.len(), 2, "{saves:?}");
     let live = |p: &std::path::PathBuf| *p == game.join("save.dat");
     assert!(installer || saves.iter().any(live), "{saves:?}");
 }
@@ -8484,9 +8489,10 @@ fn a_rebuild_brings_saves_and_settings_along() {
         );
         assert_eq!(said.contains("put 1 file aside in"), n == 1, "{said}");
         assert!(
-            said.contains("the old game's folder is still whole: "),
+            said.contains("deleted the old game's folder: everything in it"),
             "{said}"
         );
+        assert!(macapp::rebuild::kept(&r.root()).is_empty(), "{n}");
         assert!(!said.contains("by hand"), "{said}");
     }
 }
@@ -8954,10 +8960,10 @@ fn files_from_before_an_installers_build_are_said_to_be() {
     let said = r.ok();
     assert_eq!(r.read("save.dat"), "mine");
     assert!(
-        said.contains("is from the last build from the depot"),
+        said.contains("was from the last build from the depot"),
         "{said}"
     );
-    assert!(!r.ok().contains("is from the last build from the depot"));
+    assert!(!r.ok().contains("was from the last build from the depot"));
 }
 
 #[test]
@@ -9058,7 +9064,7 @@ fn saves_in_the_folder_a_game_was_built_from_are_not_taken_for_the_games() {
     std::fs::write(r.depot("Game.exe"), "MZ, version 2").unwrap();
     let said = r.ok();
     assert!(!r.game("set.ini").exists());
-    assert!(!said.contains("aside"), "{said}");
+    assert!(!said.contains("aside in"), "{said}");
     assert_eq!(r.aside(), aside);
 }
 
@@ -10432,4 +10438,346 @@ fn a_title_is_no_option_of_an_alert() {
         let args = std::fs::read_to_string(&args).unwrap();
         assert!(args.contains("\nend run\n--\n-e beep\n"), "{args}");
     }
+}
+
+/// The one earlier version of the game's files that is left, and what is in it.
+fn left(r: &Rebuilds) -> (String, Vec<(String, Vec<u8>)>) {
+    let kept = macapp::rebuild::kept(&r.root());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let files = tree_digest(&kept[0]).into_iter();
+    (
+        kept[0].to_string_lossy().into_owned(),
+        files.filter(|(rel, _)| !rel.ends_with('/')).collect(),
+    )
+}
+
+#[test]
+fn a_save_written_to_the_old_game_during_the_rebuild_is_kept() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    std::fs::write(r.depot("same.ini"), "v1").unwrap();
+    r.ok();
+    std::fs::write(r.game("slot.sav"), "early").unwrap();
+    std::fs::write(r.depot("set.ini"), "version 2").unwrap();
+    // The game was still writing.
+    r.support(
+        "cd \"$(pwd -P)\"/../game.old-*; for f in new.sav slot.sav set.ini same.ini; do echo late > $f; done",
+    );
+    let said = r.ok();
+    for name in ["new.sav", "slot.sav", "same.ini"] {
+        assert_eq!(r.read(name), "late\n", "{name}");
+    }
+    assert_eq!(r.read("set.ini"), "version 2");
+    // The second one was there by the time the support installer was done.
+    let aside = pairs(&[
+        ("game/set.ini", "late\n"),
+        ("overwritten/slot.sav", "early"),
+    ]);
+    assert_eq!(r.aside(), aside);
+    let named = format!(
+        "put 1 file of the old game's folder aside in {}",
+        r.asides().display()
+    );
+    assert!(said.contains(&named), "{said}");
+    assert!(
+        said.contains("brought along 2 files that had changed"),
+        "{said}"
+    );
+    assert!(macapp::rebuild::kept(&r.root()).is_empty());
+}
+
+#[test]
+fn a_kill_while_the_old_game_is_deleted_leaves_the_rest_for_good() {
+    for step in ["clean-found", "clean-0", "clean-1"] {
+        let r = Rebuilds::new(false);
+        r.ok();
+        std::fs::write(r.game("a.sav"), "mine").unwrap();
+        let whole = tree_digest(&r.game(""));
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        let (name, files) = left(&r);
+        let begun = step != "clean-found";
+        assert_eq!(name.contains("/game.rest-"), begun, "{step}");
+        assert_eq!(tree_digest(name.as_ref()) == whole, step != "clean-1");
+        // The build was done. What the player deletes from now on stays deleted.
+        assert!(!r.journal().exists());
+        std::fs::remove_file(r.game("a.sav")).unwrap();
+        for _ in 0..2 {
+            let said = r.ok();
+            assert!(!r.game("a.sav").exists(), "{step}");
+            assert_eq!(left(&r), (name.clone(), files.clone()), "{step}");
+            assert!(said.contains(&name), "{said}");
+            let part = said.contains("only what was left of one, not a whole game");
+            assert_eq!(part, begun, "{said}");
+        }
+    }
+}
+
+/// Setup after a kill at the end of a rebuild: the old game is whole, or never a game again.
+#[test]
+fn setup_deletes_nothing_of_the_old_game_and_never_brings_a_part_of_it_back() {
+    for step in ["closing", "clean-found", "clean-0", "clean-1"] {
+        let r = Rebuilds::new(false);
+        r.ok();
+        std::fs::write(r.game("a.sav"), "mine").unwrap();
+        let whole = tree_digest(&r.game(""));
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        // Only a kill before the clean-up leaves something to settle.
+        assert_eq!(r.journal().exists(), step == "closing");
+        let now = tree_digest(&r.game(""));
+        let (name, files) = left(&r);
+        let begun = matches!(step, "clean-0" | "clean-1");
+        assert_eq!(name.contains("/game.rest-"), begun, "{step}");
+        assert_eq!(tree_digest(name.as_ref()) == whole, step != "clean-1");
+
+        let said = r.set_up("").unwrap();
+        r.assert_settled();
+        assert_eq!(said.contains(&name), step == "closing", "{step}: {said}");
+        assert!(tree_digest(&r.game("")) == now, "{step}");
+        assert_eq!(left(&r), (name.clone(), files.clone()), "{step}");
+
+        // Going back from a later rebuild takes that one's old game, not what is left.
+        r.build("kill:switched").0.unwrap_err();
+        let said = r.set_up("").unwrap();
+        assert!(said.contains("was undone"), "{step}: {said}");
+        assert!(tree_digest(&r.game("")) == now, "{step}");
+        let kept = macapp::rebuild::kept(&r.root());
+        assert_eq!(kept.len(), 2, "{step}: {kept:?}");
+        assert!(kept.iter().any(|p| p.to_string_lossy() == name), "{step}");
+        assert!(
+            kept.iter()
+                .any(|p| p.to_string_lossy().contains("/game.failed-"))
+        );
+    }
+
+    // When setup can't finish it, the whole old game comes back.
+    let r = Rebuilds::new(false);
+    r.ok();
+    std::fs::write(r.game("a.sav"), "mine").unwrap();
+    let whole = tree_digest(&r.game(""));
+    r.build("kill:closing").0.unwrap_err();
+    std::fs::rename(r.tmp.path().join("runtime"), r.tmp.path().join("away")).unwrap();
+    assert!(r.set_up("").unwrap().contains("was undone"));
+    assert!(tree_digest(&r.game("")) == whole);
+}
+
+/// The journal is gone by then: the lock alone keeps the game from starting.
+#[test]
+fn no_start_while_the_old_game_is_deleted() {
+    for step in ["replacing", "clean-found", "clean-0", "clean-1"] {
+        let r = Rebuilds::new(false);
+        std::fs::write(r.depot("set.ini"), "v1").unwrap();
+        r.ok();
+        std::fs::write(r.game("a.sav"), "mine").unwrap();
+        // So that a file in the new game is replaced.
+        r.support("cd \"$(pwd -P)\"/../game.old-*; echo late > set.ini");
+        let launcher = r.launcher(&r.app());
+        let envs = launcher.get_envs().filter_map(|(k, v)| Some((k, v?)));
+        let envs: Vec<String> = envs
+            .map(|(k, v)| format!("'{}={}'", k.to_string_lossy(), v.to_string_lossy()))
+            .collect();
+        let code = r.tmp.path().join("code");
+        let start = format!(
+            "test ! -e '{}' || exit 1; env -i {} '{}' >/dev/null 2>&1; echo $? >'{}'",
+            r.journal().display(),
+            envs.join(" "),
+            launcher.get_program().to_string_lossy(),
+            code.display()
+        );
+        // SAFETY: env mutation under ENV_LOCK, held by `r`.
+        unsafe { std::env::set_var("GOGO_TEST_RUN", start) };
+        let (out, said) = r.build(&format!("run:{step}"));
+        unsafe { std::env::remove_var("GOGO_TEST_RUN") };
+        out.unwrap_or_else(|e| panic!("{step}: {e}\n{said}"));
+        assert_eq!(std::fs::read_to_string(code).unwrap(), "1\n", "{step}");
+        assert!(!r.tmp.path().join("mark").exists(), "{step}");
+        let alert = std::fs::read_to_string(r.tmp.path().join("alert.text")).unwrap();
+        assert!(alert.contains(HELD), "{step}: {alert}");
+        // The try didn't get in the way of the clean-up either.
+        assert_eq!(r.records(".starting"), 0, "{step}");
+        assert_eq!(r.read("set.ini"), "late\n", "{step}: {said}");
+        assert_eq!(r.read("a.sav"), "mine", "{step}");
+        assert!(
+            macapp::rebuild::kept(&r.root()).is_empty(),
+            "{step}: {said}"
+        );
+        r.start(&r.app()).unwrap_or_else(|e| panic!("{step}: {e}"));
+    }
+}
+
+#[test]
+fn an_old_game_without_gogos_record_stays_whole() {
+    for forged in [false, true] {
+        let r = Rebuilds::new(false);
+        r.ok();
+        let record = r.game(".gogo-files.json");
+        match forged {
+            true => std::fs::write(&record, r.read(".gogo-files.json") + " ").unwrap(),
+            false => std::fs::remove_file(&record).unwrap(),
+        }
+        let whole = tree_digest(&r.game(""));
+        let said = r.ok();
+        let (name, _) = left(&r);
+        assert!(name.contains("/game.old-") && tree_digest(name.as_ref()) == whole);
+        assert!(
+            said.contains("nothing was deleted from the old game's folder: gogo has no record"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn what_may_be_a_save_made_beside_the_installer_is_never_deleted() {
+    let r = Rebuilds::new(false);
+    r.support("echo save > slot.sav; echo same > opt.ini");
+    r.ok();
+    r.support("echo other > slot.sav; echo same > opt.ini");
+    let said = r.ok();
+    let (name, files) = left(&r);
+    let names: Vec<_> = files.iter().map(|(rel, _)| &**rel).collect();
+    assert_eq!(names, [".gogo-files.json", "slot.sav"]);
+    assert_eq!(files[1].1, b"save\n");
+    assert!(
+        said.contains(&format!("What gogo isn't sure about stays in {name}")),
+        "{said}"
+    );
+
+    // The same after a kill beside it, when it can be anyone's.
+    drop(r);
+    let r = Rebuilds::new(false);
+    r.support("echo save > slot.sav");
+    r.build("kill:support").0.unwrap_err();
+    r.build("kill:started").0.unwrap_err();
+    r.support("echo other > slot.sav");
+    r.ok();
+    // It stays there too: only the comparison put it aside.
+    assert_eq!(r.aside(), pairs(&[("game/slot.sav", "save\n")]));
+    assert_eq!(left(&r).1[1], ("slot.sav".into(), b"save\n".to_vec()));
+}
+
+#[test]
+fn nothing_is_deleted_while_the_game_runs() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    let whole = tree_digest(&r.game(""));
+    let (ready, launchers) = (r.tmp.path().join("ready"), r.root().join(".launchers"));
+    register_as_launcher(&ready);
+    // Nothing is written into a game that runs, so the late save stays in the old one.
+    r.support(&format!(
+        "cp -R '{}' '{}'; cd \"$(pwd -P)\"/../game.old-*; echo late > late.sav",
+        ready.display(),
+        launchers.display()
+    ));
+    let (out, said) = r.build("");
+    std::fs::remove_dir_all(&launchers).unwrap();
+    out.unwrap_or_else(|e| panic!("{e}\n{said}"));
+    assert!(!r.game("late.sav").exists() && said.contains("isn't in the new one"));
+    std::fs::remove_file(std::path::Path::new(&left(&r).0).join("late.sav")).unwrap();
+    assert!(tree_digest(left(&r).0.as_ref()) == whole);
+    assert!(
+        said.contains("nothing was deleted from the old game's folder: "),
+        "{said}"
+    );
+    assert!(said.contains("is running"), "{said}");
+
+    // Or when it can't go on just before the first deletion.
+    drop(r);
+    let r = Rebuilds::new(false);
+    r.ok();
+    let whole = tree_digest(&r.game(""));
+    let (out, said) = r.build("fail:clean-found");
+    out.unwrap();
+    assert!(tree_digest(left(&r).0.as_ref()) == whole);
+    assert!(!said.contains("isn't in the new one"), "{said}");
+
+    // Or when the game was started since the first look.
+    drop(r);
+    let r = Rebuilds::new(false);
+    r.ok();
+    let whole = tree_digest(&r.game(""));
+    let (ready, launchers) = (r.tmp.path().join("ready"), r.root().join(".launchers"));
+    register_as_launcher(&ready);
+    let start = format!("cp -R '{}' '{}'", ready.display(), launchers.display());
+    // SAFETY: env mutation under ENV_LOCK, held by `r`.
+    unsafe { std::env::set_var("GOGO_TEST_RUN", start) };
+    let (out, said) = r.build("run:clean-found");
+    unsafe { std::env::remove_var("GOGO_TEST_RUN") };
+    out.unwrap();
+    assert!(tree_digest(left(&r).0.as_ref()) == whole);
+    assert!(said.contains("is running"), "{said}");
+
+    // Or just before a late change would replace a file in it.
+    drop(r);
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    let (ready, launchers) = (r.tmp.path().join("ready"), r.root().join(".launchers"));
+    register_as_launcher(&ready);
+    r.support("cd \"$(pwd -P)\"/../game.old-*; echo late > set.ini");
+    let start = format!("cp -R '{}' '{}'", ready.display(), launchers.display());
+    // SAFETY: env mutation under ENV_LOCK, held by `r`.
+    unsafe { std::env::set_var("GOGO_TEST_RUN", start) };
+    let (out, said) = r.build("run:replacing");
+    unsafe { std::env::remove_var("GOGO_TEST_RUN") };
+    out.unwrap();
+    assert_eq!(r.read("set.ini"), "v1");
+    assert!(
+        r.aside()
+            .contains(&("game/set.ini".into(), "late\n".into()))
+    );
+    assert!(left(&r).0.contains("/game.old-") && said.contains("is running"));
+}
+
+#[test]
+fn an_old_game_stays_whole_when_the_rebuild_cant_be_closed() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    let whole = tree_digest(&r.game(""));
+    let (out, said) = r.build("fail:closing");
+    out.unwrap();
+    let (name, _) = left(&r);
+    assert!(name.contains("/game.old-") && tree_digest(name.as_ref()) == whole);
+    assert!(said.contains("not everything was cleaned up"), "{said}");
+    assert!(said.contains("isn't in the new one"), "{said}");
+}
+
+#[test]
+fn a_late_save_that_cant_be_put_aside_is_named() {
+    let r = Rebuilds::new(false);
+    std::fs::write(r.depot("set.ini"), "v1").unwrap();
+    r.ok();
+    std::fs::write(r.depot("set.ini"), "version 2").unwrap();
+    let asides = r.asides();
+    std::fs::create_dir_all(asides.parent().unwrap()).unwrap();
+    std::fs::write(&asides, "a file where the folder has to be").unwrap();
+    r.support("cd \"$(pwd -P)\"/../game.old-*; echo late > set.ini");
+    let said = r.ok();
+    let (name, files) = left(&r);
+    assert_eq!(files[1], ("set.ini".into(), b"late\n".to_vec()));
+    let first =
+        "1 file of the old game's folder couldn't be brought along or put aside, such as set.ini (";
+    assert!(said.contains(first), "{said}");
+    assert!(
+        said.contains(&format!("look for the newest version in {name}")),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_failed_rebuilds_files_go_but_what_may_be_a_save() {
+    let r = Rebuilds::new(false);
+    r.ok();
+    std::fs::write(r.game("one.sav"), "mine").unwrap();
+    std::fs::write(r.game("two.sav"), "mine").unwrap();
+    let before = tree_digest(&r.game(""));
+    std::fs::write(r.depot("set.ini"), "new").unwrap();
+    r.support("echo played > one.sav; echo played > three.sav");
+    let (out, said) = r.build("fail:support");
+    out.unwrap_err();
+    assert!(tree_digest(&r.game("")) == before);
+    let (name, files) = left(&r);
+    assert!(name.contains("/game.rest-"), "{name}");
+    let names: Vec<_> = files.iter().map(|(rel, _)| &**rel).collect();
+    assert_eq!(names, [".gogo-files.json", "one.sav", "three.sav"]);
+    assert!(said.contains(&name), "{said}");
+    assert!(r.aside().is_empty());
 }

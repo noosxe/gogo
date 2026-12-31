@@ -569,8 +569,8 @@ games/<gogid>/{prefix,game,state.toml,launch.conf}
   that any `games/*/state.toml` references, and it always keeps the previous version
   (N-1) of each runtime id for rollback. There is **no automatic prune**.
 - `games/<gogid>/` is removed only by an explicit command (it holds saves). A rebuild of
-  the same game makes a new `game/` with the player's files in it, puts the old one aside
-  whole and keeps `prefix/` (§6.1).
+  the same game makes a new `game/` with the player's files in it, keeps `prefix/`, and
+  deletes from the old `game/` only what is safe elsewhere (§6.1).
   *#66:* the installer lane learns the gogid only after installing, so it builds in
   `games/.build-<slug>-<pid>/` and then moves the result into place. If an older
   `prefix/` exists for that game, it's renamed to `prefix.old-<timestamp>`, never
@@ -657,8 +657,8 @@ saves that survive a bundle rebuild.
 ### 6.1 A rebuild (#1220)
 
 Many older games save in their own folder, so a rebuild brings the player's files into the
-new game and deletes no old game files. The code is `macapp/rebuild.rs`, and `carry.rs` for
-what it brings along.
+new game, and deletes an old file only when it is known not to be needed (#1240). The code
+is `macapp/rebuild.rs`, and `carry.rs` for what it brings along and deletes.
 
 **Where the app goes** (`macapp/place.rs`), settled before anything is downloaded and
 shown in the plan (with `--yes`, in a line before the build):
@@ -707,8 +707,10 @@ What it then does:
 5. The old app is deleted, unless it has a prefix inside (from before this design): that
    one is renamed `<name>.old-<time>.app`.
 
-The output names every `*.old-*` and `*.failed-*` folder still there: deleting them is the
-player's decision.
+6. The old game files that needn't be kept are deleted (below).
+
+The output names every `*.old-*`, `*.failed-*` and `*.rest-*` folder still there: deleting
+them is the player's decision.
 
 **The player's files** (a depot build). Before anything is brought along, the build writes
 `.gogo-files.json` into `game.new`: for each file size, modification and change time, and size
@@ -775,10 +777,58 @@ A game without a record (built before there was one):
   laid any more.
 - When the game was last built from an installer, `game/` is from the depot build before that:
   its files are brought along, and the output says that newer saves aren't among them.
-- What the game writes into the old folder after the comparison isn't in the new one. The old
-  folder stays, and the output says so.
 - An installer build brings nothing along, and neither does a depot build from the folder an
   installer build plays in: the output says where those saves are.
+
+**The old game's files** (a depot build). When in doubt, a file and its folder stay: a copy
+too many is a nuisance, a wrong deletion is a lost save. The build is done and its journal
+gone before this begins. When the old game has no record that counts (it was built before
+there was one), nothing is deleted and `game.old-<time>` stays whole. So it does when the game
+or a Wine process in its prefix runs. gogo looks for that at the start, right before a late
+file replaces one in the new game (which is then put aside instead), and right before 2.
+
+gogo holds the game's lock until all of this is done. So an app with launcher version 3
+refuses to start meanwhile, by the lock alone, as there is no journal any more. An app from
+before that (another copy of the game's app, or a portable one), or one that can't try the
+lock, does start, and gogo notices it only at those three moments. After them, what such a
+game writes is protected by the look at each file, and at its copy, right before the deletion
+(below).
+
+1. The old folder is looked through again. A file that is new or changed since the comparison
+   is brought along when the new game never had one of that name, or still has exactly what
+   this build put there: its own copy of that file, or the shipped file with the same
+   original. Anything else in its place can be a newer save, also one made while the support
+   installer ran. Then the late file is put aside, and so are the player's files the new game
+   has other versions of, or not any more. One that can be neither is named, with the reason, and stays.
+2. The folder is renamed `game.rest-<time>`: from here on it isn't a whole game, and no later
+   build takes it for one.
+3. Its files are deleted one by one, then the folders that are empty, then itself.
+
+| Old file | Deleted |
+|---|---|
+| recorded as shipped by GOG, unchanged down to its change time | yes |
+| recorded without that mark, unchanged | only with the same content in the new game or put aside |
+| the same content as the new game's file of that name | yes |
+| brought along or put aside, and that copy has the same content | yes |
+| recorded as the support installer's, or as its or the player's, and other than the new game's | no: a save made while the installer ran is recorded so too |
+| recorded with this size and time but another change time (the folder was copied) | no |
+| can't be read, copied or deleted, is locked in Finder, or is a pipe or a socket | no |
+
+Right before each deletion the file is looked at again, and so is the copy that makes it
+unneeded, which was written through to the disk before: when either changed, the file stays.
+Links are deleted as links, and nothing is reached through one.
+
+A kill before 2 leaves the old folder whole, and one after it leaves the rest where it is. No
+later build and no setup goes on with it or reads a file from it, so nothing the player
+deleted since can come back; each build names it. Neither can put it back as the game: that
+takes a journal, and its removal is synced to disk before anything is copied or deleted here.
+
+A rebuild that `gogo mac-app setup` or the next build settles deletes nothing from the old
+game: `game.old-<time>` stays whole, and so do the new files when setup goes back. What needn't
+be kept is known only to the build that compared the files.
+
+When a rebuild failed after the switch, its undo does the same with the `game.failed-<time>`
+it made, but copies nothing out of it: what isn't the build's or in the old game stays there.
 
 **A failure** puts the app, the game files (or the installer's prefix), the override file,
 `state.toml` and `launch.conf` back. The new files or prefix, which may have been played,

@@ -1,9 +1,10 @@
 //! A rebuild that deletes nothing of the player's (#1220, design 16 §6.1): the new
 //! app and game files are made beside the old ones and then switched with renames,
-//! under a journal in the data root. The old game files (or the old prefix, for an
-//! installer build) stay beside the new ones, and the player's files among them are brought
-//! into the new game ([`crate::carry`]). A failure puts everything back; a run
-//! that was killed is settled by `gogo mac-app setup` ([`settle`]) or by the next build.
+//! under a journal in the data root. The player's files among the old game files are brought
+//! into the new game ([`crate::carry`]) or put aside. Once the build is done, the old files
+//! that aren't needed any more are deleted (#1240); an installer build's old prefix stays. A
+//! failure puts everything back; a run that was killed is settled by `gogo mac-app setup`
+//! ([`settle`]) or by the next build.
 
 use std::fs;
 use std::io;
@@ -18,7 +19,7 @@ use super::{
     MacAppPlan, apps, compat, ddraw, doctor, guarded, info, installer, moved, place, relocate,
     setup,
 };
-use crate::carry::{self, Carried, Later, Put, Record};
+use crate::carry::{self, Carried, Late, Later, Look, Put, Record};
 use crate::engine::events::ProgressEvent;
 use crate::fmt::{human_size, visible};
 use crate::gog::depot;
@@ -229,7 +230,8 @@ fn by_hand(gogid: &str) -> String {
 
 /// A test stops a rebuild here: `GOGO_TEST_REBUILD=fail:<step>` fails it,
 /// `kill:<step>` leaves it as a killed process would, `full:<stage>` fails every write
-/// of the journal from that stage (or `override`) on, as a full disk does. A release
+/// of the journal from that stage (or `override`) on, as a full disk does, and
+/// `run:<step>` runs the shell script in `GOGO_TEST_RUN`. A release
 /// build has no such variable.
 pub(crate) fn step(_name: &str) -> Result<(), MacAppError> {
     #[cfg(any(test, feature = "test-util", feature = "test-support"))]
@@ -240,6 +242,14 @@ pub(crate) fn step(_name: &str) -> Result<(), MacAppError> {
         && at == _name
     {
         assert!(how != "kill", "killed at {at}");
+        if how == "run" {
+            let script = std::env::var("GOGO_TEST_RUN").unwrap_or_default();
+            let done = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .status()?;
+            assert!(done.success(), "{script}");
+            return Ok(());
+        }
         return refuse(format!("stopped at {at}"));
     }
     Ok(())
@@ -363,7 +373,9 @@ pub fn kept(root: &Path) -> Vec<PathBuf> {
         .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
         .filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            (name.contains(".old-") || name.contains(".failed-"))
+            [".old-", ".failed-", ".rest-"]
+                .iter()
+                .any(|what| name.contains(what))
                 && e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink())
         })
         .map(|e| e.path())
@@ -453,17 +465,19 @@ fn settle_app(app: &Path, placed: bool, emit: Emit<'_>) -> Result<(), MacAppErro
 }
 
 /// Bring the old version back. What is there now may have been played, so it is set
-/// aside too, never deleted.
-fn put_back(j: &Journal, dirs: &GameDirs) -> Result<(), MacAppError> {
+/// aside too: where, if it was.
+fn put_back(j: &Journal, dirs: &GameDirs) -> Result<Option<PathBuf>, MacAppError> {
     let Some(old) = j.old(dirs).filter(|old| there(old)) else {
-        return Ok(());
+        return Ok(None);
     };
     let at = j.at(dirs);
-    if there(&at) {
-        fs::rename(&at, aside(&at, "failed"))?;
+    let failed = there(&at).then(|| aside(&at, "failed"));
+    if let Some(failed) = &failed {
+        fs::rename(&at, failed)?;
     }
     step("back-aside")?;
-    Ok(fs::rename(old, &at)?)
+    fs::rename(old, &at)?;
+    Ok(failed)
 }
 
 /// What was made and never switched to: a copy of the game's files goes, an
@@ -736,6 +750,8 @@ pub(super) struct Rebuild {
     record: Record,
     carried: Option<Carried>,
     put: Put,
+    /// The new game when all of that was done.
+    settled: Look,
     /// The game was last built from an installer: the old files are from before that.
     before_installer: bool,
     lock: Option<fs::File>,
@@ -767,6 +783,7 @@ impl Rebuild {
             record: Record::default(),
             carried: None,
             put: Put::default(),
+            settled: Look::default(),
             before_installer: false,
             lock: None,
         };
@@ -958,6 +975,7 @@ impl Rebuild {
         step("put-back")?;
         self.record.add_support(&dirs.game, ran, &self.put)?;
         self.record.write(&dirs.game, &seals_path(gogid))?;
+        self.settled = Look::at(&dirs.game)?;
         j.later = Later::default();
         self.write()
     }
@@ -1047,20 +1065,22 @@ impl Rebuild {
         step("override-written")
     }
 
-    /// The build is done: the old app goes, everything else stays and is named.
+    /// The build is done: the old app goes, and what needn't be kept of the old game's
+    /// files. Everything else stays and is named.
     pub fn finish(self, emit: Emit<'_>) {
         // First: with the journal gone, no later build can name the files put aside.
-        if let (Some(j), Some((gogid, dirs))) = (&self.journal, &self.game) {
-            say_kept(dirs, j, emit);
-            if let Some((done, aside)) = self.carried.as_ref().zip(j.aside(gogid)) {
-                self.say_carried(done, &aside, dirs, j, emit);
-            }
+        if let (Some(j), Some((gogid, _))) = (&self.journal, &self.game)
+            && let Some((done, aside)) = self.carried.as_ref().zip(j.aside(gogid))
+            && j.old.is_some()
+        {
+            self.say_carried(done, &aside, emit);
         }
         let done = (|| {
             step("closing")?;
             self.close()?;
             settle_app(&self.app, true, emit)
         })();
+        let closed = done.is_ok();
         if let Err(e) = done {
             warn(
                 emit,
@@ -1069,6 +1089,46 @@ impl Rebuild {
                     visible(&e.to_string())
                 ),
             );
+        }
+        // Without a journal: a kill from here on leaves the build as done as it is, and
+        // nothing can put a half-deleted old game back. The lock still keeps the game from
+        // starting.
+        if let (Some(j), Some((gogid, dirs))) = (&self.journal, &self.game) {
+            if let (Some(old), Some(done), Some(aside)) =
+                (j.old(dirs), &self.carried, j.aside(gogid))
+            {
+                let late = Late {
+                    old: &done.seen,
+                    new: &self.settled,
+                    record: &self.record,
+                    put: &self.put,
+                    aside: &aside,
+                    placed: &|rel, link| is_barred(&old, rel, link),
+                    runs: &|| {
+                        let _ = step("replacing");
+                        apps::refuse_running(gogid, &dirs.root, &dirs.prefix).is_err()
+                    },
+                };
+                let cleaned = match closed {
+                    true => clean(gogid, dirs, &old, Some(&late), emit),
+                    false => Err(("the step before it failed".into(), false)),
+                };
+                if let Err((why, looked)) = cleaned {
+                    let lost = match looked {
+                        true => "",
+                        false => {
+                            ". What the game saved there after this rebuild began isn't in the \
+                             new one"
+                        }
+                    };
+                    let why = visible(&why);
+                    warn(
+                        emit,
+                        format!("nothing was deleted from the old game's folder: {why}{lost}"),
+                    );
+                }
+            }
+            say_kept(dirs, j, emit);
         }
     }
 
@@ -1156,8 +1216,9 @@ impl Rebuild {
         if stage == Some(Stage::Copying) || there(&j.made(dirs)) {
             drop_aside(j, gogid)?;
         }
+        let mut failed = None;
         if j.old.is_some() {
-            put_back(j, dirs)?;
+            failed = put_back(j, dirs)?.filter(|_| !j.prefix);
         } else if stage != Some(Stage::Copying) && !there(&j.made(dirs)) && there(&at) {
             // Nothing to put back. Game files no app has ever run can go.
             if first && !j.prefix {
@@ -1196,6 +1257,10 @@ impl Rebuild {
                 );
             }
         }
+        if let Some(failed) = failed {
+            // What isn't deleted is named with the others.
+            let _ = clean(gogid, dirs, &failed, None, emit);
+        }
         Ok(())
     }
 
@@ -1222,17 +1287,7 @@ impl Rebuild {
     }
 
     /// What became of the player's files in the game's folder.
-    fn say_carried(
-        &self,
-        done: &Carried,
-        aside: &Path,
-        dirs: &GameDirs,
-        j: &Journal,
-        emit: Emit<'_>,
-    ) {
-        let Some(old) = j.old(dirs).map(|old| shown(&old)) else {
-            return;
-        };
+    fn say_carried(&self, done: &Carried, aside: &Path, emit: Emit<'_>) {
         let aside = shown(aside);
         let look = "If a save is missing in the game, look there";
         let mut say = |n: usize, text: String| {
@@ -1250,10 +1305,9 @@ impl Rebuild {
         );
         say(
             usize::from(self.before_installer),
-            format!(
-                "the old game's folder, {old}, is from the last build from the depot: what you \
-                 saved in the installer's build since isn't in it"
-            ),
+            "the old game's folder was from the last build from the depot: what you saved in \
+             the installer's build since isn't in it"
+                .to_string(),
         );
         let (n, bytes) = done.changed;
         say(
@@ -1300,14 +1354,100 @@ impl Rebuild {
                 first.unwrap_or_default()
             ),
         );
-        say(
-            1,
+    }
+}
+
+/// Delete what needn't be kept of `dir`, an earlier `game/` of the game: see
+/// [`carry::surplus`]. The error says why nothing was, and whether late files were saved.
+/// The caller holds the game's lock, and has removed its journal.
+fn clean(
+    gogid: &str,
+    dirs: &GameDirs,
+    dir: &Path,
+    late: Option<&Late<'_>>,
+    emit: Emit<'_>,
+) -> Result<(), (String, bool)> {
+    let runs = || apps::refuse_running(gogid, &dirs.root, &dirs.prefix);
+    runs().map_err(|e| (e.to_string(), false))?;
+    if !setup::is_real_dir(dir) || !setup::is_real_dir(&dirs.game) {
+        return Err(("it or the game isn't where it was".into(), false));
+    }
+    // A power cut mustn't bring the journal back once something is deleted: it says that
+    // `dir` is whole.
+    fs::File::open(relocate::moves_dir())
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| (e.to_string(), false))?;
+    let found = carry::surplus(dir, &seals_path(gogid), &dirs.game, late);
+    let Some(found) = found.map_err(|e| (e.to_string(), false))? else {
+        let why = "gogo has no record of what came with that build";
+        return Err((why.into(), false));
+    };
+    if found.brought > 0 {
+        warn(
+            emit,
             format!(
-                "the old game's folder is still whole: {old}. What the game saved there after \
-                 this rebuild began isn't in the new one"
+                "brought along {} that had changed in the old game's folder since the rebuild \
+                 began",
+                files(found.brought)
             ),
         );
     }
+    if let Some(late) = late.filter(|_| found.aside > 0) {
+        warn(
+            emit,
+            format!(
+                "put {} of the old game's folder aside in {}: gogo couldn't be sure that they \
+                 belong in the new game. If a save is missing in the game, look there",
+                files(found.aside),
+                shown(late.aside)
+            ),
+        );
+    }
+    // From here on it isn't a whole game any more, and never again looks like one.
+    let rest = aside(&dirs.game, "rest");
+    let renamed = step("clean-found")
+        .and_then(|()| runs())
+        .and_then(|()| Ok(fs::rename(dir, &rest)?));
+    if let (Some((name, why)), Some(_)) = (found.failed.first(), late) {
+        let at = if renamed.is_ok() { &rest } else { dir };
+        warn(
+            emit,
+            format!(
+                "{} of the old game's folder couldn't be brought along or put aside, such as {} \
+                 ({}): look for the newest version in {}",
+                files(found.failed.len()),
+                visible(name),
+                visible(why),
+                shown(at)
+            ),
+        );
+    }
+    renamed.map_err(|e| (e.to_string(), found.failed.is_empty()))?;
+    let mut n = 0;
+    let deleted = carry::empty(&rest, &found, |_| {
+        let _ = step(&format!("clean-{n}"));
+        n += 1;
+    });
+    let what = match late {
+        Some(_) => "the old game's folder",
+        None => "the failed rebuild's game files",
+    };
+    warn(
+        emit,
+        match there(&rest) {
+            false if late.is_some() => format!(
+                "deleted {what}: everything in it came with that build, or is in the new game \
+                 or put aside"
+            ),
+            false => format!("deleted {what}"),
+            true => format!(
+                "deleted {} of {what}. What gogo isn't sure about stays in {}",
+                files(deleted),
+                shown(&rest)
+            ),
+        },
+    );
+    Ok(())
 }
 
 /// Refuse a source that is the game's own folder, and a copy that doesn't fit.
@@ -1374,7 +1514,11 @@ pub(crate) fn name_kept(root: &Path, emit: Emit<'_>) {
                 true => "a link".into(),
                 false => super::dir_size(p).map_or_else(|_| "?".into(), crate::fmt::human_size),
             };
-            format!("\n  {} ({size})", shown(p))
+            let part = match name_of(p).starts_with("game.rest-") {
+                true => ", only what was left of one, not a whole game",
+                false => "",
+            };
+            format!("\n  {} ({size}{part})", shown(p))
         })
         .collect();
     warn(
