@@ -234,6 +234,8 @@ fn settle_with(
                 if let Err(e) = settle_app(&j.app, true, emit) {
                     warn(emit, format!("the old app wasn't removed: {e}"));
                 }
+                // The old game stays whole: only the build that compared it knows what
+                // needn't be kept.
                 say_kept(&dirs, &j, emit);
                 return Ok(Settled {
                     outcome: Some(outcome),
@@ -315,6 +317,7 @@ fn go_back(
     if j.old.is_none() && switched && there(&at) {
         fs::rename(&at, aside(&at, "failed"))?;
     }
+    // The new files stay whole, as `*.failed-<time>`: nothing of them is deleted here.
     put_back(j, dirs)?;
     step("back-files")?;
     if let Some(old) = old {

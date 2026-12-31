@@ -237,10 +237,13 @@ settings and mods in the game's own folder. When you changed a file and the new
 build has another copy of it (a new version, or the same one downloaded again), the
 new build's is used and yours is put aside in `saves-aside/<gogid>/<time>`. So is a
 file gogo can't tell about, because it didn't download it itself or an earlier gogo
-built the game: that can be a save, so if one is missing, look there. The old game files
-stay whole in `games/<gogid>/game.old-<time>`. A rebuild from an offline installer
-brings nothing along: it starts with a new prefix, and the old one stays as
-`prefix.old-<time>`. Delete what you don't need any more.
+built the game: that can be a save, so if one is missing, look there. Then it deletes the
+old game files that gogo downloaded from GOG itself and that haven't changed since, and
+those with an identical copy in the new game or put aside. What gogo isn't sure about stays in `games/<gogid>/game.rest-<time>`, and an
+old game that gogo has no record of (built by an earlier gogo), or whose rebuild was
+killed before it was done, stays whole, as `game.old-<time>`. A rebuild from an offline installer brings nothing along: it
+starts with a new prefix, and the old one stays as `prefix.old-<time>`. Delete what
+you don't need any more.
 
 The game doesn't start while gogo rebuilds it. A failed rebuild is undone. After one that
 was killed part way, the game doesn't start either and says to run `gogo mac-app setup
