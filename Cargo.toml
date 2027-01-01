@@ -112,7 +112,7 @@ rustix = { version = "1.1.5", features = ["fs", "process", "time"] }
 
 # The desktop's settings portal, for gogo-gui on Linux; already in-tree via AccessKit and
 # the keyring.
-zbus = "5.19.2"
+zbus = "5.19.3"
 
 # — logging —
 tracing = "0.1"
