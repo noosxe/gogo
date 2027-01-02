@@ -694,7 +694,10 @@ What it then does:
    `launch.conf` is a link (or, for a depot build, `drive_c` or `drive_c/GOG` in the
    prefix), the source is inside the game's own dir, a copy doesn't fit on the disk. An
    installer build knows its game only after installing, so it checks then, before it
-   switches (and at the start when the app it replaces names it).
+   switches (and at the start when the app it replaces names it). After a rebuild that was
+   killed, all of this comes before that one is settled: a refused build leaves its journal and
+   every file as they were (#1258). What its half-made copy takes counts as free space. The
+   player's files in it can be clones, which free nothing: then the copy can fail later.
 2. The new app is made as `.<name>.gogo-new.app` beside the old one, the new files as
    `game.new` (an installer's prefix comes from its staging dir as `prefix.new`).
 3. The switch, by renames: `game/` → `game.old-<time>`, `game.new` → `game/` (an installer
@@ -704,6 +707,8 @@ What it then does:
    made.
    Before the switch, the player's files are brought into `game.new` (below).
 4. The support installer, the finished app in place of the old one, the override file, setup.
+   Something that is already at the old app's hidden name, `.<name>.gogo-old.app`, isn't this
+   build's: it is renamed `<name>.old-<time>.app` first, and the output names it.
 5. The old app is deleted, unless it has a prefix inside (from before this design): that
    one is renamed `<name>.old-<time>.app`.
 
@@ -860,6 +865,33 @@ since, takes `z:` out of the prefix, and puts back an old app whose successor is
 place. A new prefix is never deleted. Before anything else, old files whose place is empty
 are renamed back there: an undo was killed between its two renames.
 
+An app that isn't this game's is never deleted or replaced there (#1256). The hidden old app
+counts by the rule setup has (below), and with another game's app where it goes back to, the
+build is refused with setup's message. Without a journal, a hidden old app is put back only for
+a portable build, which has none, and only when no app is in place. It is deleted only beside an
+app of the same game, with no half-made one there: that build was killed at its very end.
+
+Going on from a switched `game/` whose app wasn't in place leaves the old app beside files that
+aren't its own. So the journal stays until a build is done (#1258):
+
+- Once the stopped rebuild is settled, its journal says only how the old files go back: stage
+  switching, with `game.new` gone. The new build's journal has that one in it, as `stopped`, and
+  says switching, not copying, while it copies. So the launcher refuses the game throughout.
+- When the new build fails, also before it has a journal of its own, the stopped one's journal
+  is back or still there, and the output names `gogo mac-app setup`. After a kill, the next build leaves it so too, and goes on from the
+  newest files that were switched in.
+- Setup undoes the new build first, then the stopped one, each with its own journal, so it can
+  be killed between them too. What the old app ran with before the first of them is back, and
+  the files of both builds stay as `*.failed-<time>` and `*.old-<time>`.
+- The half-made app is deleted only after the journal is closed or is the stopped one's again. A
+  failed build first moves its app back to the hidden name. While something has that name,
+  neither the old app reads as the new one in place nor a planted one as the old one, also when
+  a full disk keeps the journal from being written.
+- An installer build can take another game for its own until the installer ran, from the app in
+  its place. It takes nothing of that one's stopped rebuild along.
+- A game's first build has no old app, and with the new app in place the files are its own:
+  there the journal goes as before.
+
 **The game doesn't start** while gogo has its lock, or after a kill past copying (launcher
 version 3, #1252). An app built before that has no such check until its next rebuild is done:
 its game can be started beside a rebuild, and on what a killed one left. Before anything else
@@ -925,8 +957,10 @@ game's lock, so neither runs beside a build. The app it works on is the journal'
 - An app that isn't this game's is never moved or deleted: with one where the new app should
   be, or where the old one goes back to, nothing is changed and the error says what to do. A
   hidden `.<name>.gogo-old.app` counts as the old app only once the apps are being switched,
-  and not while both the game's app and the new one's hidden dir are there: a game can write
-  beside its app.
+  when the journal says that there was an app to move (`moves`, written with stage app), and not
+  while both the game's app and the new one's hidden dir are there: a game can write beside its
+  app. In a journal from before `moves`, it counts only while no app of the game is in place,
+  so that none is deleted for it.
 - Refused: while the game runs or starts, and when the game's folder or the app's isn't there
   (its disk may not be connected), as what isn't there would read as moved. The error also says
   how to go on when it is gone for good. At copying, the app's folder isn't needed.

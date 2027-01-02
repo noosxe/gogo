@@ -107,6 +107,14 @@ struct Journal {
     /// There was an app at `app`, or a game, before the build. Not in older journals.
     #[serde(default)]
     had: Option<bool>,
+    /// Stage `app` moves an app that was at `app` to its hidden name. Journals from before
+    /// this was written don't say.
+    #[serde(default)]
+    moves: Option<bool>,
+    /// The stopped rebuild whose files this build went on from, with the old app beside
+    /// them: how to bring the game from before both back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<Box<Journal>>,
 }
 
 impl Journal {
@@ -115,6 +123,20 @@ impl Journal {
         let old = self.old(dirs).is_some_and(|old| there(&old));
         let had = old || self.folder.is_some() || there(&hidden(&self.app, "old"));
         !self.had.unwrap_or(had)
+    }
+
+    /// What is left to do once the next build took over the new files and the old app is in
+    /// its place: only the old files can still go back.
+    fn way_back(&self) -> Journal {
+        Journal {
+            stage: Stage::Switching,
+            // An older journal doesn't say it: only a rebuild of a game has a way back.
+            had: Some(true),
+            moves: Some(false),
+            wrote: None,
+            later: Later::default(),
+            ..self.clone()
+        }
     }
 
     fn at(&self, dirs: &GameDirs) -> PathBuf {
@@ -170,7 +192,13 @@ impl Journal {
         {
             return Err("an unexpected path for the app");
         }
-        Ok(())
+        match &self.stopped {
+            Some(j) if j.stopped.is_some() || j.prefix || j.stage != Stage::Switching => {
+                Err("an unexpected earlier rebuild")
+            }
+            Some(j) => j.check(),
+            None => Ok(()),
+        }
     }
 }
 
@@ -230,7 +258,8 @@ fn by_hand(gogid: &str) -> String {
 
 /// A test stops a rebuild here: `GOGO_TEST_REBUILD=fail:<step>` fails it,
 /// `kill:<step>` leaves it as a killed process would, `full:<stage>` fails every write
-/// of the journal from that stage (or `override`) on, as a full disk does, and
+/// of the journal from that stage (or `override`) on, as a full disk does,
+/// `full-at:<step>` fails the step and every later write of it, and
 /// `run:<step>` runs the shell script in `GOGO_TEST_RUN`. A release
 /// build has no such variable.
 pub(crate) fn step(_name: &str) -> Result<(), MacAppError> {
@@ -250,28 +279,35 @@ pub(crate) fn step(_name: &str) -> Result<(), MacAppError> {
             assert!(done.success(), "{script}");
             return Ok(());
         }
+        if how == "full-at" {
+            FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         return refuse(format!("stopped at {at}"));
     }
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-util", feature = "test-support"))]
+static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether a test wants the write of the journal at `stage` to fail.
 fn is_full(_j: &Journal) -> bool {
     #[cfg(any(test, feature = "test-util", feature = "test-support"))]
     {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static FULL: AtomicBool = AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
         let at = std::env::var("GOGO_TEST_REBUILD").unwrap_or_default();
-        let Some(at) = at.strip_prefix("full:") else {
+        let (how, at) = at.split_once(':').unwrap_or_default();
+        if !["full", "full-at"].contains(&how) {
             FULL.store(false, Ordering::Relaxed);
             return false;
-        };
+        }
         // The first write of another build.
         if _j.stage == Stage::Copying {
             FULL.store(false, Ordering::Relaxed);
         }
-        if (at == "override" && _j.wrote.is_some())
-            || serde_json::to_value(_j.stage).is_ok_and(|s| s == at)
+        if how == "full"
+            && ((at == "override" && _j.wrote.is_some())
+                || serde_json::to_value(_j.stage).is_ok_and(|s| s == at))
         {
             FULL.store(true, Ordering::Relaxed);
         }
@@ -446,22 +482,49 @@ fn is_placed(app: &Path) -> bool {
     there(app) && !there(&hidden(app, "new"))
 }
 
-/// Settle the apps a build left beside `app`: with its new app `placed` the old
-/// one goes, else the old one comes back.
-fn settle_app(app: &Path, placed: bool, emit: Emit<'_>) -> Result<(), MacAppError> {
-    let (new, old) = (hidden(app, "new"), hidden(app, "old"));
+/// The new app is in place at `app`: delete the old one and the half-made one beside it.
+fn drop_old(app: &Path, emit: Emit<'_>) -> Result<(), MacAppError> {
+    let old = hidden(app, "old");
     refuse_inside(app)?;
     refuse_inside(&old)?;
-    if placed {
-        drop_app(&old, app, emit)?;
-    } else if there(&old) {
-        drop_app(app, app, emit)?;
+    drop_app(&old, app, emit)?;
+    Ok(drop_hidden_new(app)?)
+}
+
+/// Put the old app back at `app`, over the new one.
+fn put_app_back(app: &Path, emit: Emit<'_>) -> Result<(), MacAppError> {
+    let old = hidden(app, "old");
+    refuse_inside(app)?;
+    refuse_inside(&old)?;
+    drop_app(app, app, emit)?;
+    Ok(fs::rename(&old, app)?)
+}
+
+/// Delete the app gogo was making at its hidden name beside `app`.
+fn drop_hidden_new(app: &Path) -> io::Result<()> {
+    let new = hidden(app, "new");
+    match there(&new) {
+        true => remove_tree(&new),
+        false => Ok(()),
+    }
+}
+
+/// Whether the app a portable build moved to its hidden name is to go back: that build has
+/// no journal. Any other build's old app is brought back by its journal alone.
+fn is_portables_old(app: &Path, portable: bool) -> bool {
+    portable && !there(app) && there(&hidden(app, "old"))
+}
+
+/// Settle what a build without a journal left beside `app`: it was killed before it had
+/// one or after it was gone, or is portable.
+fn settle_beside(app: &Path, portable: bool, emit: Emit<'_>) -> Result<(), MacAppError> {
+    let old = hidden(app, "old");
+    if is_portables_old(app, portable) {
         fs::rename(&old, app)?;
+    } else if is_placed(app) && place::game_of(app).is_some_and(|id| place::is_of(&old, &id)) {
+        drop_app(&old, app, emit)?;
     }
-    if there(&new) {
-        remove_tree(&new)?;
-    }
-    Ok(())
+    Ok(drop_hidden_new(app)?)
 }
 
 /// Bring the old version back. What is there now may have been played, so it is set
@@ -653,35 +716,44 @@ pub(crate) fn refuse<T>(why: String) -> Result<T, MacAppError> {
 }
 
 /// What a stopped rebuild left in place, and the next one goes on from.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Default)]
 struct Stopped {
     files: bool,
     app: bool,
+    /// [`Journal::stopped`] of this build.
+    way_back: Option<Box<Journal>>,
 }
 
-/// Settle a rebuild of `gogid` that was killed. A depot build that had switched goes on
-/// from the new files, which may have been played since; an installer build whose new
-/// app wasn't in place yet gets its old prefix back. `app`: the one this build makes,
-/// with its hidden dir its own when it is `making` it already.
+/// Settle a rebuild of `gogid` that was killed, as `j` says, once [`settle::refuse_blocked`]
+/// found nothing against it. A depot build that had switched goes on from the new files,
+/// which may have been played since; an installer build whose new app wasn't in place yet
+/// gets its old prefix back. `app`: the one this build makes, with its hidden dir its own
+/// when it is `making` it already.
 fn recover(
+    mut j: Journal,
     gogid: &str,
     dirs: &GameDirs,
     app: &Path,
     making: bool,
     emit: Emit<'_>,
 ) -> Result<Stopped, MacAppError> {
-    let Some(mut j) = read_journal(gogid)? else {
-        return Ok(Stopped::default());
-    };
     let path = journal_path(gogid);
     let placed = j.stage == Stage::App && is_placed(&j.app);
+    let first = j.is_first(dirs);
     if j.stage == Stage::App && !placed {
-        // Said first: once the new app is gone, a second look couldn't tell.
+        // Said first, for when there is no new app any more: with the old one back, a second
+        // look would take that for it.
         j.stage = Stage::Switched;
         write_json_durably(&path, &j)?;
     }
     if !(making && j.app == app) {
-        settle_app(&j.app, placed, emit)?;
+        if !placed {
+            if settle::old_app(&j, gogid).is_some() {
+                put_app_back(&j.app, emit)?;
+            }
+        } else if place::is_of(&j.app, gogid) {
+            drop_old(&j.app, emit)?;
+        }
         step("recovering")?;
     }
     // An undo was killed between its renames: the old files are the game's again. Without
@@ -718,15 +790,38 @@ fn recover(
     // Build steps may have had the whole disk mapped.
     setup::drop_host_drives(&dirs.prefix)?;
     restore_override(gogid, &j.wrote)?;
-    remove_if_there(&path)?;
+    // The old app is back, and the files aren't its own: until a build is done the journal
+    // stays, so that the game doesn't start and setup can bring the old files back.
+    let way_back = match (placed, j.stopped.take()) {
+        (true, _) => None,
+        (false, Some(stopped)) => Some(stopped),
+        (false, None) if files && !first => Some(Box::new(j.way_back())),
+        (false, None) => None,
+    };
+    close(way_back.as_deref(), gogid)?;
+    // Last: while it is there, no other app reads as it, nor a planted one as the old one.
+    if !(making && j.app == app) {
+        drop_hidden_new(&j.app)?;
+    }
     warn(
         emit,
         "an earlier rebuild of this game was stopped: starting again".into(),
     );
     Ok(Stopped {
-        files,
-        app: placed && j.app == app,
+        files: files || way_back.is_some(),
+        app: placed && j.app == app && place::is_of(app, gogid),
+        way_back,
     })
+}
+
+/// A rebuild is done with: its journal goes, or is again the stopped one's.
+fn close(way_back: Option<&Journal>, gogid: &str) -> Result<(), MacAppError> {
+    let path = journal_path(gogid);
+    match way_back {
+        Some(j) if is_full(j) => Err(io::Error::from(io::ErrorKind::StorageFull).into()),
+        Some(j) => Ok(write_json_durably(&path, j)?),
+        None => Ok(remove_if_there(&path)?),
+    }
 }
 
 /// One build's changes to the game's dir and to the app at its output path.
@@ -766,7 +861,7 @@ impl Rebuild {
             settle::refuse_journals_app(&app)?;
         }
         // One that came since the plan: another build may be writing it.
-        if there(&app) && !plan.replaces {
+        if there(&app) && !(plan.replaces && plan.overwrite) {
             return Err(MacAppError::BundleExists { path: app });
         }
         place::refuse_not_of(plan, &app, plan.gogid.as_deref())?;
@@ -787,7 +882,16 @@ impl Rebuild {
             before_installer: false,
             lock: None,
         };
-        if !plan.portable {
+        // Everything that can refuse the build comes before anything is changed: what a
+        // stopped one left is as it was then.
+        refuse_inside(&app)?;
+        refuse_inside(&hidden(&app, "old"))?;
+        let mut settled = false;
+        if plan.portable {
+            if is_portables_old(&app, true) {
+                refuse_back(plan, &app, None)?;
+            }
+        } else {
             // An installer names its game only once it ran: until then, the app it
             // would replace does, under a hidden name if a build was killed.
             let id = plan.gogid.clone().or_else(|| {
@@ -798,14 +902,17 @@ impl Rebuild {
             if plan.game_tree.is_some() {
                 refuse_linked_gog(&plan.state.prefix)?;
             }
-            if let Some(id) = id {
-                this.open(&id, &GameDirs::for_build(&id, plan.library.as_ref())?, emit)?;
-            }
             if let Some(tree) = &plan.game_tree {
                 check_source(tree, &plan.state, plan.game_tree_bytes)?;
             }
+            if let Some(id) = id {
+                let dirs = GameDirs::for_build(&id, plan.library.as_ref())?;
+                settled = this.open(&id, &dirs, Some(plan), emit)?;
+            }
         }
-        settle_app(&app, is_placed(&app), emit)?;
+        if !settled {
+            settle_beside(&app, plan.portable, emit)?;
+        }
         // One that came back just now: nobody was asked about it.
         this.had_app = there(&app);
         place::refuse_not_of(plan, &app, plan.gogid.as_deref())?;
@@ -821,9 +928,12 @@ impl Rebuild {
             contents,
             root,
         };
-        bundle::create_layout(&staged)?;
+        let made = bundle::create_layout(&staged).and_then(|()| step("started"));
+        if let Err(e) = made {
+            this.say_unsettled(emit);
+            return Err(e);
+        }
         this.making = true;
-        step("started")?;
         let mut plan = plan.clone();
         plan.bundle = staged;
         plan.bundle_path = this.app.clone();
@@ -831,24 +941,44 @@ impl Rebuild {
     }
 
     /// Take the game's lock, refuse a game that runs or whose app is in two places,
-    /// and settle a rebuild that was killed.
-    fn open(&mut self, gogid: &str, dirs: &GameDirs, emit: Emit<'_>) -> Result<(), MacAppError> {
+    /// and settle a rebuild that was killed: whether one had its app at this one's path.
+    /// `plan`: of a build that hasn't begun its own app.
+    fn open(
+        &mut self,
+        gogid: &str,
+        dirs: &GameDirs,
+        plan: Option<&MacAppPlan>,
+        emit: Emit<'_>,
+    ) -> Result<bool, MacAppError> {
         if self.game.as_ref().is_some_and(|(_, d)| d == dirs) {
-            return apps::refuse_running(gogid, &dirs.root, &dirs.prefix);
+            apps::refuse_running(gogid, &dirs.root, &dirs.prefix)?;
+            return Ok(false);
         }
+        // An installer's game can be another one than the app in its place said.
+        self.stopped = Stopped::default();
         self.lock = None;
         self.lock = Some(relocate::lock_game(gogid)?);
         apps::refuse_started(gogid, &dirs.root, &dirs.prefix)?;
-        self.stopped = recover(gogid, dirs, &self.app, self.making, emit)?;
+        let stopped = read_journal(gogid)?;
         self.saved = [&dirs.state_toml, &dirs.launch_conf]
             .into_iter()
             .map(|p| Ok((p.clone(), read_opt(p, guarded::read)?)))
             .collect::<io::Result<_>>()?;
         moved::refuse_two(gogid)?;
         refuse_link(&dirs.game)?;
+        let mut here = false;
+        if let Some(j) = stopped {
+            here = j.app == self.app;
+            settle::refuse_blocked(&j, gogid, dirs)?;
+            let comes_back = here && !there(&j.app) && settle::old_app(&j, gogid).is_some();
+            if let Some(plan) = plan.filter(|_| comes_back) {
+                refuse_back(plan, &self.app, Some(gogid))?;
+            }
+            self.stopped = recover(j, gogid, dirs, &self.app, self.making, emit)?;
+        }
         self.had_game = there(&dirs.game) || there(&dirs.state_toml);
         self.game = Some((gogid.to_string(), dirs.clone()));
-        Ok(())
+        Ok(here)
     }
 
     fn write(&self) -> Result<(), MacAppError> {
@@ -856,7 +986,13 @@ impl Rebuild {
             if is_full(j) {
                 return Err(io::Error::from(io::ErrorKind::StorageFull).into());
             }
-            write_json_durably(&journal_path(gogid), j)?;
+            let mut j = j.clone();
+            if j.stopped.is_some() && j.stage == Stage::Copying {
+                // At copying, the old app would start, on files that aren't its own. With
+                // the new ones not in place, it reads as a switch that hasn't begun.
+                j.stage = Stage::Switching;
+            }
+            write_json_durably(&journal_path(gogid), &j)?;
         }
         Ok(())
     }
@@ -881,6 +1017,8 @@ impl Rebuild {
             aside: None,
             later: Later::default(),
             had: Some(self.had_app || self.had_game),
+            moves: Some(false),
+            stopped: self.stopped.way_back.clone(),
         };
         let at = j.at(dirs);
         j.old = there(&at).then(|| name_of(&aside(&at, "old")));
@@ -1000,7 +1138,7 @@ impl Rebuild {
         new: &Path,
         emit: Emit<'_>,
     ) -> Result<(), MacAppError> {
-        self.open(gogid, dirs, emit)?;
+        self.open(gogid, dirs, None, emit)?;
         fs::create_dir_all(&dirs.root)?;
         launch::record_location(gogid, &dirs.root)?;
         // Into the game's dir first, by a copy when its staging dir is on another disk:
@@ -1034,12 +1172,29 @@ impl Rebuild {
     }
 
     /// Put the finished app in place, the old one aside.
-    pub fn place_app(&mut self) -> Result<(), MacAppError> {
+    pub fn place_app(&mut self, emit: Emit<'_>) -> Result<(), MacAppError> {
+        let old = hidden(&self.app, "old");
+        if there(&old) {
+            // Nobody knows whose it is: a stopped rebuild's would have been settled.
+            let to = aside(&self.app, "old");
+            fs::rename(&old, &to)?;
+            warn(
+                emit,
+                format!(
+                    "an app that isn't this rebuild's was at {}: it is kept as {}",
+                    shown(&old),
+                    shown(&to)
+                ),
+            );
+        }
+        if let Some(j) = &mut self.journal {
+            j.moves = Some(there(&self.app));
+        }
         self.stage(Stage::App)?;
         step("app")?;
         if there(&self.app) {
             refuse_inside(&self.app)?;
-            fs::rename(&self.app, hidden(&self.app, "old"))?;
+            fs::rename(&self.app, old)?;
         }
         self.placed = true;
         step("old-app-aside")?;
@@ -1078,7 +1233,7 @@ impl Rebuild {
         let done = (|| {
             step("closing")?;
             self.close()?;
-            settle_app(&self.app, true, emit)
+            drop_old(&self.app, emit)
         })();
         let closed = done.is_ok();
         if let Err(e) = done {
@@ -1149,6 +1304,7 @@ impl Rebuild {
                     visible(&e.to_string())
                 ),
             );
+            self.say_unsettled(emit);
         }
         // Without a journal nothing of the game was touched, and an installer refused for
         // another game's app has that game here: its files are not this one's.
@@ -1205,11 +1361,19 @@ impl Rebuild {
             // need no space: such a kill then leaves the old prefix aside, named.
             let _ = self.stage(Stage::Switched);
         }
-        if self.placed && is_placed(&self.app) && !there(&hidden(&self.app, "old")) {
-            remove_tree(&self.app)?;
+        // The new app goes to its hidden name again until the journal is closed: whatever
+        // can't be said on a full disk, the old one then never reads as it.
+        if self.placed && is_placed(&self.app) {
+            refuse_inside(&self.app)?;
+            fs::rename(&self.app, hidden(&self.app, "new"))?;
         }
-        settle_app(&self.app, false, emit)?;
+        // One of that name that this build didn't move there isn't the old app.
+        if self.placed && there(&hidden(&self.app, "old")) {
+            put_app_back(&self.app, emit)?;
+        }
         let (Some(j), Some((gogid, dirs))) = (&self.journal, &self.game) else {
+            drop_hidden_new(&self.app)?;
+            self.say_unsettled(emit);
             return Ok(());
         };
         let at = j.at(dirs);
@@ -1240,13 +1404,15 @@ impl Rebuild {
             }
         }
         files?;
-        self.close()?;
+        close(j.stopped.as_deref(), gogid)?;
+        drop_hidden_new(&self.app)?;
         if let Some(back) = self.what_is_back() {
             let prefix = match j.prefix {
                 true => "",
                 false => ". The Wine prefix, with the saves in it, may have new settings",
             };
             warn(emit, format!("the rebuild failed: {back}{prefix}"));
+            self.say_unsettled(emit);
             if let Some(aside) = j.aside(gogid).filter(|dir| there(dir)) {
                 let aside = shown(&aside);
                 warn(
@@ -1262,6 +1428,17 @@ impl Rebuild {
             let _ = clean(gogid, dirs, &failed, None, emit);
         }
         Ok(())
+    }
+
+    /// After a failure: a stopped rebuild's files are in place, and its journal is there.
+    fn say_unsettled(&self, emit: Emit<'_>) {
+        if let (Some(_), Some((gogid, _))) = (&self.stopped.way_back, &self.game) {
+            let on = settle::way_on(gogid);
+            warn(
+                emit,
+                format!("the app isn't from the same build, so the game doesn't start yet: {on}"),
+            );
+        }
     }
 
     /// Which app and game files are in place again. After a stopped rebuild they can be
@@ -1450,6 +1627,17 @@ fn clean(
     Ok(())
 }
 
+/// Refuse to go on when the old app, which comes back to `app`, may not be replaced there.
+fn refuse_back(plan: &MacAppPlan, app: &Path, gogid: Option<&str>) -> Result<(), MacAppError> {
+    place::refuse_not_of(plan, &hidden(app, "old"), gogid.or(plan.gogid.as_deref()))?;
+    match plan.overwrite {
+        true => Ok(()),
+        false => Err(MacAppError::BundleExists {
+            path: app.to_path_buf(),
+        }),
+    }
+}
+
 /// Refuse a source that is the game's own folder, and a copy that doesn't fit.
 fn check_source(tree: &Path, dirs: &GameDirs, bytes: u64) -> Result<(), MacAppError> {
     let (from, root) = (launch::real_path(tree), launch::real_path(&dirs.root));
@@ -1463,7 +1651,15 @@ fn check_source(tree: &Path, dirs: &GameDirs, bytes: u64) -> Result<(), MacAppEr
     let Some(near) = crate::gog::materialize::existing_ancestor(&root) else {
         return Ok(());
     };
-    let free = fs4::available_space(near)?;
+    let mut free = fs4::available_space(near)?;
+    let half = dirs.root.join("game.new");
+    if bytes > free && setup::is_real_dir(&half) {
+        // A stopped rebuild's half-made copy goes before this one's is made. The player's
+        // files in it can be clones of those in `game/`, which free nothing: the copy may then
+        // fail for space later, and be undone. Leaving out what `game/` has too would be worse:
+        // a full copy of the same build has the same files, and a retry would be refused.
+        free = free.saturating_add(super::dir_size(&half).unwrap_or(0));
+    }
     if bytes > free && !can_clone(tree, near) {
         return refuse(format!(
             "not enough space in {}: the new game files need {}, and {} is free",
@@ -1605,6 +1801,8 @@ mod tests {
             aside: Some("20260102T030405Z-2".into()),
             later: Later::default(),
             had: None,
+            moves: None,
+            stopped: None,
         }
     }
 
@@ -1656,6 +1854,24 @@ mod tests {
                 assert!(j.check().is_err(), "{list}: {rel}");
             }
         }
+        // An earlier rebuild in it is one that can only go back, and has none of its own.
+        let mut j = ok.clone();
+        j.stopped = Some(Box::new(ok.way_back()));
+        assert_eq!(j.check(), Ok(()));
+        let mut twice = ok.clone();
+        twice.stopped = Some(Box::new(Journal {
+            stage: Stage::Switching,
+            ..j
+        }));
+        assert!(twice.check().is_err());
+        twice.stopped = Some(Box::new(ok.clone()));
+        assert!(twice.check().is_err());
+        let old = Some("../x".into());
+        twice.stopped = Some(Box::new(Journal {
+            old,
+            ..ok.way_back()
+        }));
+        assert!(twice.check().is_err());
         // What `aside` makes is what a journal may hold.
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("My.old-Game");

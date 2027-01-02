@@ -1322,7 +1322,7 @@ pub fn execute(
     // A portable build has nothing to set up: its app is all there is.
     if out.is_ok()
         && plan.portable
-        && let Err(e) = rebuild.place_app()
+        && let Err(e) = rebuild.place_app(emit)
     {
         out = Err(e);
     }
@@ -1828,7 +1828,7 @@ fn finish_v2(
     bundle::codesign_and_verify(&plan.bundle.root, codesign, true)?;
     emit(&ProgressEvent::Codesigned);
 
-    rebuild.place_app()?;
+    rebuild.place_app(emit)?;
     persist_flags(plan, &gogid, selection, rebuild, emit)?;
     let outcome = setup::set_up(&gogid, Some(&plan.bundle_path))?;
     for verb in outcome.notes {
