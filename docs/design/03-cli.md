@@ -102,9 +102,25 @@ Exit summary (human): per-file lines `✓ name (size, elapsed)` / `↷ skipped (
 `! failed (reason)` + totals. `--json` adds a machine summary with the same facts.
 
 ### `gogo update [<game>…] | --all`
-Detect outdated downloads (06 §4: catalog `version` vs record; `--strict` additionally
+Detect outdated installers (06 §4: catalog `version` vs record; `--strict` additionally
 compares checksum-XML build id + timestamp) and run the download pipeline for exactly those
-files. With no args: interactive picker of outdated games (non-TTY: all outdated).
+files. What was downloaded decides, not the host or the config: a Windows installer is
+updated on a Mac and on Linux too, each OS and language by its own record (#1222). An
+installer is updated whole, with the parts a new version added (#1273), and which one was
+downloaded last stays as it was, because a build takes that one. DLC installers and extras
+aren't updated. A named game with no downloaded installer is said to have nothing to update.
+
+`--all` skips an installer with a newer version when none of its files is in the download
+folder, with a line per game that names `gogo update <id>`, which downloads the newer one
+there. That isn't a failure. Besides a deleted installer, this is one saved elsewhere with
+`gogo download --dir`, or before `download.dir` changed: where a download went isn't
+recorded, so the line doesn't say which. When gogo can't tell whether the files are there
+(an unreadable folder, a link to a disk that isn't connected) it skips the game too and says
+so. A download folder that is missing, empty or unreadable stops `--all` with exit 1 before
+anything is downloaded.
+
+With no args it asks for a game or `--all` and exits 2; an interactive picker of outdated
+games isn't built yet.
 
 ### `gogo verify [<game>…] | --all | --path <file>… | --rebuild`
 Recompute per-chunk MD5 of downloaded files against their checksum docs (cached in state;

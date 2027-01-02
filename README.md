@@ -177,7 +177,9 @@ Useful flags: `--dir`, `--workers`, `--parallel-files`, `--limit 4MiB/s` (rate
 cap), `--language`, `--dry-run`, `--force`. Files are verified per 10 MiB chunk
 against GOG's checksum XMLs and can be resumed; already-present files are
 recorded and skipped. Re-check a download root any time with
-`gogo verify [--fix]`, and pick up new versions with `gogo update [GAME]`.
+`gogo verify [--fix]`, and pick up new versions with `gogo update <GAME>` (or
+`--all`): it updates the installers you downloaded, whatever their OS and language.
+`--all` skips the ones that aren't in the download folder (deleted, or saved with `--dir`).
 
 Config file: `gogo config path|get|set|edit` (keys mirror the flags, e.g.
 `gogo config set download.limit 8MiB/s`).

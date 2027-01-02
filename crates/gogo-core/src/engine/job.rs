@@ -14,6 +14,8 @@ pub struct JobScope {
     events: broadcast::Sender<ProgressEvent>,
     /// Records this job's files could not save (design 06 §2a).
     refused: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Of `gogo update`: see [`Self::updating`].
+    update: bool,
 }
 
 impl JobScope {
@@ -23,7 +25,20 @@ impl JobScope {
             cancel: ctx.cancel.clone(),
             events: ctx.events.clone(),
             refused: Default::default(),
+            update: false,
         }
+    }
+
+    /// The job replaces downloaded files with newer ones: their records keep the time of
+    /// the download. A build takes the installer that was downloaded last, and an update
+    /// of two languages must not change which one that is.
+    pub(crate) fn updating(mut self) -> Self {
+        self.update = true;
+        self
+    }
+
+    pub(crate) fn is_update(&self) -> bool {
+        self.update
     }
 
     /// A record of this job's could not be saved.
@@ -66,6 +81,7 @@ impl AppContext {
             cancel: self.cancel.child_token(),
             events: crate::engine::events::channel().0,
             refused: Default::default(),
+            update: false,
         }
     }
 }

@@ -12,6 +12,7 @@ pub mod sidecar;
 pub mod task;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod update;
 pub mod verify;
 pub mod worker;
 
@@ -537,7 +538,7 @@ async fn download_one_inner(
 
     // B4: adoption at execute time — verify the unrecorded local file, then adopt it.
     if dest.is_file() && record_of(ctx, task).is_none() && verify_against(&dest, &doc) {
-        if !append_record(ctx, task, &doc, &dest) {
+        if !append_record(ctx, task, &doc, &dest, scope.is_update()) {
             scope.refused();
         }
         return Ok(Outcome::Skipped("adopted existing verified file".into()));
@@ -648,7 +649,7 @@ async fn download_one_inner(
     std::fs::File::open(&part)?.sync_all()?;
     std::fs::rename(&part, &dest)?;
     sidecar::remove(&dest)?;
-    if !append_record(ctx, task, &doc, &dest) {
+    if !append_record(ctx, task, &doc, &dest, scope.is_update()) {
         scope.refused();
     }
 
@@ -809,12 +810,14 @@ fn record_of(ctx: &Arc<AppContext>, task: &FileTask) -> Option<InstallRecord> {
 }
 
 /// Record a downloaded file. `false` when the save was refused (state.json can't
-/// be read): the record is then kept in memory only.
+/// be read): the record is then kept in memory only. With `keep_time` it keeps the time of
+/// the record it replaces.
 pub fn append_record(
     ctx: &Arc<AppContext>,
     task: &FileTask,
     doc: &crate::gog::checksum::ChecksumDoc,
     dest: &Path,
+    keep_time: bool,
 ) -> bool {
     let root = download_root(ctx);
     let relative = dest
@@ -837,12 +840,17 @@ pub fn append_record(
     };
     // Replace-or-append keyed on identity (06 §3).
     let change = |state: &mut crate::state::State| {
+        let mut record = record.clone();
         state.installs.retain(|r| {
-            !(r.product_id == record.product_id
+            let same = r.product_id == record.product_id
                 && r.dlc_id == record.dlc_id
-                && r.file_id == record.file_id)
+                && r.file_id == record.file_id;
+            if same && keep_time {
+                record.installed_at.clone_from(&r.installed_at);
+            }
+            !same
         });
-        state.installs.push(record.clone());
+        state.installs.push(record);
     };
     let mut state = ctx.state.lock().expect("state lock");
     if let Err(e) = state.update(change) {

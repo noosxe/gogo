@@ -115,3 +115,37 @@ fn a_directory_or_a_fifo_is_refused_through_the_cli() {
     let out = gogo(&home, &["verify", "--all"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
 }
+
+#[test]
+fn update_wants_a_game_or_all() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let out = gogo(dir.path(), &["update"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "gogo: name a game, or use --all for every game you downloaded\n"
+    );
+}
+
+/// With its disk not connected, every installer looks deleted.
+#[test]
+fn update_all_stops_without_the_download_folder() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = dir.path().join("home");
+    let downloads = dir.path().join("disk/games");
+    std::fs::create_dir_all(&home).unwrap();
+    let set = ["config", "set", "download.dir", downloads.to_str().unwrap()];
+    assert!(gogo(&home, &set).status.success());
+    let state = serde_json::json!({"schema": 1, "installs": [{"product_id": 7, "file_id": "a",
+        "entry_id": "a", "kind": "installer", "version": "1.0", "size": 1, "path": "Game/a",
+        "installed_at": "2026-01-01T00:00:00Z"}]});
+    std::fs::write(home.join("state.json"), state.to_string()).unwrap();
+    let out = gogo(&home, &["update", "--all"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("connect it. Otherwise gogo update <id> downloads"),
+        "{said}"
+    );
+    assert!(!downloads.exists());
+}

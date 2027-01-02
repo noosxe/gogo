@@ -232,6 +232,39 @@ async fn happy_path_downloads_verifies_and_records() {
     assert_eq!(state.installs[0].build_id.as_deref(), Some("1"));
 }
 
+/// A build takes the installer that was downloaded last: an update leaves that as it was,
+/// with each file's record, and a download makes it that one.
+#[tokio::test]
+async fn an_update_keeps_the_time_of_the_download() {
+    let _env = TestEnv::new();
+    let root = tempfile::tempdir().unwrap();
+    let ctx = test_ctx(root.path()).await;
+    let server = MockServer::start().await;
+    let xml = checksum_xml("x.bin", &[(md5_hex(b"hello").as_str(), 0, 4)]);
+    mount_downlink_and_checksum(&server, &format!("{}/cdn", server.uri()), &xml).await;
+    Mock::given(method("GET"))
+        .and(path("/cdn"))
+        .respond_with(ResponseTemplate::new(206).set_body_bytes(b"hello".to_vec()))
+        .mount(&server)
+        .await;
+    let mut task = task_for(format!("{}/downlink", server.uri()), 5);
+    task.dir = root.path().to_path_buf();
+    assert_eq!(execute(&ctx, vec![task.clone()]).await.ok, 1);
+    let then = "2026-01-01T00:00:00Z";
+    let old = |s: &mut crate::state::State| {
+        s.installs[0].installed_at = then.into();
+        s.installs[0].version = Some("0.9".into());
+    };
+    ctx.state.lock().unwrap().update(old).unwrap();
+    task.status = Status::Outdated;
+    assert_eq!(super::update::execute(&ctx, vec![task.clone()]).await.ok, 1);
+    let saved = || crate::state::State::load().unwrap().installs[0].clone();
+    assert_eq!(saved().installed_at, then);
+    assert_eq!(saved().version.as_deref(), Some("1.0"));
+    assert_eq!(execute(&ctx, vec![task]).await.ok, 1);
+    assert_ne!(saved().installed_at, then);
+}
+
 #[tokio::test]
 async fn resume_skips_completed_chunks() {
     let _env = TestEnv::new();
