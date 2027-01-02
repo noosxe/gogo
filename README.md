@@ -218,7 +218,7 @@ you:
 
 ```sh
 gogo apps list                   # every game: its .app (present/missing), runtime, size, last launch
-gogo apps show 1207659013        # where its state, prefix, logs and override file live
+gogo apps show 1207659013        # where its state, prefix, logs and override file live; how to update it
 gogo apps remove 1207659013      # state, prefix, saves and logs (asks first; --keep-override)
 gogo apps prune --orphaned       # every game whose .app isn't found (asks first)
 ```

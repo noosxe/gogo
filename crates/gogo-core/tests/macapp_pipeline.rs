@@ -11275,3 +11275,49 @@ fn an_installer_build_after_a_killed_depot_one_mixes_nothing() {
         r.start(&r.app()).unwrap();
     }
 }
+
+/// #1216: a real build from an offline installer has no version to compare.
+#[test]
+fn an_installer_games_update_is_told_in_words() {
+    let r = Rebuilds::new(true);
+    r.build("").0.unwrap();
+    let mut app = macapp::apps::get(r.id, &r.tmp.path().join("logs"))
+        .unwrap()
+        .unwrap();
+    app.bundle = Some(r.app());
+    let downloads = r.tmp.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let way = |app: &macapp::apps::App| {
+        let lines = macapp::update_hint::build_lines(app, false, &downloads);
+        assert_eq!(
+            lines[0],
+            "newest: unknown (gogo doesn't record the version of a game from an offline installer)"
+        );
+        assert_eq!(lines.len(), 2);
+        lines[1].clone()
+    };
+    let downloaded = |file: &str| {
+        std::fs::write(downloads.join(file), "x").unwrap();
+        let record = serde_json::json!({"product_id": 1, "file_id": file, "entry_id": "x",
+            "kind": "installer", "version": "1.0", "size": 1, "path": file,
+            "installed_at": "2026-01-01T00:00:00Z"});
+        let record = serde_json::from_value(record).unwrap();
+        let mut state = gogo::state::State::load().unwrap();
+        state.update(|s| s.installs.push(record)).unwrap();
+    };
+    let fresh = "Building from it starts fresh: your saves stay in the old folder";
+    let get = format!("update: gogo download 1 --os windows gets the current installer. {fresh}");
+    assert_eq!(way(&app), get);
+    // A Mac's own can't rebuild the app.
+    downloaded("game_1.0.pkg");
+    assert_eq!(way(&app), get);
+    downloaded("setup_game_1.0.exe");
+    let update =
+        format!("update: gogo update 1 downloads a newer installer if there is one. {fresh}");
+    assert_eq!(way(&app), update);
+    app.portable = true;
+    assert_eq!(
+        way(&app),
+        "update: no command yet: a rebuilt portable app keeps playing the old files"
+    );
+}

@@ -14,6 +14,7 @@ use serde::Serialize;
 use super::builds::{self, CachedListing};
 use super::catalog::Product;
 use super::content::{Content, Lane};
+use crate::fmt::visible;
 
 /// Where the installed build stands against the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -195,6 +196,16 @@ pub fn installer_hint(
     h
 }
 
+/// The words of [`BuildHint::lines`] that depend on how the game was built.
+pub struct Words {
+    /// What refreshes an old cache.
+    pub refresh: String,
+    /// Said when the installed build isn't listed any more.
+    pub gone: String,
+    /// How to update, for a game that is behind or gone.
+    pub way: Vec<String>,
+}
+
 impl BuildHint {
     /// `apps list`'s `build` column: the installed version, then `↑ newest`
     /// or `(gone)`. No cache: the version alone.
@@ -213,7 +224,7 @@ impl BuildHint {
         })
     }
 
-    /// The update path for this lane, when the game is behind or gone.
+    /// A `gogo linux-app` game's update path for this lane, when it is behind or gone.
     pub fn update_command(&self, gogid: &str) -> String {
         match self.lane {
             Lane::Depot => format!("gogo linux-app {gogid} --yes"),
@@ -221,8 +232,24 @@ impl BuildHint {
         }
     }
 
-    /// `apps show`'s `build` section, one line each.
+    /// `apps show`'s `build` section of a `gogo linux-app` game, one line each.
     pub fn show_lines(&self, gogid: &str) -> Vec<String> {
+        let verb = match self.state {
+            State::Gone => "rebuild",
+            _ => "update",
+        };
+        self.lines(&Words {
+            refresh: "gogo builds --installed refreshes".into(),
+            gone: format!(
+                "installed build is no longer listed: dlc add and an update can't fetch its files{}",
+                self.checked_on()
+            ),
+            way: vec![format!("{verb}: {}", self.update_command(gogid))],
+        })
+    }
+
+    /// The `build` section, in `words`.
+    pub fn lines(&self, words: &Words) -> Vec<String> {
         let mut out = Vec::new();
         let mut inst = label(&self.version, self.id.as_deref());
         let mut extra = Vec::new();
@@ -244,21 +271,18 @@ impl BuildHint {
         }
         out.push(format!("installed {inst}"));
         let refresh = if self.stale && self.lane == Lane::Depot {
-            " (gogo builds --installed refreshes)"
+            format!(" ({})", words.refresh)
         } else {
-            ""
+            String::new()
         };
         match (&self.state, &self.newest) {
             (State::Unknown, _) => out.push("newest: unknown (gogo builds checks)".into()),
             (State::Gone, n) => {
-                out.push(format!(
-                    "installed build is no longer listed: dlc add and an update can't fetch its files{}",
-                    self.checked_on()
-                ));
+                out.push(words.gone.clone());
                 if let Some(n) = n {
                     out.push(format!("newest: {}{}", n.label(), self.checked_on()));
                 }
-                out.push(format!("rebuild: {}", self.update_command(gogid)));
+                out.extend(words.way.iter().cloned());
             }
             (State::Newer, Some(n)) => {
                 out.push(format!(
@@ -266,7 +290,7 @@ impl BuildHint {
                     n.label(),
                     self.checked_on()
                 ));
-                out.push(format!("update: {}", self.update_command(gogid)));
+                out.extend(words.way.iter().cloned());
             }
             (_, n) => out.push(format!(
                 "newest: {}, up to date{}{refresh}",
@@ -277,7 +301,8 @@ impl BuildHint {
         if let Some(d) = &self.default_newer {
             out.push(format!("default branch: {} is newer", d.label()));
         }
-        out
+        // The names come from GOG and from records: none may look like a line of its own.
+        out.iter().map(String::as_str).map(visible).collect()
     }
 
     /// `doctor`'s finding: `(is_warn, message, hint)`; `None` when there is

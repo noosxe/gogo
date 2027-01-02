@@ -6936,28 +6936,30 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
                 return Ok(cli::exit::OK);
             }
             let path = |p: Option<&std::path::Path>| {
-                p.map_or("-".to_string(), |p| p.display().to_string())
+                p.map_or("-".to_string(), |p| visible(&p.display().to_string()))
             };
-            println!("{} {}", a.gogid, dash(a.title.as_deref()));
+            let known = |v: Option<&str>| visible(&dash(v));
+            println!("{} {}", visible(&a.gogid), known(a.title.as_deref()));
             if a.linux {
                 println!("  menu entry:  {}", app_column(&a));
                 if let Some(d) = &a.desktop {
-                    println!("               {}", d.display());
+                    println!("               {}", path(Some(d)));
                 }
             } else {
                 println!("  .app:        {}", app_column(&a));
                 for b in a.bundle.iter().chain(&a.bundle_other) {
-                    println!("               {}", b.display());
+                    println!("               {}", path(Some(b)));
                 }
             }
-            println!("  state:       {}", a.root.display());
-            println!("  prefix:      {}", a.prefix.display());
+            println!("  state:       {}", path(Some(&a.root)));
+            println!("  prefix:      {}", path(Some(&a.prefix)));
             println!("  logs:        {}", path(a.logs.as_deref()));
             println!("  override:    {}", path(a.override_file.as_deref()));
-            println!("  runtime:     {}", dash(a.runtime.as_deref()));
-            println!("  renderer:    {}", dash(a.renderer.as_deref()));
+            println!("  runtime:     {}", known(a.runtime.as_deref()));
+            println!("  renderer:    {}", known(a.renderer.as_deref()));
             println!("  size:        {}", gogo::fmt::human_size(a.bytes));
             for (i, l) in kept_lines(&a).iter().enumerate() {
+                let l = visible(l);
                 println!("  {:<12} {l}", if i == 0 { "old files:" } else { "" });
             }
             println!("  last launch: {}", dash(a.last_launch.as_deref()));
@@ -6968,6 +6970,7 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
             print_content(&a);
             if let Some(s) = &a.snapshots {
                 for (i, l) in s.lines(&a.gogid).iter().enumerate() {
+                    let l = visible(l);
                     println!("  {:<12} {l}", if i == 0 { "snapshots:" } else { "" });
                 }
             }
@@ -7040,18 +7043,23 @@ fn print_content(a: &gogo::macapp::apps::App) {
         c.lane.as_str(),
         c.build_id
             .as_deref()
-            .map_or(String::new(), |b| format!(", build {b}"))
+            .map_or(String::new(), |b| format!(", build {}", visible(b)))
     );
     if let Some(v) = &c.version {
-        println!("  version:     {v}");
+        println!("  version:     {}", visible(v));
     }
     if let Some(l) = &c.language {
-        println!("  language:    {l}");
+        println!("  language:    {}", visible(l));
     }
-    if let Some(b) = &a.build {
-        for (i, l) in b.show_lines(&a.gogid).iter().enumerate() {
-            println!("  {:<12} {l}", if i == 0 { "build:" } else { "" });
-        }
+    let downloads = load_config_quietly().ok();
+    let downloads = downloads.and_then(|c| c.config.download.dir);
+    let build = gogo::macapp::update_hint::build_lines(
+        a,
+        cfg!(target_os = "linux"),
+        std::path::Path::new(&downloads.unwrap_or_default()),
+    );
+    for (i, l) in build.iter().enumerate() {
+        println!("  {:<12} {l}", if i == 0 { "build:" } else { "" });
     }
     if c.dlc.is_empty() {
         println!("  dlc:         none");
@@ -7060,11 +7068,11 @@ fn print_content(a: &gogo::macapp::apps::App) {
         println!(
             "  {:<12} {} ({}){}",
             if i == 0 { "dlc:" } else { "" },
-            d.title,
+            visible(&d.title),
             d.id,
             d.build_id
                 .as_deref()
-                .map_or(String::new(), |b| format!(", build {b}"))
+                .map_or(String::new(), |b| format!(", build {}", visible(b)))
         );
     }
 }

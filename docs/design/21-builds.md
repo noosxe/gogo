@@ -589,6 +589,28 @@ Decided on 2026-11-12.
 - `apps show`: a `build:` block in the content section, with `newest: unknown (gogo builds
   checks)` with no cache, `(gogo builds --installed refreshes)` past `catalog_ttl_hours`,
   and `default branch: X is newer` for a named-branch game.
+- `apps show` of a Mac game (#1216, `macapp/update_hint.rs`) has lines of its own. The
+  JSON is the same on both. On a Linux host the lines are always the Linux ones.
+  - From the depot: `gogo depot <gogid> … && gogo mac-app <gogid> --yes`. `gogo mac-app`
+    alone builds from the cache as it is. The first command carries `--language` (not for
+    en-US), `--dlc` for each DLC the game or the cache has (one left out would stay in the
+    cache as an older build's files) and, on a named branch, `--build`.
+  - Nothing records a Mac build's language: it is known while the cache's record is for the
+    installed build. After that the record's language is used when it isn't en-US, else a
+    line says to add `--language`.
+  - When the cache holds the newer build whole with the same DLC: `gogo mac-app <gogid>
+    --yes` and a line that names the cache's language.
+  - From an offline installer: the version isn't recorded, so there is nothing to compare.
+    It says so, and that a build from a new installer starts with a new prefix. It names
+    `gogo update` when a downloaded Windows installer is on record, else `gogo download
+    <gogid> --os windows`.
+  - No command for a portable app (it keeps playing the old files), a game with two apps, or
+    one whose rebuild was cut off (`gogo mac-app setup <gogid>` comes first).
+  - Ids and language codes are printed only in the form they should have; otherwise the
+    command is left out, or the language counts as unknown. Names from GOG, and the other
+    values and paths of `apps show`, are printed with control characters escaped (on Linux
+    too), so none can look like a line of its own.
+  - An old cache is refreshed by `gogo builds <gogid>`: `--installed` doesn't check Mac games.
 - `doctor` (Linux): `update` at a new **info** level (printed `info`, never fails) when a
   newer build is listed, and `update` at **warn** when the installed build is gone. Quiet
   with no cache or when up to date.
