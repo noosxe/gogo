@@ -37,6 +37,7 @@ pub mod runtime;
 pub mod setup;
 pub mod store;
 pub mod tools;
+pub mod update_hint;
 pub mod verbs;
 pub mod vulkan;
 
