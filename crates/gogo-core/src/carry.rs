@@ -15,10 +15,12 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use crate::gog::lay::{plain, symlinked_parent};
 use crate::gog::materialize::{self, Reflink};
-use crate::macapp::{guarded, launch};
+use crate::macapp::{build_record, guarded, launch};
 
 /// The record, in the game's own folder: it is about these files and moves with them.
 pub const RECORD: &str = ".gogo-files.json";
+/// gogo's own files in a game's folder: about that folder, so never another one's.
+const OWN: [&str; 2] = [RECORD, build_record::FILE];
 const SCHEMA: u32 = 1;
 const MAX_RECORD: u64 = 64 << 20;
 /// How many of gogo's records of a game stay known.
@@ -372,7 +374,9 @@ impl Record {
             .into_iter()
             .filter(|e| e.kind == Kind::File)
             .map(|e| (key(&e.rel), e.stat))
-            .filter(|(k, stat)| k != RECORD && !put.theirs.contains(k) && !self.is_laid(k, stat))
+            .filter(|(k, stat)| {
+                !OWN.contains(&k.as_str()) && !put.theirs.contains(k) && !self.is_laid(k, stat)
+            })
             .collect())
     }
 
@@ -510,7 +514,7 @@ fn compare(old: &Old<'_>, new: &Path, record: &Record) -> io::Result<Plan> {
     let mut taken = BTreeSet::new();
     for e in files {
         let k = key(&e.rel);
-        if e.kind == Kind::Dir || k == RECORD {
+        if e.kind == Kind::Dir || OWN.contains(&k.as_str()) {
             continue;
         }
         if e.kind == Kind::Odd {
@@ -832,7 +836,7 @@ pub fn surplus(
         return Ok(None);
     };
     let mut files = walk(dir)?;
-    files.retain(|e| e.kind == Kind::File && e.rel != RECORD);
+    files.retain(|e| e.kind == Kind::File && !OWN.contains(&e.rel.as_str()));
     let names = Names::of(&walk(game)?);
     let mut twins = BTreeMap::new();
     for e in &files {
@@ -965,8 +969,10 @@ pub fn empty(dir: &Path, surplus: &Surplus, mut before: impl FnMut(&str)) -> usi
         let _ = fs::remove_dir(dir.join(&e.rel));
     }
     let mut files = left.iter().filter(|e| e.kind != Kind::Dir);
-    if files.next().is_some_and(|e| e.rel == RECORD) && files.next().is_none() {
-        let _ = fs::remove_file(dir.join(RECORD));
+    if files.all(|e| e.kind == Kind::File && OWN.contains(&e.rel.as_str())) {
+        for own in OWN {
+            let _ = fs::remove_file(dir.join(own));
+        }
     }
     let _ = fs::remove_dir(dir);
     deleted
@@ -1041,6 +1047,35 @@ mod tests {
         fn read(&self, rel: &str) -> Option<String> {
             fs::read_to_string(self.at(rel)).ok()
         }
+    }
+
+    /// What the record's file is to a gogo from before it: a file the build laid that GOG
+    /// didn't ship. Here under a name this gogo doesn't know either.
+    #[test]
+    fn a_later_gogos_own_file_is_neither_lost_nor_carried() {
+        let mut r = Rig::new(&[("a.dat", "1")], &[("a.dat", "1")]);
+        r.put("old/.gogo-later.toml", "old");
+        let record = Record::of(&r.at("old"), &[r.at("depot")], &|_| true).unwrap();
+        record.write(&r.at("old"), &r.at("seals")).unwrap();
+        r.put("old/one.sav", "mine");
+        assert_eq!(r.carry().1, ["one.sav"]);
+        assert_eq!(r.read("new/one.sav").as_deref(), Some("mine"));
+        assert_eq!(r.read("new/.gogo-later.toml"), None);
+        let aside = r.read("aside/unsure/.gogo-later.toml");
+        assert_eq!(aside.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn gogos_own_records_are_not_carried() {
+        let mut r = Rig::new(&[], &[]);
+        r.put("new/.gogo-content.toml", "new");
+        // Of a game without a list of its files, where nobody can tell whose one is.
+        r.put("old/.gogo-content.toml", "old");
+        r.put("old/one.sav", "mine");
+        r.carry();
+        assert_eq!(r.read("new/.gogo-content.toml").as_deref(), Some("new"));
+        assert_eq!(r.read("aside/unsure/one.sav").as_deref(), Some("mine"));
+        assert!(!there(&r.at("aside/unsure/.gogo-content.toml")));
     }
 
     #[test]

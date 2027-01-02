@@ -12,7 +12,7 @@ use serde::Serialize;
 use super::error::MacAppError;
 use super::launch::{self, GameDirs, GameState, LaunchToml};
 use super::moved::{self, Located};
-use super::{compat, doctor, portable};
+use super::{build_record, compat, doctor, portable};
 use crate::gog::content::{self, Content, DlcRef, Lane};
 use crate::gog::depot;
 use crate::linuxapp::game::LinuxState;
@@ -59,7 +59,8 @@ pub struct App {
     /// The DLC the game has (design 19 §6): `content.toml`'s, else the
     /// `goggame-*.info` files'. Empty with none.
     pub dlcs: Vec<DlcRef>,
-    /// What the game's content is, `None` when `content.toml` can't be read.
+    /// What the game's content is, `None` when `content.toml` can't be read. A Mac
+    /// game's is from [`build_record`], if it has one.
     pub content: Option<Content>,
     /// `content` was derived from the cache record and the infos: no file.
     pub content_derived: bool,
@@ -108,7 +109,21 @@ struct ContentView {
     build: Option<crate::gog::build_hint::BuildHint>,
 }
 
-fn content_view(gogid: &str, dirs: &GameDirs, tree_name: Option<&str>) -> ContentView {
+fn content_view(
+    gogid: &str,
+    dirs: &GameDirs,
+    tree_name: Option<&str>,
+    record: Option<Content>,
+) -> ContentView {
+    if let Some(content) = record {
+        return ContentView {
+            dlcs: content.refs(),
+            build: crate::gog::build_hint::for_game(&content, gogid),
+            content: Some(content),
+            derived: false,
+            error: None,
+        };
+    }
     let depot = dirs.game.is_dir();
     let install = if depot {
         dirs.game.clone()
@@ -224,7 +239,11 @@ fn read(gogid: &str, logs: &Path, scan: bool) -> Result<App, MacAppError> {
         .or_else(|| bundle.as_deref().and_then(bundle_title));
     let logs = Some(logs.join(gogid)).filter(|p| p.is_dir());
     let override_file = Some(compat::user_path(gogid)).filter(|p| p.is_file());
-    let view = content_view(gogid, &dirs, None);
+    // A portable app has its own files.
+    let record = (state.as_ref()).and_then(|_| {
+        build_record::of_game(gogid, &dirs, bundle.as_deref().filter(|_| bundle_present))
+    });
+    let view = content_view(gogid, &dirs, None, record);
     Ok(App {
         dlcs: view.dlcs,
         content: view.content,
@@ -271,7 +290,7 @@ fn read_linux(gogid: &str, dirs: GameDirs, logs: &Path, scan: bool) -> App {
     let tree = game::read_launch_toml(&dirs)
         .ok()
         .and_then(|(t, _)| t.tree_name());
-    let view = content_view(gogid, &dirs, tree.as_deref());
+    let view = content_view(gogid, &dirs, tree.as_deref(), None);
     let snapshots = Some(crate::linuxapp::snapshots::summary(
         gogid,
         &dirs.root,

@@ -7,6 +7,7 @@
 //! records, no update detection — the bundle is the artifact.
 
 pub mod apps;
+pub mod build_record;
 pub mod bundle;
 pub mod compat;
 pub mod d3dmetal;
@@ -44,6 +45,7 @@ pub mod vulkan;
 use std::path::{Path, PathBuf};
 
 use crate::engine::events::ProgressEvent;
+use crate::gog::content::Content;
 
 pub use error::MacAppError;
 pub use prompt::{PromptAnswer, PromptFn, PromptKind, PromptSpec};
@@ -1474,6 +1476,12 @@ fn execute_into(
             }
         }
         if !plan.portable {
+            // Before the files are listed: a gogo that doesn't know it takes it for the
+            // build's own, not for the player's.
+            if let Some(id) = &plan.gogid {
+                let content = build_record::from_tree(id, tree, &new);
+                record_build(&new, &content, emit);
+            }
             let sources: Vec<PathBuf> = [tree.clone()].into_iter().chain(overlays).collect();
             rebuild.carry_over(&new, &sources)?;
             rebuild.switch_game(&name)?;
@@ -1800,6 +1808,10 @@ fn finish_v2(
         if let Some(message) = launch::stays_note(&target, plan.library.as_ref()) {
             emit(&ProgressEvent::Warn { message });
         }
+        if let Some(install) = &plan.installer {
+            let content = build_record::from_installer(&gogid, &install.installer, install_dir);
+            record_build(&dirs.prefix, &content, emit);
+        }
         rebuild.switch_prefix(&gogid, &target, &dirs.prefix, emit)?;
         // The installer's logs (#56) go along, replacing an older build's.
         let logs = target.root.join(INSTALL_LOGS);
@@ -1839,6 +1851,18 @@ fn finish_v2(
         emit(&ProgressEvent::Warn { message });
     }
     dir_size(&plan.bundle_path)
+}
+
+/// Put the record of a build with its files. The game is as good without one.
+fn record_build(dir: &Path, content: &Content, emit: &mut dyn FnMut(&ProgressEvent)) {
+    if let Err(e) = build_record::write(dir, content) {
+        emit(&ProgressEvent::Warn {
+            message: format!(
+                "couldn't record what the game is built from, so gogo apps show knows less \
+                 about it: {e}"
+            ),
+        });
+    }
 }
 
 /// Flags > L4 (design 16 decision 5, #110): a build-time `--renderer` /

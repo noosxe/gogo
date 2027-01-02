@@ -202,6 +202,8 @@ pub struct Words {
     pub refresh: String,
     /// Said when the installed build isn't listed any more.
     pub gone: String,
+    /// What finds out the newest one, when no cache says it.
+    pub unknown: String,
     /// How to update, for a game that is behind or gone.
     pub way: Vec<String>,
 }
@@ -244,6 +246,7 @@ impl BuildHint {
                 "installed build is no longer listed: dlc add and an update can't fetch its files{}",
                 self.checked_on()
             ),
+            unknown: "gogo builds checks".into(),
             way: vec![format!("{verb}: {}", self.update_command(gogid))],
         })
     }
@@ -276,7 +279,7 @@ impl BuildHint {
             String::new()
         };
         match (&self.state, &self.newest) {
-            (State::Unknown, _) => out.push("newest: unknown (gogo builds checks)".into()),
+            (State::Unknown, _) => out.push(format!("newest: unknown ({})", words.unknown)),
             (State::Gone, n) => {
                 out.push(words.gone.clone());
                 if let Some(n) = n {

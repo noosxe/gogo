@@ -143,6 +143,28 @@ pub fn save_product(product: &Product) -> anyhow::Result<()> {
     )
 }
 
+/// [`save_product`] for an answer that GOG was `asked` for at that time, unless the entry
+/// there is newer or has something that this one lacks. Whether it was written.
+pub fn refresh_product(product: &Product, asked: SystemTime) -> anyhow::Result<bool> {
+    let installers = |p: &Product| {
+        p.downloads
+            .as_ref()
+            .is_some_and(|d| !d.installers.is_empty())
+    };
+    let poorer = |had: Product| {
+        (installers(&had) && !installers(product))
+            || (had.title.is_some() && product.title.is_none())
+            || (had.game_type.is_some() && product.game_type.is_none())
+            || (!had.expanded_dlcs.is_empty() && product.expanded_dlcs.is_empty())
+    };
+    if product_age(product.id).is_some_and(|at| at > asked)
+        || load_product(product.id).ok().flatten().is_some_and(poorer)
+    {
+        return Ok(false);
+    }
+    save_product(product).map(|()| true)
+}
+
 /// Verify-cache path for one file's checksum XML (A5 keying).
 pub fn checksum_path(product_id: u64, dlc_id: Option<u64>, file_id: &str) -> PathBuf {
     cache_dir()
@@ -323,6 +345,39 @@ mod tests {
                 product_path(5),
                 dir.path().join("cache").join("products").join("5.json")
             );
+        });
+    }
+
+    #[test]
+    fn a_poorer_or_older_answer_replaces_nothing() {
+        let full = serde_json::json!({"id": 5, "title": "T", "game_type": "game",
+            "downloads": {"installers": [{"id": "a", "version": "1"}]},
+            "expanded_dlcs": [{"id": 6}]});
+        let parse = |v: &serde_json::Value| serde_json::from_value::<Product>(v.clone()).unwrap();
+        let dir = private_tmp();
+        with_home(dir.path(), || {
+            let version = || {
+                let p = load_product(5).unwrap().unwrap();
+                p.downloads.unwrap().installers[0].version.clone().unwrap()
+            };
+            let soon = || SystemTime::now() + std::time::Duration::from_secs(60);
+            assert!(refresh_product(&parse(&full), soon()).unwrap());
+            let mut next = full.clone();
+            next["downloads"]["installers"][0]["version"] = "2".into();
+            for lacks in ["title", "game_type", "downloads", "expanded_dlcs"] {
+                let mut poorer = next.clone();
+                poorer.as_object_mut().unwrap().remove(lacks);
+                assert!(
+                    !refresh_product(&parse(&poorer), soon()).unwrap(),
+                    "{lacks}"
+                );
+                assert_eq!(version(), "1");
+            }
+            // Written since GOG was asked.
+            assert!(!refresh_product(&parse(&next), SystemTime::UNIX_EPOCH).unwrap());
+            assert_eq!(version(), "1");
+            assert!(refresh_product(&parse(&next), soon()).unwrap());
+            assert_eq!(version(), "2");
         });
     }
 

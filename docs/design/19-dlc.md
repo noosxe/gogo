@@ -1232,8 +1232,8 @@ added    = "2026-11-11"
   its commit. A game built before this has none: everything reads it as "base only,
   build from `.gogo-depot.json`/`goggame-*.info`, DLC from the infos".
 - `apps remove` and `move` treat it as one more file in the game dir; nothing else
-  changes there. On the Mac, the game dir is the same `games/<gogid>/` (design 16), so the
-  file is lane- and OS-neutral.
+  changes there. On the Mac the same format is used, in a file inside the folder that a
+  rebuild switches (`.gogo-content.toml`, design 16).
 
 ### 6.2 What shows it
 

@@ -3,14 +3,16 @@
 //! GOG is printed only in the form it should have.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::apps::App;
-use super::{compat, guarded, launch::LaunchToml, rebuild};
+use super::{build_record, compat, launch, rebuild};
+use crate::fmt::visible;
 use crate::gog::build_hint::{BuildHint, State, Words};
 use crate::gog::content::Lane;
 use crate::gog::depot::{self, CacheCheck, CacheWant};
 use crate::gog::{lane, language};
+use crate::state::cache;
 
 /// The `build` lines of `app` on this kind of host. `downloads` is the download folder.
 pub fn build_lines(app: &App, on_linux: bool, downloads: &Path) -> Vec<String> {
@@ -31,36 +33,152 @@ fn lines(app: &App, downloads: &Path) -> Vec<String> {
     if let Some(hint) = &app.build {
         let way = match hint.state {
             State::Newer | State::Gone => {
-                blocked(app).map_or_else(|| depot_way(app, hint), |why| vec![why])
+                blocked(app).map_or_else(|| way_on(app, hint, downloads), |why| vec![why])
             }
             State::Unknown | State::Current => Vec::new(),
         };
         return hint.lines(&Words {
             refresh: format!("gogo builds {id} refreshes"),
             gone: "GOG no longer lists the installed build".into(),
+            unknown: match hint.lane {
+                Lane::Depot => "gogo builds checks".into(),
+                Lane::Installer if downloaded(id, downloads).is_empty() => {
+                    "gogo list --refresh checks".into()
+                }
+                Lane::Installer => {
+                    format!("gogo update {id} checks, and downloads a newer installer")
+                }
+            },
             way,
         });
     }
     if !from_installer(app) {
         return Vec::new();
     }
-    vec![
-        "newest: unknown (gogo doesn't record the version of a game from an offline installer)"
-            .into(),
-        blocked(app).unwrap_or_else(|| {
-            let state = crate::state::State::load();
-            let installer = state.ok().and_then(|state| {
-                lane::downloaded_installer(&state.installs, id.parse().ok()?, downloads)
-            });
-            let way = match installer {
-                Some(_) => format!("gogo update {id} downloads a newer installer if there is one"),
-                None => format!("gogo download {id} --os windows gets the current installer"),
-            };
-            format!(
-                "update: {way}. Building from it starts fresh: your saves stay in the old folder"
-            )
-        }),
-    ]
+    let why = match app.content_derived {
+        true => "gogo doesn't record the version of a game from an offline installer",
+        false => "gogo doesn't know which version this game was built from",
+    };
+    let way = blocked(app).unwrap_or_else(|| {
+        let (all, mine) = (downloaded(id, downloads), language_of(app));
+        fresh(&match all.iter().any(|d| d.updates(&mine)) {
+            true => format!("gogo update {id} downloads a newer installer if there is one"),
+            false => current(app),
+        })
+    });
+    vec![format!("newest: unknown ({why})"), way]
+}
+
+fn fresh(way: &str) -> String {
+    format!("update: {way}. Building from it starts fresh: your saves stay in the old folder")
+}
+
+/// In the game's language, which needs no option when it is the configured one.
+fn current(app: &App) -> String {
+    let usual = crate::config::Config::load().map(|l| l.config.gog.language);
+    let other = language_of(app).filter(|l| usual.as_ref().ok() != Some(l));
+    let option = other.map_or_else(String::new, |l| format!(" --language {l}"));
+    let id = &app.gogid;
+    format!("gogo download {id} --os windows{option} gets the current installer")
+}
+
+/// The language that `app`, from an installer, was recorded in.
+fn language_of(app: &App) -> Option<String> {
+    if app.content_derived {
+        return None;
+    }
+    let language = app.content.as_ref()?.language.clone();
+    language.filter(|l| language::is_code(l))
+}
+
+/// An installer of the game in the download folder.
+struct Download {
+    file: PathBuf,
+    version: Option<String>,
+    /// As the cached catalog has it.
+    language: Option<String>,
+    /// It is this game's alone: two games' can have one name (#1272).
+    alone: bool,
+}
+
+impl Download {
+    /// Whether it is in `mine`, the game's language: building from another would change
+    /// the game's. `None` when that isn't known.
+    fn fits(&self, mine: &Option<String>) -> Option<bool> {
+        Some((mine.as_ref()?).eq_ignore_ascii_case(self.language.as_ref()?))
+    }
+
+    /// Whether `gogo update`, which keeps each one's language, gets one for the game.
+    fn updates(&self, mine: &Option<String>) -> bool {
+        mine.is_none() || self.fits(mine) == Some(true)
+    }
+}
+
+fn downloaded(id: &str, downloads: &Path) -> Vec<Download> {
+    let (Ok(id), Ok(state)) = (id.parse(), crate::state::State::load()) else {
+        return Vec::new();
+    };
+    let product = cache::load_product(id).ok().flatten();
+    let listed = product.and_then(|p| p.downloads);
+    let entries = || listed.iter().flat_map(|d| &d.installers);
+    lane::downloaded_installers(&state.installs, id, downloads)
+        .map(|r| Download {
+            file: downloads.join(&r.path),
+            version: r.version.clone(),
+            language: entries()
+                .find(|e| e.id == r.entry_id)
+                .and_then(|e| e.language.clone()),
+            alone: state.installs.iter().filter(|o| o.path == r.path).count() == 1,
+        })
+        .collect()
+}
+
+/// How to update a game that is behind.
+fn way_on(app: &App, hint: &BuildHint, downloads: &Path) -> Vec<String> {
+    let mut way = match hint.lane {
+        Lane::Depot => depot_way(app, hint),
+        Lane::Installer => vec![installer_way(app, hint, downloads)],
+    };
+    if !way.is_empty() && !app.bundle_present {
+        way.push("the app is missing: the new one goes into the folder you run this in".into());
+    }
+    way
+}
+
+/// The command for a game from an offline installer.
+fn installer_way(app: &App, hint: &BuildHint, downloads: &Path) -> String {
+    let id = &app.gogid;
+    let all = downloaded(id, downloads);
+    let newest = hint.newest.as_ref().map(|n| n.version.as_str());
+    let mine = language_of(app);
+    let (newer, older): (Vec<_>, Vec<_>) =
+        (all.iter()).partition(|d| d.version.as_deref() == newest);
+    let newer: Vec<_> = (newer.into_iter())
+        .filter(|d| d.fits(&mine) != Some(false))
+        .collect();
+    let file = match newer[..] {
+        [d] if d.alone && d.fits(&mine) == Some(true) => typed(&d.file),
+        _ => None,
+    };
+    fresh(&if let Some(file) = file {
+        format!(
+            "gogo mac-app {file} --yes builds from the newer installer, which gogo has downloaded"
+        )
+    } else if !newer.is_empty() {
+        "gogo has downloaded the newer installer. Build from it with gogo mac-app <installer.exe>"
+            .into()
+    } else if older.iter().any(|d| d.updates(&mine)) {
+        format!("gogo update {id} downloads the newer installer")
+    } else {
+        current(app)
+    })
+}
+
+/// `file` to paste into a shell, if it can be shown as it is. A path from the root is
+/// never read as an option.
+fn typed(file: &Path) -> Option<String> {
+    let text = file.to_str().filter(|t| visible(t) == *t)?;
+    file.is_absolute().then(|| launch::sh_quote(text))
 }
 
 /// Why no command updates the game now.
@@ -102,18 +220,22 @@ fn depot_way(app: &App, hint: &BuildHint) -> Vec<String> {
     let Some(cached) = cached else {
         return Vec::new();
     };
-    let code = |l: Option<&String>| l.filter(|l| is_code(l)).cloned();
+    let code = |l: Option<&String>| l.filter(|l| language::is_code(l)).cloned();
     let known = code(content.and_then(|c| c.language.as_ref()));
     // Of another build: it says what was asked for last, so it is shown, not relied on.
     let of_cache = code(record.as_ref().and_then(|r| r.language.as_ref()));
+
+    // One that is known from before the cache was another language's.
+    let in_it =
+        |l: &str| (known.as_deref()).is_none_or(|k| k == l || language::same_language(k, l));
 
     let verb = match hint.state {
         State::Gone => "rebuild",
         _ => "update",
     };
-    let mut way = match (&root, &of_cache) {
+    match (&root, &of_cache) {
         (Some(root), Some(of_cache))
-            if installed == cached && holds(root, newest, of_cache, &cached) =>
+            if installed == cached && in_it(of_cache) && holds(root, newest, of_cache, &cached) =>
         {
             vec![
                 format!("{verb}: gogo mac-app {id} --yes"),
@@ -147,11 +269,7 @@ fn depot_way(app: &App, hint: &BuildHint) -> Vec<String> {
             }
             way
         }
-    };
-    if !app.bundle_present {
-        way.push("the app is missing: the new one goes into the folder you run this in".into());
     }
-    way
 }
 
 /// Whether the cache at `root` is build `build` whole, in `language` with `dlcs`.
@@ -165,27 +283,13 @@ fn holds(root: &Path, build: &str, language: &str, dlcs: &BTreeSet<u64>) -> bool
     lane::find_game_tree(root).is_some() && depot::check_cache(root, &want) == CacheCheck::Complete
 }
 
-/// Whether `s` has the form of a language code: `de`, `de-DE`, `zh-Hans`.
-fn is_code(s: &str) -> bool {
-    let mut parts = s.split('-');
-    let word = |p: &str, len: std::ops::RangeInclusive<usize>| {
-        len.contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric())
-    };
-    parts.next().is_some_and(|p| word(p, 2..=3)) && parts.all(|p| word(p, 2..=8))
-}
-
 /// Whether the app says it was built from an offline installer.
 fn from_installer(app: &App) -> bool {
-    let read = || {
-        let path = app.bundle.as_ref()?;
-        let path = path.join("Contents/Resources/gogo-launch.toml");
-        let raw = guarded::read(&path).ok()?;
-        LaunchToml::parse(&String::from_utf8_lossy(&raw), &path).ok()
-    };
+    let read = || build_record::lane_of(app.bundle.as_ref()?, &app.gogid);
     app.content
         .as_ref()
         .is_some_and(|c| c.lane == Lane::Installer)
-        && read().is_some_and(|t| t.built_from() == compat::Lane::Installer)
+        && read() == Some(Lane::Installer)
 }
 
 #[cfg(test)]
@@ -406,14 +510,250 @@ mod tests {
             ("de", true),
             ("zh-Hans", true),
             ("es-419", true),
+            ("es_mx", true),
+            ("es__mx", false),
+            ("es_-mx", false),
+            ("es_", false),
+            ("_mx", false),
+            ("es_mx;reboot", false),
             ("", false),
             ("English", false),
             ("de-", false),
             ("-de", false),
             ("de DE", false),
         ] {
-            assert_eq!(is_code(code), ok, "{code}");
+            assert_eq!(language::is_code(code), ok, "{code}");
         }
+    }
+
+    impl Game {
+        /// From an offline installer of `version`, with GOG's at 2.
+        fn installed(&mut self, version: Option<&str>) {
+            let now = "2026-02-01T01:00:00Z".parse().unwrap();
+            self.app.build = version.map(|v| {
+                crate::gog::build_hint::installer_hint(v, Some(("2".into(), now)), 24, now)
+            });
+            let content = self.app.content.as_mut().unwrap();
+            content.lane = Lane::Installer;
+            content.language = Some("en".into());
+            content.version = version.map(Into::into);
+            let app = self.tmp.path().join("G.app");
+            let _ = std::fs::remove_dir_all(&app);
+            crate::macapp::moved::tests::build(&app, ID);
+            let toml = app.join("Contents/Resources/gogo-launch.toml");
+            let text = std::fs::read_to_string(&toml).unwrap();
+            std::fs::write(toml, format!("lane = \"installer\"\n{text}")).unwrap();
+            self.app.bundle = Some(app);
+        }
+
+        /// The installers that were downloaded, each with its game and version. They are
+        /// in the language their name has, `setup_de_…`, else in English.
+        fn downloads(&self, all: &[(&str, u64, &str)]) {
+            let entry = |l: &str| serde_json::json!({"id": l, "os": "windows", "language": l});
+            let listed = [entry("en"), entry("de"), entry("es_mx")];
+            let product = serde_json::json!({"id": 123, "title": "G",
+                "downloads": {"installers": listed}});
+            cache::save_product(&serde_json::from_value(product).unwrap()).unwrap();
+            let entry = |path: &str| {
+                let other = [
+                    ("setup_de_", "de"),
+                    ("setup_mx_", "es_mx"),
+                    ("setup_gone_", "gone"),
+                ];
+                let other = other.iter().find(|(name, _)| path.contains(name));
+                other.map_or("en", |(_, id)| id)
+            };
+            let record = |(n, (path, id, version)): (usize, &(&str, u64, &str))| {
+                let file = self.tmp.path().join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "MZ").unwrap();
+                serde_json::from_value(
+                    serde_json::json!({"product_id": id, "file_id": n.to_string(),
+                    "entry_id": entry(path), "kind": "installer", "version": version, "size": 2,
+                    "path": path, "installed_at": "2026-01-01T00:00:00Z"}),
+                )
+                .unwrap()
+            };
+            let records = all.iter().enumerate().map(record).collect();
+            let mut state = crate::state::State::load().unwrap();
+            state.update(|s| s.installs = records).unwrap();
+        }
+
+        fn said(&self) -> Vec<String> {
+            lines(&self.app, self.tmp.path())
+        }
+    }
+
+    const FRESH: &str = ". Building from it starts fresh: your saves stay in the old folder";
+    const BY_HAND: &str = "gogo has downloaded the newer installer. Build from it with gogo \
+                           mac-app <installer.exe>";
+
+    #[test]
+    fn a_game_from_an_installer_says_what_is_newer() {
+        let mut g = Game::new();
+        g.installed(Some("1"));
+        let newer = |way: &str| {
+            [
+                "installed 1".to_string(),
+                "newest: 2 is newer (checked 2026-02-01)".into(),
+                format!("update: {way}{FRESH}"),
+            ]
+        };
+        let current = "gogo download 123 --os windows gets the current installer";
+        assert_eq!(g.said(), newer(current));
+        g.downloads(&[("g/setup_1.exe", 123, "1")]);
+        assert_eq!(
+            g.said(),
+            newer("gogo update 123 downloads the newer installer")
+        );
+        // Downloaded since.
+        g.downloads(&[("g/setup_1.exe", 123, "1"), ("g/setup_2.exe", 123, "2")]);
+        let file = g.tmp.path().join("g/setup_2.exe");
+        let build = format!(
+            "gogo mac-app '{}' --yes builds from the newer installer, which gogo has downloaded",
+            file.display()
+        );
+        assert_eq!(g.said(), newer(&build));
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(
+            g.said(),
+            newer("gogo update 123 downloads the newer installer")
+        );
+        // Twice, and under the name of another game's.
+        g.downloads(&[("g/setup_2.exe", 123, "2"), ("h/setup_2.exe", 123, "2")]);
+        assert_eq!(g.said(), newer(BY_HAND));
+        g.downloads(&[("g/setup_2.exe", 123, "2"), ("g/setup_2.exe", 8, "2")]);
+        assert_eq!(g.said(), newer(BY_HAND));
+        g.installed(Some("2"));
+        assert_eq!(
+            g.said(),
+            ["installed 2", "newest: 2, up to date (checked 2026-02-01)"]
+        );
+    }
+
+    #[test]
+    fn an_installer_in_another_language_isnt_the_games() {
+        let mut g = Game::new();
+        g.installed(Some("1"));
+        let way = |g: &Game| {
+            let line = g.said().pop().unwrap();
+            let way = line.strip_prefix("update: ").unwrap();
+            way.strip_suffix(FRESH).unwrap().to_string()
+        };
+        let named = |g: &Game, file: &str| {
+            let line = format!("{}' --yes builds from", g.tmp.path().join(file).display());
+            way(g).contains(&line)
+        };
+        let (english, german) = (("g/setup_2.exe", 123, "2"), ("g/setup_de_2.exe", 123, "2"));
+        let update = "gogo update 123 downloads the newer installer";
+        let download = "gogo download 123 --os windows gets the current installer";
+        // Only the German one: updating that gets no English one.
+        g.downloads(&[german]);
+        assert_eq!(way(&g), download);
+        g.downloads(&[("g/setup_de_1.exe", 123, "1")]);
+        assert_eq!(way(&g), download);
+        g.downloads(&[german, ("g/setup_1.exe", 123, "1")]);
+        assert_eq!(way(&g), update);
+        g.downloads(&[german, english]);
+        assert!(named(&g, english.0), "{}", way(&g));
+        // One that GOG doesn't list any more, so nobody knows its language.
+        g.downloads(&[("g/setup_gone_2.exe", 123, "2")]);
+        assert_eq!(way(&g), BY_HAND);
+        g.downloads(&[("g/setup_gone_1.exe", 123, "1")]);
+        assert_eq!(way(&g), download);
+
+        g.app.content.as_mut().unwrap().language = Some("de".into());
+        g.downloads(&[german, english]);
+        assert!(named(&g, german.0), "{}", way(&g));
+        g.downloads(&[english]);
+        let in_german = "gogo download 123 --os windows --language de gets the current installer";
+        assert_eq!(way(&g), in_german);
+
+        // GOG's own code, as `gogo download` compares it.
+        g.app.content.as_mut().unwrap().language = Some("es_mx".into());
+        let in_spanish = in_german.replace(" de ", " es_mx ");
+        assert_eq!(way(&g), in_spanish);
+        g.downloads(&[english, ("g/setup_mx_2.exe", 123, "2")]);
+        assert!(named(&g, "g/setup_mx_2.exe"), "{}", way(&g));
+
+        // The same with a version that nobody knows.
+        g.installed(None);
+        g.downloads(&[german]);
+        assert_eq!(way(&g), download);
+        g.downloads(&[german, ("g/setup_1.exe", 123, "1")]);
+        let any = "gogo update 123 downloads a newer installer if there is one";
+        assert_eq!(way(&g), any);
+
+        g.installed(Some("1"));
+        g.app.content.as_mut().unwrap().language = None;
+        g.downloads(&[german]);
+        assert_eq!(way(&g), BY_HAND);
+        g.downloads(&[("g/setup_1.exe", 123, "1")]);
+        assert_eq!(way(&g), update);
+    }
+
+    #[test]
+    fn what_isnt_known_of_an_installer_is_said() {
+        let mut g = Game::new();
+        g.installed(Some("1"));
+        let hint = g.app.build.as_mut().unwrap();
+        (hint.state, hint.newest) = (State::Unknown, None);
+        assert_eq!(
+            g.said()[1..],
+            ["newest: unknown (gogo list --refresh checks)"]
+        );
+        g.downloads(&[("g/setup_1.exe", 123, "1")]);
+        let checks = "newest: unknown (gogo update 123 checks, and downloads a newer installer)";
+        assert_eq!(g.said()[1..], [checks]);
+        g.installed(None);
+        let unknown = "newest: unknown (gogo doesn't know which version this game was built from)";
+        let update = "update: gogo update 123 downloads a newer installer if there is one";
+        assert_eq!(g.said(), [unknown.to_string(), format!("{update}{FRESH}")]);
+        // Built before there were records.
+        g.app.content_derived = true;
+        let before = "newest: unknown (gogo doesn't record the version of a game from an offline \
+                      installer)";
+        assert_eq!(g.said()[0], before);
+    }
+
+    /// The command as a shell reads it: always that one file, and never an option.
+    #[test]
+    fn a_downloads_name_is_safe_in_a_shell() {
+        let mut g = Game::new();
+        g.installed(Some("1"));
+        for path in [
+            "it's $(touch x) `y` \"z\"; & *\\/setup_a'b$HOME !.exe",
+            "-rf/setup_--yes.exe",
+            "--out=x/setup_ -y.exe",
+        ] {
+            g.downloads(&[(path, 123, "2")]);
+            let line = g.said().pop().unwrap();
+            let words = line.strip_prefix("update: gogo mac-app ").unwrap();
+            let (file, _) = words.split_once(" --yes builds from").unwrap();
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("printf '<%s>' {file}")])
+                .output()
+                .unwrap();
+            let read = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(read, format!("<{}>", g.tmp.path().join(path).display()));
+            assert!(read.starts_with("</"), "{read}");
+        }
+        for path in ["a\nb/setup_2.exe", "a/setup_\u{202e}2.exe"] {
+            g.downloads(&[(path, 123, "2")]);
+            assert_eq!(g.said()[2], format!("update: {BY_HAND}{FRESH}"));
+        }
+        assert_eq!(typed(Path::new("-rf/setup.exe")), None);
+    }
+
+    #[test]
+    fn a_download_in_another_language_isnt_what_the_game_has() {
+        let mut g = Game::new();
+        g.on("11", Some("de-DE"), &[]);
+        g.cache("22", "fr-FR", &[]);
+        let german = format!("update: gogo depot 123 --language de-DE && {YES}");
+        assert_eq!(g.way(), [german]);
+        g.on("11", Some("en-US"), &[]);
+        assert_eq!(g.way(), [format!("update: gogo depot 123 && {YES}")]);
     }
 
     #[test]

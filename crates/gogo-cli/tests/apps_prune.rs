@@ -212,3 +212,34 @@ fn show_names_the_commands_that_update_the_game() {
     assert_eq!(said.matches(escaped).count(), 5, "{said}");
     assert!(!said.contains('\u{1b}'), "{said}");
 }
+
+/// GOG's version, and one a game wrote into its record, can't forge a row.
+#[test]
+fn a_version_in_the_list_is_only_text() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = dir.path();
+    let game = home.join("gogo/games/1207659013");
+    std::fs::create_dir_all(game.join("prefix")).unwrap();
+    let state = format!(
+        "schema = 1\ngogid = \"1207659013\"\ntitle = \"Game\"\nbundle = \"{}\"\n\
+         runtime = \"wine/1\"\nrenderer = \"wined3d\"\nstamp = \"s\"\ngogo_version = \"0\"\n",
+        home.join("out/Game.app").display()
+    );
+    std::fs::write(game.join("state.toml"), state).unwrap();
+    let record = "schema = 1\nlane = \"installer\"\nversion = \"1.0\"\n";
+    std::fs::write(game.join("prefix/.gogo-content.toml"), record).unwrap();
+    let product = serde_json::json!({"id": 1207659013, "title": "Game", "downloads":
+        {"installers": [{"id": "x", "os": "windows", "language": "en",
+            "version": "2.0\u{1b}[2K\nforged"}]}});
+    let products = home.join("gogo/cache/products");
+    std::fs::create_dir_all(&products).unwrap();
+    std::fs::write(products.join("1207659013.json"), product.to_string()).unwrap();
+    for dir in [home.join("gogo"), home.join("gogo/cache"), products] {
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(dir, private).unwrap();
+    }
+    let (code, said) = gogo(home, &["apps", "list"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("1.0 ↑ 2.0\\u{1b}[2K\\u{a}forged"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said}");
+}

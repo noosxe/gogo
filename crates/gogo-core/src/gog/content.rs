@@ -122,17 +122,23 @@ pub fn load(root: &Path) -> Result<Option<Content>, ContentError> {
             });
         }
     };
-    let c: Content = toml::from_str(&raw).map_err(|e| ContentError::Invalid {
-        path: p.clone(),
-        reason: e.message().to_string(),
-    })?;
+    parse(&raw, &p).map(Some)
+}
+
+/// The content in `raw`, the text of the file at `path`.
+pub fn parse(raw: &str, path: &Path) -> Result<Content, ContentError> {
+    let invalid = |reason: String| ContentError::Invalid {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let c: Content = toml::from_str(raw).map_err(|e| invalid(e.message().to_string()))?;
     if c.schema != SCHEMA {
-        return Err(ContentError::Invalid {
-            path: p,
-            reason: format!("schema {} isn't one this gogo knows ({SCHEMA})", c.schema),
-        });
+        return Err(invalid(format!(
+            "schema {} isn't one this gogo knows ({SCHEMA})",
+            c.schema
+        )));
     }
-    Ok(Some(c))
+    Ok(c)
 }
 
 /// Write `content` into game dir `root` atomically (a temp file, then a rename).

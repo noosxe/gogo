@@ -109,6 +109,8 @@ updated on a Mac and on Linux too, each OS and language by its own record (#1222
 installer is updated whole, with the parts a new version added (#1273), and which one was
 downloaded last stays as it was, because a build takes that one. DLC installers and extras
 aren't updated. A named game with no downloaded installer is said to have nothing to update.
+Each catalog entry it fetches is kept in the catalog cache, unless the one there is newer or
+says more, so `gogo apps show` can compare with it (#1268).
 
 `--all` skips an installer with a newer version when none of its files is in the download
 folder, with a line per game that names `gogo update <id>`, which downloads the newer one

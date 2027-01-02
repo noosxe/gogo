@@ -147,9 +147,20 @@ pub fn downloaded_installer(
     product_id: u64,
     root: &Path,
 ) -> Option<PathBuf> {
+    downloaded_installers(records, product_id, root)
+        .max_by(|a, b| a.installed_at.cmp(&b.installed_at))
+        .map(|r| root.join(&r.path))
+}
+
+/// The records of every one of them.
+pub fn downloaded_installers<'a>(
+    records: &'a [InstallRecord],
+    product_id: u64,
+    root: &'a Path,
+) -> impl Iterator<Item = &'a InstallRecord> {
     records
         .iter()
-        .filter(|r| r.product_id == product_id && r.dlc_id.is_none() && r.kind == "installer")
+        .filter(move |r| r.product_id == product_id && r.dlc_id.is_none() && r.kind == "installer")
         .filter(|r| {
             r.path
                 .file_name()
@@ -157,8 +168,6 @@ pub fn downloaded_installer(
                 .is_some_and(|n| n.starts_with("setup_") && is_exe(Path::new(n)))
         })
         .filter(|r| root.join(&r.path).is_file())
-        .max_by(|a, b| a.installed_at.cmp(&b.installed_at))
-        .map(|r| root.join(&r.path))
 }
 
 /// The game whose downloaded installer `file` is: [`downloaded_installer`] backwards.
