@@ -109,10 +109,14 @@ pub enum Command {
     /// Download offline installers (the main event).
     Download(DownloadArgs),
 
-    /// Detect and download updates.
+    /// Download newer versions of the installers you downloaded, whatever their OS
+    /// and language. Name a game, or use `--all`.
     Update {
         #[arg(value_name = "GAME")]
         games: Vec<String>,
+        /// Every game with a downloaded installer. One that isn't in the download
+        /// folder (deleted, or saved elsewhere with `--dir`) is skipped: name the game
+        /// to download the newer one there.
         #[arg(long)]
         all: bool,
         /// Also treat a changed build id or timestamp in GOG's checksum file

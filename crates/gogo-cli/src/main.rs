@@ -30,6 +30,7 @@ use gogo::app::AppContext;
 use gogo::config::{Config, ConfigError};
 use gogo::engine::task::Kind;
 use gogo::engine::{self, select::Filters};
+use gogo::fmt::visible;
 use gogo::gog::error::{ApiError, AuthError};
 use gogo::gog::lane;
 use gogo::gog::library;
@@ -2055,9 +2056,21 @@ fn print_plan(tasks: &[gogo::engine::task::FileTask]) {
 // — update: plan, keep only outdated tasks, execute —
 
 async fn update(games: Vec<String>, all: bool, strict: bool) -> Result<i32, AppError> {
+    if games.is_empty() && !all {
+        eprintln!("gogo: name a game, or use --all for every game you downloaded");
+        return Ok(cli::exit::USAGE);
+    }
+    // What can't be read here, the context below reports.
+    if all && let (Ok(loaded), Ok(state)) = (load_config_quietly(), gogo::state::State::load()) {
+        let root = loaded.config.download.dir.unwrap_or_default();
+        if let Some(why) = engine::update::downloads_missing(&state, root.as_ref()) {
+            eprintln!("gogo: {why}");
+            return Ok(cli::exit::FAILED);
+        }
+    }
     let ctx = session_ctx().await?;
     let act = depot_progress::Activity::new(depot_mode(false, false));
-    let (token, selected) = act
+    let (token, mut selected) = act
         .spin_async("checking the library", async {
             let token = bearer(&ctx).await?;
             let selected = if all {
@@ -2071,13 +2084,22 @@ async fn update(games: Vec<String>, all: bool, strict: bool) -> Result<i32, AppE
     if selected.is_empty() {
         return Ok(cli::exit::USAGE);
     }
-    let filters = Filters {
-        os: host_or_configured_os(),
-        language: Some(ctx.cfg.gog.language.clone()),
-        kinds: Vec::new(),
-        with_dlcs: false,
-        only_dlcs: None,
-    };
+    selected.retain(|game| {
+        let downloaded = engine::update::has_installer(&ctx, game.id);
+        if !downloaded && !all {
+            act.say(
+                &format!(
+                    "{}: no installer was downloaded, so there is nothing to update",
+                    visible(&game.title)
+                ),
+                &|l| println!("{l}"),
+            );
+        }
+        downloaded
+    });
+    if selected.is_empty() && !all {
+        return Ok(cli::exit::OK);
+    }
     let mut products = Vec::new();
     for (i, game) in selected.iter().enumerate() {
         act.counting(
@@ -2088,10 +2110,10 @@ async fn update(games: Vec<String>, all: bool, strict: bool) -> Result<i32, AppE
         );
         products.push(gogo::gog::catalog::detail(&ctx.http, &token, game.id).await?);
     }
-    let mut tasks = act
+    let engine::update::UpdatePlan { mut tasks, skipped } = act
         .spin_async(
             "planning the update",
-            engine::plan(&ctx, &products, &filters, false),
+            engine::update::plan_update(&ctx, &products, all),
         )
         .await;
     // 06 §4 strict path: version-equal files may still have drifted — compare
@@ -2110,15 +2132,21 @@ async fn update(games: Vec<String>, all: bool, strict: bool) -> Result<i32, AppE
     act.finish();
     let tasks: Vec<_> = tasks
         .into_iter()
-        .filter(|t| matches!(t.status, gogo::engine::task::Status::Outdated))
+        .filter(|t| t.status != gogo::engine::task::Status::Present)
         .collect();
+    for line in &skipped {
+        println!("{line}");
+    }
     if tasks.is_empty() {
-        println!("everything up to date");
+        if skipped.is_empty() {
+            println!("everything up to date");
+        }
         return Ok(cli::exit::OK);
     }
     print_plan(&tasks);
     drop(act);
-    let summary = execute_rendered(&ctx, tasks, false).await;
+    let work = engine::update::execute(&ctx, tasks);
+    let summary = with_progress(&ctx.events, bars_live(false), work, render_bars).await;
     println!(
         "updated: {} ok, {} skipped, {} failed",
         summary.ok, summary.skipped, summary.failed
@@ -2505,7 +2533,8 @@ fn rebuild_records(
             url: None,
             checksum: Some(doc),
         };
-        if !gogo::engine::append_record(&ctx, &task, &task.checksum.clone().unwrap(), &path) {
+        if !gogo::engine::append_record(&ctx, &task, &task.checksum.clone().unwrap(), &path, false)
+        {
             unsaved = true;
         }
         println!("  + {} (adopted)", path.display());

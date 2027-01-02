@@ -388,8 +388,11 @@ strict path (--strict, one checksum resolution per file):
   additionally compares checksum `timestamp` (primary) and build id when parseable (best-effort — review C7)
 ```
 
-- `gogo update` (no args) lists outdated games; `gogo update <games…>` downloads their outdated
-  files via the normal pipeline (04).
+- `gogo update <games…>` (or `--all`) downloads the outdated installers of those games via
+  the normal pipeline (04). Only installers with a record count, whatever their OS and
+  language; one file's record stands for the whole installer. The new records keep the old
+  `installed_at`, each in the same write, so an update, even one cut off, doesn't change
+  which installer was downloaded last.
 - Version comparison is exact string equality after trim (GOG versions are plain `x.y.z`);
   build-id comparison is integer. No semver gymnastics — a changed string = outdated.
 - Missing catalog entry for an existing record (game removed from account) → flagged
