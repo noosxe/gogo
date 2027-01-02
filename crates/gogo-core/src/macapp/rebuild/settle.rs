@@ -76,12 +76,14 @@ fn is_guarded(app: &Path) -> bool {
         .is_some_and(|v| v >= GUARDED_SINCE)
 }
 
-/// The old app under its hidden name, if this rebuild moved it there. Until the apps are
-/// switched, and while the old and the new one are both in place, one of that name isn't
-/// the old app: a game can write there too.
-fn old_app(j: &Journal, gogid: &str) -> Option<PathBuf> {
+/// The old app under its hidden name, if this rebuild moved it there: it has come to the
+/// apps, and there was one to move. While the old and the new one are both in place, one of
+/// that name isn't the old app: a game can write there too. An older journal doesn't say
+/// whether there was one: then it only counts where no app of the game is, so none is deleted.
+pub(super) fn old_app(j: &Journal, gogid: &str) -> Option<PathBuf> {
     let old = hidden(&j.app, "old");
     let moved = matches!(j.stage, Stage::Switched | Stage::App)
+        && j.moves.unwrap_or_else(|| !place::is_of(&j.app, gogid))
         && !(place::is_of(&j.app, gogid) && there(&hidden(&j.app, "new")));
     (moved && there(&old)).then_some(old)
 }
@@ -90,6 +92,7 @@ fn old_app(j: &Journal, gogid: &str) -> Option<PathBuf> {
 fn unguarded(gogid: &str, j: &Journal) -> Option<PathBuf> {
     let mut apps = vec![j.app.clone()];
     apps.extend(old_app(j, gogid));
+    apps.extend(j.stopped.as_ref().map(|stopped| stopped.app.clone()));
     let dirs = GameDirs::for_game(gogid).ok()?;
     let state = launch::GameState::load_guarded(&dirs.state_toml);
     let recorded = state.ok().flatten().map(|s| s.bundle);
@@ -103,6 +106,35 @@ fn unguarded(gogid: &str, j: &Journal) -> Option<PathBuf> {
     }
     apps.into_iter()
         .find(|app| place::is_of(app, gogid) && !is_guarded(app))
+}
+
+/// Refuse what would stop a build from settling `j`, before it changes anything.
+pub(super) fn refuse_blocked(j: &Journal, gogid: &str, dirs: &GameDirs) -> Result<(), MacAppError> {
+    if let Some(old) = j.old(dirs).filter(|_| !j.prefix) {
+        refuse_link(&old)?;
+    }
+    if j.folder.is_some() {
+        refuse_linked_gog(&dirs.prefix)?;
+    }
+    refuse_inside(&j.app)?;
+    refuse_inside(&hidden(&j.app, "old"))?;
+    match j.stage == Stage::App && is_placed(&j.app) {
+        true => Ok(()),
+        false => refuse_taken(j, gogid),
+    }
+}
+
+/// Refuse to bring the old app back where there is one that isn't this game's.
+fn refuse_taken(j: &Journal, gogid: &str) -> Result<(), MacAppError> {
+    if old_app(j, gogid).is_none() || !there(&j.app) || place::is_of(&j.app, gogid) {
+        return Ok(());
+    }
+    refuse(format!(
+        "a rebuild of this game stopped before it was done, and {} isn't this game's app: \
+         nothing was changed. Move it to another folder, then run this again to bring the old \
+         app back",
+        shown(&j.app)
+    ))
 }
 
 /// Settle a killed rebuild of `gogid`, under the game's lock. `bundle`: the app setup was
@@ -182,10 +214,7 @@ fn settle_with(
                 ),
             );
         }
-        let new = hidden(&j.app, "new");
-        if there(&new) {
-            remove_tree(&new)?;
-        }
+        drop_hidden_new(&j.app)?;
         remove_if_there(&journal_path(gogid))?;
         if nothing_before {
             first_stopped()?;
@@ -217,7 +246,7 @@ fn settle_with(
             // Nothing to go back to: setup finishes it, now or at a start.
             finish_override(gogid, &j)?;
             remove_if_there(&at)?;
-            settle_app(&j.app, true, emit)?;
+            drop_old(&j.app, emit)?;
             return Ok(Settled {
                 outcome: Some(set_up(&j.app)?),
                 ..Settled::default()
@@ -231,7 +260,7 @@ fn settle_with(
                 }
                 remove_if_there(&at)?;
                 step("finish-closed")?;
-                if let Err(e) = settle_app(&j.app, true, emit) {
+                if let Err(e) = drop_old(&j.app, emit) {
                     warn(emit, format!("the old app wasn't removed: {e}"));
                 }
                 // The old game stays whole: only the build that compared it knows what
@@ -292,7 +321,8 @@ fn finish_override(gogid: &str, j: &Journal) -> Result<(), MacAppError> {
 
 /// Bring the old game back: the installer's folder, the files, the old app, then the
 /// journal goes, and last the new app. With that one gone earlier, the old app would read
-/// as the new one in place. `had`: there was something before the build.
+/// as the new one in place. Of a build that went on from a stopped one's files, that one's
+/// way back follows. `had`: there was something before the build.
 fn go_back(
     j: &Journal,
     gogid: &str,
@@ -300,15 +330,7 @@ fn go_back(
     had: bool,
     emit: Emit<'_>,
 ) -> Result<(), MacAppError> {
-    let old = old_app(j, gogid);
-    if old.is_some() && there(&j.app) && !place::is_of(&j.app, gogid) {
-        return refuse(format!(
-            "a rebuild of this game stopped before it was done, and {} isn't this game's app: \
-             nothing was changed. Move it to another folder, then run this again to bring the old \
-             app back",
-            shown(&j.app)
-        ));
-    }
+    refuse_taken(j, gogid)?;
     // First: a build after a kill goes on from the new files and wouldn't bring it back.
     put_folder_back(j, dirs)?;
     step("back-folder")?;
@@ -320,11 +342,8 @@ fn go_back(
     // The new files stay whole, as `*.failed-<time>`: nothing of them is deleted here.
     put_back(j, dirs)?;
     step("back-files")?;
-    if let Some(old) = old {
-        refuse_inside(&j.app)?;
-        refuse_inside(&old)?;
-        drop_app(&j.app, &j.app, emit)?;
-        fs::rename(&old, &j.app)?;
+    if old_app(j, gogid).is_some() {
+        put_app_back(&j.app, emit)?;
     }
     step("back-app")?;
     if !switched {
@@ -341,11 +360,11 @@ fn go_back(
             ),
         );
     }
-    remove_if_there(&journal_path(gogid))?;
+    close(j.stopped.as_deref(), gogid)?;
     step("back-closed")?;
-    let new = hidden(&j.app, "new");
-    if there(&new) {
-        remove_tree(&new)?;
+    drop_hidden_new(&j.app)?;
+    if let Some(stopped) = &j.stopped {
+        return go_back(stopped, gogid, dirs, had, emit);
     }
     let prefix = match j.prefix {
         true => "",

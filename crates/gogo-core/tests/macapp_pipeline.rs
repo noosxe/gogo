@@ -7796,6 +7796,10 @@ fn an_app_that_comes_back_is_not_replaced_without_yes() {
     r.opts.overwrite = false;
     let e = r.build("").0.unwrap_err();
     assert!(e.contains("already exists"), "{e}");
+    // Nothing moved: setup still brings it back.
+    assert_eq!(tree_digest(&r.hidden("old")), app);
+    assert!(r.journal().is_file() && !r.app().exists());
+    r.set_up("").unwrap();
     assert_eq!(tree_digest(&r.app()), app);
     r.assert_settled();
 }
@@ -8380,7 +8384,7 @@ fn a_killed_rebuild_replaces_no_other_app_when_it_goes_on() {
     assert!(r.journal().is_file());
     drop(r);
 
-    // It comes back from its hidden name, and is refused before the build begins.
+    // It would come back from its hidden name: refused before anything moves.
     let r = Rebuilds::new(false);
     r.build("").0.unwrap();
     r.build("kill:old-app-aside").0.unwrap_err();
@@ -8390,8 +8394,9 @@ fn a_killed_rebuild_replaces_no_other_app_when_it_goes_on() {
     std::fs::write(hidden.join(conf), "no").unwrap();
     let (out, said) = r.build("");
     assert!(out.unwrap_err().contains("so it isn't replaced"));
-    assert!(!said.contains("keeping the Wine prefix"), "{said}");
-    assert_eq!(std::fs::read(r.app().join(conf)).unwrap(), b"no");
+    assert!(!said.contains("starting again"), "{said}");
+    assert_eq!(std::fs::read(hidden.join(conf)).unwrap(), b"no");
+    assert!(r.journal().is_file() && !r.app().exists());
 }
 
 // — the player's files in a rebuild (#1220) —
@@ -10780,4 +10785,493 @@ fn a_failed_rebuilds_files_go_but_what_may_be_a_save() {
     assert_eq!(names, [".gogo-files.json", "one.sav", "three.sav"]);
     assert!(said.contains(&name), "{said}");
     assert!(r.aside().is_empty());
+}
+
+// — a build after a killed rebuild (#1256, #1258) —
+
+impl Rebuilds {
+    /// A played game whose next build has other files, killed at `step`.
+    fn killed(step: &str) -> Rebuilds {
+        let mut r = Rebuilds::new(false);
+        std::fs::write(r.depot("version.txt"), "1").unwrap();
+        r.ok();
+        r.with_flags();
+        std::fs::write(r.app().join("Contents/Resources/old"), "").unwrap();
+        r.play("mine");
+        std::fs::write(r.depot("version.txt"), "version 2").unwrap();
+        r.build(&format!("kill:{step}")).0.unwrap_err();
+        r
+    }
+
+    /// The game's folders and every app, as they are.
+    fn look(&self) -> [Vec<(String, Vec<u8>)>; 2] {
+        [tree_digest(&self.root()), tree_digest(&self.opts.out_dir)]
+    }
+
+    /// The old app starts on the old files only.
+    fn assert_no_mix(&self, at: &str) {
+        let apps = [self.app(), self.hidden("old")];
+        let app = apps.iter().find(|app| app.exists()).unwrap();
+        let old = app.join("Contents/Resources/old").exists();
+        if self.start(app).is_ok() && old {
+            assert_eq!(self.read("version.txt"), "1", "{at}");
+        }
+    }
+}
+
+#[test]
+fn a_build_after_a_kill_leaves_another_games_app_alone() {
+    // It was put where the old app goes back to, or over the new one.
+    for step in ["old-app-aside", "app-in-place"] {
+        let mut r = Rebuilds::killed(step);
+        let theirs = r.app();
+        if step == "old-app-aside" {
+            copy_tree(&r.hidden("old"), &theirs);
+        }
+        give_away(&theirs, r.id);
+        let app = tree_digest(&theirs);
+        let before = r.look();
+        let journal = std::fs::read(r.journal()).unwrap();
+        // The build makes its app elsewhere.
+        let out = r.opts.out_dir.clone();
+        r.opts.out_dir = r.tmp.path().join("other");
+        r.any = true;
+        let (built, said) = r.build("");
+        assert_eq!(tree_digest(&theirs), app, "{step}: {said}");
+        if step == "old-app-aside" {
+            // Where the old app would go is taken: as setup, it changes nothing.
+            let e = built.unwrap_err();
+            assert!(e.contains("nothing was changed"), "{e}");
+            r.opts.out_dir = out;
+            assert!(r.look() == before);
+            assert_eq!(std::fs::read(r.journal()).unwrap(), journal);
+            std::fs::rename(&theirs, r.tmp.path().join("theirs.app")).unwrap();
+            r.opts.out_dir = r.tmp.path().join("other");
+            r.build("").0.unwrap();
+        } else {
+            built.unwrap();
+        }
+        r.assert_settled();
+        r.assert_saves(step);
+    }
+}
+
+#[test]
+fn a_build_after_a_kill_puts_no_planted_app_in_place() {
+    for step in ["started", "copying", "old-aside", "switched", "app"] {
+        // The next build is done, or fails at once.
+        for next in ["", "fail:copying"] {
+            let r = Rebuilds::killed(step);
+            let planted = r.hidden("old");
+            copy_tree(&r.app(), &planted);
+            std::fs::write(planted.join("planted"), "").unwrap();
+            let (out, said) = r.build(next);
+            assert_eq!(out.is_ok(), next.is_empty(), "{step}: {said}");
+            assert!(!r.app().join("planted").exists(), "{step}, {next}");
+            assert_eq!(r.is_old(), !next.is_empty(), "{step}, {next}");
+            // It is in gogo's way, so it gets another name, which is said.
+            let kept = std::fs::read_dir(&r.opts.out_dir).unwrap().flatten();
+            let kept = kept.map(|e| e.path()).find(|p| p.join("planted").exists());
+            let kept = kept.unwrap_or_else(|| panic!("{step}, {next}: it is gone"));
+            if next.is_empty() {
+                let name = kept.file_name().unwrap().to_str().unwrap();
+                assert!(said.contains(name), "{step}: {said}");
+                r.assert_settled();
+            }
+            r.assert_saves(step);
+        }
+    }
+}
+
+#[test]
+fn a_refused_build_after_a_kill_changes_nothing() {
+    for step in STEPS.into_iter().filter(|s| passes(s, false)) {
+        let mut r = Rebuilds::killed(step);
+        let before = r.look();
+        let journal = std::fs::read(r.journal()).unwrap();
+        let refused = |r: &Rebuilds, why: &str| {
+            let (out, said) = r.build("");
+            let e = out.unwrap_err();
+            assert!(e.contains(why), "{step}: {e}");
+            assert!(!said.contains("starting again"), "{step}: {said}");
+            assert!(r.look() == before, "{step}: {why}");
+            assert_eq!(std::fs::read(r.journal()).unwrap(), journal, "{step}");
+        };
+        // The source is the game's own folder.
+        let tree = r.opts.game_tree.replace(r.root().join("game"));
+        if r.root().join("game").exists() {
+            refused(&r, "this game's own folder");
+        }
+        r.opts.game_tree = tree;
+        r.opts.overwrite = false;
+        refused(&r, "already exists");
+        r.opts.overwrite = true;
+        // Setup still goes on, or back.
+        r.set_up("").unwrap_or_else(|e| panic!("{step}: {e}"));
+        r.assert_settled();
+        r.assert_saves(step);
+        assert_eq!(r.is_old(), !is_placed_at(step), "{step}");
+        r.assert_no_mix(step);
+    }
+}
+
+/// The old app starts on its own files only, also when the build after a kill stops too.
+fn a_second_stop_mixes_nothing(next: &str) {
+    // One of each state a kill leaves.
+    for step in [
+        "carried",
+        "old-aside",
+        "new-in-place",
+        "support",
+        "app",
+        "old-app-aside",
+        "app-in-place",
+        "override-announced",
+    ] {
+        let at = format!("{step}, {next}");
+        let r = Rebuilds::killed(step);
+        r.build(next).0.unwrap_err();
+        assert_eq!(r.is_old(), !is_placed_at(step), "{at}");
+        r.assert_no_mix(&at);
+        r.set_up("").unwrap_or_else(|e| panic!("{at}: {e}"));
+        r.assert_no_mix(&at);
+        r.assert_saves(&at);
+        r.ok();
+        r.assert_saves(&at);
+        assert_eq!(r.read("version.txt"), "version 2", "{at}");
+    }
+}
+
+#[test]
+fn a_build_that_fails_after_a_kill_mixes_nothing() {
+    a_second_stop_mixes_nothing("fail:copying");
+}
+
+#[test]
+fn a_build_killed_after_a_kill_mixes_nothing() {
+    a_second_stop_mixes_nothing("kill:started");
+}
+
+#[test]
+fn a_copy_killed_after_a_kill_mixes_nothing() {
+    a_second_stop_mixes_nothing("kill:copying");
+}
+
+/// The new files may have been played with a copy of the app that doesn't look for a
+/// rebuild: the next build goes on from them, and neither it nor setup mixes them with the
+/// old app.
+#[test]
+fn files_that_may_have_been_played_stay_after_a_second_stop() {
+    for next in ["fail:copying", "fail:switched", "kill:carried"] {
+        let r = Rebuilds::killed("old-aside");
+        r.set_up("").unwrap();
+        let copy = r.tmp.path().join("copy.app");
+        copy_tree(&r.app(), &copy);
+        unguard(&copy);
+        let mark = format!("stamp=s\nbundle={}\n", copy.display());
+        std::fs::write(r.root().join("portable"), mark).unwrap();
+        r.build("kill:switched").0.unwrap_err();
+        std::fs::write(r.game("new.dat"), "mine").unwrap();
+        for _ in 0..2 {
+            let (out, said) = r.build(next);
+            out.unwrap_err();
+            if next.starts_with("fail") {
+                assert!(said.contains("the game doesn't start"), "{next}: {said}");
+            }
+            assert!(r.is_old() && r.game("new.dat").is_file(), "{next}");
+            let said = r.start(&r.app()).unwrap_err();
+            assert!(said.contains(STOPPED), "{next}: {said}");
+            let e = r.set_up("").unwrap_err();
+            assert!(e.contains("may have been played"), "{next}: {e}");
+        }
+        r.ok();
+        assert!(!r.is_old() && r.game("new.dat").is_file(), "{next}");
+        r.assert_saves(next);
+        r.start(&r.app()).unwrap();
+    }
+}
+
+/// Setup finds the way back to the first game through two stopped builds, itself killed on
+/// the way; so does a third build to a whole new one.
+fn two_kills_lead_back(second: &str) {
+    for back in BACK.into_iter().filter(|b| *b != "back-new-app") {
+        for build in [false, true] {
+            let at = format!("{second}, {back}, {build}");
+            let r = Rebuilds::killed("switched");
+            std::fs::write(r.depot("version.txt"), "the third one").unwrap();
+            r.build(&format!("kill:{second}")).0.unwrap_err();
+            r.assert_no_mix(&at);
+            let killed = r.set_up(&format!("kill:{back}"));
+            assert_eq!(killed.unwrap_err(), "killed", "{at}");
+            r.assert_no_mix(&at);
+            if build {
+                r.ok();
+                assert!(!r.is_old(), "{at}");
+                assert_eq!(r.read("version.txt"), "the third one", "{at}");
+            } else {
+                r.set_up("").unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert!(r.is_old(), "{at}");
+                assert_eq!(r.read("version.txt"), "1", "{at}");
+                r.start(&r.app()).unwrap();
+                if back == "back-closed" {
+                    // Only a half-made app can be left, for the next build to delete.
+                    r.ok();
+                }
+            }
+            r.assert_settled();
+            r.assert_saves(&at);
+        }
+    }
+}
+
+#[test]
+fn a_kill_in_the_recovery_leads_back() {
+    two_kills_lead_back("recovering");
+}
+
+#[test]
+fn a_second_kill_while_copying_leads_back() {
+    two_kills_lead_back("carried");
+}
+
+#[test]
+fn a_second_kill_in_the_switch_leads_back() {
+    two_kills_lead_back("old-aside");
+}
+
+#[test]
+fn a_second_kill_after_the_switch_leads_back() {
+    two_kills_lead_back("old-app-aside");
+}
+
+/// A portable build has no journal: its old app is the one under the hidden name when
+/// there is none in place.
+#[test]
+fn a_killed_portable_build_gets_its_old_app_back() {
+    let mut r = Rebuilds::new(false);
+    r.opts.portable = true;
+    r.build("").0.unwrap();
+    let app = tree_digest(&r.app());
+    r.build("kill:old-app-aside").0.unwrap_err();
+    r.opts.overwrite = false;
+    let e = r.build("").0.unwrap_err();
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(tree_digest(&r.hidden("old")), app);
+    r.opts.overwrite = true;
+    r.build("fail:started").0.unwrap_err();
+    r.build("fail:app").0.unwrap_err();
+    assert_eq!(tree_digest(&r.app()), app);
+    // With one in place, it is somebody else's.
+    let planted = r.hidden("old");
+    copy_tree(&r.app(), &planted);
+    give_away(&planted, r.id);
+    let (out, said) = r.build("");
+    out.unwrap();
+    assert!(said.contains("isn't this rebuild's"), "{said}");
+}
+
+/// A game's first build had no old app to move: one of its hidden name is planted.
+#[test]
+fn a_build_after_a_killed_first_one_puts_no_planted_app_in_place() {
+    let r = Rebuilds::new(false);
+    r.build("kill:old-app-aside").0.unwrap_err();
+    let planted = r.hidden("old");
+    copy_tree(&r.hidden("new"), &planted);
+    r.build("fail:copying").0.unwrap_err();
+    assert!(planted.exists() && !r.app().exists());
+    assert!(r.build("").1.contains("isn't this rebuild's"));
+    assert!(r.app().is_dir());
+}
+
+/// The settling is itself killed while a planted app is there: still nobody's old app.
+#[test]
+fn a_kill_in_the_recovery_puts_no_planted_app_in_place() {
+    for step in ["switched", "app"] {
+        for build in [false, true] {
+            let at = format!("{step}, {build}");
+            let r = Rebuilds::killed(step);
+            let planted = r.hidden("old");
+            copy_tree(&r.app(), &planted);
+            std::fs::write(planted.join("planted"), "").unwrap();
+            r.build("kill:recovering").0.unwrap_err();
+            match build {
+                true => drop(r.build("fail:copying").0.unwrap_err()),
+                false => drop(r.set_up("").unwrap()),
+            }
+            assert!(r.is_old() && planted.exists(), "{at}");
+            assert!(!r.app().join("planted").exists(), "{at}");
+        }
+    }
+}
+
+/// No app was where this rebuild puts its own, so none was moved to the hidden name.
+#[test]
+fn a_planted_app_isnt_put_where_the_game_had_none() {
+    for step in ["switched", "app", "old-app-aside"] {
+        for build in [false, true] {
+            let at = format!("{step}, {build}");
+            let mut r = Rebuilds::played(false);
+            let old = r.app();
+            r.opts.out_dir = r.tmp.path().join("other");
+            r.any = true;
+            r.build(&format!("kill:{step}")).0.unwrap_err();
+            let planted = r.hidden("old");
+            copy_tree(&old, &planted);
+            match build {
+                true => drop(r.build("fail:copying").0.unwrap_err()),
+                false => drop(r.set_up("").unwrap()),
+            }
+            assert!(!r.app().exists() && planted.exists(), "{at}");
+        }
+    }
+}
+
+/// A journal from before it said whether an app was moved: one of the hidden name counts
+/// only where none is in place, so none is ever deleted for it.
+#[test]
+fn an_older_journal_never_costs_an_app() {
+    let older = |step| {
+        let r = Rebuilds::killed(step);
+        let text = std::fs::read_to_string(r.journal()).unwrap();
+        let mut journal: serde_json::Value = serde_json::from_str(&text).unwrap();
+        journal.as_object_mut().unwrap().remove("moves").unwrap();
+        let text = serde_json::to_string_pretty(&journal).unwrap();
+        std::fs::write(r.journal(), text).unwrap();
+        r
+    };
+    // Another game's app where the old one goes back to doesn't hide that one.
+    let r = older("old-app-aside");
+    copy_tree(&r.hidden("old"), &r.app());
+    give_away(&r.app(), r.id);
+    let before = r.look();
+    let e = r.set_up("").unwrap_err();
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(r.look() == before && r.journal().is_file());
+    drop(r);
+    for step in ["switched", "old-app-aside"] {
+        for build in [false, true] {
+            let at = format!("{step}, {build}");
+            let r = older(step);
+            if step == "switched" {
+                copy_tree(&r.app(), &r.hidden("old"));
+                // As if the new one's hidden dir were gone already.
+                std::fs::remove_dir_all(r.hidden("new")).unwrap();
+                std::fs::write(r.hidden("old").join("planted"), "").unwrap();
+            }
+            match build {
+                true => drop(r.build("fail:copying").0.unwrap_err()),
+                false => drop(r.set_up("").unwrap()),
+            }
+            assert!(r.is_old() && !r.app().join("planted").exists(), "{at}");
+            assert_eq!(r.hidden("old").exists(), step == "switched", "{at}");
+        }
+    }
+}
+
+/// The disk is full when the second build has come to its app: what its undo can't say
+/// must not read as a build that is done.
+#[test]
+fn a_full_disk_in_a_second_build_mixes_nothing() {
+    for full in ["app", "old-app-aside", "app-in-place", "override"] {
+        for build in [false, true] {
+            let at = format!("{full}, {build}");
+            let r = Rebuilds::killed("switched");
+            let (out, said) = r.build(&format!("full-at:{full}"));
+            out.unwrap_err();
+            assert!(
+                said.contains("not everything could be put back"),
+                "{at}: {said}"
+            );
+            let setup = format!("mac-app setup {}", r.id);
+            assert!(said.contains(&setup), "{at}: {said}");
+            assert!(r.is_old(), "{at}");
+            assert!(r.start(&r.app()).unwrap_err().contains(STOPPED), "{at}");
+            if build {
+                r.build("fail:copying").0.unwrap_err();
+                assert!(r.start(&r.app()).unwrap_err().contains(STOPPED), "{at}");
+            }
+            r.set_up("").unwrap_or_else(|e| panic!("{at}: {e}"));
+            assert!(r.is_old(), "{at}");
+            assert_eq!(r.read("version.txt"), "1", "{at}");
+            r.assert_saves(&at);
+            r.assert_settled();
+        }
+    }
+}
+
+impl Rebuilds {
+    /// A depot rebuild of `id` was killed once it had switched; its app is at this one's path.
+    fn stopped_depot(&self, id: &str) -> std::path::PathBuf {
+        let root = self.root().with_file_name(id);
+        let old = "game.old-20260102T030405";
+        for (dir, text) in [("game", "new"), (old, "old")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("version.txt"), text).unwrap();
+        }
+        let app = self.opts.out_dir.canonicalize().unwrap();
+        let journal = serde_json::json!({
+            "schema": 1,
+            "stage": "switched",
+            "prefix": false,
+            "old": old,
+            "app": app.join(self.app().file_name().unwrap()),
+            "had": true,
+        });
+        let at = macapp::rebuild::journal_path(id);
+        std::fs::write(&at, serde_json::to_string_pretty(&journal).unwrap()).unwrap();
+        at
+    }
+}
+
+/// An installer build takes the game of the app in its place for its own until the
+/// installer ran: nothing of that one's stopped rebuild is this one's.
+#[test]
+fn another_games_stopped_rebuild_stays_its_own() {
+    for next in ["fail:copying", "fail:switched", "kill:copying"] {
+        let mut r = Rebuilds::played(true);
+        r.any = true;
+        give_away(&r.app(), r.id);
+        let theirs = r.stopped_depot("77");
+        r.build(next).0.unwrap_err();
+        assert!(theirs.is_file(), "{next}");
+        assert_eq!(r.journal().exists(), next.starts_with("kill"), "{next}");
+        if let Ok(journal) = std::fs::read_to_string(r.journal()) {
+            assert!(!journal.contains("stopped"), "{next}: {journal}");
+        }
+    }
+}
+
+/// A build that fails before it has a journal says too that the game doesn't start.
+#[test]
+fn an_early_failure_after_a_kill_says_the_game_doesnt_start() {
+    let r = Rebuilds::killed("switched");
+    let (out, said) = r.build("fail:started");
+    out.unwrap_err();
+    assert!(said.contains(&format!("mac-app setup {}", r.id)), "{said}");
+    drop(r);
+    let mut r = Rebuilds::played(true);
+    r.stopped_depot(r.id);
+    let setup = r.tmp.path().join("setup_fail_inno.exe");
+    std::fs::write(&setup, b"MZ").unwrap();
+    r.opts.installer = Some(setup);
+    let (out, said) = r.build("");
+    assert!(out.unwrap_err().starts_with("installer exited 1"));
+    assert!(said.contains(&format!("mac-app setup {}", r.id)), "{said}");
+}
+
+/// An installer build learns its game late, and keeps the way back of a depot build too.
+#[test]
+fn an_installer_build_after_a_killed_depot_one_mixes_nothing() {
+    for next in ["fail:copying", "kill:copying", "kill:switched"] {
+        let r = Rebuilds::played(true);
+        r.stopped_depot(r.id);
+        r.build(next).0.unwrap_err();
+        assert!(r.is_old(), "{next}");
+        assert!(r.start(&r.app()).unwrap_err().contains(STOPPED), "{next}");
+        r.set_up("").unwrap_or_else(|e| panic!("{next}: {e}"));
+        assert_eq!(r.read("version.txt"), "old", "{next}");
+        r.assert_saves(next);
+        r.assert_settled();
+        r.start(&r.app()).unwrap();
+    }
 }
