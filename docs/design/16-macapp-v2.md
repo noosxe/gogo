@@ -717,6 +717,29 @@ What it then does:
 The output names every `*.old-*`, `*.failed-*` and `*.rest-*` folder still there: deleting
 them is the player's decision.
 
+**What a game was built from** (#1268) is in `.gogo-content.toml`, in the format of design 19
+§6.1. It lies inside the folder the build's files are in, so every rename above, back or
+forward, takes it along with them, and it never describes other files than those beside it:
+
+- A depot build writes it into `game.new`, before the files are listed. Build id and DLC come
+  from the `goggame-*.info`. Language and DLC without an info come from the download's record,
+  only when the download is whole and of the build the infos name; that record also gives the
+  build id when no info does. Branch and version are what the cached listing says of that build
+  id, whatever the state of the download; the version is the download record's when it has one.
+- An installer build writes it into the new prefix, beside `drive_c/`, before the switch.
+  Version and language come from the download's record of that very file (same game, path and
+  size), and only when all records of the file agree. An installer from elsewhere has neither.
+- What isn't known is left out, and a portable app has no record. A record that can't be
+  written is a warning.
+- After builds from both sources, the app in place says which folder it plays, so which
+  record counts. Without an app, and with both records there, neither does.
+- A game can write into its folder, so the file is read as foreign text: never through a link or
+  from a pipe, up to 1 MiB, ids and language codes only in their form, no control or invisible
+  characters in the rest. One that can't be read, or has a newer schema, is no record: the game is
+  then shown as before there were any.
+- It is gogo's own file: never brought along, put aside or taken for a save. A gogo from before
+  it takes it for a file the build laid that GOG didn't ship, and puts it in `unsure/` once.
+
 **The player's files** (a depot build). Before anything is brought along, the build writes
 `.gogo-files.json` into `game.new`: for each file size, modification and change time, and size
 and modification time of the file it was copied from, and whether GOG shipped it. That is so

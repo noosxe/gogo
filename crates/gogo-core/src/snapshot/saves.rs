@@ -239,7 +239,7 @@ pub fn inno_log_files(raw: &[u8], root_win: &str) -> Vec<String> {
 
 /// Files gogo writes into the game's files itself, which are never saves
 /// (design 20 §6.1): the compat `files` setup wrote, and cnc-ddraw's DLL,
-/// `ddraw.ini`, `Shaders/` and the DDrawCompat it set aside.
+/// `ddraw.ini`, `Shaders/` and the DDrawCompat it set aside, and a Mac build's record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnFiles {
     /// Lowercased paths relative to the game's files.
@@ -262,6 +262,7 @@ impl OwnFiles {
                 .map(|p| p.replace('\\', "/").trim_matches('/').to_lowercase())
                 .filter(|p| !p.is_empty())
                 .collect(),
+            files: HashSet::from([crate::macapp::build_record::FILE.to_string()]),
             ..OwnFiles::default()
         };
         let mut stack = vec![game_files.to_path_buf()];
@@ -1024,6 +1025,13 @@ mod tests {
         put(&now, "game/game.dxvk-cache", "c", AFTER);
         put(&now, "game/Thumbs.db", "c", AFTER);
         (tmp, now, snap)
+    }
+
+    #[test]
+    fn the_build_record_is_gogos_own() {
+        let game = tempfile::tempdir().unwrap();
+        let own = OwnFiles::scan(game.path(), &[]);
+        assert!(own.files.contains(crate::macapp::build_record::FILE));
     }
 
     fn scan(now: &Path, snap: &Path, list: Option<BuildFiles>, same: bool) -> Found {

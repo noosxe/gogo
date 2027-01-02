@@ -595,15 +595,26 @@ Decided on 2026-11-12.
     alone builds from the cache as it is. The first command carries `--language` (not for
     en-US), `--dlc` for each DLC the game or the cache has (one left out would stay in the
     cache as an older build's files) and, on a named branch, `--build`.
-  - Nothing records a Mac build's language: it is known while the cache's record is for the
-    installed build. After that the record's language is used when it isn't en-US, else a
-    line says to add `--language`.
+  - Language and DLC are those the build recorded (design 16, #1268), also with the cache
+    gone. For a game without that record the language is known while the cache's record is for
+    the installed build. After that the cache record's language is used when it isn't en-US,
+    else a line says to add `--language`.
   - When the cache holds the newer build whole with the same DLC: `gogo mac-app <gogid>
     --yes` and a line that names the cache's language.
-  - From an offline installer: the version isn't recorded, so there is nothing to compare.
-    It says so, and that a build from a new installer starts with a new prefix. It names
-    `gogo update` when a downloaded Windows installer is on record, else `gogo download
-    <gogid> --os windows`.
+  - From an offline installer: the recorded version is compared with the cached catalog
+    entry by `installer_hint`, as on Linux (`installed 1.0`, `newest: 1.1 is newer (checked
+    …)`). With no cached version, the line names what fetches it: `gogo update <gogid>` when a
+    downloaded Windows installer is on record, else `gogo list --refresh`. A build whose version
+    isn't known, or that has no record, says so.
+  - The update line of such a game says that a build from a new installer starts with a new
+    prefix. It names `gogo mac-app '<file>' --yes` when exactly one downloaded base-game
+    installer has GOG's version, it is in the game's recorded language, its file is there and
+    no other record has the same file. One in another language isn't named: building from it
+    would change the game's. The path is absolute and quoted for a shell; one with characters that can't be shown is
+    left out, and the line says `<installer.exe>`. The same when
+    a language isn't known. With no newer one in the game's language it names `gogo update` if an
+    older one is there, which that command updates, else `gogo download <gogid> --os windows`,
+    with `--language` when it isn't the configured one.
   - No command for a portable app (it keeps playing the old files), a game with two apps, or
     one whose rebuild was cut off (`gogo mac-app setup <gogid>` comes first).
   - Ids and language codes are printed only in the form they should have; otherwise the

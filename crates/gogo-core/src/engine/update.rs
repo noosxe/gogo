@@ -10,8 +10,8 @@ use crate::engine::select::Filters;
 use crate::engine::task::{FileTask, Status};
 use crate::fmt::visible;
 use crate::gog::catalog::Product;
-use crate::state::State;
 use crate::state::records::is_outdated;
+use crate::state::{State, cache};
 
 /// What [`plan_update`] found.
 #[derive(Debug, Default)]
@@ -112,6 +112,13 @@ pub async fn plan_update(ctx: &Arc<AppContext>, products: &[Product], all: bool)
     };
     let skipped = left_out.into_iter().map(say).collect();
     UpdatePlan { tasks, skipped }
+}
+
+/// Keep `product`, which GOG was `asked` for at that time, for the commands that only look
+/// at the cache. What to warn of, unless this process has said it.
+pub fn keep_entry(product: &Product, asked: std::time::SystemTime) -> Option<String> {
+    let e = cache::refresh_product(product, asked).err()?;
+    cache::first_report(&e).then(|| format!("catalog cache write failed: {e}"))
 }
 
 /// Whether the file at `path` is there; `None` when that can't be told.
@@ -306,5 +313,30 @@ mod tests {
         assert!(said.contains("is missing or empty"), "{said}");
         std::fs::remove_dir(root).unwrap();
         assert_eq!(downloads_missing(&state, root).unwrap(), said);
+    }
+
+    #[test]
+    fn a_catalog_entry_that_cant_be_kept_is_a_warning() {
+        let _guard = crate::test_util::env_lock();
+        let dir = crate::test_util::private_tmp();
+        // SAFETY: env mutation under the shared env mutex.
+        unsafe { std::env::set_var("GOGO_HOME", dir.path()) };
+        let product = serde_json::from_value(serde_json::json!({"id": 7, "title": "G"}));
+        let (product, now) = (product.unwrap(), std::time::SystemTime::now());
+        let kept = keep_entry(&product, now);
+        let there = cache::load_product(7).unwrap().is_some();
+        std::fs::remove_dir_all(dir.path().join("cache")).unwrap();
+        std::fs::write(dir.path().join("cache"), "in the way").unwrap();
+        let failed = keep_entry(&product, now);
+        let again = keep_entry(&product, now);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("GOGO_HOME") };
+        assert_eq!((kept, there), (None, true));
+        let failed = failed.unwrap();
+        assert!(
+            failed.starts_with("catalog cache write failed: "),
+            "{failed}"
+        );
+        assert_eq!(again, None, "said once");
     }
 }

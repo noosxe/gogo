@@ -2108,7 +2108,13 @@ async fn update(games: Vec<String>, all: bool, strict: bool) -> Result<i32, AppE
             i as u64,
             selected.len() as u64,
         );
-        products.push(gogo::gog::catalog::detail(&ctx.http, &token, game.id).await?);
+        let asked = std::time::SystemTime::now();
+        let product = gogo::gog::catalog::detail(&ctx.http, &token, game.id).await?;
+        // `apps show` compares the installed version with it.
+        if let Some(why) = engine::update::keep_entry(&product, asked) {
+            act.say(&format!("warn: {why}"), &|l| eprintln!("{l}"));
+        }
+        products.push(product);
     }
     let engine::update::UpdatePlan { mut tasks, skipped } = act
         .spin_async(
@@ -6881,7 +6887,10 @@ fn apps_cmd(cmd: crate::cli::AppsCmd) -> Result<i32, AppError> {
                     } else {
                         a.dlcs.len().to_string()
                     },
-                    a.build.as_ref().map_or("-".to_string(), |b| b.column()),
+                    a.build.as_ref().map_or("-".to_string(), |b| {
+                        // GOG's text, and what a game can have changed.
+                        gogo::fmt::visible(&b.column())
+                    }),
                     gogo::fmt::human_size(a.bytes),
                     dash(a.last_launch.as_deref()),
                 ]);

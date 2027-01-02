@@ -7187,6 +7187,7 @@ impl Drop for Rebuilds {
         unsafe {
             std::env::remove_var("GOGO_HOME");
             std::env::remove_var("FAKE_SUPPORT");
+            std::env::remove_var("GOGO_DOWNLOAD_DIR");
         }
     }
 }
@@ -9082,6 +9083,7 @@ fn a_record_that_doesnt_say_what_gog_shipped_proves_nothing() {
     let path = r.game(".gogo-files.json");
     let old = std::fs::read_to_string(&path).unwrap();
     let old = old.replace(",\"shipped\":true", "");
+    let old = old.replace(",\"shipped\":false", "");
     assert!(!old.contains("shipped"));
     std::fs::write(&path, &old).unwrap();
     use sha2::Digest as _;
@@ -10639,8 +10641,8 @@ fn what_may_be_a_save_made_beside_the_installer_is_never_deleted() {
     let said = r.ok();
     let (name, files) = left(&r);
     let names: Vec<_> = files.iter().map(|(rel, _)| &**rel).collect();
-    assert_eq!(names, [".gogo-files.json", "slot.sav"]);
-    assert_eq!(files[1].1, b"save\n");
+    assert_eq!(names, [RECORD, ".gogo-files.json", "slot.sav"]);
+    assert_eq!(files[2].1, b"save\n");
     assert!(
         said.contains(&format!("What gogo isn't sure about stays in {name}")),
         "{said}"
@@ -10656,7 +10658,7 @@ fn what_may_be_a_save_made_beside_the_installer_is_never_deleted() {
     r.ok();
     // It stays there too: only the comparison put it aside.
     assert_eq!(r.aside(), pairs(&[("game/slot.sav", "save\n")]));
-    assert_eq!(left(&r).1[1], ("slot.sav".into(), b"save\n".to_vec()));
+    assert_eq!(left(&r).1[2], ("slot.sav".into(), b"save\n".to_vec()));
 }
 
 #[test]
@@ -10757,7 +10759,7 @@ fn a_late_save_that_cant_be_put_aside_is_named() {
     r.support("cd \"$(pwd -P)\"/../game.old-*; echo late > set.ini");
     let said = r.ok();
     let (name, files) = left(&r);
-    assert_eq!(files[1], ("set.ini".into(), b"late\n".to_vec()));
+    assert_eq!(files[2], ("set.ini".into(), b"late\n".to_vec()));
     let first =
         "1 file of the old game's folder couldn't be brought along or put aside, such as set.ini (";
     assert!(said.contains(first), "{said}");
@@ -10782,7 +10784,7 @@ fn a_failed_rebuilds_files_go_but_what_may_be_a_save() {
     let (name, files) = left(&r);
     assert!(name.contains("/game.rest-"), "{name}");
     let names: Vec<_> = files.iter().map(|(rel, _)| &**rel).collect();
-    assert_eq!(names, [".gogo-files.json", "one.sav", "three.sav"]);
+    assert_eq!(names, [RECORD, ".gogo-files.json", "one.sav", "three.sav"]);
     assert!(said.contains(&name), "{said}");
     assert!(r.aside().is_empty());
 }
@@ -11291,7 +11293,7 @@ fn an_installer_games_update_is_told_in_words() {
         let lines = macapp::update_hint::build_lines(app, false, &downloads);
         assert_eq!(
             lines[0],
-            "newest: unknown (gogo doesn't record the version of a game from an offline installer)"
+            "newest: unknown (gogo doesn't know which version this game was built from)"
         );
         assert_eq!(lines.len(), 2);
         lines[1].clone()
@@ -11320,4 +11322,334 @@ fn an_installer_games_update_is_told_in_words() {
         way(&app),
         "update: no command yet: a rebuilt portable app keeps playing the old files"
     );
+}
+
+// — what a game was built from (#1268) —
+
+const RECORD: &str = ".gogo-content.toml";
+
+/// Builds that say, in a file of their own, what the record should.
+impl Rebuilds {
+    fn recorded(installer: bool) -> Rebuilds {
+        let mut r = Rebuilds::new(installer);
+        r.downloads = false;
+        // SAFETY: env mutation under ENV_LOCK, held by `r`.
+        unsafe { std::env::set_var("GOGO_DOWNLOAD_DIR", r.tmp.path()) };
+        r.source("1");
+        r
+    }
+
+    /// The next build's source: the language `l<version>` and one DLC from the depot, or
+    /// that version from an installer.
+    fn source(&self, version: &str) {
+        if self.opts.installer.is_none() {
+            std::fs::write(self.depot("which"), version).unwrap();
+            let dlcs = [format!("7{version}")];
+            let language = format!("l{version}");
+            gogo::gog::depot::write_record(&self.cache(), "1", &language, &dlcs).unwrap();
+            return;
+        }
+        let record = serde_json::json!({"product_id": 1, "file_id": "x", "entry_id": "x",
+            "kind": "installer", "version": version, "size": 2, "path": "setup_test_1.0.exe",
+            "installed_at": "2026-01-01T00:00:00Z"});
+        let mut state = gogo::state::State::load().unwrap();
+        state
+            .update(|s| s.installs = vec![serde_json::from_value(record).unwrap()])
+            .unwrap();
+    }
+
+    fn shown(&self) -> macapp::apps::App {
+        let logs = self.tmp.path().join("logs");
+        macapp::apps::get(self.id, &logs).unwrap().unwrap()
+    }
+
+    /// What the game's files are of: `None` where there are none.
+    fn truth(&self) -> Option<String> {
+        if self.opts.installer.is_none() {
+            return std::fs::read_to_string(self.game("which")).ok();
+        }
+        let prefix = self.root().join("prefix");
+        let old = prefix.join("drive_c/first").exists();
+        prefix.is_dir().then(|| if old { "1" } else { "2" }.into())
+    }
+
+    fn assert_true(&self, at: &str) {
+        let app = self.shown();
+        let content = app.content.unwrap();
+        let Some(truth) = self.truth() else {
+            assert!(app.content_derived, "{at}");
+            return;
+        };
+        assert!(!app.content_derived, "{at}");
+        if self.opts.installer.is_some() {
+            assert_eq!(content.version, Some(truth), "{at}");
+        } else {
+            assert_eq!(content.language, Some(format!("l{truth}")), "{at}");
+            let dlc: Vec<String> = content.dlc.iter().map(|d| d.id.to_string()).collect();
+            assert_eq!(dlc, [format!("7{truth}")], "{at}");
+        }
+    }
+
+    /// Nothing of the record is among the player's files.
+    fn assert_no_save(&self, at: &str) {
+        for (name, _) in self.aside() {
+            assert!(!name.contains("gogo-content"), "{at}: {name}");
+        }
+    }
+}
+
+/// Every way on from a rebuild that ended at each step.
+fn the_record_is_of_the_files_in_place(installer: bool, way: &str) {
+    let killed_twice = ["switched", "app", "app-in-place"];
+    let steps = STEPS.into_iter().filter(|s| passes(s, installer));
+    for step in steps.filter(|s| way != "stopped" || killed_twice.contains(s)) {
+        let at = format!("{step}, {way}");
+        let mut r = Rebuilds::recorded(installer);
+        r.build("").0.unwrap();
+        if installer {
+            std::fs::write(r.root().join("prefix/drive_c/first"), "").unwrap();
+        }
+        r.assert_true(&at);
+        // The steps of the override are only there with one to write.
+        std::fs::create_dir_all(r.l4().parent().unwrap()).unwrap();
+        std::fs::write(r.l4(), on_this_os("renderer = \"dxmt\"\n")).unwrap();
+        r.opts.renderer = macapp::RendererChoice::Force(macapp::Renderer::Wined3d);
+        r.source("2");
+        let how = if way == "fail" { "fail" } else { "kill" };
+        r.build(&format!("{how}:{step}")).0.unwrap_err();
+        r.assert_true(&at);
+        match way {
+            "fail" => assert_eq!(r.truth().as_deref(), Some("1"), "{at}"),
+            "setup" => {
+                r.set_up("").unwrap_or_else(|e| panic!("{at}: {e}"));
+                let new = if is_placed_at(step) { "2" } else { "1" };
+                assert_eq!(r.truth().as_deref(), Some(new), "{at}");
+            }
+            "build" => {
+                r.build("").0.unwrap();
+                assert_eq!(r.truth().as_deref(), Some("2"), "{at}");
+            }
+            // Another build goes on from the files of the first, and is killed too.
+            _ => {
+                if !installer {
+                    r.source("3");
+                }
+                r.build("kill:switched").0.unwrap_err();
+                r.assert_true(&at);
+                r.set_up("").unwrap_or_else(|e| panic!("{at}: {e}"));
+            }
+        }
+        r.assert_true(&at);
+        r.assert_no_save(&at);
+        r.assert_settled();
+    }
+}
+
+#[test]
+fn a_depot_builds_record_is_of_the_files_in_place_after_a_failure() {
+    the_record_is_of_the_files_in_place(false, "fail");
+}
+
+#[test]
+fn a_depot_builds_record_is_of_the_files_in_place_after_a_kill_and_setup() {
+    the_record_is_of_the_files_in_place(false, "setup");
+}
+
+#[test]
+fn a_depot_builds_record_is_of_the_files_in_place_after_a_kill_and_a_build() {
+    the_record_is_of_the_files_in_place(false, "build");
+}
+
+#[test]
+fn a_depot_builds_record_is_of_the_files_in_place_after_two_kills() {
+    the_record_is_of_the_files_in_place(false, "stopped");
+}
+
+#[test]
+fn an_installer_builds_record_is_of_the_files_in_place_after_a_failure() {
+    the_record_is_of_the_files_in_place(true, "fail");
+}
+
+#[test]
+fn an_installer_builds_record_is_of_the_files_in_place_after_a_kill_and_setup() {
+    the_record_is_of_the_files_in_place(true, "setup");
+}
+
+#[test]
+fn an_installer_builds_record_is_of_the_files_in_place_after_a_kill_and_a_build() {
+    the_record_is_of_the_files_in_place(true, "build");
+}
+
+#[test]
+fn an_installer_builds_record_is_of_the_files_in_place_after_two_kills() {
+    the_record_is_of_the_files_in_place(true, "stopped");
+}
+
+/// A game from before there were records: a way back leaves it without one.
+#[test]
+fn a_way_back_to_a_game_without_a_record_leaves_none() {
+    for installer in [false, true] {
+        let r = Rebuilds::recorded(installer);
+        r.build("").0.unwrap();
+        let record = |folder: &str| r.root().join(folder).join(RECORD);
+        let record = record(if installer { "prefix" } else { "game" });
+        std::fs::remove_file(&record).unwrap();
+        let before = r.shown();
+        assert!(before.content_derived);
+        r.build("kill:switched").0.unwrap_err();
+        assert!(record.is_file());
+        r.set_up("").unwrap();
+        assert!(!record.exists());
+        assert_eq!(r.shown().content, before.content);
+        r.build("fail:app").0.unwrap_err();
+        assert!(!record.exists());
+    }
+}
+
+/// The record neither keeps an old game's folder, nor counts as the player's, nor is in
+/// the app, and a portable build has none.
+#[test]
+fn a_record_is_no_save() {
+    let mut r = Rebuilds::recorded(false);
+    r.build("").0.unwrap();
+    std::fs::write(r.game("save.dat"), "mine").unwrap();
+    // As the download left everything, the whole old folder can go.
+    for version in ["2", "3"] {
+        r.source(version);
+        r.downloaded();
+        r.build("").0.unwrap();
+        assert!(!r.shown().content_derived);
+        r.assert_no_save(version);
+        assert_eq!(r.read("save.dat"), "mine");
+    }
+    assert_eq!(
+        macapp::rebuild::kept(&r.root()),
+        Vec::<std::path::PathBuf>::new()
+    );
+    let in_app = |r: &Rebuilds| r.app().join("Contents/Resources").join(RECORD).exists();
+    assert!(!in_app(&r));
+    r.opts.portable = true;
+    r.opts.out_dir = r.tmp.path().join("portable");
+    r.build("").0.unwrap();
+    assert!(!in_app(&r));
+}
+
+/// After builds from both sources, the app says which files it starts.
+#[test]
+fn a_game_from_both_sources_has_the_record_of_the_one_it_uses() {
+    let mut r = Rebuilds::recorded(false);
+    r.build("").0.unwrap();
+    let depot = r.app();
+    let prefix = r.root().join("prefix");
+    let other = gogo::gog::content::Content {
+        lane: gogo::gog::content::Lane::Installer,
+        version: Some("9".into()),
+        ..r.shown().content.unwrap()
+    };
+    macapp::build_record::write(&prefix, &other).unwrap();
+    r.assert_true("depot");
+    // From here on the app is from an installer, with the depot's files still there.
+    let toml = depot.join("Contents/Resources/gogo-launch.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        text.replacen("runtime =", "lane = \"installer\"\nruntime =", 1),
+    )
+    .unwrap();
+    assert_eq!(r.shown().content, Some(other));
+    // Moved, it is the same game's; gone, nothing tells.
+    let folder = r.tmp.path().join("Applications");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::rename(&depot, folder.join(depot.file_name().unwrap())).unwrap();
+    assert!(r.shown().content_derived);
+    // SAFETY: env mutation under ENV_LOCK, held by `r`.
+    unsafe { std::env::set_var("GOGO_TEST_APPLICATIONS", &folder) };
+    assert_eq!(r.shown().content.unwrap().version.as_deref(), Some("9"));
+    unsafe { std::env::remove_var("GOGO_TEST_APPLICATIONS") };
+    r.any = true;
+}
+
+/// A rebuild from the other source, there and back: the record is always that of the
+/// source the app in place starts, also when setup settles a kill either way.
+#[test]
+fn a_change_of_source_leaves_the_record_of_the_one_in_place() {
+    let mut r = Rebuilds::recorded(true);
+    let root = r.tmp.path().join("home/cache/depot/1");
+    let tree = root.join("Test Game");
+    std::fs::create_dir_all(&tree).unwrap();
+    let info = r#"{"name":"Test Game","gameId":"1","rootGameId":"1","playTasks":[{"type":"FileTask","category":"game","path":"Game.exe","isPrimary":true}]}"#;
+    std::fs::write(tree.join("goggame-1.info"), info).unwrap();
+    std::fs::write(tree.join("Game.exe"), "MZ").unwrap();
+    gogo::gog::depot::write_record(&root, "1", "de-DE", &["7".into()]).unwrap();
+    let setup = r.opts.installer.clone();
+    let turn = |r: &mut Rebuilds, depot: bool| {
+        r.opts.installer = setup.clone().filter(|_| !depot);
+        r.opts.game_tree = depot.then(|| tree.clone());
+    };
+    let assert_from = |r: &Rebuilds, depot: bool, at: &str| {
+        let app = r.shown();
+        let c = app.content.unwrap();
+        assert!(!app.content_derived, "{at}");
+        let said = (
+            c.lane,
+            c.version.as_deref(),
+            c.language.as_deref(),
+            c.dlc.len(),
+        );
+        use gogo::gog::content::Lane;
+        let of = match depot {
+            true => (Lane::Depot, None, Some("de-DE"), 1),
+            false => (Lane::Installer, Some("1"), None, 0),
+        };
+        assert_eq!(said, of, "{at}");
+    };
+    r.build("").0.unwrap();
+    assert_from(&r, false, "first");
+    for depot in [true, false] {
+        for step in ["switched", "app-in-place"] {
+            let at = format!("to the depot: {depot}, {step}");
+            turn(&mut r, depot);
+            r.build(&format!("kill:{step}")).0.unwrap_err();
+            r.set_up("").unwrap_or_else(|e| panic!("{at}: {e}"));
+            assert_from(&r, depot == is_placed_at(step), &at);
+            r.assert_settled();
+        }
+    }
+    for depot in [true, false] {
+        turn(&mut r, depot);
+        r.build("fail:switched").0.unwrap_err();
+        assert_from(&r, !depot, "failed");
+        r.build("").0.unwrap();
+        assert_from(&r, depot, "built");
+        r.assert_settled();
+    }
+}
+
+/// With the download deleted, the command to update still names the language and the DLC.
+#[test]
+fn a_recorded_game_is_updated_without_its_download() {
+    let r = Rebuilds::recorded(false);
+    gogo::gog::depot::write_record(&r.cache(), "11", "de-DE", &["7".into()]).unwrap();
+    r.build("").0.unwrap();
+    std::fs::remove_dir_all(r.cache()).unwrap();
+    let build = |id: &str, day: &str| {
+        serde_json::json!({"build_id": id, "product_id": r.id, "os": "windows", "branch": null,
+            "version_name": format!("v{id}"), "tags": [], "public": true,
+            "date_published": format!("2026-01-{day}T00:00:00Z"), "generation": 2, "urls": []})
+    };
+    let list = serde_json::json!({"schema": 1, "checked": "2026-02-01T00:00:00Z",
+        "totalCount": 2, "items": [build("22", "20"), build("11", "10")]});
+    let windows = gog_warp::content_system::types::Platform::Windows;
+    let id = r.id.parse().unwrap();
+    let path = gogo::gog::builds::cache_path(&r.tmp.path().join("home/cache"), windows, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, list.to_string()).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    for dir in path.ancestors().skip(1).take(3) {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let lines = macapp::update_hint::build_lines(&r.shown(), false, r.tmp.path());
+    let update =
+        format!("update: gogo depot {id} --language de-DE --dlc 7 && gogo mac-app {id} --yes");
+    assert_eq!(lines.last(), Some(&update), "{lines:?}");
 }

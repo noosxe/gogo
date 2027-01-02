@@ -15,6 +15,16 @@ use serde::Serialize;
 /// The language a build gets when none is asked for.
 pub const DEFAULT: &str = "en-US";
 
+/// Whether `s` has the form of a language code: `de`, `de-DE`, `zh-Hans`, or `es_mx` as
+/// GOG's installers have it.
+pub fn is_code(s: &str) -> bool {
+    let mut parts = s.split(['-', '_']);
+    let word = |p: &str, len: std::ops::RangeInclusive<usize>| {
+        len.contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
+    parts.next().is_some_and(|p| word(p, 2..=3)) && parts.all(|p| word(p, 2..=8))
+}
+
 /// What one product (the base game or a DLC) offers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProductLanguages {
@@ -639,6 +649,13 @@ mod tests {
             b.notes_for("ja-JP", &title),
             ["this build has no ja-JP; it offers de-DE, en-US, pt-BR, zh-Hans"]
         );
+    }
+
+    /// What the record of an installer game has is taken by `gogo depot` too.
+    #[test]
+    fn an_underscore_names_the_same_language() {
+        let b = of_manifest(&v2(&[("1", &["es-MX"]), ("2", &["es-ES"])]));
+        assert_eq!(b.resolve("es_mx").unwrap(), "es-MX");
     }
 
     #[test]
